@@ -1,0 +1,265 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  connect,
+  constants,
+  type ClientHttp2Session,
+  type IncomingHttpHeaders,
+  type OutgoingHttpHeaders,
+  type SecureClientSessionOptions,
+} from "node:http2";
+
+/**
+ * The HMAC keys of the transport. The signing key signs each request that this side
+ * sends. A request that names no key id, or the id of the signing key, is verified
+ * with the signing key. A request that names another id is verified with the
+ * verification key of that id, so keys can rotate with an overlap.
+ */
+export interface TransportKeys {
+  /** The active key, at least 32 bytes. */
+  readonly signingKey: Uint8Array;
+
+  /** The id of the active key: 1 to 64 ASCII letters, digits, `.`, `_` or `-`. */
+  readonly signingKeyId?: string;
+
+  /** Older or newer keys that still verify, by key id. */
+  readonly verificationKeys?: Readonly<Record<string, Uint8Array>>;
+
+  /** The largest clock difference that a signed request may have, in seconds. The default is 300. */
+  readonly replayWindowSeconds?: number;
+}
+
+/** The answer of one HTTP/2 request. */
+export interface TransportReply {
+  /** The HTTP status. */
+  readonly status: number;
+
+  /** The whole body. */
+  readonly body: Buffer;
+}
+
+/** The names of the transport headers. HTTP/2 header names are lowercase. */
+export const transportHeaders = {
+  tenant: "x-bifrost-tenant",
+  timestamp: "x-bifrost-timestamp",
+  signature: "x-bifrost-signature",
+  keyId: "x-bifrost-key-id",
+} as const;
+
+/** The prefix of a version 1 signature. */
+const signaturePrefix = "v1=";
+
+/** The smallest key length that the transport accepts. */
+const smallestKeyLength = 32;
+
+/** A key id has 1 to 64 ASCII letters, digits, `.`, `_` or `-`. */
+const keyIdPattern = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** Refuses a key set that the C# transport would refuse. */
+export function checkTransportKeys(keys: TransportKeys): void {
+  if (keys.signingKey.length < smallestKeyLength) {
+    throw new RangeError("A transport signing key has at least 32 bytes.");
+  }
+  if (keys.signingKeyId !== undefined && !keyIdPattern.test(keys.signingKeyId)) {
+    throw new RangeError("A transport key id has 1 to 64 ASCII letters, digits, '.', '_' or '-'.");
+  }
+  for (const [id, key] of Object.entries(keys.verificationKeys ?? {})) {
+    if (!keyIdPattern.test(id) || key.length < smallestKeyLength) {
+      throw new RangeError(`The verification key '${id}' has a bad id or fewer than 32 bytes.`);
+    }
+  }
+}
+
+/**
+ * Gives the signature of one request, as `Bifrost.Server.Sdk` computes it: the
+ * HMAC-SHA256 of `seconds`, the method, the path with its query and the SHA-256 of
+ * the body, one per line, in lowercase hexadecimal after `v1=`.
+ */
+export function transportSignature(
+  key: Uint8Array,
+  unixSeconds: number,
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array,
+): string {
+  const bodyHash = createHash("sha256").update(body).digest("hex");
+  const canonical = `${unixSeconds}\n${method.toUpperCase()}\n${pathAndQuery}\n${bodyHash}`;
+  return signaturePrefix + createHmac("sha256", key).update(canonical, "utf8").digest("hex");
+}
+
+/** Gives the headers that sign one request with the active key. */
+export function signedHeaders(
+  keys: TransportKeys,
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array,
+): Record<string, string> {
+  const seconds = Math.floor(Date.now() / 1000);
+  const headers: Record<string, string> = {
+    [transportHeaders.timestamp]: String(seconds),
+    [transportHeaders.signature]: transportSignature(
+      keys.signingKey,
+      seconds,
+      method,
+      pathAndQuery,
+      body,
+    ),
+  };
+  if (keys.signingKeyId !== undefined) {
+    headers[transportHeaders.keyId] = keys.signingKeyId;
+  }
+  return headers;
+}
+
+/** Reads one header as a single string. */
+export function headerText(headers: IncomingHttpHeaders, name: string): string | undefined {
+  const value = headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/** True when the signature headers of a request are valid for its method, path and body. */
+export function verifyTransport(
+  keys: TransportKeys,
+  headers: IncomingHttpHeaders,
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array,
+): boolean {
+  const keyId = headerText(headers, transportHeaders.keyId);
+  const key =
+    keyId === undefined || keyId === "" || keyId === keys.signingKeyId
+      ? keys.signingKey
+      : keys.verificationKeys?.[keyId];
+  const timestamp = headerText(headers, transportHeaders.timestamp)?.trim();
+  const signature = headerText(headers, transportHeaders.signature)?.trim();
+  if (key === undefined || key.length < smallestKeyLength || !timestamp || !signature) {
+    return false;
+  }
+  if (!/^-?[0-9]+$/.test(timestamp) || !signature.startsWith(signaturePrefix)) {
+    return false;
+  }
+  const seconds = Number(timestamp);
+  const window = Math.max(1, Math.ceil(keys.replayWindowSeconds ?? 300));
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(seconds) || seconds < now - window || seconds > now + window) {
+    return false;
+  }
+  const expected = Buffer.from(transportSignature(key, seconds, method, pathAndQuery, body));
+  const provided = Buffer.from(signature);
+  return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
+
+/** Reads a whole stream into one buffer. */
+export async function readAll(stream: AsyncIterable<Buffer | string>): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * One HTTP/2 connection to a peer, opened on first use and opened again after it
+ * closes. A `http:` address uses HTTP/2 with prior knowledge, as `Bifrost.Server`
+ * does, and a `https:` address uses TLS.
+ */
+export class Http2Peer {
+  /** The address of the peer. */
+  readonly origin: URL;
+
+  /** The TLS settings of a `https:` address. */
+  private readonly tls: SecureClientSessionOptions | undefined;
+
+  /** The open connection, when there is one. */
+  private session: ClientHttp2Session | undefined;
+
+  /** The requests that have no answer yet. An idle connection does not keep the process alive. */
+  private pending = 0;
+
+  /** Creates the peer for one address. */
+  constructor(origin: URL, tls?: SecureClientSessionOptions) {
+    this.origin = origin;
+    this.tls = tls;
+  }
+
+  /** Sends one request and reads the whole answer. */
+  request(
+    method: string,
+    pathAndQuery: string,
+    body: Uint8Array | undefined,
+    headers: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Promise<TransportReply> {
+    signal?.throwIfAborted();
+    const session = this.open();
+    const outgoing: OutgoingHttpHeaders = {
+      ...headers,
+      [constants.HTTP2_HEADER_METHOD]: method,
+      [constants.HTTP2_HEADER_PATH]: pathAndQuery,
+    };
+    if (body !== undefined) {
+      outgoing[constants.HTTP2_HEADER_CONTENT_TYPE] = "application/json";
+    }
+    const stream = session.request(outgoing, { endStream: body === undefined, signal });
+    this.pending += 1;
+    session.ref();
+    const settled = new Promise<TransportReply>((resolve, reject) => {
+      let status = 0;
+      const chunks: Buffer[] = [];
+      stream.on("response", (responseHeaders) => {
+        status = Number(responseHeaders[constants.HTTP2_HEADER_STATUS]);
+      });
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+      stream.on("end", () => resolve({ status, body: Buffer.concat(chunks) }));
+      stream.on("error", reject);
+      stream.on("close", () => {
+        if (status === 0) {
+          reject(new Error(`The HTTP/2 stream to ${this.origin.origin} closed without an answer.`));
+        }
+      });
+      if (body !== undefined) {
+        stream.end(body);
+      }
+    });
+    return settled.finally(() => {
+      this.pending -= 1;
+      if (this.pending === 0 && !session.destroyed) {
+        session.unref();
+      }
+    });
+  }
+
+  /** Closes the connection. A later request opens a new one. */
+  close(): void {
+    this.session?.close();
+    this.session = undefined;
+  }
+
+  /** Gives the open connection, or opens one. */
+  private open(): ClientHttp2Session {
+    const current = this.session;
+    if (current !== undefined && !current.closed && !current.destroyed) {
+      return current;
+    }
+    const session = this.tls === undefined ? connect(this.origin) : connect(this.origin, this.tls);
+    session.on("error", () => {
+      if (this.session === session) {
+        this.session = undefined;
+      }
+    });
+    session.on("close", () => {
+      if (this.session === session) {
+        this.session = undefined;
+      }
+    });
+    session.unref();
+    this.session = session;
+    return session;
+  }
+}
+
+/** Joins a base address, an API prefix and a route into one path. */
+export function routePath(base: URL, prefix: string, route: string): string {
+  const basePath = base.pathname.replace(/\/+$/, "");
+  const trimmed = prefix.replace(/^\/+|\/+$/g, "");
+  return `${basePath}/${trimmed}/${route}`;
+}

@@ -643,6 +643,12 @@ public sealed partial class WorkflowCoordinatorTests
             .Dispatch("a-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"))
             .JoinAll("join", "done", "kdf.merge", Merge, "z-arm", "a-arm")
             .End("done");
+        definition.Workflow("df-review-arm", 1, number)
+            .Fork("split", "z-arm", "r-arm")
+            .Step("z-arm", "kcp.z", ForkZ, "join")
+            .Dispatch("r-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kdf.arm.review", KCompReplace, "join"))
+            .JoinAll("join", "done", "kcp.merge.mixed", Merge, "z-arm", "r-arm")
+            .End("done");
         var restingFail = definition.Workflow("df-resting-child", 1, number)
             .Subworkflow("inner-call", leaf, "kdf.resting", KcpChildIn, "kcp.child.out", KcpChildOut, next: "child-done")
             .End("child-done");

@@ -37,6 +37,32 @@ public static class SchemaMigrator
         return ExecuteAsync(StoreDefinition.Get(store), transaction, target, cancellationToken);
     }
 
+    /// <summary>
+    /// Applies the exact target migration as <see cref="ApplyAsync"/> does, for the operator who upgrades a store. It refuses
+    /// to change a store that already has data in an older shape while another session is connected to its database.
+    /// </summary>
+    /// <remarks>
+    /// An older host that still runs can write with the old functions while the schema changes under it, and a new
+    /// host can then meet rows that no released version wrote. Stop every Bifrost host first. The check counts the other
+    /// client sessions of the database that belong to a Bifrost host, after the store lock, in the transaction of the
+    /// migration. A session belongs to a host when its <c>application_name</c> starts with <c>bifrost</c>, or when its
+    /// last statement names a <c>bifrost_</c> schema, function or wake channel (a released host has no other mark: its
+    /// pooled sessions last ran Bifrost SQL, and its listener last ran <c>LISTEN bifrost_pool_wake</c>). An operator
+    /// session or a monitoring session that has not touched the store does not block the upgrade. A store that is
+    /// empty, current, or that only records its history, is not checked.
+    /// </remarks>
+    /// <param name="store">The store to upgrade.</param>
+    /// <param name="target">The migration identity to reach.</param>
+    /// <param name="transaction">The read-committed transaction of the migration.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The plan that was applied.</returns>
+    /// <exception cref="InvalidOperationException">Another session is connected, or the store cannot reach the target.</exception>
+    public static Task<SchemaPlan> UpgradeAsync(string store, string target, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        return ExecuteAsync(StoreDefinition.Get(store), transaction, target, cancellationToken, alone: true);
+    }
+
     /// <summary>Gets the migration identity shipped for this store.</summary>
     public static string CurrentTarget(string store) => StoreDefinition.Get(store).History[^1].Id;
 
@@ -44,7 +70,8 @@ public static class SchemaMigrator
     // The previous Quartz enrollment transaction had its own lock on this schema.
     // A v4.0.0 operator holds the legacy lock, so a renaming migration takes both.
     // The legacy lock comes before the Quartz lock, in the v4.0.0 order, so overlapping applies cannot deadlock.
-    private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken cancellationToken)
+    private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken cancellationToken,
+        bool alone = false)
     {
         ArgumentNullException.ThrowIfNull(tx);
         var connection = tx.Connection ?? throw new InvalidOperationException("An open transaction is required.");
@@ -111,6 +138,11 @@ public static class SchemaMigrator
         if (target is null || state == "current")
         {
             return plan;
+        }
+
+        if (alone && (renaming || (known > 0 && pending.Length > 0)))
+        {
+            await RequireNoOtherSessionAsync(tx, store, cancellationToken);
         }
 
         if (store.Name == "effects" && await SchemaExistsAsync(tx, LegacySchemaRename.For("allocator").Schema, cancellationToken))
@@ -288,6 +320,34 @@ public static class SchemaMigrator
             """, tx.Connection, tx);
         scan.Parameters.AddWithValue(schema);
         return await scan.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
+    /// Refuses the upgrade of a populated store while a session of a Bifrost host is connected to the same database. A
+    /// host session has an <c>application_name</c> that starts with <c>bifrost</c>, or a last statement that names a
+    /// <c>bifrost_</c> object. The statistics view is read once, in the transaction of the migration.
+    /// </summary>
+    private static async Task RequireNoOtherSessionAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken cancellationToken)
+    {
+        await using var count = new NpgsqlCommand(
+            """
+            SELECT count(*), current_database()
+            FROM pg_catalog.pg_stat_activity AS a
+            WHERE a.datname = current_database() AND a.pid <> pg_catalog.pg_backend_pid() AND a.backend_type = 'client backend'
+                AND (a.application_name ILIKE 'bifrost%' OR a.query ILIKE '%bifrost\_%')
+            """,
+            tx.Connection,
+            tx);
+        await using var reader = await count.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        long others = reader.GetInt64(0);
+        string database = reader.GetString(1);
+        if (others > 0)
+        {
+            throw new InvalidOperationException(
+                $"{others.ToString(CultureInfo.InvariantCulture)} other session(s) of a Bifrost host are connected to database {database}. " +
+                $"Stop every Bifrost host before you upgrade the {store.Name} store.");
+        }
     }
 
     private static async Task<bool> SchemaExistsAsync(NpgsqlTransaction tx, string schema, CancellationToken cancellationToken)

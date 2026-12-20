@@ -35,7 +35,7 @@ namespace BifrostServerBench;
 /// HTTP/2 loopback server-mode benchmark runner driving <c>Bifrost.Server</c> and a separate Kestrel
 /// <c>Bifrost.Server.Sdk</c> worker over PostgreSQL across drain, three-step workflow, and paced-latency cells.
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     private const string HarnessTag = "comparison-harness";
     private const string CommentPrefix = "/* " + HarnessTag + " */ ";
@@ -102,6 +102,17 @@ internal static class Program
         }
 
         await using StreamWriter? writer = outputPath is not null ? new StreamWriter(outputPath) : null;
+        if (IsPortableArm(mode))
+        {
+            await EmitLineAsync(writer, PortableHeader);
+            foreach (int runs in depths)
+            {
+                await EmitLineAsync(writer, await RunPortableCellAsync(host, monitorConn, mode.ToLowerInvariant(), runs));
+            }
+
+            return;
+        }
+
         bool workflow = string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
         await EmitLineAsync(

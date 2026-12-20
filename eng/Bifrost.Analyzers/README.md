@@ -47,6 +47,15 @@ BFI001, BFI004 and BFI009 are active for `Bifrost.Durable` (task 3.13), whose `W
 
 `ScopeFileTests` compiles a valid and an invalid fixture for each of the three rules against the real `Bifrost.Durable` assembly, under the real scope entries and the real exception list. The fixture assembly is named `Bifrost.Durable.Tests`, so it sees the internal declarations.
 
+BFI001, BFI004, BFI007 and BFI009 are active for `Bifrost.Server` (task 5.12).
+
+- **BFI001.** The same restriction names three server stores as owners, each with its `tables`: `ServerStepStore` (memos, effects and the carrier lease), `ServerDeploymentRegistry` (the deployment catalog) and `OperationsStore` (the operator read model). `ServerWorkflowRuntime`, the server host of the kernel, is not an owner. Its five files that still run raw SQL are recorded exceptions EX-116 to EX-120, each with the expiry 4.2.0, because the server is the workflow path: each command moves into `WorkflowKernel` or a server store before the tag. A raw command in any other file of `Bifrost.Server`, including another partial of `ServerWorkflowRuntime`, fails the build. `ScopeFileTests.ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles` fails a new write to `workflow_run`, `workflow_queue`, `workflow_slot` or `bifrost_allocation.intent` from any file of the server.
+- **BFI004.** The boundaries are the kernel commands, which the server calls. A server call that passes a default typed identity fails.
+- **BFI007.** The catalog and the matrix of `Bifrost.Durable` resolve in the server, so a position or a successor that the server declares needs its bindings, and a server matrix over the real catalog must reach every position.
+- **BFI009.** The closed outcomes include `Bifrost.Server.LeaseFenceStatus`, the result of the lease-fenced memo, effect and awakeable writes. Each route matches all four members; the catch-all arm that answered an unnamed status with 409 is gone.
+
+`ScopeFileTests` compiles a valid and an invalid fixture of each rule against the real `Bifrost.Durable` and `Bifrost.Server` assemblies. The server fixtures use the assembly name `BifrostServerBench`, to which both projects grant their internals.
+
 ## Build cost
 
 Measured on 17 December 2026 on the development host, with SDK 11.0.100 and `dotnet build bifrost.slnx -nodeReuse:false`. Each arm ran in its own fresh worktree, and the two arms alternated in ABBA order. A clean build starts without `bin/` and `obj/` and includes the restore. An incremental build follows a `touch` of `src/Bifrost/GlobalUsings.cs`.
@@ -87,3 +96,19 @@ Measured on 18 December 2026 on the development host, with `dotnet build src/Bif
 | Incremental, fastest | 10.62 | 10.62 | 0% |
 
 The runs again fall into the two groups of about 10.7 s and 13.3 s, in both arms (A had 3 fast runs and B had 3). Each measure is inside the 10% limit.
+
+### BFI001, BFI004, BFI007 and BFI009 in `Bifrost.Server` (task 5.12)
+
+Measured on 19 December 2026 on the development host, with `dotnet build src/Bifrost.Server/Bifrost.Server.csproj -nodeReuse:false` after a `touch` of `ServerStepStore.cs`. Arm A has the four rules active for the server; arm B is the same tree with `Bifrost.Server` removed from BFI001, BFI004 and BFI007 and without `LeaseFenceStatus` in BFI009. The clean arms ran in ABBA order, 2 runs each, and the incremental arms in ABBA order, 6 runs each.
+
+| Build | B, rules off (s) | A, rules on (s) | Change |
+|---|---|---|---|
+| Clean (`--no-incremental`, the server and its references), runs | 19.60, 16.75 | 18.28, 17.13 | |
+| Clean, mean | 18.18 | 17.70 | -3% |
+| Incremental, runs | 6.45, 6.20, 5.02, 5.38, 6.33, 5.03 | 5.53, 5.58, 7.11, 6.62, 5.66, 5.80 | |
+| Incremental, median | 5.79 | 5.73 | -1% |
+| Incremental, mean | 5.73 | 6.05 | +6% |
+| Incremental, fastest | 5.02 | 5.53 | +10% |
+| `ConventionAnalyzer` time in each compilation (`-p:ReportAnalyzer=true`) | 0.05 to 0.16 | 0.39 to 0.59 | about +0.35 s of analyzer time, which runs beside the other analyzers |
+
+The clean mean and the incremental median and mean are inside the 10% limit. The fastest runs differ by 0.5 s, which is the size of the host noise between runs of one arm; the compiler's own timing puts the cost of the rules at about 0.35 s of analyzer time in a compilation whose analyzers take 7 to 13 s together. Repeat the wall-clock arms on a quiet host before the tag.

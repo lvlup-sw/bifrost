@@ -45,3 +45,22 @@ Bifrost.Server.OperatorQueuePolicy.Tenant.get -> string!
 Bifrost.Server.OperatorQueuePolicy.Tenant.init -> void
 Bifrost.Server.OperationsStore.CurrentDeployment.get -> System.Func<string!, Bifrost.Services.Compilation.ActivationManifest?>?
 Bifrost.Server.OperationsStore.CurrentDeployment.init -> void
+Bifrost.Server.BifrostServerOptions.AllowedHandlerAddresses.get -> System.Collections.Generic.ISet<string!>!
+Bifrost.Server.BifrostServerOptions.HandlerTransportSigningKeyId.get -> string?
+Bifrost.Server.BifrostServerOptions.HandlerTransportSigningKeyId.set -> void
+Bifrost.Server.BifrostServerOptions.HandlerTransportVerificationKeys.get -> System.Collections.Generic.IDictionary<string!, System.ReadOnlyMemory<byte>>!
+Bifrost.Server.BifrostServerOptions.HandlerTrustedRootCertificates.get -> System.Security.Cryptography.X509Certificates.X509Certificate2Collection!
+Bifrost.Server.BifrostServerOptions.SingleTenant.get -> string?
+Bifrost.Server.BifrostServerOptions.SingleTenant.set -> void
+Bifrost.Server.BifrostServerOptions.ApprovalAuthorizationPolicy.get -> string?
+Bifrost.Server.BifrostServerOptions.ApprovalAuthorizationPolicy.set -> void
+Bifrost.Server.BifrostServerOptions.OperatorAuthorizationPolicy.get -> string?
+Bifrost.Server.BifrostServerOptions.OperatorAuthorizationPolicy.set -> void
+Bifrost.Server.BifrostServerOptions.ProgramAuthorizationPolicy.get -> string?
+Bifrost.Server.BifrostServerOptions.ProgramAuthorizationPolicy.set -> void
+Bifrost.Server.BifrostServerOptions.StepSessionMaxAge.get -> System.TimeSpan
+Bifrost.Server.BifrostServerOptions.StepSessionMaxAge.set -> void
+Bifrost.Server.BifrostServerOptions.AdditionalPools.get -> System.Collections.Generic.IReadOnlyDictionary<string!, int>!
+Bifrost.Server.BifrostServerOptions.AddPool(string! pool, int capacity) -> Bifrost.Server.BifrostServerOptions!
+Bifrost.Server.ServerWorkflowRuntime.MigrateWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunMigrateRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>
+Bifrost.Server.ServerWorkflowRuntime.AbandonWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunAbandonRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>

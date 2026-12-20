@@ -82,6 +82,23 @@ The Lane A Standard_D8ads_v6 in West US 2 ran from 2026-12-11 22:04:38 UTC to th
 
 The sustained 4,000/s trial stopped during setup. PostgreSQL retained 235 of the required 256 WAL segments. No 90-minute latency result is available. Recheck the reserve and checkpoint settings on a disposable cluster before repeating phase 2.
 
+### Portable workflow arms
+
+`BifrostServerBench` has six arms for portable workflows (task 5.14). Each one publishes one format 4 program, serves its jobs from a worker, and times the runs from the first start to the last durable success. The warm-up is the first 32 runs of the cell.
+
+| Arm | What it measures |
+|---|---|
+| `portable` | Three dispatches in one pool. |
+| `approval` | A dispatch, an approval that the harness decides, a dispatch. |
+| `signal` | A dispatch, a signal wait that a signal ends, a dispatch. |
+| `crosspool` | A dispatch in the default pool, then one in a second served pool. |
+| `tsworker` | The program of `portable`, with its jobs on a worker of the TypeScript SDK. |
+| `mtls` | The program of `portable`, with mutual TLS between the server and the worker. |
+
+Select them with `--bifrost-server-modes portable,approval,signal,crosspool,tsworker,mtls` or `portable-all`. The depths come from `--bifrost-server-workflow-depths`. Each arm writes the same columns as the other server arms.
+
+On 2026-12-19 each arm was built and run once at depth 64 on a development host, with PostgreSQL 17 and no CPU pinning, to show that it works: every run succeeded and no run was left in another state. No number from that host is a baseline. The timed gates run on the T2 VM before the v4.2.0 tag, with the arms of v4.1.0, of `main` before this stack, and of v4.2.0 legacy and portable. A claim about speed needs those paired rounds.
+
 ## Current Baselines
 
 > **Measured:** 2026-01-17 on Intel i9-13900K, .NET 10.0.1

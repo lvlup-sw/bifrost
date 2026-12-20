@@ -5815,7 +5815,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     /// <para>
     /// <c>migrate_run_v1</c> arguments: service schema, run key, expected generation and revision, the target digest,
     /// deployment, format and node, the state that the host made with the adapter, the loops, the adapter digest, the actor,
-    /// the reason, the pool and the invocation id of the continuation. It raises the generation, pins the target program,
+    /// the reason, the pool and the invocation id of the continuation, the recovery epoch, and the staged dispatch of the
+    /// target step that a host that does not plan at claim needs (null for none). It raises the generation, pins the target program,
     /// writes the checkpoint, closes the old visits, moves buffered signals to the new generation, resolves the decision
     /// failures, records an operator event and queues the run. A format 4 target must be published and not retired.
     /// </para>
@@ -5946,7 +5947,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_pool text,
             p_invocation_id uuid,
             p_recovery_installation text DEFAULT NULL,
-            p_recovery_epoch bigint DEFAULT NULL)
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_staged text DEFAULT NULL)
         RETURNS TABLE (o_code smallint, o_generation bigint, o_revision integer, o_now timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -5964,6 +5966,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             IF p_state IS NULL OR NOT pg_input_is_valid(p_state, 'jsonb')
                OR NOT pg_input_is_valid(COALESCE(p_loops, '{}'), 'jsonb')
+               OR (p_staged IS NOT NULL AND NOT pg_input_is_valid(p_staged, 'jsonb'))
                OR COALESCE(p_target_node, '') = '' OR COALESCE(p_target_digest, '') = ''
                OR COALESCE(p_pool, '') = '' OR p_invocation_id IS NULL OR COALESCE(p_actor, '') = '' THEN
                 RETURN QUERY SELECT 15::smallint, NULL::bigint, NULL::integer, NULL::timestamptz;
@@ -6020,7 +6023,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 status = 'Running',
                 current_node = p_target_node,
                 current_effect_scope = replace(p_invocation_id::text, '-', ''),
-                staged_dispatch = NULL,
+                staged_dispatch = p_staged::jsonb,
                 graph_digest = p_target_digest,
                 deployment_id = COALESCE(NULLIF(p_target_deployment_id, ''), wr.deployment_id),
                 format = p_target_format,
@@ -6034,7 +6037,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
             VALUES (k.o_run_id, p_expected_rev + 1, p_expected_gen + 1, p_target_node, replace(p_invocation_id::text, '-', ''),
-                    p_state::jsonb, COALESCE(p_loops, '{}')::jsonb, NULL, k.o_now);
+                    p_state::jsonb, COALESCE(p_loops, '{}')::jsonb, p_staged::jsonb, k.o_now);
 
             UPDATE bifrost_server.workflow_decision_failure AS f
             SET resolved_at = k.o_now, resolution = 'Migrated'

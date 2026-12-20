@@ -26,6 +26,7 @@ Licensed Work:        LevelUp Bifrost (Version 4.0 and later): every LevelUp.Bif
                       (LICENSE-APACHE) and are excluded from the Licensed Work:
                        * LevelUp.Bifrost.Contracts
                        * @lvlup-sw/bifrost-contracts
+                       * @lvlup-sw/bifrost
                        * LevelUp.Bifrost.Client
                        * LevelUp.Bifrost.Server.Sdk
                        * LevelUp.Bifrost.Aspire

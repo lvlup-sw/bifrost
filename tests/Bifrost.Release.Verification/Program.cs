@@ -55,7 +55,7 @@ internal static class Program
                 foreach (var item in profile.Value.EnumerateArray())
                 {
                     var id = item.GetProperty("id").GetString()!;
-                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == "@lvlup-sw/bifrost-contracts",
+                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id is "@lvlup-sw/bifrost-contracts" or "@lvlup-sw/bifrost",
                         "The release roster contains a package outside the Bifrost family.");
                     var kind = item.GetProperty("kind").GetString()!;
                     var path = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
@@ -96,6 +96,8 @@ internal static class Program
         }
 
         VerifyInspectorLicenseGate();
+        VerifySdkArchiveGate();
+        VerifySdkProbe();
         Require(Release.Program.Main(["version", "product", "contracts-v1.2.3"]) == 1, "Accepted foreign tag.");
         Require(Release.Program.Main(["version", "bifrost-contracts", "bifrost-contracts-v1.2.3-01"]) == 1, "Accepted leading-zero prerelease.");
     }
@@ -271,13 +273,82 @@ internal static class Program
         return (("file", "LICENSE"), ("LICENSE", "# Business Source License 1.1\n"));
     }
 
-    private static string WriteNpm(DirectoryInfo folder, string id)
+    private static object NpmManifest(string id, string sdkDependency, bool isPrivate)
+    {
+        var baseManifest = new Dictionary<string, object>
+        {
+            ["name"] = id,
+            ["version"] = Version,
+            ["license"] = "Apache-2.0",
+            ["repository"] = new { url = Repository },
+        };
+        if (id == Release.Program.SdkPackage)
+        {
+            baseManifest["dependencies"] = new Dictionary<string, string> { [Release.Program.ContractsPackage] = sdkDependency };
+            if (isPrivate)
+            {
+                baseManifest["private"] = true;
+            }
+        }
+
+        return baseManifest;
+    }
+
+    /// <summary>
+    /// The SDK archive must be public and must depend on one exact version of the contracts package. A private
+    /// manifest, a range, a tag and a link to a folder of the source tree each fail the record and the verify of a release.
+    /// </summary>
+    private static void VerifySdkArchiveGate()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            string[] options = ["--profile", "product", "--tag", "v" + Version, "--directory", temp.FullName, "--commit", Revision];
+            var manifest = Path.Combine(temp.FullName, "bifrost-packages.json");
+            using var roster = JsonDocument.Parse(typeof(Release.Program).Assembly.GetManifestResourceStream("release-roster.json")!);
+            foreach (var item in roster.RootElement.GetProperty("product").EnumerateArray())
+            {
+                var id = item.GetProperty("id").GetString()!;
+                var kind = item.GetProperty("kind").GetString()!;
+                _ = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
+            }
+
+            Require(Release.Program.Main(["record", .. options]) == 0, "A product with a public SDK and an exact contracts dependency failed record.");
+            Require(File.ReadAllText(manifest).Contains("\"id\":\"@lvlup-sw/bifrost\"", StringComparison.Ordinal), "The product record lacks the SDK archive.");
+            foreach (var (dependency, isPrivate) in new (string, bool)[] { ("0.31.0", true), ("^0.31.0", false), ("latest", false), ("file:..", false), ("0.31", false) })
+            {
+                File.Delete(manifest);
+                WriteNpm(temp, Release.Program.SdkPackage, dependency, isPrivate);
+                Require(Release.Program.Main(["record", .. options]) == 1, $"An SDK archive with dependency {dependency} and private {isPrivate} passed record.");
+            }
+
+            File.Delete(Path.Combine(temp.FullName, "lvlup-sw-bifrost-" + Version + ".tgz"));
+            Require(Release.Program.Main(["record", .. options]) == 1, "A product pack without the SDK archive passed record.");
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>The publisher probe asks the registry to trust the product workflow for the SDK, and for the contracts package on its own profile.</summary>
+    private static void VerifySdkProbe()
+    {
+        Require(Release.Program.NpmPackages("product").SequenceEqual([Release.Program.SdkPackage]), "The product probe does not cover the SDK.");
+        Require(Release.Program.NpmPackages("bifrost-contracts").SequenceEqual([Release.Program.ContractsPackage]), "The contracts probe lost its package.");
+        Require(Release.Program.NpmExchange(Release.Program.SdkPackage).AbsoluteUri
+            == "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@lvlup-sw%2fbifrost", "The SDK exchange address differs.");
+        Require(Release.Program.NpmExchange(Release.Program.ContractsPackage).AbsoluteUri.EndsWith("@lvlup-sw%2fbifrost-contracts", StringComparison.Ordinal),
+            "The contracts exchange address differs.");
+    }
+
+    private static string WriteNpm(DirectoryInfo folder, string id, string? sdkDependency = null, bool isPrivate = false)
     {
         var path = Path.Combine(folder.FullName, id.TrimStart('@').Replace('/', '-') + "-" + Version + ".tgz");
         using var output = File.Create(path);
         using var gzip = new GZipStream(output, CompressionLevel.Optimal);
         using var tar = new TarWriter(gzip);
-        Write("package/package.json", JsonSerializer.Serialize(new { name = id, version = Version, license = "Apache-2.0", repository = new { url = Repository } }));
+        Write("package/package.json", JsonSerializer.Serialize(NpmManifest(id, sdkDependency ?? "0.31.0", isPrivate)));
         Write("package/schemas/contracts.json", "{}");
         return path;
 

@@ -22,7 +22,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
-public sealed class ServerFusedStepSessionAndZeroHopStartTests
+public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
@@ -659,7 +659,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         return client;
     }
 
-    private static async Task<RunningApp> StartServerHostAsync(string connectionString)
+    private static async Task<RunningApp> StartServerHostAsync(string connectionString, Action<BifrostServerOptions>? configure = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -672,6 +672,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
             opts.UseInsecureDevelopmentDefaults();
             opts.DefaultPoolCapacity = 32;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+            configure?.Invoke(opts);
         });
         var app = builder.Build();
         app.MapBifrostServer();
@@ -745,7 +746,9 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         Action? onWorkflowEvaluatorStart = null,
         Func<HandlerAttemptContext, StepInput, CancellationToken, Task>? customStepHook = null,
         Func<int, CancellationToken, ValueTask<int>>? registerStandaloneEchoJob = null,
-        Func<string, CancellationToken, Task>? onStep2ScopeHook = null)
+        Func<string, CancellationToken, Task>? onStep2ScopeHook = null,
+        Action<ListenOptions>? configureListen = null,
+        Action<BifrostHandlerSdkOptions>? configureSdk = null)
     {
         string portableJson = BuildPortableServiceJson();
         string deadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture);
@@ -754,7 +757,11 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+            kestrel.Listen(IPAddress.Loopback, 0, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http2;
+                configureListen?.Invoke(listen);
+            });
         });
         builder.Services.AddBifrostHandlerSdk(
             opts =>
@@ -764,6 +771,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                 opts.AutoRegisterDeployment = false;
                 opts.EnableFusedStepSession = enableFusedSession;
                 opts.HeartbeatInterval = TimeSpan.FromSeconds(5);
+                configureSdk?.Invoke(opts);
             },
             registry =>
             {
