@@ -35,6 +35,7 @@ public sealed partial class HandlerAttemptContext
     private readonly string? rawDeadlineUtc;
     private readonly long fallbackCreatedUtcTicks;
     private SemaphoreSlim? responseWriteGate;
+    private int ended;
     private object? boxedDeadlineUtc;
     private IRemoteAttemptStepMemoizer? memoizer;
     private WorkflowInferenceEvidenceV1? inferenceEvidence;
@@ -511,8 +512,23 @@ public sealed partial class HandlerAttemptContext
             ?? throw new InvalidOperationException("Server returned an empty awakeables:create response.");
     }
 
+    /// <summary>
+    /// Writes a frame of this attempt onto its stream. A step session carries the attempts of many steps, one after the
+    /// other, and a frame carries no attempt identity. So a frame that a handler writes after its attempt ended, for
+    /// example from a context that it kept, is refused and nothing is written: it could otherwise reach the server as a
+    /// frame of the next step on the same stream (DR-15, U-18).
+    /// </summary>
+    /// <param name="frame">The frame.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the frame is flushed.</returns>
+    /// <exception cref="InvalidOperationException">The attempt has ended.</exception>
     internal ValueTask WriteStreamFrameAsync(StepStreamFrameV1 frame, CancellationToken cancellationToken)
     {
+        if (Volatile.Read(ref this.ended) != 0)
+        {
+            return ValueTask.FromException(AttemptEnded(this.JobName));
+        }
+
         SemaphoreSlim? gate = Volatile.Read(ref this.responseWriteGate);
         if (gate is null)
         {
@@ -531,12 +547,20 @@ public sealed partial class HandlerAttemptContext
         return this.WriteStreamFrameGatedAsync(gate, frame, cancellationToken);
     }
 
+    /// <summary>
+    /// Ends the attempt and writes its terminal frame. The end is marked before the frame is written, so no frame of this
+    /// attempt can follow its terminal frame on the stream.
+    /// </summary>
+    /// <param name="terminalFrame">The terminal frame.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the frame is flushed.</returns>
     internal ValueTask WriteTerminalFrameAsync(StepStreamFrameV1 terminalFrame, CancellationToken cancellationToken)
     {
+        _ = Interlocked.Exchange(ref this.ended, 1);
         SemaphoreSlim? gate = Volatile.Read(ref this.responseWriteGate);
         if (gate is not null)
         {
-            return this.WriteStreamFrameGatedAsync(gate, terminalFrame, cancellationToken);
+            return this.WriteStreamFrameGatedAsync(gate, terminalFrame, cancellationToken, terminal: true);
         }
 
         PipeWriter writer = this.responseWriter!;
@@ -545,18 +569,30 @@ public sealed partial class HandlerAttemptContext
         return flushVt.IsCompletedSuccessfully ? ValueTask.CompletedTask : AwaitFlushAsync(flushVt);
     }
 
-    internal void DisposeWriteGate() =>
+    /// <summary>Ends the attempt, so that a later frame of it is refused, and releases its write gate.</summary>
+    internal void DisposeWriteGate()
+    {
+        _ = Interlocked.Exchange(ref this.ended, 1);
         Volatile.Read(ref this.responseWriteGate)?.Dispose();
+    }
+
+    private static InvalidOperationException AttemptEnded(string jobName) =>
+        new($"The attempt of job '{jobName}' has ended. Its context sends no more frames, because its stream may now carry another step.");
 
     private static async ValueTask AwaitFlushAsync(ValueTask<FlushResult> flushVt) =>
         _ = await flushVt;
 
-    private async ValueTask WriteStreamFrameGatedAsync(SemaphoreSlim gate, StepStreamFrameV1 frame, CancellationToken cancellationToken)
+    private async ValueTask WriteStreamFrameGatedAsync(SemaphoreSlim gate, StepStreamFrameV1 frame, CancellationToken cancellationToken, bool terminal = false)
     {
         PipeWriter writer = this.responseWriter!;
         await gate.WaitAsync(cancellationToken);
         try
         {
+            if (!terminal && Volatile.Read(ref this.ended) != 0)
+            {
+                throw AttemptEnded(this.JobName);
+            }
+
             BifrostHandlerSdkRegistration.WriteNdjsonFrameToPipe(writer, frame);
             _ = await writer.FlushAsync(cancellationToken);
         }

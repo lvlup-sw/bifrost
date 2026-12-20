@@ -14,6 +14,7 @@
     <Compile Include="../Shared/LockWaitWorkloadRole.cs" Link="LockWaitWorkloadRole.cs" />
     <Compile Include="../Shared/LockWaitScratchTable.cs" Link="LockWaitScratchTable.cs" />
     <Compile Include="../Shared/LockWaitHarnessTests.cs" Link="LockWaitHarnessTests.cs" />
+    <Compile Include="../Shared/PortableDeclarationFixtures.cs" Link="PortableDeclarationFixtures.cs" />
     <Using Include="Bifrost.Tests.Shared" />
   </ItemGroup>
 
@@ -29,6 +30,8 @@
     <ProjectReference Include="..\..\src\Bifrost.Server.Sdk\Bifrost.Server.Sdk.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Testing\Bifrost.Testing.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Schema.Tool\Bifrost.Schema.Tool.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Bifrost.Generators\Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

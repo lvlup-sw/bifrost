@@ -1,0 +1,422 @@
+{
+  "description": "Invalid request bodies of the server routes workflows:start, workflows:signal and approvals/{id}/decisions. Each document breaks the TypeSpec body that 'body' names. The TypeScript SDK refuses each one with the schema of the contracts package (contracts/sdk/test/conventions.test.mjs), and Bifrost.Server refuses each one with HTTP 400 at its route and stores nothing (tests/Bifrost.Server.Tests, ServerDeploymentRegistryTests.Conventions.cs). 'valid' holds one document of each body that both accept, the control of each case.",
+  "valid": {
+    "WorkflowStartRequestV1": {
+      "workflowName": "gate-flow",
+      "workflowVersion": 1,
+      "scope": "ingress",
+      "operationKey": "op-ingress",
+      "initialState": {
+        "schemaId": "acct.v1",
+        "schemaVersion": 1,
+        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "encoding": "inline",
+        "maxInlineBytes": 262144,
+        "payload": {
+          "count": 1,
+          "tags": []
+        }
+      }
+    },
+    "WorkflowSignalRequestV1": {
+      "workflowName": "gate-flow",
+      "workflowVersion": 1,
+      "scope": "ingress",
+      "signalName": "go",
+      "deduplicationId": "sig-ingress",
+      "payload": {
+        "count": 5,
+        "tags": []
+      }
+    },
+    "ApprovalDecisionRequestV1": {
+      "decisionId": "6f1d2a8e-4b3c-4d5e-8f70-1a2b3c4d5e6f",
+      "outcome": "Approved"
+    }
+  },
+  "cases": [
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "the body is an array, not an object",
+      "document": [
+        {
+          "workflowName": "gate-flow",
+          "workflowVersion": 1,
+          "scope": "ingress",
+          "operationKey": "op-ingress",
+          "initialState": {
+            "schemaId": "acct.v1",
+            "schemaVersion": 1,
+            "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "encoding": "inline",
+            "maxInlineBytes": 262144,
+            "payload": {
+              "count": 1,
+              "tags": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "the body is a string",
+      "document": "start"
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "workflowName is missing",
+      "document": {
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "workflowName is a number",
+      "document": {
+        "workflowName": 7,
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "workflowVersion is a string",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": "1",
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "workflowVersion is not an integer",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1.5,
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "scope is missing",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "scope is null",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": null,
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "operationKey is a number",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": 7,
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "initialState is missing",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": "op-ingress"
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "initialState is a string",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": "{}"
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "the state encoding is not inline",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": 1,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "external",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowStartRequestV1",
+      "name": "the state schemaVersion is a string",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "operationKey": "op-ingress",
+        "initialState": {
+          "schemaId": "acct.v1",
+          "schemaVersion": "1",
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "encoding": "inline",
+          "maxInlineBytes": 262144,
+          "payload": {
+            "count": 1,
+            "tags": []
+          }
+        }
+      }
+    },
+    {
+      "body": "WorkflowSignalRequestV1",
+      "name": "the body is an array, not an object",
+      "document": [
+        {
+          "workflowName": "gate-flow",
+          "workflowVersion": 1,
+          "scope": "ingress",
+          "signalName": "go",
+          "deduplicationId": "sig-ingress",
+          "payload": {
+            "count": 5,
+            "tags": []
+          }
+        }
+      ]
+    },
+    {
+      "body": "WorkflowSignalRequestV1",
+      "name": "signalName is missing",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "deduplicationId": "sig-ingress",
+        "payload": {
+          "count": 5,
+          "tags": []
+        }
+      }
+    },
+    {
+      "body": "WorkflowSignalRequestV1",
+      "name": "deduplicationId is missing",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "signalName": "go",
+        "payload": {
+          "count": 5,
+          "tags": []
+        }
+      }
+    },
+    {
+      "body": "WorkflowSignalRequestV1",
+      "name": "deduplicationId is a number",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "signalName": "go",
+        "deduplicationId": 7,
+        "payload": {
+          "count": 5,
+          "tags": []
+        }
+      }
+    },
+    {
+      "body": "WorkflowSignalRequestV1",
+      "name": "signalName is null",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": 1,
+        "scope": "ingress",
+        "signalName": null,
+        "deduplicationId": "sig-ingress",
+        "payload": {
+          "count": 5,
+          "tags": []
+        }
+      }
+    },
+    {
+      "body": "WorkflowSignalRequestV1",
+      "name": "workflowVersion is a string",
+      "document": {
+        "workflowName": "gate-flow",
+        "workflowVersion": "1",
+        "scope": "ingress",
+        "signalName": "go",
+        "deduplicationId": "sig-ingress",
+        "payload": {
+          "count": 5,
+          "tags": []
+        }
+      }
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "the body is an array, not an object",
+      "document": [
+        {
+          "decisionId": "6f1d2a8e-4b3c-4d5e-8f70-1a2b3c4d5e6f",
+          "outcome": "Approved"
+        }
+      ]
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "decisionId is missing",
+      "document": {
+        "outcome": "Approved"
+      }
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "decisionId is a number",
+      "document": {
+        "decisionId": 7,
+        "outcome": "Approved"
+      }
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "outcome is missing",
+      "document": {
+        "decisionId": "6f1d2a8e-4b3c-4d5e-8f70-1a2b3c4d5e6f"
+      }
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "outcome is not a member of the closed set",
+      "document": {
+        "decisionId": "6f1d2a8e-4b3c-4d5e-8f70-1a2b3c4d5e6f",
+        "outcome": "Maybe"
+      }
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "outcome is lower case",
+      "document": {
+        "decisionId": "6f1d2a8e-4b3c-4d5e-8f70-1a2b3c4d5e6f",
+        "outcome": "approved"
+      }
+    },
+    {
+      "body": "ApprovalDecisionRequestV1",
+      "name": "reason is a number",
+      "document": {
+        "decisionId": "6f1d2a8e-4b3c-4d5e-8f70-1a2b3c4d5e6f",
+        "outcome": "Approved",
+        "reason": 7
+      }
+    }
+  ]
+}

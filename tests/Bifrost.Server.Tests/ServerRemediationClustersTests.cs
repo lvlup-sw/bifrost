@@ -84,6 +84,9 @@ public sealed partial class ServerRemediationClustersTests
             opts.AllowTenantHeaderFallback = true;
             opts.RequireAuthenticatedCalls = true;
             opts.TenantClaimType = "bifrost:tenant";
+            opts.SingleTenant = "tenant-clean";
+            opts.HandlerTransportSigningKey = RandomNumberGenerator.GetBytes(32);
+            opts.AllowedHandlerAddresses.Add("https://workers.invalid:8443");
         });
 
         await using var secureApp = secureBuilder.Build();

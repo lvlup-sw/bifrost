@@ -558,3 +558,63 @@ Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void
 static Bifrost.Durable.Workflow.DurableDispatchRoutes.ManifestOf(Bifrost.Services.Compilation.CompiledService! service) -> Bifrost.Services.Compilation.DispatcherManifest!
 Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind.PublishedProgram = 9 -> Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind
+Bifrost.Durable.Workflow.DurableRunMigrationRequest
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.Actor.get -> string!
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.Actor.init -> void
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.DurableRunMigrationRequest(string! Actor, System.Collections.Generic.IReadOnlySet<string!>! Grants, string! TargetDigest, string? Reason = null) -> void
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.Grants.get -> System.Collections.Generic.IReadOnlySet<string!>!
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.Grants.init -> void
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.Reason.get -> string?
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.Reason.init -> void
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.TargetDigest.get -> string!
+Bifrost.Durable.Workflow.DurableRunMigrationRequest.TargetDigest.init -> void
+Bifrost.Durable.Workflow.DurableRunAbandonRequest
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.Actor.get -> string!
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.Actor.init -> void
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.DurableRunAbandonRequest(string! Actor, System.Collections.Generic.IReadOnlySet<string!>! Grants, string! Reason) -> void
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.Grants.get -> System.Collections.Generic.IReadOnlySet<string!>!
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.Grants.init -> void
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.Reason.get -> string!
+Bifrost.Durable.Workflow.DurableRunAbandonRequest.Reason.init -> void
+Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.NotFound = 0 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.NotInReview = 1 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.Stale = 2 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.Superseded = 3 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.Busy = 4 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.Conflict = 5 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.NoMigration = 6 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.MigrationFailed = 7 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.Forbidden = 8 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusalKind.Invalid = 9 -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusal
+Bifrost.Durable.Workflow.DurableReviewRefusal.DurableReviewRefusal(Bifrost.Durable.Workflow.DurableReviewRefusalKind Kind, string! Reason) -> void
+Bifrost.Durable.Workflow.DurableReviewRefusal.Kind.get -> Bifrost.Durable.Workflow.DurableReviewRefusalKind
+Bifrost.Durable.Workflow.DurableReviewRefusal.Kind.init -> void
+Bifrost.Durable.Workflow.DurableReviewRefusal.Reason.get -> string!
+Bifrost.Durable.Workflow.DurableReviewRefusal.Reason.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolved
+Bifrost.Durable.Workflow.DurableReviewResolved.DurableReviewResolved(System.Guid RunId, long Generation, string? TargetDigest, string? TargetStep, bool Replayed, bool ParentReleased) -> void
+Bifrost.Durable.Workflow.DurableReviewResolved.Generation.get -> long
+Bifrost.Durable.Workflow.DurableReviewResolved.Generation.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolved.ParentReleased.get -> bool
+Bifrost.Durable.Workflow.DurableReviewResolved.ParentReleased.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolved.Replayed.get -> bool
+Bifrost.Durable.Workflow.DurableReviewResolved.Replayed.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolved.RunId.get -> System.Guid
+Bifrost.Durable.Workflow.DurableReviewResolved.RunId.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolved.TargetDigest.get -> string?
+Bifrost.Durable.Workflow.DurableReviewResolved.TargetDigest.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolved.TargetStep.get -> string?
+Bifrost.Durable.Workflow.DurableReviewResolved.TargetStep.init -> void
+Bifrost.Durable.Workflow.DurableReviewResolution
+abstract Bifrost.Durable.Workflow.DurableReviewResolution.Match<T>(System.Func<Bifrost.Durable.Workflow.DurableReviewResolved!, T>! resolved, System.Func<Bifrost.Durable.Workflow.DurableReviewRefusal!, T>! refused) -> T
+Bifrost.Durable.Workflow.DurableReviewResolution.Resolved
+Bifrost.Durable.Workflow.DurableReviewResolution.Resolved.Value.get -> Bifrost.Durable.Workflow.DurableReviewResolved!
+override Bifrost.Durable.Workflow.DurableReviewResolution.Resolved.Match<T>(System.Func<Bifrost.Durable.Workflow.DurableReviewResolved!, T>! resolved, System.Func<Bifrost.Durable.Workflow.DurableReviewRefusal!, T>! refused) -> T
+Bifrost.Durable.Workflow.DurableReviewResolution.Refused
+Bifrost.Durable.Workflow.DurableReviewResolution.Refused.Value.get -> Bifrost.Durable.Workflow.DurableReviewRefusal!
+override Bifrost.Durable.Workflow.DurableReviewResolution.Refused.Match<T>(System.Func<Bifrost.Durable.Workflow.DurableReviewResolved!, T>! resolved, System.Func<Bifrost.Durable.Workflow.DurableReviewRefusal!, T>! refused) -> T
+Bifrost.Durable.Workflow.DurableCoordinator.MigrateReviewedRunAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Durable.Workflow.DurableRunMigrationRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableReviewResolution!>!
+Bifrost.Durable.Workflow.DurableCoordinator.AbandonReviewedRunAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Durable.Workflow.DurableRunAbandonRequest! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Durable.Workflow.DurableReviewResolution!>!
+const Bifrost.Durable.Workflow.DurableCoordinator.ReviewResolutionGrant = "workflow.resolve-review" -> string!

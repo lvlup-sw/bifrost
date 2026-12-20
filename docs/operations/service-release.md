@@ -8,12 +8,20 @@ The product packages carry their runtime assemblies and build tools. The core pa
 
 GitHub repository ID `1128754495` owns the unified releases. Its canonical name is `lvlup-sw/bifrost`. The original 0.7.x repository is `lvlup-sw/bifrost-legacy`. Its publishing authority is retired. Existing .NET assembly names and namespaces are preserved.
 
-The controller admits release tags on the first-parent history of main. It certifies the selected profile on the protected `bifrost-release` pipeline and dispatches the matching publisher at the same tag. Each publisher waits for a passed build, checks the enrolled pipeline UUID, repository identity, tag object, final handoff and pack jobs, and independently verifies the roster and all archive hashes. A second job retrieves the immutable Actions artifact by ID and exchanges OIDC credentials through the `bifrost-unified-publish` environment. The product profile publishes the full product roster. The contracts publisher owns the NuGet, symbols, and npm archives. A package counts as published when `dotnet nuget push` or `npm publish` succeeds. If a push fails, the package passes only when the registry already serves the certified bytes. The publish job does not wait for nuget.org to list a package: nuget.org validates and indexes a package for 20 minutes or more after it accepts it. `eng/release/release.sh` waits for the listing on the operator's machine. The GitHub release is completed after every push succeeds.
+The controller admits release tags on the first-parent history of main. It certifies the selected profile on the protected `bifrost-release` pipeline and dispatches the matching publisher at the same tag. Each publisher waits for a passed build, checks the enrolled pipeline UUID, repository identity, tag object, final handoff and pack jobs, and independently verifies the roster and all archive hashes. A second job retrieves the immutable Actions artifact by ID and exchanges OIDC credentials through the `bifrost-unified-publish` environment. The product profile publishes the full product roster, which includes the npm archive of the TypeScript SDK `@lvlup-sw/bifrost`. The contracts publisher owns the NuGet, symbols, and npm archives. A package counts as published when `dotnet nuget push` or `npm publish` succeeds. If a push fails, the package passes only when the registry already serves the certified bytes. The publish job does not wait for nuget.org to list a package: nuget.org validates and indexes a package for 20 minutes or more after it accepts it. `eng/release/release.sh` waits for the listing on the operator's machine. The GitHub release is completed after every push succeeds.
 
 A retry resumes matching registry objects and draft release assets. Conflicting objects, a changed tag or missing provenance stop the release. The former GitHub Packages transition release at `contracts-v0.17.0` remains on its original tag. New contract releases use the existing Bifrost npm identity.
 
 The repository cutover controller dispatches `operation=probe` on protected main for each publisher. That job exchanges credentials and returns without publishing. Real releases require a certified tag and repository variable `BIFROST_UNIFIED_PUBLISH_ENABLED=true`. The controller supplies the pinned pipeline ID in `BIFROST_RELEASE_PIPELINE_ID` and a read-only Buildkite credential in `BUILDKITE_RELEASE_READ_TOKEN`. Registry enrollment and post-merge qualification are tracked in [Bifrost legacy #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).
 
+
+### The TypeScript SDK in the product release
+
+`eng/release/pack.sh` packs `@lvlup-sw/bifrost` for a product tag, after the NuGet packages. It builds the contracts package of the tree, runs the SDK tests, and then runs `eng/release/pack-sdk.mjs`. The source `package.json` of `contracts/sdk` stays private and links the contracts of the tree. The script writes a manifest into a staging folder and packs that folder. In the archive the version is the product version, `private`, `scripts` and `devDependencies` are gone, and `@lvlup-sw/bifrost-contracts` is the exact version in `contracts/package.json`. The archive carries `LICENSE` (a copy of `LICENSE-APACHE`) and `NOTICE`.
+
+The release tool refuses an SDK archive that is private or that depends on a range, a tag or a link. Release the contracts pair (`bifrost-contracts-v` tag) before the product tag, because the SDK depends on that exact version.
+
+The publisher probe of the product profile now exchanges a token for `@lvlup-sw/bifrost`, as the contracts probe does for `@lvlup-sw/bifrost-contracts`. Before the first release, add a trusted publisher for `@lvlup-sw/bifrost` on npmjs.com (repository `lvlup-sw/bifrost`, workflow `publish.yml`, environment `bifrost-unified-publish`). Until then the probe fails for the product profile. The publish step needs npm 11.5.1 or later, and `release-publish` checks it. The npm publisher is not set up yet, so the publish path is checked only by static tests and an offline pack.
 
 ### Release with one command
 
@@ -165,3 +173,14 @@ carry the exception type. The event log lives in the local host process.
    Preserve committed data and compatible readers. Restore traffic only
    to a build proven to read every written format. An old producer that
    reconstructs receipts from progress is unsafe for rollback.
+
+## Cut over from 4.1.0 to 4.2.0
+
+A 4.2.0 host and a 4.1.0 host cannot share one database. There is no down migration. Read [the consumer notice](../handoffs/2026-12-19-portable-workflows-consumer-upgrade.md) first, and finish or cancel every run that lives in the Marten document tables on 4.1.0. Those runs do not continue on 4.2.0. Runs in the kernel tables of 4.1.0 continue.
+
+1. Stop every 4.1.0 host. A host that keeps running can fail an overdue run that it does not know, and its inline commits still work.
+2. Take a verified backup. It is the only way back. Restore it on a test server before you go on.
+3. Run the migration with `bifrost-schema`. Apply `allocator`, `effects` and `workflow` in that order, for example `bifrost-schema apply workflow`. The tool refuses while another session is connected to the database. The server does not upgrade a populated older store when it starts.
+4. Start the 4.2.0 hosts. At its first start the server adopts each waiting run of 4.1.0: it gives the run a visit or a timer that counts from the time of the run, so an approval timeout does not restart. A run that it cannot adopt goes to `ReviewRequired` with a reason. Check the log event 5410 for the counts, then check the alert rules in [portable-alerts.json](portable-alerts.json).
+
+If a step fails, stop and restore the backup. Do not start a 4.1.0 host on a migrated database.

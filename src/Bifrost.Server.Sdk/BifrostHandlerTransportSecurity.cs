@@ -36,7 +36,70 @@ public static class BifrostHandlerTransportSecurity
     /// <summary>HTTP header carrying the <c>v1=&lt;hex&gt;</c> HMAC-SHA256 request signature.</summary>
     public const string SignatureHeaderName = "X-Bifrost-Signature";
 
+    /// <summary>
+    /// HTTP header that names the key of an HMAC-SHA256 request signature. A peer that rotates its keys sends it, so that
+    /// the receiver can accept the old key and the new key during the overlap.
+    /// </summary>
+    public const string KeyIdHeaderName = "X-Bifrost-Key-Id";
+
     private const string SignaturePrefix = "v1=";
+    private const int MaxKeyIdLength = 64;
+
+    /// <summary>
+    /// Gets a value that tells if <paramref name="keyId"/> is a valid transport key id: 1 to 64 characters, each an ASCII
+    /// letter, an ASCII digit, '.', '_' or '-'.
+    /// </summary>
+    /// <param name="keyId">The candidate key id.</param>
+    /// <returns><see langword="true"/> when the key id is valid; otherwise <see langword="false"/>.</returns>
+    public static bool IsValidKeyId(string? keyId)
+    {
+        if (string.IsNullOrEmpty(keyId) || keyId.Length > MaxKeyIdLength)
+        {
+            return false;
+        }
+
+        foreach (char c in keyId)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '.' && c != '_' && c != '-')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Selects the key that verifies a signed request from the key id that the request names. A request without a key id
+    /// is verified only with <paramref name="signingKey"/>. A request whose key id is <paramref name="signingKeyId"/> is
+    /// verified with <paramref name="signingKey"/>. A request whose key id is in <paramref name="verificationKeys"/> is
+    /// verified with that key. Every other key id selects no key, so the request is refused.
+    /// </summary>
+    /// <param name="signingKey">The active signing key of the receiver.</param>
+    /// <param name="signingKeyId">The id of the active signing key, or <see langword="null"/> when it has no id.</param>
+    /// <param name="verificationKeys">The other keys that the receiver accepts during a rotation, by key id.</param>
+    /// <param name="keyIdHeader">The received <see cref="KeyIdHeaderName"/> value, or <see langword="null"/> when it is absent.</param>
+    /// <param name="key">The selected key when the method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when a key of at least 32 bytes is selected; otherwise <see langword="false"/>.</returns>
+    public static bool TrySelectVerificationKey(
+        ReadOnlyMemory<byte> signingKey,
+        string? signingKeyId,
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? verificationKeys,
+        string? keyIdHeader,
+        out ReadOnlyMemory<byte> key)
+    {
+        key = ReadOnlyMemory<byte>.Empty;
+        if (string.IsNullOrEmpty(keyIdHeader) || string.Equals(keyIdHeader, signingKeyId, StringComparison.Ordinal))
+        {
+            key = signingKey;
+        }
+        else if (verificationKeys is not null && verificationKeys.TryGetValue(keyIdHeader, out var candidate))
+        {
+            key = candidate;
+        }
+
+        return key.Length >= 32;
+    }
 
     /// <summary>
     /// Computes the canonical <c>v1=&lt;hex&gt;</c> HMAC-SHA256 signature over timestamp, HTTP method, path-and-query,
@@ -230,6 +293,24 @@ public sealed class BifrostTransportSigningHandler : DelegatingHandler
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    /// <summary>
+    /// Gets the id of the signing key, sent in <see cref="BifrostHandlerTransportSecurity.KeyIdHeaderName"/>, or
+    /// <see langword="null"/> to send no key id.
+    /// </summary>
+    public string? SigningKeyId
+    {
+        get;
+        init
+        {
+            if (value is not null && !BifrostHandlerTransportSecurity.IsValidKeyId(value))
+            {
+                throw new ArgumentException("A transport key id has 1 to 64 ASCII letters, digits, '.', '_' or '-'.", nameof(value));
+            }
+
+            field = value;
+        }
+    }
+
     /// <inheritdoc />
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -250,6 +331,12 @@ public sealed class BifrostTransportSigningHandler : DelegatingHandler
 
         request.Headers.Remove(BifrostHandlerTransportSecurity.TimestampHeaderName);
         request.Headers.Remove(BifrostHandlerTransportSecurity.SignatureHeaderName);
+        request.Headers.Remove(BifrostHandlerTransportSecurity.KeyIdHeaderName);
+        if (this.SigningKeyId is not null)
+        {
+            request.Headers.TryAddWithoutValidation(BifrostHandlerTransportSecurity.KeyIdHeaderName, this.SigningKeyId);
+        }
+
         request.Headers.TryAddWithoutValidation(
             BifrostHandlerTransportSecurity.TimestampHeaderName,
             unixSeconds.ToString(CultureInfo.InvariantCulture));

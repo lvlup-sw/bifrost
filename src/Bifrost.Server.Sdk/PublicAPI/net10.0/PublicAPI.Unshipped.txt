@@ -1,1 +1,10 @@
 #nullable enable
+Bifrost.Server.Sdk.BifrostHandlerRegistry.AddJobContract(Bifrost.Contracts.Generated.HandlerJobContractV1! contract) -> Bifrost.Server.Sdk.BifrostHandlerRegistry!
+const Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.KeyIdHeaderName = "X-Bifrost-Key-Id" -> string!
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.IsValidKeyId(string? keyId) -> bool
+static Bifrost.Server.Sdk.BifrostHandlerTransportSecurity.TrySelectVerificationKey(System.ReadOnlyMemory<byte> signingKey, string? signingKeyId, System.Collections.Generic.IReadOnlyDictionary<string!, System.ReadOnlyMemory<byte>>? verificationKeys, string? keyIdHeader, out System.ReadOnlyMemory<byte> key) -> bool
+Bifrost.Server.Sdk.BifrostTransportSigningHandler.SigningKeyId.get -> string?
+Bifrost.Server.Sdk.BifrostTransportSigningHandler.SigningKeyId.init -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportSigningKeyId.get -> string?
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportSigningKeyId.set -> void
+Bifrost.Server.Sdk.BifrostHandlerSdkOptions.TransportVerificationKeys.get -> System.Collections.Generic.IDictionary<string!, System.ReadOnlyMemory<byte>>!

@@ -24,6 +24,19 @@ builder.Services.AddBifrostServer(connectionString, options =>
     {
         options.UseInsecureDevelopmentDefaults();
     }
+    else
+    {
+        options.SingleTenant = builder.Configuration["BIFROST_SINGLE_TENANT"];
+        if (builder.Configuration["BIFROST_HANDLER_TRANSPORT_KEY"] is { Length: > 0 } transportKey)
+        {
+            options.HandlerTransportSigningKey = Convert.FromBase64String(transportKey);
+        }
+
+        foreach (string origin in builder.Configuration.GetSection("BIFROST_ALLOWED_HANDLER_ADDRESSES").Get<string[]>() ?? [])
+        {
+            options.AllowedHandlerAddresses.Add(origin);
+        }
+    }
 });
 builder.Services.AddBifrostInspector(ServerOrderCatalog.CompiledService, options =>
 {

@@ -160,6 +160,50 @@ start_postgres() {
   fi
 }
 
+# Bifrost.Server.Tests runs the TypeScript SDK worker and client in Node against a real
+# server (DR-13). Those cases fail, and do not skip, when Node or the built SDK is missing,
+# so the build phase builds the contracts package and the SDK.
+# The SDK supports Node 22 and 24 only. The CI image must give one of them, so that the acceptance
+# cases below run on a supported Node; another major version fails the step before the build.
+require_supported_node() {
+  local version major
+  command -v node >/dev/null || die 'Bifrost.Server.Tests needs Node 22 or 24 for the TypeScript SDK cases'
+  version=$(node --version)
+  major=${version#v}
+  major=${major%%.*}
+  [[ "$major" == 22 || "$major" == 24 ]] || die "Bifrost.Server.Tests needs Node 22 or 24 for the TypeScript SDK cases, not $version"
+  echo "$version"
+}
+
+build_sdk() {
+  local version
+  version=$(require_supported_node)
+  echo "--- Building the TypeScript SDK with Node $version"
+  (cd src/Bifrost.Platform.Contracts && npm ci --no-audit --no-fund)
+  (cd contracts && npm ci --no-audit --no-fund && npm run build)
+  (cd contracts/sdk && npm ci --no-audit --no-fund && npm run build)
+}
+
+# The acceptance test of the release (task 5.13, DR-15) runs in Bifrost.Server.Tests. Each case
+# must be in the results of this step and must pass, for the C# and the TypeScript author. A
+# filter, a skip or a rename that drops a case fails the step here, not in silence.
+ACCEPTANCE_CASES=(
+  'TheInvoiceWorkflowOfEachAuthorRunsAcrossReplacedServersAndTwoVersions(csharp)'
+  'TheInvoiceWorkflowOfEachAuthorRunsAcrossReplacedServersAndTwoVersions(typescript)'
+  'TheInvoiceAcceptanceTestFailsWithoutNode(csharp)'
+  'TheInvoiceAcceptanceTestFailsWithoutNode(typescript)'
+)
+
+require_acceptance_cases() {
+  local trx=$1 name results
+  [[ -f "$trx" ]] || die "the results of Bifrost.Server.Tests are missing: $trx"
+  results=$(grep -o '<UnitTestResult [^>]*>' "$trx")
+  for name in "${ACCEPTANCE_CASES[@]}"; do
+    grep -F "testName=\"$name\"" <<<"$results" | grep -qF 'outcome="Passed"' \
+      || die "the acceptance case $name did not pass in $trx"
+  done
+}
+
 reportgenerator() {
   if [[ -x /tools/reportgenerator ]]; then
     /tools/reportgenerator "$@"
@@ -199,6 +243,9 @@ run_project() {
   if (( ${#environment[@]} > 0 )); then
     require_lock_wait_cases "$output/lock-wait-ledger.tsv" "$(basename "$project" .csproj)"
   fi
+  case "$project" in
+    */Bifrost.Server.Tests.csproj) require_acceptance_cases "$output/tests.trx" ;;
+  esac
 }
 
 # Each lane runs its projects in order and stops at the first failure. Lanes
@@ -340,8 +387,11 @@ main() {
     local build_pid=$!
     start_postgres
     wait "$build_pid"
+    build_sdk
     [[ "$phase" != build ]] || return 0
   else
+    require_supported_node >/dev/null
+    [[ -f contracts/sdk/dist/index.js ]] || build_sdk
     start_postgres
   fi
 

@@ -568,6 +568,106 @@ public sealed partial class BifrostClient
             cancellationToken);
     }
 
+    /// <summary>
+    /// Publishes the exact bytes of a format 4 program for the tenant of the caller (<c>POST {prefix}/programs:publish</c>).
+    /// A program is never deleted. The same bytes published again give a receipt with the disposition <c>Duplicate</c>.
+    /// </summary>
+    /// <param name="request">The format, the digest and the exact text of the program.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The receipt of the publication.</returns>
+    /// <exception cref="HttpRequestException">The server refused the request. 403 when the caller has no publication grant or the server has no publication policy.</exception>
+    public Task<ProgramPublishReceiptV1> PublishProgramAsync(
+        ProgramPublishRequestV1 request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.PostServerAsync<ProgramPublishRequestV1, ProgramPublishReceiptV1>(
+            this.BuildServerPath("programs:publish"), request, cancellationToken);
+    }
+
+    /// <summary>
+    /// Makes a published program the active program of its service (<c>POST {prefix}/programs:activate</c>). The
+    /// activation changes by compare-and-set on <see cref="ProgramActivateRequestV1.ExpectedActivationId"/>.
+    /// </summary>
+    /// <param name="request">The service, the program and the activation that must be active now.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The receipt of the activation.</returns>
+    /// <exception cref="HttpRequestException">The server refused the request. 409 when another activation changed the service first.</exception>
+    public Task<ProgramActivationReceiptV1> ActivateProgramAsync(
+        ProgramActivateRequestV1 request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.PostServerAsync<ProgramActivateRequestV1, ProgramActivationReceiptV1>(
+            this.BuildServerPath("programs:activate"), request, cancellationToken);
+    }
+
+    /// <summary>
+    /// Retires a published program (<c>POST {prefix}/programs:retire</c>). It accepts no new start, and the runs that
+    /// pin it go on.
+    /// </summary>
+    /// <param name="request">The program to retire.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the program is retired.</returns>
+    /// <exception cref="HttpRequestException">The server refused the request. 409 when the program is active.</exception>
+    public async Task RetireProgramAsync(
+        ProgramRetireRequestV1 request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        using var resp = await this.SendServerAsync(this.BuildServerPath("programs:retire"), request, cancellationToken);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
+    /// Decides a pending approval as the authenticated caller (<c>POST {prefix}/approvals/{approvalId}/decisions</c>).
+    /// The actor and the grants come from the credentials of the call. A repeat with the same decision id and outcome
+    /// returns the first receipt with the disposition <c>Duplicate</c>.
+    /// </summary>
+    /// <param name="approvalId">The approval.</param>
+    /// <param name="request">The decision id, the outcome and an optional reason.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The receipt of the decision.</returns>
+    /// <exception cref="HttpRequestException">The server refused the request. 404 when the tenant has no such approval, 409 when the approval is no longer pending.</exception>
+    public Task<ApprovalDecisionReceiptV1> DecideApprovalAsync(
+        Guid approvalId,
+        ApprovalDecisionRequestV1 request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.PostServerAsync<ApprovalDecisionRequestV1, ApprovalDecisionReceiptV1>(
+            this.BuildServerPath($"approvals/{approvalId:D}/decisions"), request, cancellationToken);
+    }
+
+    private async Task<TResult> PostServerAsync<TBody, TResult>(
+        string relativePath,
+        TBody body,
+        CancellationToken cancellationToken)
+        where TResult : class
+    {
+        using var resp = await this.SendServerAsync(relativePath, body, cancellationToken);
+        resp.EnsureSuccessStatusCode();
+        await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonSerializer.DeserializeAsync<TResult>(stream, ServerWireDefaults.Options, cancellationToken)
+            ?? throw new HttpRequestException("Server returned an empty response.");
+    }
+
+    private async Task<HttpResponseMessage> SendServerAsync<TBody>(
+        string relativePath,
+        TBody body,
+        CancellationToken cancellationToken)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(body, ServerWireDefaults.Options);
+        using var req = new HttpRequestMessage(HttpMethod.Post, relativePath)
+        {
+            Version = this.httpClient.DefaultRequestVersion,
+            VersionPolicy = this.httpClient.DefaultVersionPolicy,
+            Content = new ByteArrayContent(bytes),
+        };
+        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return await this.httpClient.SendAsync(req, cancellationToken);
+    }
+
     private string BuildServerPath(string suffix) =>
         string.IsNullOrEmpty(this.serverApiPrefix) ? suffix : $"{this.serverApiPrefix}/{suffix}";
 

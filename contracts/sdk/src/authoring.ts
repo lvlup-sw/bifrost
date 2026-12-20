@@ -553,9 +553,19 @@ function sortShape(shape: ServiceSchemaShapeV4): ServiceSchemaShapeV4 {
       });
     case "array":
       return { ...shape, items: sortShape(shape.items) };
-    default:
+    case "string":
+    case "integer":
+    case "number":
+    case "boolean":
       return shape;
+    default:
+      return unhandledShape(shape);
   }
+}
+
+/** Fails the build when the closed set of shapes gains a member that `sortShape` does not handle. */
+function unhandledShape(shape: never): never {
+  throw new AuthoringError(`unhandled schema shape ${JSON.stringify(shape)}`);
 }
 
 /** Pins a schema. The digest is the SHA-256 of the RFC 8785 bytes of the shape. */

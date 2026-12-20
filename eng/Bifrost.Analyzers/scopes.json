@@ -1,7 +1,7 @@
 {
   "rules": {
     "BFI001": {
-      "projects": ["Bifrost.Durable"],
+      "projects": ["Bifrost.Durable", "Bifrost.Server"],
       "restrictions": [
         {
           "symbols": [
@@ -26,7 +26,10 @@
             "Bifrost.Durable.Workflow.Registry.ProgramRegistry",
             "Bifrost.Durable.Workflow.SqlDeliveryAndEmissionStore",
             "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper",
-            "Bifrost.Durable.Workflow.DirectStepExecutionService"
+            "Bifrost.Durable.Workflow.DirectStepExecutionService",
+            "Bifrost.Server.ServerStepStore",
+            "Bifrost.Server.ServerDeploymentRegistry",
+            "Bifrost.Server.OperationsStore"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -35,6 +38,7 @@
               "bifrost_allocation.open_work",
               "bifrost_allocation.workflow_pending",
               "bifrost_effects.review_case",
+              "bifrost_server.abandon_run_v1",
               "bifrost_server.advance_leases_v2",
               "bifrost_server.apply_wait_inputs_v1",
               "bifrost_server.claim_due_waits_v1",
@@ -45,6 +49,7 @@
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_v2",
               "bifrost_server.hand_off_v2",
+              "bifrost_server.migrate_run_v1",
               "bifrost_server.park_carrier_v1",
               "bifrost_server.park_timed_wait_v1",
               "bifrost_server.read_workflow_snapshots_v1",
@@ -58,6 +63,7 @@
               "bifrost_server.start_children_v1",
               "bifrost_server.workflow_attempt_event",
               "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_operator_event",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
               "bifrost_server.workflow_slot",
@@ -103,6 +109,7 @@
               "bifrost_server.activate_program_v1",
               "bifrost_server.claim_workflow_names_v1",
               "bifrost_server.portable_schema_adapter",
+              "bifrost_server.portable_workflow_owner",
               "bifrost_server.publish_adapter_v1",
               "bifrost_server.publish_program_v1",
               "bifrost_server.read_program_catalog_v1",
@@ -125,6 +132,39 @@
               "bifrost_allocation.attempt_event",
               "bifrost_allocation.intent",
               "bifrost_allocation.read_attempt_journal"
+            ],
+            "Bifrost.Server.ServerStepStore": [
+              "bifrost_allocation.intent",
+              "bifrost_effects.attempt_step_memo",
+              "bifrost_effects.event",
+              "bifrost_effects.review_case",
+              "bifrost_server.materialize_carrier_v2",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_slot"
+            ],
+            "Bifrost.Server.ServerDeploymentRegistry": [
+              "bifrost_allocation.intent",
+              "bifrost_server.deployment",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_run"
+            ],
+            "Bifrost.Server.OperationsStore": [
+              "bifrost_allocation.attempt_event",
+              "bifrost_allocation.coordinator_record",
+              "bifrost_allocation.generation",
+              "bifrost_allocation.inline_operation",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.operations_index",
+              "bifrost_allocation.operations_run",
+              "bifrost_allocation.operator_queue",
+              "bifrost_allocation.project_operations_run",
+              "bifrost_allocation.supervisor_launch",
+              "bifrost_allocation.visit_record",
+              "bifrost_allocation.workflow_pending",
+              "bifrost_diagnostics.segment",
+              "bifrost_diagnostics.task_log",
+              "bifrost_producer.delivery",
+              "bifrost_schedule.occurrence"
             ]
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
@@ -132,7 +172,7 @@
       ]
     },
     "BFI004": {
-      "projects": ["Bifrost.Durable"],
+      "projects": ["Bifrost.Durable", "Bifrost.Server"],
       "boundaries": [
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitRegistration",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitTarget",
@@ -199,7 +239,7 @@
       ]
     },
     "BFI007": {
-      "projects": ["Bifrost.Durable"],
+      "projects": ["Bifrost.Durable", "Bifrost.Server"],
       "catalogs": [
         "Bifrost.Durable.Workflow.WorkflowDurablePosition",
         "Bifrost.Durable.Workflow.WorkflowSuccessor"
@@ -219,7 +259,8 @@
         "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService+CarriedOutcomeSettlement",
         "Bifrost.Durable.Workflow.Supervisor.SupervisedVisit",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchSettleCode",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult"
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult",
+        "Bifrost.Server.LeaseFenceStatus"
       ]
     }
   }

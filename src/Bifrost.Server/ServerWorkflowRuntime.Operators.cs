@@ -8,7 +8,10 @@ using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Client;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Services;
 using Bifrost.Contracts.Generated;
 using Npgsql;
 using NpgsqlTypes;
@@ -187,6 +190,7 @@ public sealed partial class ServerWorkflowRuntime
         string targetDeploymentId = !string.IsNullOrWhiteSpace(request?.TargetDeploymentId)
             ? request.TargetDeploymentId.Trim()
             : current.DeploymentId;
+        RefuseOperatorMoveOfProgram(current.DeploymentId, targetDeploymentId, scope);
         bool crossDeployment = !string.Equals(targetDeploymentId, current.DeploymentId, StringComparison.Ordinal);
 
         var latestCheckpoint = await this.LoadLatestCheckpointForNodeAsync(
@@ -467,6 +471,7 @@ public sealed partial class ServerWorkflowRuntime
         string targetDeploymentId = !string.IsNullOrWhiteSpace(request.TargetDeploymentId)
             ? request.TargetDeploymentId.Trim()
             : current.DeploymentId;
+        RefuseOperatorMoveOfProgram(current.DeploymentId, targetDeploymentId, scope);
         bool crossDeployment = !string.Equals(targetDeploymentId, current.DeploymentId, StringComparison.Ordinal);
 
         string targetGraphDigest = current.GraphDigest;
@@ -705,7 +710,7 @@ public sealed partial class ServerWorkflowRuntime
 
         if (!leaseCodec.TryValidate(request.LeaseToken, DateTimeOffset.UtcNow, out var leaseClaims, out bool expired))
         {
-            return (expired ? LeaseFenceStatus.StaleLease : LeaseFenceStatus.Unauthorized, null);
+            return (expired ? ServerAlertSignals.StaleResult() : LeaseFenceStatus.Unauthorized, null);
         }
 
         string expectedAllocatorScope = FormatWorkflowAllocatorScope(request.WorkflowName, request.WorkflowVersion, request.Scope);
@@ -756,7 +761,7 @@ public sealed partial class ServerWorkflowRuntime
         checkCmd.Parameters.AddWithValue(leaseClaims.LeaseId);
         if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
         {
-            return (LeaseFenceStatus.StaleLease, null);
+            return (ServerAlertSignals.StaleResult(), null);
         }
 
         string correlationId = AwakeableTokenCodec.DeriveCorrelationId(request.EffectScope, request.SignalName);
@@ -822,6 +827,145 @@ public sealed partial class ServerWorkflowRuntime
             reason = request.Reason,
         };
         return this.CompleteAwakeableCoreAsync(callerTenant, request.AwakeableId, envelope, awakeableCodec, cancellationToken);
+    }
+
+    /// <summary>
+    /// Moves a run of a published program in review to the published program <see cref="RunMigrateRequestV1.TargetDigest"/>,
+    /// with a new generation (<c>POST /bifrost/v1/workflows:migrate</c>, DR-5). The target workflow declares the run
+    /// migration from the program and the workflow of the run. The host evaluates it and plans the target step with no
+    /// transaction open, then commits through <c>migrate_run_v1</c> in one exchange. A failure of the migration, a state
+    /// that does not fit, or a moved run changes nothing.
+    /// </summary>
+    /// <param name="tenant">The authorized tenant.</param>
+    /// <param name="actor">The authenticated operator.</param>
+    /// <param name="request">The run, the expected generation and the target program.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The closed result.</returns>
+    public async ValueTask<DurableReviewResolution> MigrateWorkflowAsync(
+        string tenant, string actor, RunMigrateRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        ArgumentNullException.ThrowIfNull(request);
+        var key = WorkflowKernel.RunKey.From(tenant, request.WorkflowName, request.WorkflowVersion ?? 1, request.Scope);
+        var held = await ReviewResolution.ReadAsync(this.dataSource, string.Empty, key, cancellationToken);
+        if (ReviewResolution.Precheck(held, request.ExpectedGeneration) is { } early)
+        {
+            return await ReviewResolution.ReplayOrAsync(this.dataSource, key, ReviewResolution.MigrateAction, request.ExpectedGeneration, actor, early, cancellationToken);
+        }
+
+        var published = this.Programs is { } programs
+            ? (await programs.Resolver.ResolvePinnedAsync(tenant, request.TargetDigest, request.TargetDigest, cancellationToken))
+                ?.Match<ResolvedProgram.Published?>(static _ => null, static found => found)
+            : null;
+        if (published is null)
+        {
+            return ReviewResolution.Refuse(DurableReviewRefusalKind.NotFound, $"The tenant has no published program '{request.TargetDigest}'.");
+        }
+
+        var row = held!;
+        var target = this.Programs!.Program(published);
+        var envelope = DeserializeStoredStateEnvelope(row.StateJson);
+        if (envelope is null || target.Table(key.WorkflowName, key.WorkflowVersion) is not { } table)
+        {
+            return ReviewResolution.Refuse(DurableReviewRefusalKind.NoMigration, $"The program '{request.TargetDigest}' has no workflow '{key.WorkflowName}@{key.WorkflowVersion}'.");
+        }
+
+        var payload = envelope.Payload is JsonElement element ? element : JsonSerializer.SerializeToElement(envelope.Payload, WireOptions);
+        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(row.LoopsJson, WireOptions);
+        var targetRun = target.Run(key.Scope, checked(row.Generation + 1), key.WorkflowName, key.WorkflowVersion);
+        var plan = ReviewResolution.PlanMigration(
+            target.Catalog, target.Activation, targetRun, routes: null, row.GraphDigest, new VersionedKey(key.WorkflowName, key.WorkflowVersion), payload, LoopsOf(loops), this.clock.GetUtcNow());
+        if (plan.Refusal is { } refusal)
+        {
+            return new DurableReviewResolution.Refused(refusal);
+        }
+
+        var transition = this.ToServerTransition(target, plan.Transition!, envelope with { SchemaId = table.StateSchema }, row.Revision);
+        var lane = transition.Pool is { } pool && this.lanesByPool.TryGetValue(pool, out var served) ? served : this.defaultLane;
+        var result = await lane.Kernel.MigrateRunAsync(
+            new WorkflowKernel.RunMigration
+            {
+                Run = key,
+                Generation = WorkflowKernel.RunGeneration.From(row.Generation),
+                Revision = WorkflowKernel.RunRevision.From(row.Revision),
+                TargetDigest = target.Digest,
+                TargetDeployment = ServerProgramPlanner.DeploymentOf(target.Digest),
+                TargetFormat = 4,
+                Node = plan.Node!,
+                StateJson = transition.StateJson,
+                LoopsJson = transition.LoopsJson,
+                StagedJson = transition.StagedJson,
+                MigrationDigest = plan.MigrationDigest!,
+                Actor = actor,
+                Reason = request.Reason,
+                Pool = lane.Name,
+                Invocation = WorkflowKernel.InvocationId.From(plan.Transition!.NextIntent!.InvocationId),
+            },
+            cancellationToken);
+        return await ReviewResolution.FinishAsync(
+            this.dataSource,
+            key,
+            ReviewResolution.MigrateAction,
+            row,
+            actor,
+            result,
+            resolved =>
+            {
+                lane.Kernel.RecordQueuedWaiterAdded();
+                this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, lane.Name);
+                return new DurableReviewResolved(row.RunId, resolved.Generation.Value, target.Digest, plan.Node, false, false);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Abandons a run in review (<c>POST /bifrost/v1/workflows:abandon</c>, DR-5): it becomes <c>Cancelled</c> under the
+    /// generation fence, with the actor and the reason, through <c>abandon_run_v1</c> in one exchange. The parent of a
+    /// child is released in the same commit. The call is refused while an effect permit of the generation is open.
+    /// </summary>
+    /// <param name="tenant">The authorized tenant.</param>
+    /// <param name="actor">The authenticated operator.</param>
+    /// <param name="request">The run, the expected generation and the reason.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The closed result.</returns>
+    public async ValueTask<DurableReviewResolution> AbandonWorkflowAsync(
+        string tenant, string actor, RunAbandonRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Reason);
+        var key = WorkflowKernel.RunKey.From(tenant, request.WorkflowName, request.WorkflowVersion ?? 1, request.Scope);
+        var held = await ReviewResolution.ReadAsync(this.dataSource, string.Empty, key, cancellationToken);
+        if (ReviewResolution.Precheck(held, request.ExpectedGeneration) is { } early)
+        {
+            return await ReviewResolution.ReplayOrAsync(this.dataSource, key, ReviewResolution.AbandonAction, request.ExpectedGeneration, actor, early, cancellationToken);
+        }
+
+        var row = held!;
+        var result = await this.defaultLane.Kernel.AbandonRunAsync(
+            new WorkflowKernel.RunAbandon(
+                key,
+                WorkflowKernel.RunGeneration.From(row.Generation),
+                WorkflowKernel.RunRevision.From(row.Revision),
+                actor,
+                request.Reason,
+                WorkflowKernel.ParentRelease.FindChildLink),
+            cancellationToken);
+        return await ReviewResolution.FinishAsync(
+            this.dataSource,
+            key,
+            ReviewResolution.AbandonAction,
+            row,
+            actor,
+            result,
+            resolved =>
+            {
+                this.PulseAttachWaiters(key.Tenant, key.WorkflowName, key.WorkflowVersion, key.Scope);
+                return new DurableReviewResolved(row.RunId, resolved.Generation.Value, null, null, false, resolved.ParentReleased);
+            },
+            cancellationToken);
     }
 
     /// <summary>
@@ -980,11 +1124,11 @@ public sealed partial class ServerWorkflowRuntime
         }
         catch (KeyNotFoundException)
         {
-            return (LeaseFenceStatus.StaleLease, null);
+            return (ServerAlertSignals.StaleResult(), null);
         }
         catch (InvalidOperationException)
         {
-            return (LeaseFenceStatus.StaleLease, null);
+            return (ServerAlertSignals.StaleResult(), null);
         }
     }
 
