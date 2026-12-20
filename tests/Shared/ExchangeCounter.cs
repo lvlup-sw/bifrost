@@ -256,13 +256,12 @@ internal static class CountGates
     /// The call runs twice on one session, and the second count is returned. The first call plans again the statements of
     /// the function that an <c>ANALYZE</c> made stale, and those planner reads of the catalog are not reads of an admission.
     /// </summary>
-    /// <param name="source">A data source of a database with the workflow and allocation stores.</param>
+    /// <param name="connection">The same open session for warmup, empty and loaded starts, so they share a plan cache.</param>
     /// <param name="pool">The pool of the start. Its row is made when missing.</param>
     /// <param name="scope">The scope of the run that the call starts.</param>
     /// <returns>The number of shared buffers that the call touched.</returns>
-    public static async Task<long> StartBuffersAsync(NpgsqlDataSource source, string pool, string scope)
+    public static async Task<long> StartBuffersAsync(NpgsqlConnection connection, string pool, string scope)
     {
-        await using var connection = await source.OpenConnectionAsync();
         await using (var make = new NpgsqlCommand(
             "INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy) VALUES ($1, 400, 400, 'fifo:1') ON CONFLICT DO NOTHING",
             connection))
@@ -299,23 +298,23 @@ internal static class CountGates
     }
 
     /// <summary>Adds <paramref name="count"/> run-ready and overdue timer rows to the queue of <paramref name="pool"/> and analyzes the table.</summary>
-    /// <param name="source">A data source of a database with the workflow store.</param>
+    /// <param name="connection">The session of the measured starts.</param>
     /// <param name="pool">The pool of the rows.</param>
     /// <param name="count">The number of rows. Kind 6 (run ready) and kind 5 (approval timeout, overdue) alternate.</param>
     /// <returns>A task that ends when the rows are committed.</returns>
-    public static async Task AddDueRowsAsync(NpgsqlDataSource source, string pool, int count)
+    public static async Task AddDueRowsAsync(NpgsqlConnection connection, string pool, int count)
     {
-        await using var insert = source.CreateCommand(
+        await using var insert = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_queue (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
             SELECT $1, 'due', 'flow', 1, 'due-' || g, gen_random_uuid(), clock_timestamp(), clock_timestamp() - interval '1 hour',
                    CASE WHEN g % 2 = 0 THEN 6 ELSE 5 END
             FROM generate_series(1, $2) AS g
-            """);
+            """, connection);
         insert.Parameters.AddWithValue(pool);
         insert.Parameters.AddWithValue(count);
         await insert.ExecuteNonQueryAsync();
-        await using var analyze = source.CreateCommand("ANALYZE bifrost_server.workflow_queue");
+        await using var analyze = new NpgsqlCommand("ANALYZE bifrost_server.workflow_queue", connection);
         await analyze.ExecuteNonQueryAsync();
     }
 

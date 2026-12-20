@@ -555,10 +555,11 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         string pool = "adm-" + Guid.NewGuid().ToString("N")[..8];
-        await CountGates.StartBuffersAsync(bench.Observer, pool, "warm");
-        long empty = await CountGates.StartBuffersAsync(bench.Observer, pool, "empty");
-        await CountGates.AddDueRowsAsync(bench.Observer, pool, 10_000);
-        long loaded = await CountGates.StartBuffersAsync(bench.Observer, pool, "loaded");
+        await using var session = await bench.Observer.OpenConnectionAsync();
+        await CountGates.StartBuffersAsync(session, pool, "warm");
+        long empty = await CountGates.StartBuffersAsync(session, pool, "empty");
+        await CountGates.AddDueRowsAsync(session, pool, 10_000);
+        long loaded = await CountGates.StartBuffersAsync(session, pool, "loaded");
 
         await Assert.That(loaded - empty).IsEqualTo(0L).Because($"buffers with no rows {empty}, with 10,000 rows {loaded}");
     }

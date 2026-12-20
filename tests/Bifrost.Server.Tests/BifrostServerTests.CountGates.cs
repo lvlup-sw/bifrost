@@ -417,10 +417,11 @@ public sealed partial class BifrostServerTests
         await using var source = NpgsqlDataSource.Create(db.ConnectionString);
         await ServerWorkflowRuntime.InitializeStorageAsync(source, CancellationToken.None, "default", 1024, 1024);
         string pool = "adm-" + Guid.NewGuid().ToString("N")[..8];
-        await CountGates.StartBuffersAsync(source, pool, "warm");
-        long empty = await CountGates.StartBuffersAsync(source, pool, "empty");
-        await CountGates.AddDueRowsAsync(source, pool, 10_000);
-        long loaded = await CountGates.StartBuffersAsync(source, pool, "loaded");
+        await using var session = await source.OpenConnectionAsync();
+        await CountGates.StartBuffersAsync(session, pool, "warm");
+        long empty = await CountGates.StartBuffersAsync(session, pool, "empty");
+        await CountGates.AddDueRowsAsync(session, pool, 10_000);
+        long loaded = await CountGates.StartBuffersAsync(session, pool, "loaded");
 
         await Assert.That(loaded - empty).IsEqualTo(0L).Because($"buffers with no rows {empty}, with 10,000 rows {loaded}");
     }
