@@ -687,6 +687,7 @@ public sealed class DurableDispatchRoutes
             || route.Dependency is not null
             || route.DependencyQuota is not null
             || route.HandlerReentryPolicy is not null
+            || route.OperationBindings.Count != 0
             || route.StandaloneRetry is { MaxAttempts: > 1 }
             || this.externalWork.ContainsKey(key)
             || this.dependencies.ContainsKey(key)
@@ -976,48 +977,12 @@ public sealed class DurableDispatchRoutes
     }
 
     /// <summary>
-    /// Tells whether the attempt supervisor can carry a step of a kernel run for a job that needs supervision (task 4.1
-    /// step (v-d)): an isolated worker, a launch spend, a dependency or its quota, external work, and an authored retry,
-    /// with no special binding that has no pinned form on the intent yet. A resumable handler, a standalone retry, an
-    /// operation binding (it always comes with a resumable handler), a fairness selector in a pool with no fairness key, a
-    /// custom effect reconciler and a job whose completion needs inference evidence stay on the document path. A batch
-    /// route (task 4.1 step (v-e)) is no refusal: a workflow never dispatches a batch job (BF121), so the route serves only
-    /// the groups of standalone submissions, which settle through <c>settle_batch_group_v1</c>. A submission binding is no
-    /// refusal either: a step of a workflow never selects a submission (see <see cref="HasSpecialBindings"/>).
+    /// The supervisor uses pinned selections for metered, resumable and external work. Standalone retry and
+    /// submission settings apply only to submissions. A workflow never dispatches a batch job (BF121).
     /// </summary>
-    /// <param name="key">The graph and the job.</param>
-    /// <param name="route">The route of the job.</param>
-    /// <param name="activations">The activations of the host.</param>
-    /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
-    /// <returns>True when the supervisor can carry the step.</returns>
-    internal bool SupervisedKernelCarries(
-        (string Graph, VersionedKey Job) key,
-        DurableJobRoute route,
-        Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
-        bool customEffectReconciler)
-    {
-        if (customEffectReconciler || route.HandlerReentryPolicy is not null ||
-            route.StandaloneRetry is { MaxAttempts: > 1 } || route.OperationBindings.Count > 0 ||
-            (this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) ||
-            (this.fairness.ContainsKey(key) && route.Limits.FairnessKey is null))
-        {
-            return false;
-        }
-
-        if (activations is not null)
-        {
-            foreach (var activation in activations.Activations)
-            {
-                if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal) &&
-                    InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
+    internal bool SupervisedKernelCarries((string Graph, VersionedKey Job) key, DurableJobRoute route) =>
+        !(this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) &&
+        (!this.fairness.ContainsKey(key) || route.Limits.FairnessKey is not null);
 
     /// <summary>
     /// Gives the limits of a supervised pool whose every route the supervisor can carry for a kernel run (task 4.1 step
@@ -1027,13 +992,9 @@ public sealed class DurableDispatchRoutes
     /// rules and settle under the carrier protocol (<c>settle_batch_group_v1</c>), so its other bindings refuse nothing.
     /// </summary>
     /// <param name="physicalPool">The pool.</param>
-    /// <param name="activations">The activations of the host.</param>
-    /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
     /// <returns>The pending limits and the dispatch policy of the pool, or null.</returns>
     internal (WorkflowPendingLimits Pending, AllocationLimits Limits)? SupervisedKernelPoolLimits(
-        string physicalPool,
-        Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
-        bool customEffectReconciler)
+        string physicalPool)
     {
         if (this.GetUniformPendingLimits(physicalPool) is not { } pending)
         {
@@ -1048,7 +1009,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route, activations, customEffectReconciler)) ||
+            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route)) ||
                 (limits is { } seen && seen != route.Limits))
             {
                 return null;

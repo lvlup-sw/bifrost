@@ -106,7 +106,7 @@ internal sealed partial class SupervisorStore
     /// <summary>
     /// Reads the work of a claim: the visit document of a document run, or else the carried step of a kernel run. The
     /// kernel read keeps the one lock order: the caller holds the generation row, this read takes the run row
-    /// <c>FOR KEY SHARE</c>, and the caller locks the intent after it. A kernel run that is no longer carried at the
+    /// <c>FOR NO KEY UPDATE</c>, and the caller locks the intent after it. A kernel run that is no longer carried at the
     /// generation of the intent, with no kernel lease and with no other active work, gives null.
     /// </summary>
     /// <param name="context">The transaction of the caller.</param>

@@ -7,6 +7,17 @@ namespace Bifrost.Durable.Workflow.Effects;
 
 public sealed partial class WorkflowEffectJournal
 {
+    internal static async Task<(Guid Id, long Revision)?> FindAppliedCarrierEffectAsync(
+        WorkflowTransactionContext context, DispatchAddress address, Guid workId, WorkflowEffectIntent expected,
+        CancellationToken cancellationToken)
+    {
+        var tx = context.Transaction;
+        var id = Identity(address, expected.Key);
+        var saved = await ReadAsync(tx.Connection!, tx, address, id, false, cancellationToken);
+        return saved is { Kind: External or Transactional, Case: { Observation: WorkflowEffectObservation.Applied } effect } &&
+            effect.WorkId == workId && effect.Intent == expected ? (id, effect.Revision) : null;
+    }
+
     // The caller already holds the generation lock and staged this exact success.
     // An outcome committed without a link cannot acquire one on replay.
     internal static async Task<bool> BindSuccessfulOutcomeAsync(

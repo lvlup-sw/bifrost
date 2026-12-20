@@ -142,7 +142,7 @@ public sealed partial class DurableCoordinator(
         }
 
         var id = WorkflowRunDocument.Key(run);
-        if (allowKernel && inputs.ExecutionDeadline is null &&
+        if (allowKernel &&
             transactions.EmbeddedKernel is { IsReady: true } kernelService &&
             transactions.KernelPathEnabled &&
             run.Generation == 1)

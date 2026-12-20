@@ -381,7 +381,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
             if (planned.LeaveAlone || planned.Transition is not { } transition || activations is null ||
                 (transition.NextIntent is { } next && routes?.Find(carried.GraphDigest, next.Job) is { } nextRoute &&
-                    EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits)))
+                    transactions?.EmbeddedKernel?.TryGetPoolKernel(nextRoute.Pool, out _) != true))
             {
                 continue;
             }
@@ -602,7 +602,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             ? null
             : JsonSerializer.Deserialize(candidate.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(candidate.StartedAt, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)

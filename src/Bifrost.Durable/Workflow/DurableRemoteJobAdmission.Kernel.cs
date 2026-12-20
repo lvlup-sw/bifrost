@@ -324,7 +324,8 @@ internal sealed partial class DurableRemoteJobAdmission
                     return committed;
                 },
                 token),
-            cancellationToken);
+            cancellationToken,
+            transactions.EmbeddedKernel);
         if (stopped.Status != RemoteJobWorkStopStatus.Recorded)
         {
             return new RemoteJobWorkStop(stopped.Status);
@@ -636,7 +637,7 @@ internal sealed partial class DurableRemoteJobAdmission
             ActivationId = row.ActivationId,
         };
         var inputs = row.Origin is { } origin
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
         var plan = DurableActivationExecutionCache.ResolveCurrent(
             activations,

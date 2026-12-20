@@ -511,6 +511,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             v_t5 text[];
             v_held uuid[];
             v_held_rev integer[];
+            v_link record;
         BEGIN
             IF p_side_ord IS NULL OR p_applied_ords IS NULL THEN
                 RETURN;
@@ -543,6 +544,34 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             IF v_idx IS NULL THEN
                 RETURN;
+            END IF;
+
+            IF 7 = ANY(v_kind) THEN
+                INSERT INTO bifrost_allocation.inference_evidence (service_schema, evidence_id, payload)
+                SELECT s.svc, s.id, s.payload::jsonb
+                FROM unnest(v_kind, v_schema, v_t1, v_t5) AS s(kind, svc, id, payload)
+                WHERE s.kind = 7;
+            END IF;
+
+            IF 8 = ANY(v_kind) THEN
+                FOR v_link IN
+                    SELECT s.*
+                    FROM unnest(v_kind, v_tenant, v_scope, v_gen, v_u1, v_u2, v_u3, v_big)
+                        AS s(kind, tenant, scope, gen, invocation, work, effect, rev)
+                    WHERE s.kind = 8
+                    ORDER BY s.tenant COLLATE "C", s.work
+                LOOP
+                    PERFORM bifrost_allocation.materialize_virtual_outcome(v_link.tenant, v_link.work);
+                    INSERT INTO bifrost_effects.outcome_effect
+                        (tenant, scope, generation, invocation_id, work_id, outcome_revision, case_id, case_revision)
+                    SELECT v_link.tenant, v_link.scope, v_link.gen, v_link.invocation, v_link.work, 1, v_link.effect, v_link.rev
+                    FROM bifrost_effects.event AS e
+                    WHERE e.tenant = v_link.tenant AND e.case_id = v_link.effect
+                      AND e.revision = v_link.rev AND e.observation = 3;
+                    IF NOT FOUND THEN
+                        RAISE EXCEPTION 'Missing applied effect for the carrier outcome';
+                    END IF;
+                END LOOP;
             END IF;
 
             IF 1 = ANY(v_kind) THEN
@@ -1803,7 +1832,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                OR (NOT v_stop AND p_stop_work IS NOT NULL)
                OR (v_lapsed AND (v_stop OR p_work_id IS NOT NULL OR p_close_kind <> 0 OR p_from_succeeded OR p_rb_id IS NOT NULL))
                OR (v_src AND (p_work_id IS NULL OR v_stop OR v_lapsed OR p_close_kind <> 0 OR p_from_succeeded))
-               OR (p_carrier IS NOT NULL AND (v_node IS NULL OR p_retry_delay IS NOT NULL OR v_stop)) THEN
+               OR (p_carrier IS NOT NULL AND (v_node IS NULL OR p_retry_delay IS NOT NULL)) THEN
                 RETURN QUERY SELECT 15::smallint, NULL::integer, NULL::timestamptz;
                 RETURN;
             END IF;

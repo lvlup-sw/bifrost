@@ -613,22 +613,59 @@ public sealed class AttemptSupervisor
 
     internal const string ExternalDeadlineElapsed = "ExternalDeadlineElapsed";
 
-    /// <summary>
-    /// Gives the outcome of a closed launch that carried a step of a kernel run to the outcome sink (task 4.1 step (v-d)).
-    /// A launch whose completion needs inference evidence or records a compensable effect has no carrier form yet, so it
-    /// settles as review and the eligibility of the kernel keeps such steps on the document path.
-    /// </summary>
-    private Task<SupervisorResult> FinishKernelAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch, AllocationOutcome outcome,
+    private async Task<SupervisorResult> FinishKernelAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch, AllocationOutcome outcome,
         DurableTypedResult? result, CancellationToken cancellationToken)
     {
-        if (outcome.Kind == AllocationOutcomeKind.Succeeded && (this.RequiresInference(launch) || launch.CompensableEffect is not null))
+        if (outcome.Kind != AllocationOutcomeKind.Succeeded || (!this.RequiresInference(launch) && launch.CompensableEffect is null))
         {
-            outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The kernel has no carrier form for the evidence or the compensable effect of this launch.");
-            result = null;
+            return await this.SettleKernelAsync(claim, outcome, result, launch.Id, cancellationToken);
         }
 
-        return this.SettleKernelAsync(claim, outcome, result, launch.Id, cancellationToken);
+        var evidence = await this.transactions.ExecuteScopedAsync<CarrierEvidence?>(
+            ExecutionTransaction.Outcome, claim.Address.InvocationId, null, SupervisorStore.Scope(claim.Address),
+            async (context, token) =>
+            {
+                if (this.transactions.EmbeddedKernel is not { } kernel ||
+                    await kernel.ReadSupervisedStepAsync(context.Transaction, claim.Address, claim.WorkId, false, token) is not { } step)
+                {
+                    return null;
+                }
+
+                WorkflowInferenceEvidenceDocument? proof = null;
+                if (this.RequiresInference(launch))
+                {
+                    if (this.inference is null ||
+                        await this.inference.VerifyCarrierAsync(context, claim, step, launch, token) is not { } verified)
+                    {
+                        return null;
+                    }
+
+                    proof = verified;
+                }
+
+                if (launch.CompensableEffect is not { } expected)
+                {
+                    return new CarrierEvidence(proof, null);
+                }
+
+                var applied = await Effects.WorkflowEffectJournal.FindAppliedCarrierEffectAsync(
+                    context, claim.Address, claim.WorkId, expected, token);
+                return applied is null ? null : new CarrierEvidence(proof, applied);
+            }, cancellationToken);
+        if (evidence is null)
+        {
+            outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated result has no matching inference proof or applied effect.");
+            result = null;
+        }
+        else if (evidence.Proof is not null)
+        {
+            result = new DurableTypedResult(launch.Request.ResultSchema, launch.InferenceCandidate!.Output);
+        }
+
+        return await this.SettleKernelAsync(claim, outcome, result, launch.Id, cancellationToken, evidence);
     }
+
+    internal sealed record CarrierEvidence(WorkflowInferenceEvidenceDocument? Proof, (Guid Id, long Revision)? Effect);
 
     /// <summary>
     /// Commits the outcome of a step of a kernel run through the outcome sink of the kernel as a detached caller (task 4.1
@@ -637,14 +674,14 @@ public sealed class AttemptSupervisor
     /// and keeps the claim.
     /// </summary>
     private async Task<SupervisorResult> SettleKernelAsync(SupervisedClaim claim, AllocationOutcome outcome, DurableTypedResult? result,
-        Guid? launchId, CancellationToken cancellationToken)
+        Guid? launchId, CancellationToken cancellationToken, CarrierEvidence? evidence = null)
     {
         if (this.transactions.EmbeddedKernel is not { } kernel)
         {
             return new(SupervisorDisposition.LeaseLost, launchId);
         }
 
-        var settlement = await kernel.SettleSupervisedOutcomeAsync(claim, outcome, result, cancellationToken);
+        var settlement = await kernel.SettleSupervisedOutcomeAsync(claim, outcome, result, cancellationToken, evidence);
         var disposition = settlement.Match(
             ended: static () => SupervisorDisposition.Committed,
             continued: static (_, _) => SupervisorDisposition.Committed,

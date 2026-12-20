@@ -100,7 +100,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     // A resumable policy over an effect-free job that never yields, so every launch is a first execution or a retry.
-    private sealed class EffectFreeReentryPlan : IWorkerHandlerReentryPlan
+    private sealed class EffectFreeReentryPlan(bool yieldOnce = false) : IWorkerHandlerReentryPlan
     {
         internal const string Policy = "fixture-effect-free-reentry-v1";
 
@@ -108,10 +108,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IReadOnlyCollection<WorkflowEffectIntent>? Describe(IsolatedWorkerRequest request) => [];
 
-        public DurableHandlerYield? ReadYield(IsolatedWorkerRequest request, JsonElement verifiedResult) => null;
+        public DurableHandlerYield? ReadYield(IsolatedWorkerRequest request, JsonElement verifiedResult) =>
+            yieldOnce && request.PreviousYield is null ? new(DateTimeOffset.UnixEpoch, "resume") : null;
 
         public ValueTask<bool> CanResumeAsync(WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest previous,
-            WorkerResultArtifact artifact, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+            WorkerResultArtifact artifact, CancellationToken cancellationToken) => ValueTask.FromResult(yieldOnce);
     }
 
     // A deferred launch resumes only once its retry time has passed on the database clock. Move the stored retry time to

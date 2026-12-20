@@ -214,7 +214,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var visit = WorkflowKernel.VisitId.From(transition.PreparedInvocationId ?? Guid.CreateVersion7());
-        WorkflowKernel.WaitDeadline? timeout = transition.WaitDelay is { } delay ? WorkflowKernel.WaitDeadline.After(delay) : null;
+        WorkflowKernel.WaitDeadline? timeout = transition.SleepCutoff is { } cutoff
+            ? WorkflowKernel.WaitDeadline.At(cutoff)
+            : transition.WaitDelay is { } delay ? WorkflowKernel.WaitDeadline.After(delay) : null;
         WorkflowKernel.WakeToken? token = transition.WakeToken is { } wake ? WorkflowKernel.WakeToken.From(wake) : null;
         return transition.WaitKind switch
         {

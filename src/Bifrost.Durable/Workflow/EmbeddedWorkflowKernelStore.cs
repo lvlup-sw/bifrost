@@ -1783,7 +1783,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DurableTerminalMessages? terminalMessages,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        EmbeddedWorkflowKernelService? carriers = null)
     {
         if (snapshot is null)
         {
@@ -1810,7 +1811,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? null
             : JsonSerializer.Deserialize(snapshot.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(snapshot.TakenAt ?? nowUtc, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         using var stateDoc = JsonDocument.Parse(snapshot.StateJson);
@@ -1854,8 +1855,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             WorkflowKernel.WorkId.From(workId), WorkflowKernel.DecisionId.From(decisionId), actor, reason, stopMeta, stoppedAttempt);
         string? node = transition?.NextNode;
         bool dispatch = node is not null && transition!.HasDispatch && !EntersComposition(transition);
-        Guid invocation = dispatch ? transition!.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7();
         string targetPool = dispatch ? transition!.TargetPool ?? pool : pool;
+        var carrier = dispatch && carriers is not null && carriers.TryGetPoolKernel(targetPool, out var target)
+            ? carriers.CarrierFor(target, tenant, run, transition!, continuation: true)
+            : null;
+        Guid invocation = carrier?.Request.InvocationId ?? (dispatch ? transition!.PreparedInvocationId : null) ?? Guid.CreateVersion7();
         var message = node is null && transition is not null
             ? ProjectKernelTerminalMessage(terminalMessages, activations, transition, snapshot.RunOriginJson, snapshot.Revision + 1)
             : null;
@@ -1880,6 +1884,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             Invocation = node is null ? null : WorkflowKernel.InvocationId.From(invocation),
             SideRecords = records,
             Stop = stop,
+            Carrier = carrier,
         };
         return new KernelWorkStopPlan.Commit(ControlKernelFor(null, serviceSchema, pool), command, transition, pool, node is null ? null : targetPool, message);
     }
@@ -1918,13 +1923,14 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableTerminalMessages? terminalMessages,
         Func<DateTimeOffset> now,
         Func<KernelWorkStopPlan.Commit, CancellationToken, Task<(WorkflowKernel.WaitInputCode Code, DateTimeOffset RecordedAt, KernelAppliedTransitionOutcome? Applied)>> commitInTransaction,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        EmbeddedWorkflowKernelService? carriers = null)
     {
         for (int attempt = 0; attempt < KernelWorkStopAttemptLimit; attempt++)
         {
             var snapshot = await ReadKernelWorkStopSnapshotAsync(dataSource, serviceSchema, tenant, workflowName, workflowVersion, scope, workId, cancellationToken);
             var plan = PlanKernelWorkStop(
-                snapshot, serviceSchema, tenant, workId, decisionId, expectedRevision, actor, reason, stoppedIntent, activations, routes, terminalMessages, now());
+                snapshot, serviceSchema, tenant, workId, decisionId, expectedRevision, actor, reason, stoppedIntent, activations, routes, terminalMessages, now(), carriers);
             if (plan is KernelWorkStopPlan.Answered answered)
             {
                 return new KernelWorkStopResult(answered.Status, answered.RecordedAt, answered.CommittedRevision, answered.Actor, answered.Reason);
@@ -1983,7 +1989,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             superseded: static () => null,
             terminal: static () => null,
             invalid: static invalid => throw new InvalidOperationException("The kernel refused the work stop: " + invalid.Reason),
-            carrierRefused: static _ => throw new InvalidOperationException("A work stop sends no carrier."));
+            carrierRefused: static _ => null);
         if (committed is null)
         {
             return (result.Code, default, null);
@@ -2143,7 +2149,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ActivationId = row.ActivationId,
         };
         var inputs = row.Origin is { } origin
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
         using var stateDoc = JsonDocument.Parse(row.StateJson);
         JsonElement state = stateDoc.RootElement.Clone();

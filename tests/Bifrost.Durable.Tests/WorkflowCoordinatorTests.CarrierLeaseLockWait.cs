@@ -2469,6 +2469,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments("drain", false)]
     [Arguments("fork", false)]
     [Arguments("subworkflow", false)]
+    [Arguments("supervisedUndo", false)]
+    [Arguments("supervisedUndo", true)]
     [Arguments("compensation", false)]
     [Arguments("caller", false)]
     [Arguments("sleep", true)]
@@ -2486,6 +2488,12 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "t" + Guid.NewGuid().ToString("N");
         var windowed = new AllocationLimits { Pool = 4, PerTenant = 4, MaximumAdmissionWindow = TimeSpan.FromHours(1) };
         var completed = new System.Collections.Concurrent.ConcurrentDictionary<int, int>();
+        bool supervisedUndo = kind == "supervisedUndo";
+        if (supervisedUndo)
+        {
+            kind = "compensation";
+        }
+
         var compiled = CompileRestingCarrierWorkflow(kind);
         Fixture? proving = null;
         string provingScope = string.Empty;
@@ -2511,7 +2519,11 @@ public sealed partial class WorkflowCoordinatorTests
                         : ValueTask.FromResult(input + 10);
                 },
                 productionFastPath: true,
-                configureRoute: route => route.Job.Name is "carry" or "undo" ? route with { Pool = route.Pool + "c", Limits = windowed } : route,
+                configureRoute: route => route.Job.Name is "carry" or "undo"
+                    ? supervisedUndo && route.Job.Name == "undo"
+                        ? route with { Pool = route.Pool + "undo", Limits = windowed, LaunchSpend = 2 }
+                        : route with { Pool = route.Pool + "c", Limits = windowed }
+                    : route,
                 useWorkflowKernel: true,
                 bindEveryJob: true,
                 customBindings: InvokeRestingCarrierBindings);
@@ -2588,7 +2600,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "caller" => (EdgeKind.Success, 35, "1/2/0"),
                 "fork" => (EdgeKind.Success, 2525, "3/3/0"),
                 "subworkflow" => (EdgeKind.Success, 26015, "2/2/0"),
-                "compensation" => (EdgeKind.Failure, settled.State.GetInt32(), "1/2/0"),
+                "compensation" => (EdgeKind.Failure, settled.State.GetInt32(), supervisedUndo ? "1/1/0" : "1/2/0"),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
             await Assert.That(settled.TerminalOutcome).IsEqualTo(outcome).Because(kind);
@@ -2609,6 +2621,12 @@ public sealed partial class WorkflowCoordinatorTests
                 tenant)).IsEqualTo("0/0/0/0").Because("nothing stays open");
             if (kind == "compensation")
             {
+                if (supervisedUndo)
+                {
+                    var undo = await ScalarTextAsync(connection, routeSql, ct, tenant, host.PhysicalPool + "undo");
+                    await Assert.That(undo).IsEqualTo("1/1/0").Because("the undo job took its own supervised carrier");
+                }
+
                 await Assert.That(completed.Keys.Count(input => input < 5)).IsEqualTo(1).Because("the compensation of the first step ran once");
                 await Assert.That(completed.GetValueOrDefault(15)).IsEqualTo(1).Because("the failed step ran once");
             }

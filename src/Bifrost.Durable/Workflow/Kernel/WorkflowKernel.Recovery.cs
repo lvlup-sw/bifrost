@@ -993,6 +993,77 @@ internal abstract partial class WorkflowKernel
     internal sealed record SupervisedCarrier(RecoveredStep Step, PinnedSelection Selection, DateTimeOffset AdmittedAt);
 
     /// <summary>The payload and the grant time of a granted intent, read by its address and its work, with no lock.</summary>
+    /// <summary>The intent lock taken after the generation and run, before the launch and its budget.</summary>
+    internal sealed class LockedSupervisedLease
+    {
+        private readonly NpgsqlTransaction transaction;
+        private readonly Supervisor.SupervisedClaim claim;
+        private readonly DateTimeOffset expiry;
+
+        private LockedSupervisedLease(NpgsqlTransaction transaction, Supervisor.SupervisedClaim claim, DateTimeOffset expiry)
+        {
+            this.transaction = transaction;
+            this.claim = claim;
+            this.expiry = expiry;
+        }
+
+        internal static async Task<LockedSupervisedLease?> LockAsync(
+            NpgsqlTransaction transaction, Supervisor.SupervisedClaim claim, CancellationToken cancellationToken)
+        {
+            await using var command = new PlannerPinnedCommand("""
+                SELECT lease_expires_at
+                FROM bifrost_allocation.intent
+                WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4
+                  AND work_id = $5 AND lease_id = $6 AND outcome_kind IS NULL
+                FOR NO KEY UPDATE
+                """, transaction.Connection!, transaction);
+            command.Parameters.AddWithValue(claim.Address.Tenant);
+            command.Parameters.AddWithValue(claim.Address.InvocationId);
+            command.Parameters.AddWithValue(claim.Address.Scope);
+            command.Parameters.AddWithValue(claim.Address.Generation);
+            command.Parameters.AddWithValue(claim.WorkId);
+            command.Parameters.AddWithValue(claim.LeaseId);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken)
+                ? new LockedSupervisedLease(transaction, claim, await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken))
+                : null;
+        }
+
+        internal async Task<DateTimeOffset?> SampleAsync(CancellationToken cancellationToken)
+        {
+            await using var command = new NpgsqlCommand("SELECT clock_timestamp()", this.transaction.Connection, this.transaction);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            var sample = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+            this.LiveAt = this.expiry > sample ? sample : null;
+            return this.LiveAt;
+        }
+
+        private DateTimeOffset? LiveAt { get; set; }
+
+        internal async Task<bool> ReleaseAsync(DateTimeOffset recheckAt, CancellationToken cancellationToken)
+        {
+            if (this.LiveAt is not { } sample)
+            {
+                return false;
+            }
+
+            await using var command = new PlannerPinnedCommand("""
+                UPDATE bifrost_allocation.intent
+                SET external_recheck_at = $4, lease_id = NULL, lease_expires_at = NULL
+                WHERE tenant = $1 AND invocation_id = $2 AND lease_id = $3 AND lease_expires_at > $5
+                  AND outcome_kind IS NULL
+                RETURNING true
+                """, this.transaction.Connection!, this.transaction);
+            command.Parameters.AddWithValue(this.claim.Address.Tenant);
+            command.Parameters.AddWithValue(this.claim.Address.InvocationId);
+            command.Parameters.AddWithValue(this.claim.LeaseId);
+            command.Parameters.AddWithValue(recheckAt.ToUniversalTime());
+            command.Parameters.AddWithValue(sample);
+            return await command.ExecuteScalarAsync(cancellationToken) is true;
+        }
+    }
+
     private const string SupervisedIntentSql = """
         SELECT payload, admitted_at
         FROM bifrost_allocation.intent
@@ -1009,7 +1080,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Reads the step that a granted intent of a supervised pool carries (task 4.1 step (v-c)). It reads the payload of the
     /// intent with no lock, then the run row that the payload names. With <paramref name="lockRun"/> the run row is read
-    /// <c>FOR KEY SHARE</c>, so the caller keeps the one lock order: it holds the generation row already, and it locks the
+    /// <c>FOR NO KEY UPDATE</c>, so the caller keeps the one lock order: it holds the generation row already, and it locks the
     /// intent after this read. Nothing is written: a run that moved on gives null, and the caller treats its claim as lost.
     /// </summary>
     /// <remarks>
@@ -1020,7 +1091,7 @@ internal abstract partial class WorkflowKernel
     /// <param name="transaction">The transaction of the caller, or null for a read on its own.</param>
     /// <param name="address">The address of the intent.</param>
     /// <param name="workId">The carrier work of the intent.</param>
-    /// <param name="lockRun">True to read the run row <c>FOR KEY SHARE</c>.</param>
+    /// <param name="lockRun">True to read the run row <c>FOR NO KEY UPDATE</c>.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The carried step, or null when the intent carries no kernel run or the run is no longer carried.</returns>
     internal static async Task<SupervisedCarrier?> ReadSupervisedCarrierAsync(
@@ -1058,7 +1129,7 @@ internal abstract partial class WorkflowKernel
             return null;
         }
 
-        await using var read = new NpgsqlCommand(lockRun ? CarriedRunSql + "\nFOR KEY SHARE OF wr" : CarriedRunSql, connection, transaction);
+        await using var read = new NpgsqlCommand(lockRun ? CarriedRunSql + "\nFOR NO KEY UPDATE OF wr" : CarriedRunSql, connection, transaction);
         read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = address.Tenant });
         read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = workflowName });
         read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = workflowVersion });
