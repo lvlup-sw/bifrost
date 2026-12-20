@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Supervisor;
@@ -12,6 +13,97 @@ using Bifrost.Services.Compilation;
 using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow;
+
+/// <summary>One committed workflow position and its state in the schema bound by the host.</summary>
+public sealed record DurableRunState<TState>(
+    WorkflowRunIdentity Run, long Revision, TState State, string? NextNode, Guid? CursorId,
+    Guid? FirstInvocation, Guid? CurrentInvocation, string? IngressActor, EdgeKind? TerminalOutcome);
+
+/// <summary>Reads the kernel state of an exact generation on a trusted host.</summary>
+/// <remarks>Callers authorize the tenant and scope before passing an identity to this reader.</remarks>
+public sealed class DurableWorkflowRunReader(DurableRecordStore store, WorkflowActivationCatalog catalog)
+{
+    /// <summary>Reads the pinned state, or null for a different scope, service or activation.</summary>
+    public async ValueTask<DurableRunState<TState>?> ReadAsync<TState>(
+        WorkflowRunIdentity run, JsonTypeInfo<TState> stateType, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(stateType);
+        var stored = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            store.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken, run.Generation);
+        if (stored is null || stored.ServiceSchema != store.SchemaName || stored.GraphDigest != run.GraphDigest ||
+            (run.ActivationId is not null && run.ActivationId != stored.ActivationId))
+        {
+            return null;
+        }
+
+        var row = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(stored);
+        return new(row.Run, row.Revision, row.State.Deserialize(stateType) ?? throw new JsonException("Missing workflow state."),
+            row.NextNode, row.CursorId, row.FirstInvocation, row.CurrentInvocation, row.IngressActor, row.TerminalOutcome);
+    }
+
+    /// <summary>Lists children created by this exact parent in call order, retaining the original child activation.</summary>
+    public Task<IReadOnlyList<WorkflowRunIdentity>> ReadChildrenAsync(
+        WorkflowRunIdentity parent, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        return EmbeddedWorkflowKernelStore.ReadChildIdentitiesAsync(store, parent, cancellationToken);
+    }
+
+    /// <summary>Reads the pinned request and the work allocated to this invocation, including a pending carrier.</summary>
+    public async ValueTask<DispatchVisit?> ReadDispatchAsync(
+        string tenant, Guid invocation, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentOutOfRangeException.ThrowIfEqual(invocation, Guid.Empty);
+        var work = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
+            store.DataSource, store.SchemaName, tenant, invocation, cancellationToken);
+        if (work is null || DurableCoordinator.ReconstructKernelIntentStatic(catalog, work) is not { } intent ||
+            intent.InvocationId != invocation || intent.Run.Tenant != tenant)
+        {
+            return null;
+        }
+
+        return await EmbeddedWorkflowKernelStore.ReadDispatchVisitAsync(store, work, intent, cancellationToken);
+    }
+
+    /// <summary>Reads all pages of the history of a pinned generation, in sequence order.</summary>
+    public async Task<IReadOnlyList<WorkflowHistoryEntry>> ReadHistoryAsync(
+        WorkflowRunIdentity run, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        var reader = new WorkflowHistoryReader(store);
+        var entries = new List<WorkflowHistoryEntry>();
+        long after = 0;
+        do
+        {
+            var page = await reader.ReadAsync(run.Tenant, run.Scope, Key(run), after, 256, cancellationToken);
+            if (page is null || page.Run.GraphDigest != run.GraphDigest ||
+                (run.ActivationId is not null && page.Run.ActivationId != run.ActivationId))
+            {
+                throw new UnauthorizedAccessException("Workflow unavailable.");
+            }
+
+            entries.AddRange(page.Entries);
+            if (!page.HasMore)
+            {
+                return entries;
+            }
+
+            after = entries[^1].Sequence;
+        }
+        while (true);
+    }
+
+    /// <summary>Computes the stable kernel run ID for the original workflow generation.</summary>
+    public static Guid Key(WorkflowRunIdentity run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        var key = FormattableString.Invariant(
+            $"bifrost-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
+        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
+    }
+}
 
 /// <summary>The immutable activation facts and current cursor of one workflow generation.</summary>
 public sealed record WorkflowRunDocument(
@@ -65,13 +157,7 @@ public sealed record WorkflowRunDocument(
     public WorkflowRollbackState? Rollback { get; init; }
 
     /// <summary>Computes the persistent document key for the original workflow generation.</summary>
-    public static Guid Key(WorkflowRunIdentity run)
-    {
-        ArgumentNullException.ThrowIfNull(run);
-        var key = FormattableString.Invariant(
-            $"bifrost-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
-        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
-    }
+    public static Guid Key(WorkflowRunIdentity run) => DurableWorkflowRunReader.Key(run);
 }
 
 /// <summary>The immutable canonical activation manifest shared by every workflow run pinned to <paramref name="Id"/>.</summary>

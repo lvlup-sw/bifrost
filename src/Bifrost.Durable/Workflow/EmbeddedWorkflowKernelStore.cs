@@ -252,6 +252,77 @@ internal static partial class EmbeddedWorkflowKernelStore
         wr.stop_decision_id
         """;
 
+    internal static async Task<DateTimeOffset?> ReadAdmissionHoldAsync(
+        NpgsqlTransaction tx, DispatchAddress address, CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT a.parked_at FROM bifrost_server.workflow_admission_hold AS a
+            JOIN bifrost_server.workflow_run AS r ON r.run_id = a.run_id AND r.generation = a.generation AND r.revision = a.revision
+            WHERE a.tenant = $1 AND a.invocation_id = $2 AND a.scope = $3 AND a.generation = $4 AND a.recovered_at IS NULL
+            """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue(address.Tenant);
+        cmd.Parameters.AddWithValue(address.InvocationId);
+        cmd.Parameters.AddWithValue(address.Scope);
+        cmd.Parameters.AddWithValue(address.Generation);
+        return await cmd.ExecuteScalarAsync(cancellationToken) is DateTime stamp ? new DateTimeOffset(stamp) : null;
+    }
+
+    internal static async Task<DurablePendingRecovery> RecoverAdmissionAsync(
+        WorkflowTransactionContext context, string service, WorkflowRunIdentity run, Guid runId, DispatchAddress address,
+        string actor, CancellationToken cancellationToken)
+    {
+        if (run.Tenant != address.Tenant || run.ActivationId is null || address.InvocationId == Guid.Empty)
+        {
+            return DurablePendingRecovery.Unavailable;
+        }
+
+        var tx = context.Transaction;
+        await using var cmd = new NpgsqlCommand(
+            "SELECT * FROM bifrost_server.recover_admission_v1($1,$2,$3,$4,$5,$6,$7,$8,$9)", tx.Connection, tx);
+        cmd.Parameters.AddWithValue(service);
+        cmd.Parameters.AddWithValue(run.Tenant);
+        cmd.Parameters.AddWithValue(address.Scope);
+        cmd.Parameters.AddWithValue(address.Generation);
+        cmd.Parameters.AddWithValue(address.InvocationId);
+        cmd.Parameters.AddWithValue(runId);
+        cmd.Parameters.AddWithValue(run.ActivationId);
+        cmd.Parameters.AddWithValue(run.GraphDigest);
+        cmd.Parameters.AddWithValue(actor);
+        List<DurableAdmissionMessage> wakes = [];
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (reader.GetString(0) != "Queued")
+                {
+                    return reader.GetString(0) switch
+                    {
+                        "Expired" => DurablePendingRecovery.Expired,
+                        "Full" => DurablePendingRecovery.Full,
+                        "AlreadyQueued" => DurablePendingRecovery.AlreadyQueued,
+                        _ => throw new InvalidOperationException("Unknown admission recovery result."),
+                    };
+                }
+
+                wakes.Add(new(new(run.Tenant, reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3)), WakeToken: reader.GetGuid(4)));
+            }
+        }
+
+        if (wakes.Count == 0)
+        {
+            return DurablePendingRecovery.Unavailable;
+        }
+
+        foreach (var wake in wakes)
+        {
+            await context.SendTracedAsync(wake);
+        }
+
+        await context.ObserveWriteAsync("pending-admission-recovered", cancellationToken);
+        return DurablePendingRecovery.Queued;
+    }
+
     internal static async Task<(string Pool, AllocationReceipt? Receipt)?> ReadManualIntentAsync(
         NpgsqlTransaction transaction, DispatchAddress address, CancellationToken cancellationToken)
     {
@@ -506,7 +577,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         "stop_ev.actor, stop_ev.reason, stop_ev.recorded_at, stop_ev.target_deployment_id, " +
         KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_checkpoint AS wc
-        JOIN bifrost_server.workflow_run AS wr
+        JOIN bifrost_server.workflow_run_generations AS wr
           ON wr.run_id = wc.run_id
         LEFT JOIN LATERAL (
             SELECT oe.actor, oe.reason, oe.recorded_at, oe.target_deployment_id
@@ -712,6 +783,117 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
         return await TryReadKernelRunAsync(dataSource, conn, null, tenant, workflowName, workflowVersion, scope, cancellationToken, generation);
+    }
+
+    internal static async Task<(Guid Invocation, long Revision)?> ReadPublicationSourceAsync(
+        NpgsqlTransaction tx, string serviceSchema, WorkflowRunIdentity run, CancellationToken cancellationToken)
+    {
+        if (run.ActivationId is null)
+        {
+            return null;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT (cp.staged_dispatch->>'i')::uuid, r.revision
+            FROM bifrost_server.workflow_run AS r
+            JOIN bifrost_server.workflow_checkpoint AS cp ON cp.run_id = r.run_id
+                AND cp.generation = r.generation AND cp.revision = r.revision - 1
+            WHERE r.tenant = $1 AND r.scope = $2 AND r.workflow_name = $3 AND r.workflow_version = $4
+                AND r.generation = $5 AND r.service_schema = $6 AND r.graph_digest = $7 AND r.deployment_id = $8
+                AND r.status = 'Succeeded' AND r.current_node IS NULL AND r.active_work_id IS NULL
+                AND cp.staged_dispatch->>'i' IS NOT NULL
+            """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue(run.Tenant);
+        cmd.Parameters.AddWithValue(run.Scope);
+        cmd.Parameters.AddWithValue(run.Workflow.Name);
+        cmd.Parameters.AddWithValue(run.Workflow.Version);
+        cmd.Parameters.AddWithValue(run.Generation);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(run.GraphDigest);
+        cmd.Parameters.AddWithValue(run.ActivationId);
+        await using var row = await cmd.ExecuteReaderAsync(cancellationToken);
+        return await row.ReadAsync(cancellationToken) ? (row.GetGuid(0), row.GetInt32(1)) : null;
+    }
+
+    internal static async Task<IReadOnlyList<WorkflowRunIdentity>> ReadChildIdentitiesAsync(
+        DurableRecordStore store, WorkflowRunIdentity parent, CancellationToken cancellationToken)
+    {
+        await using var query = store.DataSource.CreateCommand(
+            """
+            SELECT c.scope, c.generation, c.workflow_name, c.workflow_version, c.graph_digest, c.deployment_id
+            FROM bifrost_server.workflow_run_generations p
+            JOIN bifrost_server.workflow_child_link l ON l.parent_run_id = p.run_id AND l.parent_generation = p.generation
+            JOIN bifrost_server.workflow_run_generations c ON c.tenant = l.parent_tenant AND c.scope = l.child_scope
+                AND c.workflow_name = l.child_workflow_name AND c.workflow_version = l.child_workflow_version
+                AND c.generation = l.child_generation AND c.service_schema = l.service_schema
+            WHERE p.tenant = $1 AND p.workflow_name = $2 AND p.workflow_version = $3 AND p.scope = $4
+                AND p.generation = $5 AND p.graph_digest = $6 AND ($7 IS NULL OR p.deployment_id = $7)
+                AND p.service_schema = $8 AND l.service_schema = p.service_schema AND l.parent_tenant = p.tenant
+            ORDER BY l.parent_revision, l.call_id
+            """);
+        query.Parameters.AddWithValue(parent.Tenant);
+        query.Parameters.AddWithValue(parent.Workflow.Name);
+        query.Parameters.AddWithValue(parent.Workflow.Version);
+        query.Parameters.AddWithValue(parent.Scope);
+        query.Parameters.AddWithValue(parent.Generation);
+        query.Parameters.AddWithValue(parent.GraphDigest);
+        query.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)parent.ActivationId ?? DBNull.Value);
+        query.Parameters.AddWithValue(store.SchemaName);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        var children = new List<WorkflowRunIdentity>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            children.Add(new WorkflowRunIdentity(parent.Tenant, reader.GetString(0), reader.GetInt64(1),
+                new VersionedKey(reader.GetString(2), reader.GetInt32(3)), reader.GetString(4))
+            {
+                ActivationId = reader.GetString(5),
+            });
+        }
+
+        return children;
+    }
+
+    internal static async ValueTask<DispatchVisit> ReadDispatchVisitAsync(
+        DurableRecordStore store, ResolvedKernelWork work, DispatchIntent intent, CancellationToken cancellationToken)
+    {
+        await using var query = store.DataSource.CreateCommand(
+            """
+            SELECT work_id, revision, outcome_kind::integer, false FROM bifrost_allocation.intent
+            WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4
+            UNION ALL
+            SELECT NULL::uuid, 0::bigint, NULL::integer, true FROM bifrost_server.workflow_admission_hold
+            WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4 AND recovered_at IS NULL
+            """);
+        query.Parameters.AddWithValue(intent.Run.Tenant);
+        query.Parameters.AddWithValue(intent.InvocationId);
+        query.Parameters.AddWithValue(intent.Run.Scope);
+        query.Parameters.AddWithValue(intent.Run.Generation);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        if (await reader.ReadAsync(cancellationToken))
+        {
+            Guid? id = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetGuid(0);
+            var phase = reader.GetBoolean(3) ? DispatchPhase.AwaitingReview :
+                id is null ? DispatchPhase.AwaitingAdmission :
+                await reader.IsDBNullAsync(2, cancellationToken) ? DispatchPhase.AwaitingOutcome :
+                reader.GetInt32(2) == (int)AllocationOutcomeKind.ReviewRequired ? DispatchPhase.AwaitingReview : DispatchPhase.Completed;
+            bool resumed = work.RunRow.Revision > work.StepRevision || work.RunRow.Status == "ReviewRequired";
+            if (id.HasValue && !resumed)
+            {
+                phase = DispatchPhase.AwaitingOutcome;
+            }
+
+            return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0);
+        }
+
+        var state = work.TerminalOutcome switch
+        {
+            AllocationOutcomeKind.ReviewRequired => DispatchPhase.AwaitingReview,
+            not null => DispatchPhase.Completed,
+            _ when work.RunRow.ActiveWorkId is not null => DispatchPhase.AwaitingOutcome,
+            _ => DispatchPhase.AwaitingAdmission,
+        };
+        return new DispatchVisit(intent, state, work.RunRow.ActiveWorkId);
     }
 
     internal static async ValueTask<StoredKernelRunRow?> TryReadKernelRunByRunIdAsync(

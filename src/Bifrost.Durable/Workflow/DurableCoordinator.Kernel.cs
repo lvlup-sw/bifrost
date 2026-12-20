@@ -253,7 +253,7 @@ public sealed partial class DurableCoordinator
             execution.Table.Nodes.TryGetValue(immediateCoordEnd, out var immediateCoordEndDef) &&
             immediateCoordEndDef.Emit is not null;
 
-        if (partition is not null || run.Generation > 1 || hasImmediateCoordEmission ||
+        if (kernelService.ManualDispatch || partition is not null || run.Generation > 1 || hasImmediateCoordEmission ||
             transition.WaitKind != KernelWaitKind.None || transition.Status == "Failed")
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
@@ -334,7 +334,7 @@ public sealed partial class DurableCoordinator
         transactions.ValidateCallerTransaction(transaction);
         var conn = transaction.Connection!;
         string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
-        if (transactions.Observer is { } observer)
+        if (!kernelService.ManualDispatch && transactions.Observer is { } observer)
         {
             await observer.ReachAsync(
                 new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.BeforeBegin, deliveryId.ToString("N")),
@@ -533,7 +533,7 @@ public sealed partial class DurableCoordinator
                 },
                 cancellationToken);
 
-            if (transactions.Observer is { } obs)
+            if (!kernelService.ManualDispatch && transactions.Observer is { } obs)
             {
                 await obs.ReachAsync(
                     new TransactionCheckpoint(ExecutionTransaction.Request, TransactionMoment.AfterWrite, deliveryId.ToString("N"), "documents"),

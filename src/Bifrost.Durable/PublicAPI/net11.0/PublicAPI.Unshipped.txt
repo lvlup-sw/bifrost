@@ -155,7 +155,33 @@ Bifrost.Durable.Workflow.DurableRecordStoreOptions
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DatabaseSchemaName.get -> string!
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DatabaseSchemaName.init -> void
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions(string! DatabaseSchemaName) -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>
+Bifrost.Durable.Workflow.DurableRunState<TState>.CurrentInvocation.get -> System.Guid?
+Bifrost.Durable.Workflow.DurableRunState<TState>.CurrentInvocation.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.CursorId.get -> System.Guid?
+Bifrost.Durable.Workflow.DurableRunState<TState>.CursorId.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.DurableRunState(Bifrost.Execution.Continuation.WorkflowRunIdentity! Run, long Revision, TState State, string? NextNode, System.Guid? CursorId, System.Guid? FirstInvocation, System.Guid? CurrentInvocation, string? IngressActor, Bifrost.Services.EdgeKind? TerminalOutcome) -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.FirstInvocation.get -> System.Guid?
+Bifrost.Durable.Workflow.DurableRunState<TState>.FirstInvocation.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.IngressActor.get -> string?
+Bifrost.Durable.Workflow.DurableRunState<TState>.IngressActor.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.NextNode.get -> string?
+Bifrost.Durable.Workflow.DurableRunState<TState>.NextNode.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.Revision.get -> long
+Bifrost.Durable.Workflow.DurableRunState<TState>.Revision.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.Run.get -> Bifrost.Execution.Continuation.WorkflowRunIdentity!
+Bifrost.Durable.Workflow.DurableRunState<TState>.Run.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.State.get -> TState
+Bifrost.Durable.Workflow.DurableRunState<TState>.State.init -> void
+Bifrost.Durable.Workflow.DurableRunState<TState>.TerminalOutcome.get -> Bifrost.Services.EdgeKind?
+Bifrost.Durable.Workflow.DurableRunState<TState>.TerminalOutcome.init -> void
 Bifrost.Durable.Workflow.DurableStandaloneJobStore.DurableStandaloneJobStore(Bifrost.Durable.Workflow.WorkflowTransactions! transactions, Bifrost.Durable.Allocation.PostgresAllocator! allocator, Bifrost.Execution.Continuation.WorkflowActivationCatalog! activations, Bifrost.Durable.Workflow.DurableDispatchRoutes! routes, Bifrost.Execution.IJobStartPolicy! policy, System.Collections.Generic.IEnumerable<Bifrost.Execution.RemoteJobInput!>! inputs, Bifrost.Durable.Workflow.DurableRecordStore! documents, Npgsql.NpgsqlDataSource! database, Bifrost.Durable.Workflow.DurableProducerCatalog! catalog, Bifrost.Durable.Workflow.DurableDispatcher! dispatcher, System.TimeSpan admissionWindow) -> void
+Bifrost.Durable.Workflow.DurableWorkflowRunReader
+Bifrost.Durable.Workflow.DurableWorkflowRunReader.DurableWorkflowRunReader(Bifrost.Durable.Workflow.DurableRecordStore! store, Bifrost.Execution.Continuation.WorkflowActivationCatalog! catalog) -> void
+Bifrost.Durable.Workflow.DurableWorkflowRunReader.ReadAsync<TState>(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TState>! stateType, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableRunState<TState>?>
+Bifrost.Durable.Workflow.DurableWorkflowRunReader.ReadChildrenAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! parent, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Execution.Continuation.WorkflowRunIdentity!>!>!
+Bifrost.Durable.Workflow.DurableWorkflowRunReader.ReadDispatchAsync(string! tenant, System.Guid invocation, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Execution.Continuation.DispatchVisit?>
+Bifrost.Durable.Workflow.DurableWorkflowRunReader.ReadHistoryAsync(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Durable.Workflow.WorkflowHistoryEntry!>!>!
 Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal.WorkflowEffectJournal(Npgsql.NpgsqlDataSource! dataSource, Bifrost.Durable.Workflow.WorkflowTransactions! transactions, Bifrost.Durable.Allocation.PostgresAllocator! allocator, Bifrost.Durable.Workflow.Effects.WorkflowEffectProtections! protections, Bifrost.Durable.Workflow.DurableOutcomeWriter? outcomeWriter, Bifrost.Durable.Workflow.DurableRecordStore! documents, Bifrost.Durable.Workflow.Effects.IWorkflowPreAdmissionCloser? preAdmissionCloser = null) -> void
 Bifrost.Durable.Workflow.IDurableInboxTransaction
 Bifrost.Durable.Workflow.IDurableInboxTransaction.ConfirmCommitted(Bifrost.Durable.Workflow.DurableMessageEnvelope! incoming) -> void
@@ -558,3 +584,4 @@ Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void
 static Bifrost.Durable.Workflow.DurableDispatchRoutes.ManifestOf(Bifrost.Services.Compilation.CompiledService! service) -> Bifrost.Services.Compilation.DispatcherManifest!
 Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind.PublishedProgram = 9 -> Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind
+static Bifrost.Durable.Workflow.DurableWorkflowRunReader.Key(Bifrost.Execution.Continuation.WorkflowRunIdentity! run) -> System.Guid

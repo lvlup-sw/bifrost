@@ -626,6 +626,14 @@ internal abstract partial class WorkflowKernel
     /// the recovery fence, so a pool with nothing to do costs this statement and the rollback.
     /// </summary>
     private const string CarrierIntakeProbeSql = """
+        WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS sampled_at),
+        carrier_times AS (
+            SELECT greatest(i.lease_expires_at, i.supervisor_retry_at, i.external_recheck_at) AS ready_at
+            FROM bifrost_allocation.open_work AS ow
+            JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
+            WHERE ow.pool = $1 AND i.outcome_kind IS NULL
+              AND starts_with(i.payload, '{"bifrost.kernel.run":')
+        )
         SELECT ARRAY[
             (EXISTS (
                 SELECT 1
@@ -634,26 +642,10 @@ internal abstract partial class WorkflowKernel
                 WHERE p.pool = $1
                   AND i.work_id IS NULL
                   AND starts_with(i.payload, '{"bifrost.kernel.run":')))::int::bigint,
-            (EXISTS (
-                SELECT 1
-                FROM bifrost_allocation.open_work AS ow
-                JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
-                WHERE ow.pool = $1
-                  AND i.outcome_kind IS NULL
-                  AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())
-                  AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
-                  AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
-                  AND starts_with(i.payload, '{"bifrost.kernel.run":')))::int::bigint,
-            COALESCE((
-                SELECT floor(extract(epoch FROM min(CASE
-                    WHEN i.lease_expires_at > clock_timestamp() THEN i.lease_expires_at
-                    ELSE i.external_recheck_at END)) * 1000)::bigint
-                FROM bifrost_allocation.open_work AS ow
-                JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
-                WHERE ow.pool = $1
-                  AND i.outcome_kind IS NULL
-                  AND (i.lease_expires_at > clock_timestamp() OR (i.lease_id IS NULL AND i.external_recheck_at > clock_timestamp()))
-                  AND starts_with(i.payload, '{"bifrost.kernel.run":')), -1)]
+            COALESCE(bool_or(ready_at <= sampled_at OR ready_at IS NULL), false)::int::bigint,
+            COALESCE(ceil(extract(epoch FROM min(ready_at) FILTER (WHERE ready_at > sampled_at)) * 1000)::bigint, -1)]
+        FROM carrier_times
+        CROSS JOIN sample
         """;
 
     private const string KernelIntentPayloadSql =
@@ -778,7 +770,7 @@ internal abstract partial class WorkflowKernel
         }
 
         DateTimeOffset? earliest = probe[2] < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(probe[2]);
-        return new CarrierIntake(taken, earliest, probe[0] == 1);
+        return new CarrierIntake(taken, earliest, probe[0] == 1 || probe[1] == 1);
     }
 
     internal virtual AllocationLimits? ResolveGrantLimits(string pool, PinnedSelection selection, AllocationLimits limits) =>

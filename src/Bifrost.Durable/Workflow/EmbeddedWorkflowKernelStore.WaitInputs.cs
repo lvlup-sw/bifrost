@@ -7,6 +7,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -21,6 +22,113 @@ namespace Bifrost.Durable.Workflow;
 /// </summary>
 internal static partial class EmbeddedWorkflowKernelStore
 {
+    internal static Task<bool> ReplaceWakeAsync(
+        WorkflowTransactions transactions, WorkflowRunIdentity run, Guid cursor, Guid token, string kind, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, token, null, new RecoveryScope(run.Tenant, run.Scope),
+            async (context, ct) =>
+            {
+                await using var command = new NpgsqlCommand(
+                    "SELECT bifrost_server.replace_wake_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    context.Transaction.Connection, context.Transaction);
+                command.Parameters.AddWithValue(transactions.DocumentStore.Options.DatabaseSchemaName);
+                command.Parameters.AddWithValue(run.Tenant);
+                command.Parameters.AddWithValue(run.Workflow.Name);
+                command.Parameters.AddWithValue(run.Workflow.Version);
+                command.Parameters.AddWithValue(run.Scope);
+                command.Parameters.AddWithValue(run.Generation);
+                command.Parameters.AddWithValue(run.GraphDigest);
+                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)run.ActivationId ?? DBNull.Value);
+                command.Parameters.AddWithValue(kind);
+                command.Parameters.AddWithValue(cursor);
+                command.Parameters.AddWithValue(token);
+                return await command.ExecuteScalarAsync(ct) is true;
+            }, cancellationToken);
+
+    internal static async Task<DurableSleepResult> WakeSleepAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+        DurableSleepWake message, CancellationToken cancellationToken)
+    {
+        var run = message.Run;
+        var key = KeyOf(run);
+        var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(key, null, cancellationToken);
+        if (view is null || view.Generation.Value != run.Generation || view.GraphDigest != run.GraphDigest ||
+            (run.ActivationId is not null && run.ActivationId != view.DeploymentId))
+        {
+            return new(null);
+        }
+
+        var pinned = run with { ActivationId = view.DeploymentId };
+        var host = KernelWaitHost.For(transactions, activations, routes, pinned);
+        var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, view.DeploymentId, view.GraphDigest, run.Generation);
+        if (view.VisitKind == WorkflowKernel.WaitKindSleep && view.Visit == message.CursorId &&
+            view.VisitWakeToken == message.WakeToken && view.VisitDeadline > view.Now)
+        {
+            if (await ReplaceWakeAsync(transactions, pinned, message.CursorId, message.WakeToken, "early-sleep", cancellationToken))
+            {
+                return new(null);
+            }
+        }
+
+        if (view is { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindSleep, Node: not null, StateJson: not null } &&
+            view.Visit == message.CursorId && view.VisitWakeToken == message.WakeToken && view.VisitDeadline <= view.Now)
+        {
+            var due = new WorkflowKernel.DueSleepCursor(
+                run.Tenant, kernelRun, message.CursorId, view.Revision, view.Node, null, view.StateJson, view.LoopsJson ?? "{}",
+                view.StagedJson, view.OriginJson, WorkflowKernel.QueueKindSleepWake);
+            var transition = DurableCoordinator.PlanEmbeddedKernelSleepWake(activations, routes, due, view.Now);
+            if (transition is not null)
+            {
+                var input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.Sleep,
+                    WorkflowKernel.VisitId.From(message.CursorId), WorkflowKernel.WakeToken.From(message.WakeToken));
+                var outcome = await ApplyKernelInputAsync(host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken);
+                if (outcome.Applied)
+                {
+                    await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, outcome, cancellationToken);
+                }
+            }
+        }
+
+        WorkflowSleepDocument receipt;
+        await using (var command = host.DataSource.CreateCommand(
+            """
+            SELECT node_key, opened_at, due_at, resolved_at, successor_invocation
+            FROM bifrost_server.workflow_timer
+            WHERE service_schema = $1 AND tenant = $2 AND workflow_name = $3 AND workflow_version = $4
+                AND scope = $5 AND generation = $6 AND timer_id = $7 AND wake_token = $8 AND status = 'Fired'
+            """))
+        {
+            command.Parameters.AddWithValue(host.ServiceSchema);
+            command.Parameters.AddWithValue(run.Tenant);
+            command.Parameters.AddWithValue(run.Workflow.Name);
+            command.Parameters.AddWithValue(run.Workflow.Version);
+            command.Parameters.AddWithValue(run.Scope);
+            command.Parameters.AddWithValue(run.Generation);
+            command.Parameters.AddWithValue(message.CursorId);
+            command.Parameters.AddWithValue(message.WakeToken);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return new(null);
+            }
+
+            var opened = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            var dueAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+            var completed = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+            var origin = view.OriginJson is { } json
+                ? JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin)
+                : null;
+            receipt = new WorkflowSleepDocument(message.CursorId, pinned, reader.GetString(0), opened, dueAt - opened, dueAt,
+                message.WakeToken, completed >= origin?.ExecutionDeadline ? DurableSleepOutcome.Expired : DurableSleepOutcome.Completed, completed)
+            {
+                SuccessorInvocation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetGuid(4),
+            };
+        }
+
+        return new(receipt, receipt.SuccessorInvocation is { } successor
+            ? await ReconstructKernelIntentAsync(host, run.Tenant, successor, cancellationToken)
+            : null);
+    }
+
     /// <summary>Delivers a signal in the transaction of a caller. The caller owns the commit.</summary>
     /// <returns>Null when the PostgreSQL kernel does not own the run. If not, the result and the work after the commit of the caller.</returns>
     /// <remarks>

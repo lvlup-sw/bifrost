@@ -103,11 +103,13 @@ public sealed class DurableDispatcher(
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
             cancellationToken);
         var document = staged ?? await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        if (document is null && transactions.EmbeddedKernel is { ManualDispatch: true } kernel)
+        if (document is null && transactions.EmbeddedKernel is { AcceptsManualAdmission: true } kernel)
         {
             if (observed is null || observed.VisitGeneration != address.Generation)
             {
-                return new(AdmissionStatus.UnknownInvocation);
+                return new(await EmbeddedWorkflowKernelStore.ReadAdmissionHoldAsync(context.Transaction, address, cancellationToken) is not null
+                    ? AdmissionStatus.PendingOverloaded
+                    : AdmissionStatus.UnknownInvocation);
             }
 
             return observed.ActiveGeneration != address.Generation

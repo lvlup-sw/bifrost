@@ -26,7 +26,7 @@ internal enum PublicationDisposition
 internal sealed record PublicationResult(PublicationDisposition Disposition, string? Path = null, string? Sha256 = null);
 
 internal sealed class ExportPublication(
-    ExportGenerationFence fence, DurableRecordStore documents, string candidates,
+    ExportGenerationFence fence, DurableWorkflowRunReader runs, string candidates,
     ExportFileDestination destination, WorkflowEffectJournal effects, IServiceScopeFactory scopes)
 {
     internal Task<WorkflowStartResult> StartAsync(WorkflowRunIdentity run, ExportState initial, CancellationToken ct) =>
@@ -154,13 +154,17 @@ internal sealed class ExportPublication(
 
     private async Task<PinnedPublication?> ReadPublicationAsync(WorkflowRunIdentity run, CancellationToken ct)
     {
-        await using var session = documents.QuerySession();
-        var work = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
-        if (work is null || work.Run with { ActivationId = run.ActivationId } != run ||
-            (run.ActivationId is not null && work.Run.ActivationId != run.ActivationId) ||
-            (run.Workflow == OrderExportDefinition.Preparation
-                ? work.State.Deserialize(ExportJson.Default.PrepareExportState)?.Export
-                : work.State.Deserialize(ExportJson.Default.ExportState)) is not { Result: { } output } state ||
+        async ValueTask<DurableRunState<ExportState>?> ReadPreparedAsync()
+        {
+            var prepared = await runs.ReadAsync(run, ExportJson.Default.PrepareExportState, ct);
+            return prepared is null ? null : new(prepared.Run, prepared.Revision, prepared.State.Export, prepared.NextNode,
+                prepared.CursorId, prepared.FirstInvocation, prepared.CurrentInvocation, prepared.IngressActor, prepared.TerminalOutcome);
+        }
+
+        var work = run.Workflow == OrderExportDefinition.Preparation
+            ? await ReadPreparedAsync()
+            : await runs.ReadAsync(run, ExportJson.Default.ExportState, ct);
+        if (work is null || work.State is not { Result: { } output } state ||
             await effects.ReadPublicationAnchorAsync(work.Run, ct) is not { } anchor ||
             work.Revision != anchor.WorkflowRevision)
         {

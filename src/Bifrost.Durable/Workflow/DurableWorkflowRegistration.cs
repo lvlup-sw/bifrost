@@ -190,7 +190,6 @@ public static class DurableWorkflowRegistration
         }
 
         useStorage(services);
-        bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
         if (roles.Any(role => role.Role == ServiceRole.Coordinator))
         {
             DurableSchemaPreflight.Register(services, "workflow");
@@ -241,14 +240,6 @@ public static class DurableWorkflowRegistration
             services.TryAddSingleton<DirectStepExecutionActive>();
             services.TryAddSingleton<DirectStepExecutionHub>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
-        }
-
-        if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Coordinator))
-        {
-            services.TryAddSingleton<EmbeddedWorkflowKernelService>();
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
-                provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
         }
 
         return services;
@@ -467,6 +458,15 @@ public static class DurableWorkflowRegistration
         if (!UsesWorkflowStorage(services))
         {
             throw new InvalidOperationException("Configure Bifrost durable workflow storage before adding a role.");
+        }
+
+        if (activation.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher)
+        {
+            services.TryAddSingleton(provider => new DurableWorkflowRunReader(
+                provider.GetRequiredService<DurableRecordStore>(), provider.GetRequiredService<WorkflowActivationCatalog>()));
+            services.TryAddSingleton<EmbeddedWorkflowKernelService>();
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
+                provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
         }
 
         if (activation.Role == ServiceRole.Coordinator)

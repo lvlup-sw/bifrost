@@ -71,6 +71,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 options.Discovery.DisableConventionalDiscovery();
                 (configureHost ?? AssuranceHostDefinition.Apply)(options, database, role);
                 options.Services.AddWorkflowHistory();
+                options.Services.AddSingleton(new DurableWorkflowOptions());
 
                 var bindings = new AssuranceDefinition.RuntimeBindings();
                 var catalog = AssuranceDefinition.Activation(service, bindings);
@@ -154,7 +155,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
     }
 
     internal AssuranceStateReader StateReader() =>
-        new(this.DataSource, this.Services.GetRequiredService<DurableRecordStore>(), this.Service.Digest);
+        new(this.DataSource, this.Services.GetRequiredService<DurableWorkflowRunReader>(), this.Service.Digest);
 
     internal Task WaitAsync(CancellationToken cancellationToken) => host.WaitForShutdownAsync(cancellationToken);
 
@@ -227,7 +228,7 @@ internal sealed class AssuranceIngress(IServiceScopeFactory scopes)
     }
 }
 
-internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRecordStore documents, string graphDigest)
+internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableWorkflowRunReader runs, string graphDigest)
 {
     internal async Task<bool> IsCurrentAsync(ReviewSnapshot review, CancellationToken cancellationToken)
     {
@@ -246,15 +247,14 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
         ReviewSnapshot review, CancellationToken cancellationToken)
     {
         var expected = AssuranceDefinition.Run(review, graphDigest);
-        await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(expected), cancellationToken);
+        var row = await runs.ReadAsync(expected, StateType<ReviewState>(), cancellationToken);
         if (row is null || row.Run.Tenant != expected.Tenant || row.Run.Scope != expected.Scope ||
             row.Run.Workflow != expected.Workflow || row.Run.Generation != expected.Generation)
         {
             return null;
         }
 
-        var state = AssuranceJson.Read<ReviewState>(row.State);
+        var state = row.State;
         return state.Snapshot == review ? (row.Run, state) : null;
     }
 
@@ -262,45 +262,36 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
         CancellationToken cancellationToken)
     {
         var key = current with { Generation = generation };
-        await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(key), cancellationToken);
+        var row = await runs.ReadAsync(key, StateType<ReviewState>(), cancellationToken);
         if (row is null || row.Run.Tenant != key.Tenant || row.Run.Scope != key.Scope ||
             row.Run.Workflow != key.Workflow || row.Run.Generation != generation)
         {
             return null;
         }
 
-        var snapshot = AssuranceJson.Read<ReviewState>(row.State).Snapshot;
+        var snapshot = row.State.Snapshot;
         return snapshot.Scope == current.Scope && snapshot.Generation == generation && snapshot.Head == slotHead ? row.Run : null;
     }
 
     internal async Task<ReviewSnapshot?> ReadPinnedSnapshotAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
-        var row = await this.LoadRunAsync(run, cancellationToken);
-        return row is null ? null : AssuranceJson.Read<ReviewState>(row.State).Snapshot;
+        var row = await runs.ReadAsync(run, StateType<ReviewState>(), cancellationToken);
+        return row is null ? null : row.State.Snapshot;
     }
 
-    internal async Task<WorkflowRunDocument?> ReadRepairAsync(ReviewSnapshot snapshot, CancellationToken ct)
+    internal async Task<DurableRunState<RepairState>?> ReadRepairAsync(ReviewSnapshot snapshot, CancellationToken ct)
     {
         var handle = AssuranceDefinition.Workflows.RepairFindingV1;
         var run = new WorkflowRunIdentity(snapshot.Tenant, snapshot.Scope, snapshot.Generation, new(handle.Workflow, handle.Version), graphDigest);
-        var row = await this.LoadRunAsync(run, ct);
-        return row is not null && AssuranceJson.Read<RepairState>(row.State).Snapshot == snapshot ? row : null;
+        var row = await runs.ReadAsync(run, StateType<RepairState>(), ct);
+        return row is not null && row.State.Snapshot == snapshot ? row : null;
     }
 
-    private async Task<WorkflowRunDocument?> LoadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
-    {
-        await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
-        return row is not null && (run.ActivationId is null ? row.Run with { ActivationId = null } == run : row.Run == run)
-            ? row : null;
-    }
+    internal ValueTask<DispatchVisit?> ReadVisitAsync(string tenant, Guid invocation, CancellationToken cancellationToken) =>
+        runs.ReadDispatchAsync(tenant, invocation, cancellationToken);
 
-    internal async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation, CancellationToken cancellationToken)
-    {
-        await using var read = documents.QuerySession();
-        return await read.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
-    }
+    internal static System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> StateType<T>() =>
+        (System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>)AssuranceJson.Options.GetTypeInfo(typeof(T));
 }
 
 /// <summary>Applies the sample intake control to the shared durable dispatcher.</summary>

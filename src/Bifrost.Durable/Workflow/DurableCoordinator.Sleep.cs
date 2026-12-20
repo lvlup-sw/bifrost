@@ -60,6 +60,11 @@ public sealed partial class DurableCoordinator
         ArgumentOutOfRangeException.ThrowIfEqual(message.CursorId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(message.WakeToken, Guid.Empty);
 
+        if (transactions.KernelPathEnabled)
+        {
+            return EmbeddedWorkflowKernelStore.WakeSleepAsync(transactions, activations, routes, message, cancellationToken);
+        }
+
         var run = message.Run;
         var cursorId = message.CursorId;
         var wakeToken = message.WakeToken;

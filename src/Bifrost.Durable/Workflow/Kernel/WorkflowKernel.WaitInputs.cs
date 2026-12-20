@@ -1780,7 +1780,8 @@ internal abstract partial class WorkflowKernel
         /// command (<see cref="StartChildrenAsync"/>) from the next revision: the run then waits for its children in the
         /// same commit. The function writes no queue row for this successor.
         /// </summary>
-        internal static WaitSuccessor PassToComposition() => new("Running", null);
+        internal static WaitSuccessor PassToComposition(InvocationId? firstInvocation) =>
+            new("Running", null) { Invocation = firstInvocation };
 
         /// <summary>The run waits again at <paramref name="node"/>.</summary>
         internal static WaitSuccessor WaitAt(string node, WaitTarget wait, string? stagedJson = null)

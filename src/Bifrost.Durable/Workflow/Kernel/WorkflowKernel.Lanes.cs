@@ -80,6 +80,7 @@ internal sealed class CarrierIntent
     /// <param name="admissionWindow">The time from the clock sample of the commit to the admission deadline.</param>
     /// <param name="firstGrantDelay">The time from the clock sample of the commit to the first grant, or null for none.</param>
     /// <param name="priority">The priority within a turn when the pool has no virtual rank.</param>
+    /// <param name="holdOnOverload">Keep the exact request available for authorized recovery if the pending limit is full.</param>
     /// <returns>The intent.</returns>
     internal static CarrierIntent For(
         AllocationRequest request,
@@ -87,7 +88,8 @@ internal sealed class CarrierIntent
         AllocationLimits limits,
         TimeSpan admissionWindow,
         TimeSpan? firstGrantDelay = null,
-        int priority = 0)
+        int priority = 0,
+        bool holdOnOverload = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         if ((request.FairnessKey is null) != (limits.FairnessKey is null))
@@ -117,6 +119,11 @@ internal sealed class CarrierIntent
         using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
+            if (holdOnOverload)
+            {
+                writer.WriteString("hold", request.Deadline);
+            }
+
             writer.WriteString("s", request.Scope);
             writer.WriteString("o", request.OperationKey);
             writer.WriteString("f", Convert.ToHexStringLower(fingerprint));

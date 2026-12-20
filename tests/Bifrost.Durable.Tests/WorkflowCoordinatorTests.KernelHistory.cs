@@ -484,7 +484,8 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
         var service = CompileKernelFourArmForkJoinService();
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var isolated = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        string baseConn = new NpgsqlConnectionStringBuilder(isolated.ConnectionString) { Pooling = true }.ConnectionString;
         string prefix = "khs" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "khs-pool-" + prefix;

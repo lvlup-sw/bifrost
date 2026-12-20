@@ -154,6 +154,24 @@ public sealed partial class WorkflowEffectJournal
     private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, DurableRecordSession session,
         WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
+        if (transactions.KernelPathEnabled &&
+            await EmbeddedWorkflowKernelStore.ReadPublicationSourceAsync(tx, documents.SchemaName, run, cancellationToken) is { } source)
+        {
+            var kernelAddress = new DispatchAddress(run.Tenant, run.Scope, run.Generation, source.Invocation);
+            var kernelVisit = await allocator.ObserveVisitAsync(tx, kernelAddress.Tenant, kernelAddress.Scope, kernelAddress.InvocationId, cancellationToken);
+            if (kernelVisit is not { WorkId: Guid terminalWorkId, CurrentOutcome: { Revision: > 0, Outcome: { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } terminalSuccess } terminalReceipt } ||
+                kernelVisit.VisitGeneration != run.Generation)
+            {
+                return null;
+            }
+
+            var terminalResult = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(terminalWorkId, terminalReceipt.Revision), cancellationToken);
+            return terminalResult is not null && terminalResult.Address == kernelAddress && terminalResult.ActivationId == run.ActivationId &&
+                terminalResult.Digest == terminalSuccess.ResultReference && terminalResult.HasAuthenticDigest()
+                ? new(run, source.Revision, new(kernelAddress, terminalWorkId, terminalReceipt.Revision))
+                : null;
+        }
+
         var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
         if (document?.TerminalOutcome != EdgeKind.Success || document.LastTerminalInvocation is not Guid invocation ||
             document.NextNode is not null || document.CursorId is not null || document.CurrentInvocation is not null ||

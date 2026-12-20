@@ -112,19 +112,19 @@ internal static partial class AssuranceVerification
         Require(conflict.Receipt is null, "A previously committed delivery was reused for a different normalized event.");
         var deferred = await WaitForAsync(async () =>
         {
-            var visit = await reads.ReadVisitAsync(newest.Receipt!.FirstInvocation!.Value, ct);
-            return visit is { WakeToken: not null, Visit.WorkId: null } ? visit : null;
+            var visit = await reads.ReadVisitAsync(Tenant, newest.Receipt!.FirstInvocation!.Value, ct);
+            return visit is { Phase: DispatchPhase.AwaitingAdmission, WorkId: null } ? visit : null;
         }, "durable deferral under saturation", ct);
-        Require(deferred.Visit.Intent.InvocationId == newest.Receipt!.FirstInvocation!.Value && deferred.Visit.Intent.AdmissionDeadline == firstEvent.Deadline,
+        Require(deferred.Intent.InvocationId == newest.Receipt!.FirstInvocation!.Value && deferred.Intent.AdmissionDeadline == firstEvent.Deadline,
             "A saturated pool did not retain the original deferred intent.");
 
         controls.AdmissionsPaused = true;
-        var wake = new DurableAdmissionMessage(deferred.Visit.Intent.Address, deferred.WakeAt, deferred.WakeToken);
+        var wake = new DurableAdmissionMessage(deferred.Intent.Address);
         var held = await host.Services.GetRequiredService<AssuranceAdmissions>().DeliverAsync(wake, null, ct);
         Require(held.Status == AdmissionStatus.Full, "The independent admission pause did not hold the visit.");
         Require((await supervisor.AdvanceAsync(blockerClaim, ct)).Disposition == SupervisorDisposition.Committed,
             "The blocker did not free the shared worker capacity.");
-        Require((await reads.ReadVisitAsync(newest.Receipt!.FirstInvocation!.Value, ct))!.Visit.WorkId is null,
+        Require((await reads.ReadVisitAsync(Tenant, newest.Receipt!.FirstInvocation!.Value, ct))!.WorkId is null,
             "A paused admission allocated after capacity became available.");
         controls.AdmissionsPaused = false;
 
@@ -135,7 +135,7 @@ internal static partial class AssuranceVerification
 
         async Task<SupervisedClaim> ClaimAsync(Guid invocation, string subject)
         {
-            var intent = (await reads.ReadVisitAsync(invocation, ct))!.Visit.Intent;
+            var intent = (await reads.ReadVisitAsync(Tenant, invocation, ct))!.Intent;
             await WaitForAsync(() => ReadWorkAsync(reads, intent.InvocationId, ct), subject, ct);
             var work = (await ReadWorkAsync(reads, intent.InvocationId, ct))!.Value;
             return await supervisor.ClaimAsync(intent.Address, work, ct) ??
@@ -230,7 +230,7 @@ internal static partial class AssuranceVerification
     }
 
     private static async Task<Guid?> ReadWorkAsync(AssuranceStateReader reader, Guid invocation, CancellationToken ct) =>
-        (await reader.ReadVisitAsync(invocation, ct))?.Visit.WorkId;
+        (await reader.ReadVisitAsync(Tenant, invocation, ct))?.WorkId;
 
     private static async Task<Bifrost.Contracts.ArtifactRefV1?> EvidenceAsync(AssuranceStateReader reader, ReviewSnapshot review, CancellationToken ct) =>
         (await reader.ReadAsync(review, ct))?.Evidence;

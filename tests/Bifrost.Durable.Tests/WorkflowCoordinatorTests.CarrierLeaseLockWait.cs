@@ -115,6 +115,15 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         [Test]
+        public async Task ACarrierWakeSurvivesTheLastLocalPlaceBeingBusy()
+        {
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried: false, TimeSpan.Zero, LongLease);
+            await bench.CheckDeferredWakeAsync();
+            bench.FailTheFirstAttempt();
+            await bench.AssertTheRunSucceedsAfterTwoAttemptsAsync();
+        }
+
+        [Test]
         [Arguments(false)]
         [Arguments(true)]
         public async Task TheCarrierSqlFromBeforeTheFixWritesAfterTheExpiryInTheSameCase(bool park)
@@ -820,6 +829,21 @@ public sealed partial class WorkflowCoordinatorTests
                 await connection.OpenAsync();
                 await using NpgsqlCommand command = new(sql, connection);
                 await command.ExecuteNonQueryAsync();
+            }
+
+            public async Task CheckDeferredWakeAsync()
+            {
+                var kernel = this.host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+                if (!kernel.TryGetPoolKernel(this.Prefix, out var pool))
+                {
+                    throw new InvalidOperationException("Missing carrier pool.");
+                }
+
+                await Assert.That(pool.SlotTracker.AvailableSlots).IsZero();
+                pool.CarrierHint = false;
+                await kernel.SweepPoolAsync(this.Prefix, reclaimExpired: false, CancellationToken.None, checkTimedHorizon: true);
+                using var completed = await kernel.HoldPoolSweepsAsync(CancellationToken.None);
+                await Assert.That(pool.CarrierHint).IsTrue();
             }
 
             private async Task StartRunAsync()

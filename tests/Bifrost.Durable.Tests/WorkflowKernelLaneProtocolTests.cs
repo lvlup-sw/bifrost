@@ -1267,6 +1267,8 @@ public sealed class WorkflowKernelLaneProtocolTests
             .Because("the park clears the lease, adds the delay to its own sample, writes supervisor_waiting false and counts the attempt");
         var before = await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None);
         await Assert.That(before.Steps.Count).IsEqualTo(0).Because("a parked retry is not taken before it is due");
+        await Assert.That(before.EarliestLiveExpiry!.Value).IsGreaterThanOrEqualTo(due!.Value)
+            .Because("the pool timer must round up to the first millisecond at or after the retry deadline");
         await Assert.That(Math.Abs((before.EarliestLiveExpiry!.Value - due!.Value).TotalMilliseconds)).IsLessThan(1.0)
             .Because("the intake reports the due time, so the host arms the pool timer for it");
 

@@ -43,6 +43,14 @@ public sealed partial class DurableCoordinator
             throw new UnauthorizedAccessException("The actor lacks the pending admission recovery grant.");
         }
 
+        if (transactions.EmbeddedKernel is { ManualDispatch: true })
+        {
+            return transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, address.InvocationId, null,
+                new RecoveryScope(address.Tenant, address.Scope),
+                (context, ct) => EmbeddedWorkflowKernelStore.RecoverAdmissionAsync(context,
+                    transactions.DocumentStore.Options.DatabaseSchemaName, run, WorkflowRunDocument.Key(run), address, actor, ct), cancellationToken);
+        }
+
         if (address.Tenant != run.Tenant || address.Scope != run.Scope || address.Generation != run.Generation ||
             address.InvocationId == Guid.Empty)
         {

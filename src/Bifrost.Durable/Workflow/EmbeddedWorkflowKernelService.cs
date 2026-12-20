@@ -97,6 +97,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal bool ManualDispatch { get; private set; }
 
+    internal bool AcceptsManualAdmission => this.ManualDispatch || this.manualSupervision;
+
     private IStepExecutor? stepExecutor;
     private IDurableResultReader? resultReader;
     private IWorkerEffectPlan? effectPlan;
@@ -291,6 +293,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         graphs, customLaunchers, recoveryEnabled: false, resolvedActivations, hasCustomReconciler, kernelTimedRetries: true)
                     : resolvedRoutes.PoolsFor(graphs);
             }
+        }
+        else if (this.coordinatorRoles.Length > 0 && resolvedRoutes is not null && resolvedReader is not null)
+        {
+            var graphs = this.coordinatorRoles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+            supervisedPools = resolvedRoutes.PoolsFor(graphs);
         }
 
         var supervisorLimits = rootServices.GetService<SupervisorLimits>();
@@ -1287,7 +1294,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <returns>A task that completes when the taken steps are dispatched.</returns>
     private async Task TakeCarriedStepsAsync(EmbeddedPoolKernel poolKernel, bool wake, CancellationToken cancellationToken)
     {
-        if (!wake && !poolKernel.CarrierHint)
+        if (wake)
+        {
+            poolKernel.CarrierHint = true;
+        }
+
+        if (!poolKernel.CarrierHint)
         {
             return;
         }
@@ -1307,6 +1319,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         int dispatched = 0;
         try
         {
+            poolKernel.CarrierHint = false;
             var intake = await poolKernel.ClaimCarriedStepsAsync(
                 poolKernel.PoolName,
                 poolKernel.ConfiguredAllocationLimits,
@@ -1315,11 +1328,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 reserved,
                 cancellationToken);
             poolKernel.RecordCarrierIntake();
-            poolKernel.CarrierHint = intake.Waiting || intake.Steps.Count > 0;
+            if (intake.Waiting || intake.Steps.Count > 0)
+            {
+                poolKernel.CarrierHint = true;
+            }
+
             if (intake.EarliestLiveExpiry is { } expiry)
             {
                 poolKernel.ReclaimAtWake = true;
-                poolKernel.ArmLocalWakeTimer(expiry, notifyPeers: false);
+                poolKernel.ArmDatabaseWakeTimer(expiry, notifyPeers: false);
             }
 
             for (int i = 0; i < intake.Steps.Count; i++)
@@ -2069,10 +2086,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             bool parked;
                             if (carrierClaim is not null)
                             {
-                                parked = await poolKernel.TryParkCarrierForRetryAsync(carrierClaim, retryDelay, stoppingToken) is not null;
-                                if (parked)
+                                var due = await poolKernel.TryParkCarrierForRetryAsync(carrierClaim, retryDelay, stoppingToken);
+                                parked = due.HasValue;
+                                if (due is { } retryAt)
                                 {
-                                    poolKernel.ArmLocalWakeTimer(clock.GetUtcNow() + retryDelay, notifyPeers: true);
+                                    poolKernel.ArmDatabaseWakeTimer(retryAt, notifyPeers: true);
                                 }
                             }
                             else
@@ -2934,13 +2952,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             transition.TerminalEndNode)
             ? await this.StageKernelTerminalMessageAsync(poolKernel, transition, originJson, payload.Intent.InvocationId, cancellationToken)
             : null;
+        string terminalResult = string.Empty;
+        if (poolKernel.Supervised && transition.Status == "Succeeded" &&
+            finalOutcome.Kind == AllocationOutcomeKind.Succeeded && typedResult is { } result)
+        {
+            terminalResult = finalOutcome.ResultReference ?? CanonicalJsonDigest.ComputeHex(result.Value);
+            var record = WorkflowResultDocument.ForResult(
+                WorkflowResultDocument.Key(workId, 1), claim.Address, payload.RunIdentity.ActivationId!,
+                payload.Intent.ResultSchema, terminalResult, result.Value);
+            transition.Carry([WorkflowKernel.KernelSideRecord.PublicationResult(workId, record)]);
+        }
+
         holder?.Tracked.InTransition = true;
         bool applied = await poolKernel.EnqueueFusedTerminalStepAsync(
             holder?.RootGrant ?? grant,
             grant,
             lease,
             run,
-            previousResultReference: string.Empty,
+            previousResultReference: terminalResult,
             transition,
             fromDispatcherWorker: holder is not null,
             CancellationToken.None);
@@ -3638,7 +3667,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             limits,
             window,
             grantDelay,
-            route.Priority);
+            route.Priority,
+            holdOnOverload: this.ManualDispatch);
     }
 
     /// <summary>
@@ -4056,8 +4086,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         internal bool Supervised { get; }
 
         /// <summary>
-        /// Gets or sets a value indicating whether the last intake left a hint of more carried work: an intent that waited
-        /// or a step that it took. A sweep that is not a wake probes the pool only while it is set. It starts set.
+        /// Gets or sets a value indicating that the next sweep with room must probe the carrier pool. Only the
+        /// serialized intake clears it, before reading the store. A wake during the read survives an empty result,
+        /// and a wake while another worker holds the last place survives until there is room.
         /// </summary>
         internal bool CarrierHint
         {
@@ -4175,6 +4206,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             get => this.reclaimAtWake;
             set => this.reclaimAtWake = value;
+        }
+
+        internal void ArmDatabaseWakeTimer(DateTimeOffset due, bool notifyPeers)
+        {
+            var remaining = due - this.host.DatabaseNow;
+            this.ArmLocalWakeTimer(this.host.Clock.GetUtcNow() + (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero), notifyPeers);
         }
 
         internal void ArmLocalWakeTimer(DateTimeOffset wakeAtUtc, bool notifyPeers)

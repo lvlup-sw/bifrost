@@ -471,8 +471,14 @@ public sealed partial class DurableOutcomeWriter(
 
         if (manual is not null)
         {
-            await context.SendTracedAsync(new DurableOutcomeMessage(new OutcomeNotification(address, workId, receipt.Revision)));
+            var manualNotice = new OutcomeNotification(address, workId, receipt.Revision);
+            await context.SendTracedAsync(new DurableOutcomeMessage(manualNotice));
             await context.ObserveWriteAsync("outcome-notice", cancellationToken);
+            if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
+            {
+                context.StageEagerOutcomeResume(manualNotice);
+            }
+
             return committed;
         }
 

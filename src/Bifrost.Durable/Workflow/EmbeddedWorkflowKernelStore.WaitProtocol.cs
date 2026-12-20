@@ -345,7 +345,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             var composition = PlanKernelComposition(
                 host.Activations, host.Routes, host.TerminalMessages, host.Pool, expectedRevision, runOriginJson, transition,
-                host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow(), composesFromRevision: expectedRevision + 1);
+                host.Service?.DatabaseNow ?? throw new InvalidOperationException("Missing workflow kernel clock."), composesFromRevision: expectedRevision + 1);
             if (composition is KernelCompositionPlan.Folded folded)
             {
                 transition = folded.Transition;
@@ -368,7 +368,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
         else if (composes)
         {
-            successor = WorkflowKernel.WaitSuccessor.PassToComposition();
+            successor = WorkflowKernel.WaitSuccessor.PassToComposition(
+                children?.FirstIntent is { } first ? WorkflowKernel.InvocationId.From(first.InvocationId) : null);
         }
         else if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
         {

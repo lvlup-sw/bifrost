@@ -142,6 +142,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             return NotApplied;
         }
 
+        if (transactions.EmbeddedKernel.ManualDispatch)
+        {
+            return await InsertManualStartAsync(transactions, serviceSchema, poolName, tenant, run, runId, operationKey,
+                transition, initialStateJsonOverride ?? transition.StateJson, planned, cancellationToken);
+        }
+
         await using var fence = await EnterFenceAsync(dataSource, cancellationToken);
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
@@ -232,7 +238,23 @@ internal static partial class EmbeddedWorkflowKernelStore
             ControlKernelFor(null, serviceSchema, poolName), poolName, tenant, run, 0, null, transition, planned.Records, tx, cancellationToken,
             plannedComposition: planned.Composition,
             carriers: transactions.EmbeddedKernel);
+        if (applied.Applied && transactions.EmbeddedKernel is { ManualDispatch: true })
+        {
+            var staged = await transactions.ExecuteInCallerTransactionAsync(
+                ExecutionTransaction.Request, deliveryId, tx, async (context, ct) =>
+                {
+                    await StageManualAdmissionsAsync(context, transactions, applied, planned.Composition, ct);
+                    return applied;
+                }, cancellationToken);
+            return (applied, [.. planned.Wakes, new CommittedManualStart(staged.Commit)]);
+        }
+
         return (applied, applied.Applied ? planned.Wakes : []);
+    }
+
+    private sealed class CommittedManualStart(CallerTransactionCommit commit) : IOutboxFlushHandle
+    {
+        public Task FlushAsync(CancellationToken cancellationToken = default) => commit.AfterCommitAsync();
     }
 
     /// <summary>
@@ -287,6 +309,101 @@ internal static partial class EmbeddedWorkflowKernelStore
             composition, [message.Record], new KernelStartMessage(effective.TerminalEndNode!, message.EmissionId, message.Schema), wakes);
     }
 
+    private static async Task<KernelAppliedTransitionOutcome> InsertManualStartAsync(
+        WorkflowTransactions transactions, string serviceSchema, string poolName, string tenant, WorkflowKernel.Run run,
+        Guid runId, string? operationKey, DurableCoordinator.EmbeddedKernelTransition transition, string initialStateJson,
+        KernelStartPlan plan, CancellationToken cancellationToken)
+    {
+        return await transactions.ExecuteScopedAsync(ExecutionTransaction.Request, runId, null, new RecoveryScope(tenant, run.Scope),
+            async (context, ct) =>
+            {
+                var tx = context.Transaction;
+                const string beforeStart = "manual_kernel_start";
+                await tx.SaveAsync(beforeStart, ct);
+                var seeded = await SeedZeroRevisionKernelRunInTxAsync(
+                    tx.Connection!, tx, serviceSchema, tenant, run, runId, operationKey, transition.RunOriginJson,
+                    initialStateJson, transition.LoopsJson, ct);
+                if (!seeded)
+                {
+                    await tx.RollbackAsync(beforeStart, ct);
+                    return NotApplied;
+                }
+
+                var applied = await CommitKernelTransitionAsync(
+                    ControlKernelFor(null, serviceSchema, poolName), poolName, tenant, run, 0, null, transition, plan.Records, tx, ct,
+                    plannedComposition: plan.Composition, carriers: transactions.EmbeddedKernel);
+                if (!applied.Applied)
+                {
+                    await tx.RollbackAsync(beforeStart, ct);
+                    return NotApplied;
+                }
+
+                await StageManualAdmissionsAsync(context, transactions, applied, plan.Composition, ct);
+                foreach (var wake in plan.Wakes)
+                {
+                    WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);
+                }
+
+                await tx.ReleaseAsync(beforeStart, ct);
+                return applied;
+            }, cancellationToken);
+    }
+
+    private static async Task StageManualAdmissionsAsync(
+        WorkflowTransactionContext context, WorkflowTransactions transactions, KernelAppliedTransitionOutcome applied,
+        KernelCompositionPlan? composition, CancellationToken cancellationToken)
+    {
+        if (transactions.EmbeddedKernel is not { ManualDispatch: true } kernel)
+        {
+            return;
+        }
+
+        if (composition is KernelCompositionPlan.Start children)
+        {
+            foreach (var child in children.Runs)
+            {
+                await context.EnlistChildScopeAsync(
+                    new RecoveryScope(child.Run.Tenant, child.Run.Scope), child.Call?.Value ?? child.RunId, cancellationToken);
+                if (child.FirstDispatch is { } dispatch)
+                {
+                    await StageAsync(dispatch);
+                }
+            }
+
+            await context.ObserveWriteAsync("workflow-child-start", cancellationToken);
+        }
+        else if (applied.FirstIntent is { } first)
+        {
+            await StageAsync(first);
+        }
+
+        async Task StageAsync(DispatchIntent intent)
+        {
+            if (await ReadAdmissionHoldAsync(context.Transaction, intent.Address, cancellationToken) is { } parkedAt)
+            {
+                await DurableWorkflowDocuments.OpenCaseAsync(context, intent.Address, 0, "pending-admission-overloaded",
+                    parkedAt, cancellationToken);
+                return;
+            }
+
+            if (transactions.FastPathEnabled && transactions.EagerBridge is { } bridge &&
+                transactions.DispatchRoutes?.Find(intent.Run.GraphDigest, intent.Job) is { } route &&
+                bridge.CanEagerAdmit(new WorkflowVisitDocument(
+                    intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route)))
+            {
+                var admission = await kernel.AdmitManualStepAsync(context.Transaction, intent.Address, false, false, cancellationToken);
+                if (admission.Receipt is not null)
+                {
+                    context.StageCommittedAdmission(admission);
+                    return;
+                }
+            }
+
+            await context.SendTracedAsync(new DurableAdmissionMessage(intent.Address));
+            await context.ObserveWriteAsync("admission-notice", cancellationToken);
+        }
+    }
+
     internal static async Task<KernelAppliedTransitionOutcome> CommitManualOutcomeAsync(
         WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowActivationCatalog activations,
         DurableDispatchRoutes routes, EmbeddedWorkflowKernelService.EmbeddedPoolKernel kernel,
@@ -304,6 +421,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             context.Transaction, cancellationToken, plannedComposition: plan.Composition, carriers: transactions.EmbeddedKernel);
         if (applied.Applied)
         {
+            await StageManualAdmissionsAsync(context, transactions, applied, plan.Composition, cancellationToken);
             foreach (var wake in plan.Wakes)
             {
                 WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);

@@ -149,7 +149,7 @@ try
             }
 
             var repair = await repairs.StatusAsync(review, reader, stopping.Token);
-            Console.WriteLine(JsonSerializer.Serialize(new { repair.NextNode, repair.CursorId, AssuranceJson.Read<RepairState>(repair.State).Candidate },
+            Console.WriteLine(JsonSerializer.Serialize(new { repair.NextNode, repair.CursorId, repair.State.Candidate },
                 AssuranceJson.Options));
             return 0;
         case "--publish":

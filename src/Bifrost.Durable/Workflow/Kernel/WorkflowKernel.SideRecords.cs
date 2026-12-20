@@ -21,14 +21,14 @@ internal abstract partial class WorkflowKernel
     /// records, in the commit of that item and under its claim check.
     /// </summary>
     /// <remarks>
-    /// The set of kinds is closed: the constructor is private, and each of the eight kinds of the side arrays of the
+    /// The set of kinds is closed: the constructor is private, and each of the nine kinds of the side arrays of the
     /// workflow store (migration <c>PortableWorkflows</c>) has one factory.
     /// </remarks>
     internal readonly record struct KernelSideRecord
     {
         private KernelSideRecord(short kind) => this.Kind = kind;
 
-        /// <summary>Gets the record kind of the store, from 1 to 8.</summary>
+        /// <summary>Gets the record kind of the store, from 1 to 9.</summary>
         internal short Kind { get; }
 
         /// <summary>Gets the first id column.</summary>
@@ -72,6 +72,15 @@ internal abstract partial class WorkflowKernel
             ArgumentNullException.ThrowIfNull(effectId);
             return new(1) { Uuid1 = invocation.Value, Uuid2 = work.Value, Uuid3 = fork, Int = armIndex, Big = outcomeRevision, Text1 = node, Text2 = effectId };
         }
+
+        /// <summary>The typed result of the last supervised dispatch, bound to the first outcome of its carrier.</summary>
+        internal static KernelSideRecord PublicationResult(Guid workId, WorkflowResultDocument result) =>
+            new(9)
+            {
+                Uuid1 = workId,
+                Text1 = result.Id,
+                Text5 = System.Text.Json.JsonSerializer.Serialize(result, DurableDefaultJsonContext.Default.WorkflowResultDocument),
+            };
 
         /// <summary>The evidence of a verified inference, staged only for the item whose carrier lease succeeded.</summary>
         internal static KernelSideRecord Inference(WorkflowInferenceEvidenceDocument evidence) =>
