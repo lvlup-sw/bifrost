@@ -67,7 +67,10 @@ public sealed class VirtualPrioritySchemaUpgradeTests
             await old.CommitAsync(ct);
         }
 
+        await connection.CloseAsync();
+        NpgsqlConnection.ClearPool(connection);
         await Assert.That(await ApplyAllocatorAsync(connectionString, "20261204000015_VirtualPriority", ct)).IsEqualTo(0);
+        await connection.OpenAsync(ct);
 
         await using (var handover = await connection.BeginTransactionAsync(ct))
         {

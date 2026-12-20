@@ -553,7 +553,10 @@ public sealed partial class BifrostServerTests
         }
     }
 
-    /// <summary>The old response arrives after the new lease finishes but before the host consumes its continuation.</summary>
+    /// <summary>
+    /// The old response arrives after the new lease finishes but before the host consumes its continuation. Each attempt
+    /// sends a continuation context, because the server keeps only a continuation that it asked for (task 5.2).
+    /// </summary>
     [Test]
     public async Task RecoveredWorkflowLeaseCannotConsumeThePreviousAttemptsContinuation()
     {
@@ -623,14 +626,26 @@ public sealed partial class BifrostServerTests
             ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
         };
         var recovered = prior with { AttemptId = Guid.CreateVersion7(), LeaseId = Guid.CreateVersion7() };
+        var context = new StepContinuationContextV1
+        {
+            WorkflowName = "lease-flow",
+            WorkflowVersion = 1,
+            Scope = "scope-1",
+            DeploymentId = "dep-lease",
+            GraphDigest = digest,
+            CurrentNode = "attempt-0",
+            ExpectedRunRevision = 1,
+            CurrentState = MakeStateEnvelope(JsonSerializer.SerializeToElement(0)),
+            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+        };
 
         var current = new HttpStepExecutor.AttemptArtifacts();
         var late = new HttpStepExecutor.AttemptArtifacts();
-        var first = executor.ExecuteCoreInternalAsync(prior, 1, null, null, null, true, late).AsTask();
+        var first = executor.ExecuteCoreInternalAsync(prior, 1, null, context, null, true, late).AsTask();
         try
         {
             await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await executor.ExecuteCoreInternalAsync(recovered, 2, null, null, null, true, current);
+            await executor.ExecuteCoreInternalAsync(recovered, 2, null, context, null, true, current);
         }
         finally
         {
@@ -639,7 +654,7 @@ public sealed partial class BifrostServerTests
 
         await first;
         var failed = new HttpStepExecutor.AttemptArtifacts();
-        await executor.ExecuteCoreInternalAsync(recovered with { AttemptId = Guid.CreateVersion7() }, 3, null, null, null, true, failed);
+        await executor.ExecuteCoreInternalAsync(recovered with { AttemptId = Guid.CreateVersion7() }, 3, null, context, null, true, failed);
         await Assert.That(failed.Retryable).IsTrue();
         await Assert.That(failed.Continuation).IsNull();
         await Assert.That(current.Retryable).IsFalse();

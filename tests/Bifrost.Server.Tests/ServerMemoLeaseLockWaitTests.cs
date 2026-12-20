@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -49,6 +50,25 @@ public sealed class ServerMemoLeaseLockWaitTests
     private const string Tenant = "tenant-lease";
     private const string Scope = "lease-run-1";
     private const string WorkflowName = "memo-lease-flow";
+
+    private static readonly AsyncLocal<object?> Marker = new();
+
+    private static double StaleResultsThreshold()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        string path = Path.Combine(directory?.FullName ?? throw new InvalidOperationException("The repository root was not found."), "docs", "operations", "portable-alerts.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var rule = document.RootElement.GetProperty("rules").EnumerateArray()
+            .Single(static item => item.GetProperty("name").GetString() == "StaleResults");
+        return rule.GetProperty("instrument").GetString() == "bifrost.workflow.stale_results"
+            ? rule.GetProperty("threshold").GetDouble()
+            : throw new InvalidOperationException("The StaleResults rule reads another instrument.");
+    }
 
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan LongLease = TimeSpan.FromMinutes(5);
@@ -130,6 +150,54 @@ public sealed class ServerMemoLeaseLockWaitTests
         var written = await bench.Store.WriteFencedMemoAsync(bench.Request("expired"));
 
         await Assert.That(StaleWriteViolations(written.Status, before, await bench.ReadRowsAsync())).IsEmpty();
+    }
+
+    /// <summary>
+    /// The alert rule StaleResults reads <c>bifrost.workflow.stale_results</c>. A write under a live lease adds nothing, and
+    /// each write under an expired lease adds one, so that more than the threshold of the rule in
+    /// <c>docs/operations/portable-alerts.json</c> raises it. Only the measurements of this test count: the listener
+    /// takes a measurement that is recorded in the async flow of the test.
+    /// </summary>
+    /// <remarks>Broken control, run by hand: with the counter taken out of the stale return of the memo write, the count stays zero and the test fails.</remarks>
+    [Test]
+    public async Task AStaleMemoWriteCountsOneStaleResultAndAMoreThanTheThresholdRaisesTheAlert()
+    {
+        double threshold = StaleResultsThreshold();
+        long counted = 0;
+        var mine = new object();
+        Marker.Value = mine;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = static (instrument, meterListener) =>
+        {
+            if (instrument.Name == "bifrost.workflow.stale_results")
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) =>
+        {
+            if (ReferenceEquals(Marker.Value, mine))
+            {
+                Interlocked.Add(ref counted, value);
+            }
+        });
+        listener.Start();
+
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
+        var live = await bench.Store.WriteFencedMemoAsync(bench.Request("live"));
+        await Assert.That(live.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        await Assert.That(Interlocked.Read(ref counted)).IsEqualTo(0L);
+
+        await bench.ExpireLeaseAsync();
+        int writes = (int)threshold + 1;
+        for (int index = 0; index < writes; index++)
+        {
+            var stale = await bench.Store.WriteFencedMemoAsync(bench.Request("expired-" + index.ToString(CultureInfo.InvariantCulture)));
+            await Assert.That(stale.Status).IsEqualTo(LeaseFenceStatus.StaleLease);
+        }
+
+        await Assert.That(Interlocked.Read(ref counted)).IsEqualTo(writes);
+        await Assert.That((double)Interlocked.Read(ref counted)).IsGreaterThan(threshold);
     }
 
     [Test]
@@ -832,7 +900,7 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         private static async Task<RunningApp> StartServerAsync(string connectionString, byte[] leaseKey, byte[] transportKey, TimeSpan stepLease)
         {
-            var builder = WebApplication.CreateSlimBuilder();
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
             builder.Services

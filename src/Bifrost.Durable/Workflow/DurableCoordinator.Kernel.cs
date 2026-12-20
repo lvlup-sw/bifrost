@@ -1529,18 +1529,18 @@ public sealed partial class DurableCoordinator
             now);
     }
 
+    /// <summary>
+    /// Gives the time that a sleep waits and its wake instant, with the one planner of the workflow
+    /// (<see cref="WorkflowPlanner.SleepDuration"/>). A format 4 program evaluates its duration expression there, and a
+    /// legacy catalog calls its binding.
+    /// </summary>
     private static (TimeSpan Duration, DateTimeOffset WakeAt) ComputeSleepDurationAndWake(
         CoordinatorExecution execution,
         NodeDefinition sleepNode,
         JsonElement state,
         DateTimeOffset now)
     {
-        TimeSpan duration = sleepNode.Timeout ?? ParseSleepDuration(execution.Bindings.Invoke(sleepNode.Function!, [state]));
-        if (duration < TimeSpan.Zero)
-        {
-            throw new InvalidOperationException($"Sleep node '{sleepNode.Key}' computed a negative duration '{duration}'.");
-        }
-
+        TimeSpan duration = execution.Walker.SleepDuration(sleepNode.Key, sleepNode, state);
         DateTimeOffset wakeAt = duration < DateTimeOffset.MaxValue - now ? now + duration : DateTimeOffset.MaxValue;
         return (duration, wakeAt);
     }

@@ -31,7 +31,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
-public sealed class ServerTransportAuthAndFencingTests
+public sealed partial class ServerTransportAuthAndFencingTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
@@ -765,7 +765,7 @@ public sealed class ServerTransportAuthAndFencingTests
         byte[] leaseKey,
         byte[] transportKey)
     {
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {

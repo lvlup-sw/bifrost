@@ -68,7 +68,7 @@ try
     SchemaPlan plan;
     if (operation == "apply")
     {
-        plan = await SchemaMigrator.ApplyAsync(args[1], args[2], tx, cancel.Token);
+        plan = await SchemaMigrator.UpgradeAsync(args[1], args[2], tx, cancel.Token);
     }
     else
     {

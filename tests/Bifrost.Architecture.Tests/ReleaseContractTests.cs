@@ -45,6 +45,115 @@ public sealed class ReleaseContractTests
         }
     }
 
+    /// <summary>
+    /// Verifies the changelog of the unreleased version has a <c>Breaking:</c> entry for the runs of 4.1.0 that live in
+    /// documents, and names each member that the stack removed (task 5.14).
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task TheChangelogHasABreakingEntryForDocumentRunsAndEachRemovedMember()
+    {
+        string text = File.ReadAllText(RepoTree.RequireFile("CHANGELOG.md"));
+        int start = text.IndexOf("## [Unreleased]", StringComparison.Ordinal);
+        int end = text.IndexOf("\n## [", start + 1, StringComparison.Ordinal);
+        string unreleased = text[start..end];
+        await Assert.That(unreleased).Contains("**Breaking: runs of 4.1.0 that live in Marten documents do not continue.**");
+        await Assert.That(unreleased).Contains("**Breaking: one database cannot serve 4.1.0 and 4.2.0 hosts.**");
+        string[] removed =
+        [
+            "AppendKernelHistoryInTxAsync",
+            "RecordKernelWaitHistoryAsync",
+            "RecordKernelTerminalEmittedAsync",
+            "HasKernelHistoryEntriesAsync",
+            "ReadKernelHistoryEntriesAsync",
+            "KernelWaitHost.RecordHistory",
+            "ExplicitUseWorkflowKernel",
+            "ExplicitKernelEnabled",
+        ];
+        foreach (string member in removed)
+        {
+            await Assert.That(unreleased).Contains(member).Because($"The removed member {member} is not named in the changelog.");
+        }
+    }
+
+    /// <summary>Verifies the consumer notice tells consumers to finish or cancel the document runs on 4.1.0 first.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task TheConsumerNoticeSaysToFinishOrCancelDocumentRunsOn410First()
+    {
+        string notice = File.ReadAllText(RepoTree.RequireFile("docs/handoffs/2026-12-19-portable-workflows-consumer-upgrade.md"));
+        int first = notice.IndexOf("Finish or cancel every workflow run that lives in the Marten document tables of 4.1.0", StringComparison.Ordinal);
+        await Assert.That(first).IsGreaterThan(-1);
+        await Assert.That(first).IsLessThan(notice.IndexOf("## What breaks", StringComparison.Ordinal)).Because("The instruction must come before the list of changes.");
+    }
+
+    /// <summary>Verifies the runbook has the four cutover steps in order: stop, back up, migrate, start.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task TheRunbookHasTheFourCutoverSteps()
+    {
+        string[] lines = File.ReadAllLines(RepoTree.RequireFile("docs/operations/service-release.md"));
+        int heading = Array.IndexOf(lines, "## Cut over from 4.1.0 to 4.2.0");
+        await Assert.That(heading).IsGreaterThan(-1);
+        string[] steps = [.. lines.Skip(heading + 1).TakeWhile(static line => !line.StartsWith("## ", StringComparison.Ordinal)).Where(static line => char.IsDigit(line.FirstOrDefault()))];
+        await Assert.That(steps.Length).IsEqualTo(4);
+        string[] words = ["1. Stop every 4.1.0 host.", "2. Take a verified backup.", "3. Run the migration", "4. Start the 4.2.0 hosts."];
+        for (int index = 0; index < 4; index++)
+        {
+            await Assert.That(steps[index]).StartsWith(words[index]);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the alert rules: the seven faults of the plan, each with a threshold, a meaning and a first step, a query
+    /// that reads the workflow tables or an instrument that the product emits. The runtime tests raise each rule.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task EachPortableAlertRuleIsCompleteAndReadsASignalThatExists()
+    {
+        using var document = Read("docs/operations/portable-alerts.json");
+        var rules = document.RootElement.GetProperty("rules").EnumerateArray().ToArray();
+        string[] expected = ["WorkflowQueueAge", "OverdueTimers", "MissingPrograms", "OpenReviews", "RelayLag", "StaleResults", "ProgramCacheEvictions"];
+        await Assert.That(rules.Select(static rule => rule.GetProperty("name").GetString()!).ToArray()).IsEquivalentTo(expected);
+        string source = string.Join('\n', RepoTree.Files("src", "*.cs").Select(File.ReadAllText));
+        foreach (var rule in rules)
+        {
+            string name = rule.GetProperty("name").GetString()!;
+            foreach (string field in new[] { "id", "kind", "fires", "unit", "severity", "meaning", "firstStep" })
+            {
+                await Assert.That(string.IsNullOrWhiteSpace(rule.GetProperty(field).GetString())).IsFalse().Because($"{name} has no {field}.");
+            }
+
+            await Assert.That(rule.GetProperty("threshold").GetDouble()).IsGreaterThanOrEqualTo(0);
+            if (rule.GetProperty("kind").GetString() == "sql")
+            {
+                string query = rule.GetProperty("query").GetString()!;
+                await Assert.That(query).Contains("bifrost_server.");
+                await Assert.That(query.Contains("clock_timestamp()", StringComparison.Ordinal) || !query.Contains("now()", StringComparison.Ordinal)).IsTrue().Because($"{name} reads a clock other than the database clock.");
+            }
+            else
+            {
+                await Assert.That(source).Contains('"' + rule.GetProperty("instrument").GetString() + '"').Because($"{name} reads an instrument that no code emits.");
+            }
+        }
+    }
+
+    /// <summary>Verifies the benchmark harness serves the six portable arms: the driver, the worker script and the orchestrator name them.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task TheBenchmarkHarnessHasThePortableArms()
+    {
+        string bench = File.ReadAllText(RepoTree.RequireFile("verification/benchmarks/postgres-dispatch/BifrostServerBench/PortableArms.cs"));
+        string compare = File.ReadAllText(RepoTree.RequireFile("verification/benchmarks/postgres-dispatch/compare.py"));
+        RepoTree.RequireFile("verification/benchmarks/postgres-dispatch/BifrostServerBench/portable-arms.mjs");
+        foreach (string arm in new[] { "portable", "approval", "signal", "crosspool", "tsworker", "mtls" })
+        {
+            await Assert.That(bench).Contains($"\"{arm}\"");
+            await Assert.That(compare).Contains($"\"{arm}\"");
+        }
+    }
+
     /// <summary>Verifies the roster releases exactly the contract's profiles.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -75,6 +184,32 @@ public sealed class ReleaseContractTests
             .Distinct(StringComparer.Ordinal).ToArray();
         await Assert.That(outside).IsEmpty()
             .Because($"These ids fall outside the LevelUp.Bifrost* publishing policy: {string.Join(", ", outside)}.");
+    }
+
+    /// <summary>
+    /// Verifies the product release publishes the SDK: the roster names it as an npm archive of the product profile, the
+    /// pack script packs it from a staging manifest, and the publish path has the identity token, the Node runtime and the
+    /// npm version that trusted publishing needs. This is a static check: nothing is published and the registry is not asked.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ProductReleasePublishesTheSdkWithTrustedPublishing()
+    {
+        using var roster = Read(RosterFile);
+        var product = roster.RootElement.GetProperty("product").EnumerateArray()
+            .Select(row => (Id: row.GetProperty("id").GetString()!, Kind: row.GetProperty("kind").GetString()!)).ToArray();
+        var workflow = File.ReadAllText(RepoTree.RequireFile(".github/workflows/publish.yml"));
+        var publishAction = File.ReadAllText(RepoTree.RequireFile(".github/actions/release-publish/action.yml"));
+        var pack = File.ReadAllText(RepoTree.RequireFile("eng/release/pack.sh"));
+        var publishJob = workflow[workflow.IndexOf("\n  publish:", StringComparison.Ordinal)..workflow.IndexOf("\n  release:", StringComparison.Ordinal)];
+
+        await Assert.That(product).Contains(("@lvlup-sw/bifrost", "npm")).Because("the product profile ships the SDK archive");
+        await Assert.That(pack).Contains("pack-sdk.mjs \"$version\" \"$scratch\"").Because("pack.sh packs the SDK at the product version");
+        await Assert.That(publishJob).Contains("id-token: write").Because("npm trusted publishing exchanges the workflow identity token");
+        await Assert.That(publishJob).Contains("environment: bifrost-unified-publish").Because("the publisher is bound to the protected environment");
+        await Assert.That(publishAction).Contains("node-version: '24'").Because("the publish step needs the npm of Node 24");
+        await Assert.That(publishAction).Contains("11.5.1").Because("npm before 11.5.1 cannot publish with trusted publishing");
+        await Assert.That(publishAction).Contains("-- publish \"$PROFILE\" certified").Because("the Release tool publishes every npm row of the roster with provenance");
     }
 
     /// <summary>Verifies the release tool takes every contract value from the contract, never a literal.</summary>

@@ -83,7 +83,25 @@ public sealed class HttpContextBifrostTenantContextAccessor : IBifrostTenantCont
             : null;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// When <see cref="BifrostServerOptions.SingleTenant"/> is set, a caller whose authorized tenant is another tenant is
+    /// forbidden.
+    /// </remarks>
     public TenantAuthorizationVerdict EvaluateAuthorization(out string? tenant)
+    {
+        var verdict = this.EvaluateCallerTenant(out tenant);
+        if (verdict == TenantAuthorizationVerdict.Authorized &&
+            this.options.SingleTenant is { } served &&
+            !string.Equals(tenant, served, StringComparison.Ordinal))
+        {
+            tenant = null;
+            return TenantAuthorizationVerdict.Forbidden;
+        }
+
+        return verdict;
+    }
+
+    private TenantAuthorizationVerdict EvaluateCallerTenant(out string? tenant)
     {
         if (!string.IsNullOrWhiteSpace(AmbientOverride.Value))
         {

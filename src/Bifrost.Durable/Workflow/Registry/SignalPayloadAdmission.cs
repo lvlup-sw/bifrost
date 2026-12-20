@@ -101,6 +101,15 @@ internal sealed class SchemaAdapterDocument
         return true;
     }
 
+    /// <summary>
+    /// Gives the RFC 8785 canonical bytes of an adapter document that a caller sent, so that its digest names one
+    /// document. The bytes are not checked against the contract here: <see cref="TryRead"/> does that.
+    /// </summary>
+    /// <param name="utf8">The UTF-8 JSON that the caller sent.</param>
+    /// <returns>The canonical bytes, or null when the text is not JSON that has a canonical form.</returns>
+    internal static byte[]? Canonicalize(ReadOnlySpan<byte> utf8) =>
+        CanonicalGraphJson.TryCanonicalize(utf8, out var canonical, out _) ? canonical : null;
+
     /// <summary>Moves a payload from the source schema to the target schema.</summary>
     /// <param name="payload">The payload in the source schema.</param>
     /// <returns>The payload in the target schema, as UTF-8 JSON.</returns>

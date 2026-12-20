@@ -314,6 +314,11 @@ internal static partial class Program
                 Require(pkg.GetProperty("name").GetString() == id && pkg.GetProperty("version").GetString() == version
                     && pkg.GetProperty("license").GetString() == "Apache-2.0" && ValidRepository(repo?.StartsWith("git+", StringComparison.Ordinal) == true ? repo[4..] : repo),
                     "Wrong embedded npm identity.");
+                if (id == SdkPackage)
+                {
+                    CheckSdkManifest(pkg);
+                }
+
                 found = true;
             }
             else
@@ -323,6 +328,22 @@ internal static partial class Program
         }
 
         Require(found, "Missing package.json.");
+    }
+
+    internal const string SdkPackage = "@lvlup-sw/bifrost";
+
+    internal const string ContractsPackage = "@lvlup-sw/bifrost-contracts";
+
+    /// <summary>
+    /// The SDK archive is publishable and stands on its own: it is not private, and it needs the contracts package
+    /// at one exact released version, not a range, a tag or a link to a folder of the source tree.
+    /// </summary>
+    internal static void CheckSdkManifest(JsonElement manifest)
+    {
+        Require(!manifest.TryGetProperty("private", out var isPrivate) || isPrivate.ValueKind == JsonValueKind.False, "The SDK archive is private.");
+        Require(manifest.TryGetProperty("dependencies", out var dependencies) && dependencies.TryGetProperty(ContractsPackage, out var contracts)
+            && contracts.ValueKind == JsonValueKind.String && NormalizedVersion().IsMatch(contracts.GetString()!),
+            "The SDK archive must depend on one exact version of " + ContractsPackage + ".");
     }
 
     private static bool ValidRepository(string? value) => value == ReleaseContract.RepositoryUrl || value == ReleaseContract.RepositoryUrl + ".git";
