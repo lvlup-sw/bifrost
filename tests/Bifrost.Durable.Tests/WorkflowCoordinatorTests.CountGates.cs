@@ -338,6 +338,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L);
     }
 
+    private const double BenchmarkRunsPerSecond = 4000.0;
+
+    private static readonly System.Text.RegularExpressions.Regex TimedLoopStatement =
+        new("wolverine_|stamp_held_settlements_v1", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
     private static BatchMeasure? batchResult;
 
@@ -360,6 +365,12 @@ public sealed partial class WorkflowCoordinatorTests
     /// need: statements, WAL, HOT updates, sequential scans and allocator rows. The supervisor polls every second, so its
     /// poll is a small part of the statements, as it is in the benchmark at 4,000 runs a second.
     /// </summary>
+    /// <remarks>
+    /// The timed loops (the supervisor and outbox polls and the deadline sweeper) send a fixed number of statements each
+    /// second, whatever the number of runs. A batch on a loaded host takes longer and so sends more of them, which made the
+    /// figure depend on wall time. The loop statements are therefore charged at the rate of the benchmark: their count for
+    /// each second, divided by 4,000 runs. The statements of the runs themselves are counted in full.
+    /// </remarks>
     private static async Task<BatchMeasure> MeasureThreeStepBatchAsync()
     {
         const int warmup = 64;
@@ -373,10 +384,13 @@ public sealed partial class WorkflowCoordinatorTests
         var writesBefore = await bench.ReadWritesAsync();
         string lsn = await bench.ReadLsnAsync();
         long statements = bench.Exchanges.Exchanges;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
 
         await bench.StartManyAsync("three", measured, warmup);
         await bench.WaitForSucceededAsync(warmup + measured);
+        double seconds = Math.Max(elapsed.Elapsed.TotalSeconds, 1.0);
         long sent = bench.Exchanges.Exchanges - statements;
+        long timed = bench.Exchanges.Log.Skip((int)statements).Take((int)sent).Count(TimedLoopStatement.IsMatch);
         long wal = await bench.WalSinceAsync(lsn);
         var after = await bench.ReadTableStatsAsync(minimumUpdates: before.Updates + (measured * 3L));
         var writesAfter = await bench.ReadWritesAsync();
@@ -387,12 +401,13 @@ public sealed partial class WorkflowCoordinatorTests
             .Take(8)
             .Select(item => item.Key + "=" + item.Delta));
         double hot = (double)(after.HotUpdates - before.HotUpdates) / (after.Updates - before.Updates);
-        var result = new BatchMeasure((double)sent / measured, (double)wal / measured, hot, after.SeqScans - before.SeqScans, after.IntentInserts - before.IntentInserts, string.Empty);
+        double perRun = ((double)(sent - timed) / measured) + (timed / seconds / BenchmarkRunsPerSecond);
+        var result = new BatchMeasure(perRun, (double)wal / measured, hot, after.SeqScans - before.SeqScans, after.IntentInserts - before.IntentInserts, string.Empty);
         return result with
         {
             Detail = string.Create(
                 CultureInfo.InvariantCulture,
-                $"statements/run={result.StatementsPerRun:F4} wal/run={result.WalPerRun:F1} hot={hot:F4} seq={result.SeqScans} intents={result.IntentInserts} writes: {tables}"),
+                $"statements/run={result.StatementsPerRun:F4} (sent={sent}, timed-loop={timed} in {seconds:F1} s) wal/run={result.WalPerRun:F1} hot={hot:F4} seq={result.SeqScans} intents={result.IntentInserts} writes: {tables}"),
         };
     }
 
@@ -639,8 +654,12 @@ public sealed partial class WorkflowCoordinatorTests
         return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
     }
 
+    /// <summary>
+    /// A call of a kernel function by a run. The deadline sweeper calls <c>stamp_held_settlements_v1</c> on each pass, at a
+    /// fixed rate and for no run, so it is not a call of the run and is not counted.
+    /// </summary>
     private static readonly System.Text.RegularExpressions.Regex KernelCall =
-        new(@"bifrost_server\.[a-z_]+_v[0-9]+\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+        new(@"bifrost_server\.(?!stamp_held_settlements_v)[a-z_]+_v[0-9]+\(", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
     /// The services of the host, except its kernel service. A coordinator on these services finds no pool kernel, so each wait call
