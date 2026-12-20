@@ -95,7 +95,7 @@ internal sealed class PortableFunctions : IContinuationBindings
     public long RetainedBytes { get; private set; }
 
     /// <summary>Gets a callback that sees each function before the evaluator runs it. A test uses it to record the order of evaluation.</summary>
-    public Action<BindingReference>? Observer { get; init; }
+    public Action<BindingReference>? Observer { get; set; }
 
     /// <summary>Tells whether a service is a format 4 program, whose function positions carry expressions.</summary>
     /// <param name="service">The compiled service.</param>

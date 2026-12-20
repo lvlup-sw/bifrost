@@ -288,8 +288,9 @@ internal sealed class ServerProgram
         var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(
             execution, routes: null, expectedRunRevision: 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
             ?? throw new InvalidOperationException("The entry of the workflow has no plan.");
+        planned = this.FoldComposition(planned, 0, now);
         return EntersComposition(planned)
-            ? throw new InvalidOperationException($"{ServerProgramPlanner.CompositionUnavailable}: the server does not start a run at a fork or a subworkflow yet.")
+            ? throw new InvalidOperationException($"{ServerProgramPlanner.CompositionUnavailable}: the server cannot persist this composition at entry.")
             : planned;
     }
 
@@ -363,6 +364,7 @@ internal sealed class ServerProgram
             transition.Carry([record]);
         }
 
+        transition = this.FoldComposition(transition, expectedRevision, now);
         return EntersComposition(transition)
             ? this.Unavailable(run, expectedRevision, node, state, loops, WorkflowKernel.DecisionInputKind.Job, invocationId.ToString("D"), now)
             : transition;
@@ -383,6 +385,11 @@ internal sealed class ServerProgram
     {
         var transition = DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
             this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId);
+        if (transition is not null)
+        {
+            transition = this.FoldComposition(transition, expectedRevision, now);
+        }
+
         return transition is not null && EntersComposition(transition)
             ? this.Unavailable(run, expectedRevision, node, state, loops, WorkflowKernel.DecisionInputKind.Signal, deliveryId, now)
             : transition;
@@ -402,6 +409,11 @@ internal sealed class ServerProgram
     {
         var transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
             this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now);
+        if (transition is not null)
+        {
+            transition = this.FoldComposition(transition, expectedRevision, now);
+        }
+
         return transition is not null && EntersComposition(transition)
             ? this.Unavailable(run, expectedRevision, node, state, loops, WorkflowKernel.DecisionInputKind.Approval, outcome.ToString(), now)
             : transition;
@@ -418,6 +430,11 @@ internal sealed class ServerProgram
         var transition = due.QueueKind == WorkflowKernel.QueueKindSignalTimeout
             ? DurableCoordinator.PlanEmbeddedKernelSignalTimeout(this.Catalog, routes: null, pinned, now)
             : DurableCoordinator.PlanEmbeddedKernelSleepWake(this.Catalog, routes: null, pinned, now);
+        if (transition is not null)
+        {
+            transition = this.FoldComposition(transition, due.Revision, now);
+        }
+
         if (transition is null || !EntersComposition(transition))
         {
             return transition;
@@ -484,7 +501,22 @@ internal sealed class ServerProgram
         return new ServerProgram(published.Tenant, service, activation, catalog, functions);
     }
 
-    /// <summary>Tells whether a transition rests at a fork or a subworkflow, which the server does not run yet.</summary>
+    /// <summary>Resolves a join whose arms finish at entry through the same kernel planner as the embedded host.</summary>
+    private DurableCoordinator.EmbeddedKernelTransition FoldComposition(
+        DurableCoordinator.EmbeddedKernelTransition transition, int revision, DateTimeOffset now)
+    {
+        if (!EntersComposition(transition))
+        {
+            return transition;
+        }
+
+        var plan = EmbeddedWorkflowKernelStore.PlanKernelComposition(
+            this.Catalog, routes: null, terminalMessages: null, defaultPool: "default", revision, runOriginJson: null, transition, now);
+        return plan is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded { Wakes.Count: 0 } folded
+            ? folded.Transition
+            : transition;
+    }
+
     private static bool EntersComposition(DurableCoordinator.EmbeddedKernelTransition transition) =>
         transition.WaitKind is KernelWaitKind.Subworkflow or KernelWaitKind.Fork;
 
