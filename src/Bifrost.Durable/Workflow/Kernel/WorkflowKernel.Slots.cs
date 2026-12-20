@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -223,6 +224,108 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
 
         return tcs.Task.WaitAsync(cancellationToken);
+    }
+
+    private const string StartCarriedCallSql =
+        "SELECT o_code, o_started_at FROM bifrost_server.start_carried_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)";
+
+    /// <summary>
+    /// Starts a run whose first step runs in this pool and needs a carrier (DR-8): one call of <c>start_carried_v1</c>, one
+    /// exchange. The commit writes the run, its checkpoint, the allocator intent of the first step and its pending row,
+    /// and never a slot, a queue row or a kernel lease. The allocator grants the carrier after the commit, and the intake
+    /// of the pool takes it. The start does not go through the slot lane, so it is not a queued start and adds nothing
+    /// to the lane counts of DR-15.
+    /// </summary>
+    /// <remarks>
+    /// The carrier intent must name the tenant, the generation and this pool, must be bound to the pending limits and the
+    /// dispatch policy of this pool, and must carry the prepared invocation of <paramref name="continuation"/>. A
+    /// disagreement is a defect of the caller and throws before anything is sent. A run that already exists gives the
+    /// state of that run, and a refusal of the pool configuration or of a pending ceiling gives
+    /// <see cref="WorkflowKernel.QueueFullException"/>. Each refusal writes nothing.
+    /// </remarks>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="run">The run key.</param>
+    /// <param name="operationKey">The operation key of the start, or null.</param>
+    /// <param name="continuation">The first transition of the run. It has a dispatch.</param>
+    /// <param name="carrier">The allocator intent of the first step.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The outcome of the start.</returns>
+    internal async Task<TSnapshot> StartCarriedRunAsync(
+        string tenant,
+        Run run,
+        string? operationKey,
+        Transition continuation,
+        CarrierIntent carrier,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        ArgumentNullException.ThrowIfNull(continuation);
+        ArgumentNullException.ThrowIfNull(carrier);
+        if (!continuation.HasDispatch || continuation.NextNode is null ||
+            continuation.PreparedInvocationId != carrier.Request.InvocationId ||
+            carrier.Request.InvocationId == Guid.Empty ||
+            carrier.Request.Tenant != tenant ||
+            carrier.Request.Generation != run.Generation ||
+            carrier.Request.Pool != this.DefaultPool ||
+            carrier.Pending != this.PendingLimits ||
+            !carrier.Limits.Equals(this.AllocationLimits))
+        {
+            throw new ArgumentException("The carrier intent must carry the prepared first step of the run, its tenant and generation, and the pool and limits of this kernel.", nameof(carrier));
+        }
+
+        Guid runId = continuation.DeterministicRunId ?? Guid.CreateVersion7();
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(StartCarriedCallSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = run.WorkflowName });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = run.WorkflowVersion });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = run.Scope });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = runId });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = run.DeploymentId });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = run.GraphDigest });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = continuation.NextNode });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = continuation.StateJson });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = continuation.LoopsJson });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = operationKey ?? string.Empty });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = Guid.CreateVersion7().ToString("N") });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = continuation.StagedJson });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.PrefixGenerationScope ? string.Empty : continuation.RunOriginJson ?? string.Empty });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.ServiceSchema });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.DefaultPool });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.PendingLimits.Pool });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.PendingLimits.PerTenant });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = carrier.Request.InvocationId });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = carrier.Json });
+        int code;
+        DateTimeOffset? startedAt = null;
+        await using (var call = await this.EnterFenceAsync(cancellationToken))
+        await using (var fenced = await call.ReadFunctionAsync(cmd, cancellationToken))
+        {
+            if (!await fenced.Reader.ReadAsync(cancellationToken))
+            {
+                throw new InvalidOperationException("start_carried_v1 returned no row.");
+            }
+
+            code = fenced.Reader.GetInt32(0);
+            if (code == ResultApplied)
+            {
+                startedAt = await fenced.Reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            }
+        }
+
+        if (startedAt is { } at)
+        {
+            this.ObserveDatabaseTime(at);
+            this.RememberStart(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, started: true);
+            return continuation.Started(tenant, run, runId, at);
+        }
+
+        return code switch
+        {
+            ResultCarrierPoolMismatch or ResultCarrierPendingOverloaded => throw new QueueFullException(this.DefaultPool, tenant),
+            (short)WaitInputCode.Conflict => (await this.QueryWorkflowStateAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, cancellationToken))!,
+            _ => throw new InvalidOperationException($"start_carried_v1 refused the start with code {code}."),
+        };
     }
 
     internal Task<bool> EnqueueFusedTerminalStepAsync(
@@ -653,6 +756,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     /// <summary>Runs the carrier finishes that <paramref name="indexes"/> names and marks the applied ones.</summary>
     private static async Task FinishCarriersAsync(
+        KernelRecoveryFence? fence,
         NpgsqlConnection connection,
         List<PendingFusedTerminalStep> terminalBatch,
         List<int> indexes,
@@ -699,11 +803,13 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, indexes)
             ? FinishCarriersWithSideRecordsCallSql
             : FinishCarriersCallSql;
+        await using var call = await EnterFenceAsync(fence, CancellationToken.None);
         var (tx, held) = await LockCarriersAsync(cmd, FinishCarriersInvocationsIndex, skipHeld);
         await using var carrierTransaction = tx;
         if (held.Count > 0)
         {
             await tx.RollbackAsync();
+            await call.NoMutationAsync();
             List<int> free = [];
             foreach (int index in indexes)
             {
@@ -720,7 +826,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             if (free.Count > 0)
             {
                 await FinishCarriersAsync(
-                    connection, terminalBatch, free, tenants, wfNames, wfVers, scopes, expectedGens, expectedRevs, workIds, prevLeaseIds,
+                    fence, connection, terminalBatch, free, tenants, wfNames, wfVers, scopes, expectedGens, expectedRevs, workIds, prevLeaseIds,
                     prevResults, statusTexts, stateJsons, loopsJsons, applied, busy, sideRecords, skipHeld);
             }
 
@@ -728,15 +834,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
 
         var stagedApplied = new List<int>(indexes.Count);
-        await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
-        while (await reader.ReadAsync(CancellationToken.None))
+        await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
         {
-            stagedApplied.Add(reader.GetInt32(0));
+            while (await fenced.Reader.ReadAsync(CancellationToken.None))
+            {
+                stagedApplied.Add(fenced.Reader.GetInt32(0));
+            }
         }
 
-        await reader.CloseAsync();
         await ApplySettledKernelAttemptsAsync(connection, tx, terminalBatch, stagedApplied);
         await tx.CommitAsync();
+        await call.CommittedAsync();
         for (int i = 0; i < stagedApplied.Count; i++)
         {
             applied[stagedApplied[i]] = true;
@@ -1244,6 +1352,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 if (carrierTerminals is { Count: > 0 })
                 {
                     await FinishCarriersAsync(
+                        this.RecoveryFence,
                         connection,
                         terminalBatch,
                         carrierTerminals,
@@ -1287,6 +1396,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     }
 
                     var deadline = startCount == 1 ? startBatch[0].Continuation.AdmissionDeadline : null;
+                    await using var call = await this.EnterFenceAsync(CancellationToken.None);
                     await using NpgsqlTransaction? advanceTx = needsSettledAttemptTx || deadline.HasValue
                         ? await connection.BeginTransactionAsync(CancellationToken.None)
                         : null;
@@ -1339,8 +1449,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     List<int>? held = null;
                     int queuedStarts = 0;
                     List<int>? appliedWithAttempts = needsSettledAttemptTx ? new List<int>(kernelCount) : null;
-                    await using (var reader = await cmd.ExecuteReaderAsync(CancellationToken.None))
+                    await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
                     {
+                        var reader = fenced.Reader;
                         while (await reader.ReadAsync(CancellationToken.None))
                         {
                             int ord = reader.GetInt32(1);
@@ -1372,6 +1483,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             if (!await reader.IsDBNullAsync(2, CancellationToken.None))
                             {
                                 startedTimes[ord] = await reader.GetFieldValueAsync<DateTimeOffset>(2, CancellationToken.None);
+                                this.ObserveDatabaseTime(startedTimes[ord]!.Value);
                             }
 
                             if (!await reader.IsDBNullAsync(3, CancellationToken.None))
@@ -1406,6 +1518,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         }
 
                         await advanceTx.CommitAsync(CancellationToken.None);
+                        await call.CommittedAsync();
                         if (deadline.HasValue && this.QueueDeniedStarts && canDirect[0] && startedTimes[0].HasValue && !leasedTimes[0].HasValue)
                         {
                             Interlocked.Increment(ref this.pendingQueuedStarts);
@@ -1461,6 +1574,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         try
                         {
                             await FinishCarriersAsync(
+                                this.RecoveryFence,
                                 connection,
                                 terminalBatch,
                                 retry,

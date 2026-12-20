@@ -135,6 +135,12 @@ public sealed partial class PostgresRecoveryRuntimeGate
             _ => Task.CompletedTask,
         };
 
+    /// <summary>Makes the receipt statement of a permit that <see cref="EnterWorkloadAsync"/> granted for a kernel batch.</summary>
+    internal static NpgsqlBatchCommand CreateWorkloadReceiptCommand(IRecoveryMutationPermit permit) =>
+        permit is MutationPermit native
+            ? native.CreateWorkloadReceiptCommand()
+            : throw new ArgumentException("The permit did not come from the independent recovery gate.", nameof(permit));
+
     private sealed class MutationPermit(PostgresRecoveryRuntimeGate owner, RecoveryEpoch epoch, Guid id,
         RecoveryScope? scope, RecoveryMutation mutation, Guid operationId, bool workloadReceipt) : IRecoveryMutationPermit
     {
@@ -172,6 +178,33 @@ public sealed partial class PostgresRecoveryRuntimeGate
             }
 
             await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// Makes the statement that stages the workload receipt of this permit, for a batch of the workflow kernel. The
+        /// kernel sends it after its call, in the same batch, so the receipt commits in the transaction of the call and
+        /// the batch keeps one exchange (DR-10). It returns one row, so the kernel sees that the call before it ran.
+        /// </summary>
+        internal NpgsqlBatchCommand CreateWorkloadReceiptCommand()
+        {
+            if (!workloadReceipt)
+            {
+                throw new InvalidOperationException("A kernel batch permit must stage a workload receipt.");
+            }
+
+            var command = new NpgsqlBatchCommand("""
+                INSERT INTO bifrost_allocation.workload_receipt (permit_id, installation, epoch, tenant, scope, operation_id, mutation)
+                VALUES ($3, $1, $2, $4, $5, $6, $7)
+                RETURNING permit_id
+                """);
+            command.Parameters.Add(new NpgsqlParameter { Value = epoch.Installation });
+            command.Parameters.Add(new NpgsqlParameter { Value = epoch.Value });
+            command.Parameters.Add(new NpgsqlParameter { Value = id });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope?.Tenant ?? DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope?.Scope ?? DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { Value = operationId });
+            command.Parameters.Add(new NpgsqlParameter { Value = (short)mutation });
+            return command;
         }
 
         // The already-registered permit remains unresolved, or the external fence converted it to uncertain.

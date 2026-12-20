@@ -48,7 +48,6 @@ public sealed partial class DurableCoordinator
         var currentActivation = this.ResolveStartActivation(job.Service);
         if (currentActivation is null ||
             !transactions.KernelPathEnabled ||
-            (transactions.RecordHistoryEnabled && !transactions.ExplicitKernelEnabled) ||
             !kernelService.IsReady ||
             grant.Generation != 1 ||
             !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
@@ -62,7 +61,7 @@ public sealed partial class DurableCoordinator
             return null;
         }
 
-        var now = transactions.Clock.GetUtcNow();
+        var now = kernelService.DatabaseNow;
         var inputs = WorkflowActivationInputs.Capture(now, grant.Facts);
         var execution = this.GetExecution(currentActivation, run, inputs, ingressActor: principal.ActorId, workClass: grant.WorkClass);
         using var startBudget = BeginTransitionBudget(execution.Bindings);
@@ -192,7 +191,6 @@ public sealed partial class DurableCoordinator
             immediateEndDef.Emit is not null;
 
         if (hasImmediateEmission ||
-            transactions.RecordHistoryEnabled ||
             startWaitKind is KernelWaitKind.Sleep or KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
@@ -207,8 +205,7 @@ public sealed partial class DurableCoordinator
                 deliveryKey,
                 transition,
                 cancellationToken,
-                initialStateJsonOverride: state.GetRawText(),
-                deliveryIdForHistory: origin.DeliveryId);
+                initialStateJsonOverride: state.GetRawText());
             if (!insertedOutcome.Applied)
             {
                 return null;
@@ -234,7 +231,8 @@ public sealed partial class DurableCoordinator
 
         try
         {
-            var outcome = await poolKernel.EnqueueNewWorkflowRunCommitAsync(
+            var outcome = await kernelService.StartKernelRunAsync(
+                poolKernel,
                 principal.TenantId,
                 kernelRun,
                 deliveryKey,
@@ -278,7 +276,6 @@ public sealed partial class DurableCoordinator
     {
         var currentActivation = activations.Current;
         if (!transactions.KernelPathEnabled ||
-            (transactions.RecordHistoryEnabled && !transactions.ExplicitKernelEnabled) ||
             !kernelService.IsReady ||
             requested.Generation != 1 ||
             currentActivation.Manifest.GraphDigest != requested.GraphDigest ||
@@ -298,7 +295,7 @@ public sealed partial class DurableCoordinator
         using var startBudget = BeginTransitionBudget(execution.Bindings);
         CheckIngestedInput(execution.Bindings, execution.Table.StateSchema, initialState);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
-        var now = transactions.Clock.GetUtcNow();
+        var now = kernelService.DatabaseNow;
         DispatchIntent? firstIntent = null;
         Guid? firstCursorId = null;
         KernelWaitKind startWaitKind = KernelWaitKind.None;
@@ -422,7 +419,6 @@ public sealed partial class DurableCoordinator
             immediateCoordEndDef.Emit is not null;
 
         if (hasImmediateCoordEmission ||
-            transactions.RecordHistoryEnabled ||
             startWaitKind is KernelWaitKind.Sleep or KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
         {
             var insertedOutcome = await EmbeddedWorkflowKernelStore.TryInsertWaitingOrComposedKernelStartAsync(
@@ -437,8 +433,7 @@ public sealed partial class DurableCoordinator
                 operationKey: null,
                 transition,
                 cancellationToken,
-                initialStateJsonOverride: initialState.GetRawText(),
-                deliveryIdForHistory: runDocumentId);
+                initialStateJsonOverride: initialState.GetRawText());
             if (!insertedOutcome.Applied)
             {
                 return (false, null);
@@ -450,7 +445,8 @@ public sealed partial class DurableCoordinator
 
         try
         {
-            var outcome = await poolKernel.EnqueueNewWorkflowRunCommitAsync(
+            var outcome = await kernelService.StartKernelRunAsync(
+                poolKernel,
                 run.Tenant,
                 kernelRun,
                 operationKey: null,
@@ -488,7 +484,6 @@ public sealed partial class DurableCoordinator
         if (currentActivation is null ||
             transactions.RecoveryEnabled ||
             !transactions.KernelPathEnabled ||
-            (transactions.RecordHistoryEnabled && !transactions.ExplicitKernelEnabled) ||
             !kernelService.IsReady ||
             grant.Generation != 1 ||
             !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
@@ -678,7 +673,8 @@ public sealed partial class DurableCoordinator
                 }
             }
 
-            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel))
+            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel) ||
+                (firstIntent is not null && poolKernel.NeedsCarrier && kernelService.CarrierRestsOnDocumentPath))
             {
                 await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -2494,6 +2490,15 @@ public sealed partial class DurableCoordinator
         internal TimeSpan? WaitDelay => this.waitKind == KernelWaitKind.Sleep ? this.sleepDuration : this.waitTimeout;
 
         internal string? TerminalEndNode => this.terminalEndNode;
+
+        /// <summary>
+        /// Gets the worker effect identity that the next step inherits, or null. Only a transition with its own staged
+        /// dispatch (a compensation or a rollback step) names one; the planned form of a dispatch never does, so the
+        /// staged text is read only for such a transition.
+        /// </summary>
+        internal Guid? StagedInheritedEffectId => this.customStagedJson is { Length: > 0 } custom
+            ? JsonSerializer.Deserialize(custom, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)?.InheritedEffectId
+            : null;
 
         internal WorkflowApprovalDocument? TerminalApproval => this.terminalApproval;
 

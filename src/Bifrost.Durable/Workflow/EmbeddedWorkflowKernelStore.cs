@@ -14,6 +14,7 @@ using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -54,12 +55,6 @@ internal sealed record StoredKernelCheckpointRow(
     string LoopsJson,
     EmbeddedKernelStagedDispatch? StagedDispatch,
     DateTimeOffset RecordedAt);
-
-internal sealed record StoredKernelCheckpointUpdateRow(
-    int Revision,
-    string? NodeKey,
-    DateTimeOffset RecordedAt,
-    string? TerminalStatus = null);
 
 internal sealed record ResolvedKernelWork(
     string Tenant,
@@ -327,18 +322,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         LIMIT $6
         """;
 
-    private const string ReadKernelCheckpointUpdatesSql = """
-        SELECT wc.revision,
-               wc.node_key,
-               wc.recorded_at,
-               wc.staged_dispatch->>'ts'
-        FROM bifrost_server.workflow_checkpoint AS wc
-        WHERE wc.run_id = $1
-          AND wc.revision >= $2
-        ORDER BY wc.revision ASC
-        LIMIT $3
-        """;
-
     private const string ProbeObservedScopeModesSql = """
         SELECT
             (CASE WHEN EXISTS (
@@ -582,6 +565,18 @@ internal static partial class EmbeddedWorkflowKernelStore
               AND attname = 'run_id'
               AND NOT attisdropped)
         """;
+
+    /// <summary>
+    /// Reads one <c>clock_timestamp()</c> sample at the start of the embedded host. The host plans with the database
+    /// clock (U-16), and this sample is the first one it has before any kernel call returns a later sample.
+    /// </summary>
+    internal static async Task<DateTimeOffset> ReadDatabaseTimeAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("SELECT clock_timestamp()", connection);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        _ = await reader.ReadAsync(cancellationToken);
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+    }
 
     internal static void MarkWorkflowSchemaReady(NpgsqlDataSource dataSource)
     {
@@ -892,8 +887,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 ),
                 ev AS (
                     INSERT INTO bifrost_server.workflow_operator_event
-                        (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision, target_node, target_deployment_id, recorded_at)
-                    SELECT $1, $2, $3, $4, 'Cancel', $6, $7, $8, $8, $11, NULL, $10, c.updated_at
+                        (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision, target_node, target_deployment_id, recorded_at, history_rev)
+                    SELECT $1, $2, $3, $4, 'Cancel', $6, $7, $8, $8, $11, NULL, $10, c.updated_at, $9
                     FROM closed AS c
                 )
                 SELECT 1 FROM closed
@@ -1020,33 +1015,6 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         return identifier.Length > 0 && !char.IsDigit(identifier[0]);
-    }
-
-    internal static async Task<IReadOnlyList<StoredKernelCheckpointUpdateRow>> ReadKernelCheckpointUpdatesAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction,
-        Guid runId,
-        long fromRevision,
-        int maxRows,
-        CancellationToken cancellationToken)
-    {
-        var rows = new List<StoredKernelCheckpointUpdateRow>();
-        await using var cmd = new NpgsqlCommand(ReadKernelCheckpointUpdatesSql, connection, transaction);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue((int)Math.Clamp(fromRevision, 0L, int.MaxValue));
-        cmd.Parameters.AddWithValue(maxRows);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            int revision = reader.GetInt32(0);
-            string? nodeKey = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1);
-            DateTimeOffset recordedAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
-            string? terminalStatus = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3);
-            rows.Add(new StoredKernelCheckpointUpdateRow(revision, nodeKey, recordedAt, terminalStatus));
-        }
-
-        return rows;
     }
 
     internal static async Task<IReadOnlyList<StoredKernelCheckpointRow>> ReadKernelCheckpointsAsync(
@@ -2014,7 +1982,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             notFound: static () => null,
             superseded: static () => null,
             terminal: static () => null,
-            invalid: static invalid => throw new InvalidOperationException("The kernel refused the work stop: " + invalid.Reason));
+            invalid: static invalid => throw new InvalidOperationException("The kernel refused the work stop: " + invalid.Reason),
+            carrierRefused: static _ => throw new InvalidOperationException("A work stop sends no carrier."));
         if (committed is null)
         {
             return (result.Code, default, null);
@@ -2360,6 +2329,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <param name="cancellationToken">A token that cancels the read.</param>
     /// <returns><see langword="true"/> when the stored pool matches the configuration.</returns>
     internal static async ValueTask<bool> TrySeedKernelPoolAsync(
+        NpgsqlDataSource dataSource,
         NpgsqlConnection conn,
         string pool,
         WorkflowPendingLimits pendingLimits,
@@ -2372,7 +2342,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         seedCmd.Parameters.AddWithValue(pendingLimits.Pool);
         seedCmd.Parameters.AddWithValue(pendingLimits.PerTenant);
         seedCmd.Parameters.AddWithValue(expectedPolicy);
-        await using var seedReader = await seedCmd.ExecuteReaderAsync(cancellationToken);
+        await using var call = await EnterFenceAsync(dataSource, cancellationToken);
+        await using var fenced = await call.ReadStatementAsync(seedCmd, cancellationToken);
+        var seedReader = fenced.Reader;
         if (!await seedReader.ReadAsync(cancellationToken))
         {
             return false;
@@ -2390,6 +2362,49 @@ internal static partial class EmbeddedWorkflowKernelStore
             relaxedVersion == 0 &&
             fairnessPending == 0 &&
             fairnessConcurrency == 0;
+    }
+
+    /// <summary>
+    /// Configures the pool row of a pool that needs a carrier, as the first reservation of the allocator does, so the
+    /// carried start and the carrier hand-off find the configuration that they check (DR-8). The embedded host calls it
+    /// once for each such pool when it starts. One transaction: the fence goes with its first statement, then the
+    /// configuration of the allocator. A pool with another configuration writes nothing and gives false.
+    /// </summary>
+    /// <param name="dataSource">The data source.</param>
+    /// <param name="pool">The pool.</param>
+    /// <param name="pendingLimits">The configured pending limits.</param>
+    /// <param name="allocLimits">The configured allocation limits and dispatch policy.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <returns><see langword="true"/> when the pool row has the configuration.</returns>
+    internal static async ValueTask<bool> TryConfigureCarrierPoolAsync(
+        NpgsqlDataSource dataSource,
+        string pool,
+        WorkflowPendingLimits pendingLimits,
+        AllocationLimits allocLimits,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var call = await EnterFenceAsync(dataSource, cancellationToken);
+        await using var transaction = await conn.BeginTransactionAsync(cancellationToken);
+        await call.StageAsync(transaction, cancellationToken);
+        await using (var first = new NpgsqlCommand("SELECT 1", conn, transaction))
+        {
+            _ = await call.ScalarInTransactionAsync(first, cancellationToken);
+        }
+
+        try
+        {
+            await new PostgresAllocator().ConfigureWorkflowPoolAsync(transaction, pool, pendingLimits, allocLimits, cancellationToken);
+        }
+        catch (InvalidOperationException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            await call.NoMutationAsync();
+            return false;
+        }
+
+        await call.CommitAsync(transaction, cancellationToken);
+        return true;
     }
 
     /// <summary>
@@ -2446,14 +2461,22 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using var cmd = new NpgsqlCommand(RenewKernelLeasesSql, conn);
         AddLeaseArrays(cmd, tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using var call = await EnterFenceAsync(dataSource, cancellationToken);
+        await using var fenced = await call.ReadStatementAsync(cmd, cancellationToken);
+        while (await fenced.Reader.ReadAsync(cancellationToken))
         {
-            renewed.Add(reader.GetGuid(0));
+            renewed.Add(fenced.Reader.GetGuid(0));
         }
 
         return renewed;
     }
+
+    /// <summary>
+    /// Opens the recovery fence of one store write through <paramref name="dataSource"/> (DR-10). A data source with no
+    /// enrolled fence gets the call that sends each command as it is.
+    /// </summary>
+    private static ValueTask<WorkflowKernel.FencedCall> EnterFenceAsync(NpgsqlDataSource? dataSource, CancellationToken cancellationToken) =>
+        WorkflowKernel.EnterFenceAsync(KernelRecoveryFence.Of(dataSource), cancellationToken);
 
     /// <summary>
     /// Ends the kernel leases that a stopping host still owns, in one statement, so a fresh host can claim the runs at
@@ -2480,7 +2503,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using var conn = await dataSource.OpenConnectionAsync(CancellationToken.None);
         await using var cmd = new NpgsqlCommand(ExpireOwnedKernelLeasesSql, conn);
         AddLeaseArrays(cmd, tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
-        await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+        await using var call = await EnterFenceAsync(dataSource, CancellationToken.None);
+        await call.ExecuteStatementAsync(cmd, CancellationToken.None);
     }
 
     private static void AddLeaseArrays(

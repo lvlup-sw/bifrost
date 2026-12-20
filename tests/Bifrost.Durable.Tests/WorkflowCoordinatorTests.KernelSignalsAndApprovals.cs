@@ -970,7 +970,8 @@ public sealed partial class WorkflowCoordinatorTests
         string poolName,
         bool useWorkflowKernel,
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> prepareHandler,
-        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> settleHandler)
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> settleHandler,
+        Action<IServiceCollection>? services = null)
     {
         var service = KernelSignalsApprovalsCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
@@ -1003,6 +1004,7 @@ public sealed partial class WorkflowCoordinatorTests
             .ConfigureLogging(logging => logging.ClearProviders())
             .UseWolverine(options =>
             {
+                services?.Invoke(options.Services);
                 options.Services.AddSingleton<IDurableWorkflowStartPolicy, KernelTestAllowAllStartPolicy>();
                 options.Services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
                 options.Services.AddSingleton<IDurableResultReader>(new FixtureBindings(service.Coordinator));

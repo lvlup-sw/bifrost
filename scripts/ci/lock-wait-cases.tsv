@@ -17,6 +17,23 @@ Bifrost.Durable.Tests	direct park
 Bifrost.Durable.Tests	direct park, expired at entry
 Bifrost.Durable.Tests	direct park, replaced owner
 Bifrost.Durable.Tests	direct park, wrong generation
+# The 16 lines above name the own-row and carrier statements of DirectStepExecutionService on the document path. The 16 below name rotate_carrier_v1 and park_carrier_v1 on the kernel route.
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step, expired at entry
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step, replaced owner
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step, wrong generation
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, first step
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, first step, expired at entry
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, first step, replaced owner
+Bifrost.Durable.Tests	kernel rotate_carrier_v1, first step, wrong generation
+Bifrost.Durable.Tests	kernel park_carrier_v1, carried step
+Bifrost.Durable.Tests	kernel park_carrier_v1, carried step, expired at entry
+Bifrost.Durable.Tests	kernel park_carrier_v1, carried step, replaced owner
+Bifrost.Durable.Tests	kernel park_carrier_v1, carried step, wrong generation
+Bifrost.Durable.Tests	kernel park_carrier_v1, first step
+Bifrost.Durable.Tests	kernel park_carrier_v1, first step, expired at entry
+Bifrost.Durable.Tests	kernel park_carrier_v1, first step, replaced owner
+Bifrost.Durable.Tests	kernel park_carrier_v1, first step, wrong generation
 Bifrost.Durable.Tests	carrier rotate, SQL from before the fix
 Bifrost.Durable.Tests	carrier park, SQL from before the fix
 Bifrost.Durable.Tests	embedded wait registration, kernel lease
@@ -80,6 +97,49 @@ Bifrost.Server.Tests	kernel cross-pool hand-off, live lease
 Bifrost.Server.Tests	kernel cross-pool hand-off, replaced owner
 Bifrost.Server.Tests	kernel cross-pool hand-off, wrong scope
 Bifrost.Server.Tests	kernel cross-pool hand-off, clock read before the lock
+Bifrost.Server.Tests	kernel cross-pool carrier hand-off, lease ends in the wait
+Bifrost.Server.Tests	kernel cross-pool carrier hand-off, expired at entry
+Bifrost.Server.Tests	kernel cross-pool carrier hand-off, live lease
+Bifrost.Server.Tests	kernel cross-pool carrier hand-off, replaced owner
+Bifrost.Server.Tests	kernel cross-pool carrier hand-off, wrong scope
+Bifrost.Server.Tests	kernel cross-pool carrier hand-off, clock read before the lock
+Bifrost.Server.Tests	kernel cross-pool hand-off to a carrier pool, lease ends in the wait
+Bifrost.Server.Tests	kernel cross-pool hand-off to a carrier pool, expired at entry
+Bifrost.Server.Tests	kernel cross-pool hand-off to a carrier pool, live lease
+Bifrost.Server.Tests	kernel cross-pool hand-off to a carrier pool, replaced owner
+Bifrost.Server.Tests	kernel cross-pool hand-off to a carrier pool, wrong scope
+Bifrost.Server.Tests	kernel cross-pool hand-off to a carrier pool, clock read before the lock
+# Task 4.1 step (ii): the carrier forms of the lease operations of a granted kernel step.
+Bifrost.Server.Tests	kernel carrier retry rotation, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier retry rotation, expired at entry
+Bifrost.Server.Tests	kernel carrier retry rotation, live lease
+Bifrost.Server.Tests	kernel carrier retry rotation, replaced owner
+Bifrost.Server.Tests	kernel carrier retry rotation, wrong scope
+Bifrost.Server.Tests	kernel carrier retry rotation, clock read before the lock
+Bifrost.Server.Tests	kernel carrier park, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier park, expired at entry
+Bifrost.Server.Tests	kernel carrier park, live lease
+Bifrost.Server.Tests	kernel carrier park, replaced owner
+Bifrost.Server.Tests	kernel carrier park, wrong scope
+Bifrost.Server.Tests	kernel carrier park, clock read before the lock
+Bifrost.Server.Tests	kernel carrier yield, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier yield, expired at entry
+Bifrost.Server.Tests	kernel carrier yield, live lease
+Bifrost.Server.Tests	kernel carrier yield, replaced owner
+Bifrost.Server.Tests	kernel carrier yield, wrong scope
+Bifrost.Server.Tests	kernel carrier yield, clock read before the lock
+Bifrost.Server.Tests	kernel carrier release, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier release, expired at entry
+Bifrost.Server.Tests	kernel carrier release, live lease
+Bifrost.Server.Tests	kernel carrier release, replaced owner
+Bifrost.Server.Tests	kernel carrier release, wrong scope
+Bifrost.Server.Tests	kernel carrier release, clock read before the lock
+Bifrost.Server.Tests	kernel carrier drain expiry, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier drain expiry, expired at entry
+Bifrost.Server.Tests	kernel carrier drain expiry, live lease
+Bifrost.Server.Tests	kernel carrier drain expiry, replaced owner
+Bifrost.Server.Tests	kernel carrier drain expiry, wrong scope
+Bifrost.Server.Tests	kernel carrier drain expiry, clock read before the lock
 Bifrost.Server.Tests	kernel lease renewal, lease ends in the wait
 Bifrost.Server.Tests	kernel lease renewal, expired at entry
 Bifrost.Server.Tests	kernel lease renewal, live lease
@@ -112,3 +172,38 @@ Bifrost.Durable.Tests	effect journal lease decision, wrong scope
 Bifrost.Durable.Tests	embedded stop with a signal
 Bifrost.Durable.Tests	embedded stop with a signal, stop from before the fix
 Bifrost.Durable.Tests	embedded stop with a cross-pool step
+Bifrost.Server.Tests	kernel batch settle, admission deadline ends in the wait
+Bifrost.Server.Tests	kernel batch settle, admission deadline ended at entry
+Bifrost.Server.Tests	kernel batch settle, live admission deadline
+Bifrost.Server.Tests	kernel batch settle, clock read before the lock
+# Task 4.1: the carrier forms of the transitions that rest, compose, compensate or start in the transaction of a caller.
+Bifrost.Server.Tests	kernel carrier wait registration, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier wait registration, expired at entry
+Bifrost.Server.Tests	kernel carrier wait registration, live lease
+Bifrost.Server.Tests	kernel carrier wait registration, replaced owner
+Bifrost.Server.Tests	kernel carrier wait registration, wrong scope
+Bifrost.Server.Tests	kernel carrier wait registration, clock read before the lock
+Bifrost.Server.Tests	kernel carrier children start, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier children start, expired at entry
+Bifrost.Server.Tests	kernel carrier children start, live lease
+Bifrost.Server.Tests	kernel carrier children start, replaced owner
+Bifrost.Server.Tests	kernel carrier children start, wrong scope
+Bifrost.Server.Tests	kernel carrier children start, clock read before the lock
+Bifrost.Server.Tests	kernel carrier transition commit, lease ends in the wait
+Bifrost.Server.Tests	kernel carrier transition commit, expired at entry
+Bifrost.Server.Tests	kernel carrier transition commit, live lease
+Bifrost.Server.Tests	kernel carrier transition commit, replaced owner
+Bifrost.Server.Tests	kernel carrier transition commit, wrong scope
+Bifrost.Server.Tests	kernel carrier transition commit, clock read before the lock
+Bifrost.Server.Tests	kernel transition commit to a carrier pool, lease ends in the wait
+Bifrost.Server.Tests	kernel transition commit to a carrier pool, expired at entry
+Bifrost.Server.Tests	kernel transition commit to a carrier pool, live lease
+Bifrost.Server.Tests	kernel transition commit to a carrier pool, replaced owner
+Bifrost.Server.Tests	kernel transition commit to a carrier pool, wrong scope
+Bifrost.Server.Tests	kernel transition commit to a carrier pool, clock read before the lock
+Bifrost.Server.Tests	kernel wait input to a carrier pool, lease ends in the wait
+Bifrost.Server.Tests	kernel wait input to a carrier pool, expired at entry
+Bifrost.Server.Tests	kernel wait input to a carrier pool, live lease
+Bifrost.Server.Tests	kernel wait input to a carrier pool, replaced owner
+Bifrost.Server.Tests	kernel wait input to a carrier pool, wrong scope
+Bifrost.Server.Tests	kernel wait input to a carrier pool, clock read before the lock

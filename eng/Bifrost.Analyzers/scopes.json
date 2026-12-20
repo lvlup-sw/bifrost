@@ -32,6 +32,7 @@
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
               "bifrost_allocation.generation",
               "bifrost_allocation.intent",
+              "bifrost_allocation.open_work",
               "bifrost_allocation.workflow_pending",
               "bifrost_effects.review_case",
               "bifrost_server.advance_leases_v2",
@@ -44,20 +45,28 @@
               "bifrost_server.hand_off_cross_pool_v1",
               "bifrost_server.hand_off_lease_v2",
               "bifrost_server.hand_off_v2",
+              "bifrost_server.park_carrier_v1",
               "bifrost_server.park_timed_wait_v1",
               "bifrost_server.read_workflow_snapshots_v1",
               "bifrost_server.register_wait_v1",
+              "bifrost_server.release_carriers_v1",
               "bifrost_server.release_slot_v2",
+              "bifrost_server.require_recovery_epoch_v1",
+              "bifrost_server.rotate_carrier_v1",
+              "bifrost_server.settle_batch_group_v1",
+              "bifrost_server.stamp_held_settlements_v1",
               "bifrost_server.start_children_v1",
               "bifrost_server.workflow_attempt_event",
               "bifrost_server.workflow_checkpoint",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
-              "bifrost_server.workflow_slot"
+              "bifrost_server.workflow_slot",
+              "bifrost_server.yield_carrier_v1"
             ],
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2": [
               "bifrost_allocation.intent",
               "bifrost_effects.review_case",
+              "bifrost_server.start_carried_v1",
               "bifrost_server.workflow_checkpoint",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run"
@@ -78,14 +87,16 @@
               "bifrost_server.workflow_compensation_ledger",
               "bifrost_server.workflow_compensation_receipt",
               "bifrost_server.workflow_delivery_receipt",
-              "bifrost_server.workflow_history",
+              "bifrost_server.workflow_emission_receipt",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_operator_event",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
+              "bifrost_server.workflow_signal",
               "bifrost_server.workflow_signal_cursor",
               "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_timer",
               "bifrost_server.workflow_work_rerun"
             ],
             "Bifrost.Durable.Workflow.Registry.ProgramRegistry": [
@@ -130,6 +141,7 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitProposal",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInputBatchOptions",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+StepLeaseClaim",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+CarrierLeaseClaim",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+TransitionCommit",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+ChildrenStart",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WorkStopRecord"
@@ -148,6 +160,8 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+SignalDeliveryId",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+SignalFingerprint",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+StepLeaseClaim",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+CarrierWorkId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+CarrierLeaseClaim",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RecoveryEpochClaim"
       ]
     },
@@ -200,7 +214,12 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+TransitionCommitResult",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+DecisionFailureOutcome",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+ChildrenStartResult",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+CrossPoolHandoffOutcome"
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+CrossPoolHandoffOutcome",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+HandOffSource",
+        "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService+CarriedOutcomeSettlement",
+        "Bifrost.Durable.Workflow.Supervisor.SupervisedVisit",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchSettleCode",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult"
       ]
     }
   }

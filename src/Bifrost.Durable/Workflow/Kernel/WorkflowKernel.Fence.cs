@@ -1,0 +1,523 @@
+// -----------------------------------------------------------------------
+// <copyright file="WorkflowKernel.Fence.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// -----------------------------------------------------------------------
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Npgsql;
+
+namespace Bifrost.Durable.Workflow.Kernel;
+
+/// <summary>
+/// The recovery fence of the kernel calls (DR-10, task 4.2). A call on a data source with no enrolled fence runs as
+/// before: the same statement, the same exchange. See <see cref="KernelRecoveryFence"/> for the two gates.
+/// </summary>
+internal abstract partial class WorkflowKernel
+{
+    /// <summary>The tag of the installation argument of a kernel function call whose epoch pair is positional.</summary>
+    private const string RecoveryEpochArgumentTag = "p_recovery_installation";
+
+    /// <summary>The SQLSTATE of <c>require_recovery_epoch_v1</c> when the managed epoch moved.</summary>
+    internal const string RecoveryEpochMovedSqlState = "BFR01";
+
+    /// <summary>
+    /// The epoch check of a statement that is not a kernel function. It goes in the same batch as the statement, so the
+    /// statement keeps its exchange; only a host with a managed recovery session sends it.
+    /// </summary>
+    private const string RequireRecoveryEpochSql = "SELECT bifrost_server.require_recovery_epoch_v1($1, $2)";
+
+    /// <summary>Gets the recovery fence of the data source of this kernel, or null.</summary>
+    private protected KernelRecoveryFence? RecoveryFence => KernelRecoveryFence.Of(this.FencedDataSource);
+
+    /// <summary>
+    /// Gets the data source whose enrolled fence guards the calls of this kernel, or null for a kernel that only runs in
+    /// the transaction of its caller. That transaction is fenced by its owner.
+    /// </summary>
+    protected virtual NpgsqlDataSource? FencedDataSource => this.DataSource;
+
+    /// <summary>Opens the fence of one kernel call of this kernel.</summary>
+    private protected ValueTask<FencedCall> EnterFenceAsync(CancellationToken cancellationToken) =>
+        EnterFenceAsync(this.RecoveryFence, cancellationToken);
+
+    /// <summary>
+    /// Opens the fence of one kernel call: nothing for no fence, the epoch claim for the managed gate, and one permit on
+    /// the control cluster for the independent gate. A host whose independent epoch moved gets no permit and sends nothing.
+    /// </summary>
+    internal static ValueTask<FencedCall> EnterFenceAsync(KernelRecoveryFence? fence, CancellationToken cancellationToken) =>
+        fence is null || fence.EnforcesNothing
+            ? ValueTask.FromResult(FencedCall.None)
+            : fence.Match(
+                managed => ValueTask.FromResult(new FencedCall(managed, managed.Claim, permit: null)),
+                independent => EnterIndependentAsync(independent, cancellationToken));
+
+    private static async ValueTask<FencedCall> EnterIndependentAsync(KernelRecoveryFence.IndependentFence fence, CancellationToken cancellationToken) =>
+        new(fence, claim: null, await fence.EnterBatchAsync(Guid.CreateVersion7(), cancellationToken));
+
+    /// <summary>
+    /// The fence of one kernel call: the managed epoch that the call carries, or the permit of the independent gate.
+    /// Dispose it after the call; a permit that was not settled is recorded as uncertain.
+    /// </summary>
+    internal sealed class FencedCall : IAsyncDisposable
+    {
+        private readonly KernelRecoveryFence? fence;
+        private readonly RecoveryEpochClaim? claim;
+        private readonly IRecoveryMutationPermit? permit;
+        private bool settled;
+        private NpgsqlTransaction? staged;
+
+        internal FencedCall(KernelRecoveryFence? fence, RecoveryEpochClaim? claim, IRecoveryMutationPermit? permit)
+        {
+            this.fence = fence;
+            this.claim = claim;
+            this.permit = permit;
+        }
+
+        /// <summary>Gets the call of a data source with no fence. It sends each command as it is.</summary>
+        internal static FencedCall None { get; } = new(null, null, null);
+
+        /// <summary>Gets the managed epoch that a kernel function takes in its own arguments, or null.</summary>
+        internal RecoveryEpochClaim? Claim => this.claim;
+
+        /// <summary>
+        /// Runs a call of a kernel function that takes <c>p_recovery_installation</c> and <c>p_recovery_epoch</c> as its
+        /// last arguments, and returns its rows. The managed epoch goes into the call as two named arguments.
+        /// </summary>
+        internal ValueTask<FencedReader> ReadFunctionAsync(NpgsqlCommand command, CancellationToken cancellationToken) =>
+            this.ReadAsync(command, function: true, pinned: false, cancellationToken);
+
+        /// <summary>Runs a statement that is not a kernel function, and returns its rows.</summary>
+        internal ValueTask<FencedReader> ReadStatementAsync(NpgsqlCommand command, CancellationToken cancellationToken) =>
+            this.ReadAsync(command, function: false, pinned: false, cancellationToken);
+
+        /// <summary>
+        /// Runs a call of a kernel function whose last two positional arguments are the recovery epoch, and returns its
+        /// rows. The managed epoch fills those two arguments when the caller left them null.
+        /// </summary>
+        internal async ValueTask<FencedReader> ReadEpochArgumentFunctionAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            if (this.claim is not { } managed)
+            {
+                return await this.ReadAsync(command, function: false, pinned: false, cancellationToken);
+            }
+
+            RecoveryEpochClaim carried = this.BindEpochArguments(command) ?? managed;
+            try
+            {
+                return new FencedReader(await command.ExecuteReaderAsync(cancellationToken), batch: null, owner: null, body: 0);
+            }
+            catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState)
+            {
+                throw await this.RefuseAsync(carried, cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Fills the positional epoch arguments of a kernel function call with the managed epoch when both are null. The
+        /// pair is the argument that <see cref="AddRecoveryEpoch"/> tagged and the one after it, wherever it stands: some
+        /// functions take more arguments after the epoch. Returns the epoch that the call carries, or null when it carries
+        /// none. A call with no tagged pair is refused on a host with a managed fence, so it cannot go out unfenced.
+        /// </summary>
+        internal RecoveryEpochClaim? BindEpochArguments(NpgsqlCommand command)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            int at = -1;
+            for (int index = 0; index < command.Parameters.Count - 1; index++)
+            {
+                if (command.Parameters[index].SourceColumn == RecoveryEpochArgumentTag)
+                {
+                    at = index;
+                }
+            }
+
+            if (at < 0)
+            {
+                return this.claim is null
+                    ? null
+                    : throw new InvalidOperationException("A kernel function call on a fenced host has no recovery epoch arguments.");
+            }
+
+            NpgsqlParameter installation = command.Parameters[at];
+            NpgsqlParameter epoch = command.Parameters[at + 1];
+            if (installation.Value is string carriedInstallation && epoch.Value is long carriedEpoch)
+            {
+                return new RecoveryEpochClaim(carriedInstallation, carriedEpoch);
+            }
+
+            if (this.claim is not { } managed || installation.Value is not (null or DBNull) || epoch.Value is not (null or DBNull))
+            {
+                return null;
+            }
+
+            installation.Value = managed.Installation;
+            epoch.Value = managed.Epoch;
+            return managed;
+        }
+
+        /// <summary>
+        /// Runs a statement that is not a kernel function behind the planner pin of <see cref="PlannerPinnedCommand"/>,
+        /// and returns its rows. With no fence this is the batch of <see cref="PlannerPinnedCommand"/>: the pin and the
+        /// statement in one exchange.
+        /// </summary>
+        internal ValueTask<FencedReader> ReadPinnedStatementAsync(NpgsqlCommand command, CancellationToken cancellationToken) =>
+            this.ReadAsync(command, function: false, pinned: true, cancellationToken);
+
+        /// <summary>Runs a statement that is not a kernel function and returns the number of rows that it changed.</summary>
+        internal async ValueTask<int> ExecuteStatementAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+        {
+            int changed;
+            await using (var fenced = await this.ReadAsync(command, function: false, pinned: false, cancellationToken))
+            {
+                while (await fenced.Reader.ReadAsync(cancellationToken))
+                {
+                }
+
+                changed = fenced.Changed;
+            }
+
+            return changed;
+        }
+
+        /// <summary>Runs a kernel function call and returns the first column of its first row, or null.</summary>
+        internal async ValueTask<object?> ScalarFunctionAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+        {
+            await using var fenced = await this.ReadAsync(command, function: true, pinned: false, cancellationToken);
+            return await fenced.Reader.ReadAsync(cancellationToken) && !await fenced.Reader.IsDBNullAsync(0, cancellationToken)
+                ? fenced.Reader.GetValue(0)
+                : null;
+        }
+
+        /// <summary>Runs a statement that is not a kernel function and returns the first column of its first row, or null.</summary>
+        internal async ValueTask<object?> ScalarStatementAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+        {
+            await using var fenced = await this.ReadAsync(command, function: false, pinned: false, cancellationToken);
+            return await fenced.Reader.ReadAsync(cancellationToken) && !await fenced.Reader.IsDBNullAsync(0, cancellationToken)
+                ? fenced.Reader.GetValue(0)
+                : null;
+        }
+
+        /// <summary>
+        /// Fences an explicit transaction that runs statements that are not kernel functions: the managed epoch check, or
+        /// the receipt of the independent permit, as one statement in <paramref name="transaction"/>. Call it after the
+        /// transaction begins and before its first statement. The fence statement then goes in the same batch as the first
+        /// statement that the caller sends through <see cref="ScalarInTransactionAsync"/>, so it adds no exchange. Commit
+        /// through <see cref="CommitAsync"/>, which refuses a transaction whose fence statement was never sent.
+        /// </summary>
+        /// <remarks>
+        /// A managed fence made with <see cref="KernelRecoveryFence.ManagedFence.StagesSeparately"/> sends the check in an
+        /// exchange of its own. Only a test makes such a fence: it is the broken control of the exchange count.
+        /// </remarks>
+        internal async ValueTask StageAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(transaction);
+            if (this.fence is null)
+            {
+                return;
+            }
+
+            if (this.fence is not KernelRecoveryFence.ManagedFence { StagesSeparately: true })
+            {
+                this.staged = transaction;
+                return;
+            }
+
+            NpgsqlConnection connection = transaction.Connection
+                ?? throw new InvalidOperationException("The transaction of a fenced kernel call has ended.");
+            await using var batch = new NpgsqlBatch(connection, transaction);
+            batch.BatchCommands.Add(this.StagedCommand());
+            try
+            {
+                await batch.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState && this.claim is { } moved)
+            {
+                throw await this.RefuseAsync(moved, cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Runs a statement of a transaction that <see cref="StageAsync"/> fenced, and returns the first column of its first
+        /// row, or null when it returns no row. The first statement of the transaction carries the fence statement in its
+        /// own batch, so the pair is one exchange; every later statement is sent as it is.
+        /// </summary>
+        internal async ValueTask<object?> ScalarInTransactionAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            if (this.staged is null || !ReferenceEquals(command.Transaction, this.staged))
+            {
+                return await command.ExecuteScalarAsync(cancellationToken);
+            }
+
+            NpgsqlConnection connection = command.Connection
+                ?? throw new InvalidOperationException("A fenced kernel call needs a connection.");
+            await using var batch = new NpgsqlBatch(connection, this.staged);
+            batch.BatchCommands.Add(this.StagedCommand());
+            batch.BatchCommands.Add(MoveToBatch(command));
+            this.staged = null;
+            try
+            {
+                await using NpgsqlDataReader reader = await batch.ExecuteReaderAsync(cancellationToken);
+                await reader.NextResultAsync(cancellationToken);
+                return await reader.ReadAsync(cancellationToken) ? reader.GetValue(0) : null;
+            }
+            catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState && this.claim is { } moved)
+            {
+                throw await this.RefuseAsync(moved, cancellationToken);
+            }
+        }
+
+        /// <summary>
+        /// Commits a transaction that <see cref="StageAsync"/> fenced, and records the commit. A transaction whose fence
+        /// statement was never sent is refused before its commit, so no write of it escapes unfenced.
+        /// </summary>
+        internal async ValueTask CommitAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(transaction);
+            if (this.staged is not null)
+            {
+                this.staged = null;
+                await transaction.RollbackAsync(cancellationToken);
+                throw new InvalidOperationException("A fenced kernel transaction sent no statement with its fence, so it was rolled back.");
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            await this.CommittedAsync();
+        }
+
+        /// <summary>
+        /// Records that the transaction of the call committed. A call with no transaction of its own records it when its
+        /// reader closes; a call in an explicit transaction records it here, after the commit.
+        /// </summary>
+        internal async ValueTask CommittedAsync()
+        {
+            if (this.permit is null || this.settled)
+            {
+                return;
+            }
+
+            this.settled = true;
+            await this.permit.RecordCommittedAsync(CancellationToken.None);
+        }
+
+        /// <summary>Records that the transaction of the call rolled back, so the call changed nothing.</summary>
+        internal async ValueTask NoMutationAsync()
+        {
+            if (this.permit is null || this.settled)
+            {
+                return;
+            }
+
+            this.settled = true;
+            await this.permit.RecordNoMutationAsync(CancellationToken.None);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (this.permit is not null)
+            {
+                await this.permit.DisposeAsync();
+            }
+        }
+
+        private async ValueTask<FencedReader> ReadAsync(NpgsqlCommand command, bool function, bool pinned, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(command);
+            if (!pinned && this.fence is null)
+            {
+                return new FencedReader(await command.ExecuteReaderAsync(cancellationToken), batch: null, owner: null, body: 0);
+            }
+
+            if (!pinned && this.claim is { } managed && function)
+            {
+                BindClaim(command, managed);
+                try
+                {
+                    return new FencedReader(await command.ExecuteReaderAsync(cancellationToken), batch: null, owner: null, body: 0);
+                }
+                catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState)
+                {
+                    throw await this.RefuseAsync(managed, cancellationToken);
+                }
+            }
+
+            NpgsqlConnection connection = command.Connection
+                ?? throw new InvalidOperationException("A fenced kernel call needs a connection.");
+            var batch = new NpgsqlBatch(connection, command.Transaction);
+            try
+            {
+                if (pinned)
+                {
+                    PlannerPinnedCommand.AddPin(batch);
+                }
+
+                if (this.claim is { } epoch)
+                {
+                    if (function)
+                    {
+                        BindClaim(command, epoch);
+                    }
+                    else
+                    {
+                        batch.BatchCommands.Add(EpochCommand(epoch));
+                    }
+                }
+
+                int body = batch.BatchCommands.Count;
+                batch.BatchCommands.Add(MoveToBatch(command));
+                if (this.permit is not null)
+                {
+                    batch.BatchCommands.Add(PostgresRecoveryRuntimeGate.CreateWorkloadReceiptCommand(this.permit));
+                }
+
+                NpgsqlDataReader reader = await batch.ExecuteReaderAsync(cancellationToken);
+                try
+                {
+                    for (int skipped = 0; skipped < body; skipped++)
+                    {
+                        await reader.NextResultAsync(cancellationToken);
+                    }
+                }
+                catch
+                {
+                    await reader.DisposeAsync();
+                    throw;
+                }
+
+                return new FencedReader(reader, batch, this.permit is not null && command.Transaction is null ? this : null, body);
+            }
+            catch (PostgresException error)
+            {
+                await batch.DisposeAsync();
+                if (error.SqlState == RecoveryEpochMovedSqlState && this.claim is { } moved)
+                {
+                    throw await this.RefuseAsync(moved, cancellationToken);
+                }
+
+                if (command.Transaction is null)
+                {
+                    await this.NoMutationAsync();
+                }
+
+                throw;
+            }
+            catch
+            {
+                await batch.DisposeAsync();
+                throw;
+            }
+        }
+
+        private Task<RecoveryGateException> RefuseAsync(RecoveryEpochClaim observed, CancellationToken cancellationToken) =>
+            this.fence!.Match(
+                managed => managed.RefuseAsync(observed, cancellationToken),
+                _ => Task.FromResult(new RecoveryGateException("The recovery epoch moved before the kernel call committed.")));
+
+        /// <summary>
+        /// Adds the managed epoch to a kernel function call as the named arguments <c>p_recovery_installation</c> and
+        /// <c>p_recovery_epoch</c>, before the closing parenthesis of the call. The call text must end with it.
+        /// </summary>
+        private static void BindClaim(NpgsqlCommand command, RecoveryEpochClaim claim)
+        {
+            string text = command.CommandText.TrimEnd();
+            if (text.Length == 0 || text[^1] != ')')
+            {
+                throw new InvalidOperationException("A fenced kernel function call must end with the closing parenthesis of the call.");
+            }
+
+            int installation = command.Parameters.Count + 1;
+            command.CommandText = string.Concat(
+                text.AsSpan(0, text.Length - 1),
+                string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    $", p_recovery_installation => ${installation}, p_recovery_epoch => ${installation + 1})"));
+            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.Installation });
+            command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.Epoch });
+        }
+
+        private NpgsqlBatchCommand StagedCommand() =>
+            this.claim is { } epoch ? EpochCommand(epoch) : PostgresRecoveryRuntimeGate.CreateWorkloadReceiptCommand(this.permit!);
+
+        private static NpgsqlBatchCommand EpochCommand(RecoveryEpochClaim claim)
+        {
+            var check = new NpgsqlBatchCommand(RequireRecoveryEpochSql);
+            check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.Installation });
+            check.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.Epoch });
+            return check;
+        }
+
+        private static NpgsqlBatchCommand MoveToBatch(NpgsqlCommand command)
+        {
+            var body = new NpgsqlBatchCommand(command.CommandText);
+            var parameters = new NpgsqlParameter[command.Parameters.Count];
+            command.Parameters.CopyTo(parameters, 0);
+            command.Parameters.Clear();
+            foreach (NpgsqlParameter parameter in parameters)
+            {
+                body.Parameters.Add(parameter);
+            }
+
+            return body;
+        }
+    }
+
+    /// <summary>
+    /// The rows of one fenced kernel call. Dispose it to close the reader and the batch.
+    /// </summary>
+    /// <remarks>
+    /// When the independent gate fenced a call that has no transaction of its own, the receipt statement comes last in
+    /// the batch and returns one row. The close reads that row: it exists only when the call ran with no error, and the
+    /// close then reads the end of the implicit transaction, so a clean close confirms the permit. A call that failed,
+    /// or whose rows the caller left after an error, confirms nothing, and its permit stays uncertain.
+    /// </remarks>
+    internal readonly struct FencedReader : IAsyncDisposable
+    {
+        private readonly NpgsqlBatch? batch;
+        private readonly FencedCall? owner;
+        private readonly int body;
+
+        internal FencedReader(NpgsqlDataReader reader, NpgsqlBatch? batch, FencedCall? owner, int body)
+        {
+            this.Reader = reader;
+            this.batch = batch;
+            this.owner = owner;
+            this.body = body;
+        }
+
+        /// <summary>Gets the reader, at the rows of the call.</summary>
+        internal NpgsqlDataReader Reader { get; }
+
+        /// <summary>Gets the number of rows that the statement of the call changed, after its rows are read.</summary>
+        internal int Changed => this.batch is null ? this.Reader.RecordsAffected : this.batch.BatchCommands[this.body].RecordsAffected;
+
+        public async ValueTask DisposeAsync()
+        {
+            bool receipt = false;
+            try
+            {
+                if (this.owner is not null)
+                {
+                    while (await this.Reader.NextResultAsync(CancellationToken.None))
+                    {
+                        receipt |= await this.Reader.ReadAsync(CancellationToken.None);
+                    }
+                }
+
+                await this.Reader.DisposeAsync();
+            }
+            finally
+            {
+                if (this.batch is not null)
+                {
+                    await this.batch.DisposeAsync();
+                }
+            }
+
+            if (receipt)
+            {
+                await this.owner!.CommittedAsync();
+            }
+        }
+    }
+}
