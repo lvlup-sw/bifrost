@@ -8,6 +8,7 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Tests;
@@ -25,6 +26,49 @@ public sealed partial class WorkflowCoordinatorTests
             HandlerReentryPolicy = EffectFreeReentryPlan.Policy,
             OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty.Add("supplier", selector),
         };
+    }
+
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    public async Task AResumableStepUsesItsPinnedKernelCarrier(bool metered, bool broken)
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+        var token = timeout.Token;
+        var service = Compile(terminalFirst: true, supervisedRetry: true, operations: metered ? ["supplier"] : default);
+        var quota = new DurableDependencyQuota { MaximumConcurrent = 1, Burst = 1, StartsPerSecond = 1 };
+        int sends = 0;
+        int runs = 0;
+        await using var host = await Fixture.StartAsync(
+            service: service, effects: true, productionFastPath: true, useWorkflowKernel: true,
+            effectPlan: new EffectFreeReentryPlan(yieldOnce: !metered),
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+            externalWork: metered ? null : _ => new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromMinutes(5)),
+            configureRoute: route => metered ? MeteredRoute(service, route, quota)
+                : route with { HandlerReentryPolicy = EffectFreeReentryPlan.Policy },
+            operationPolicy: EffectFreeReentryPlan.Policy,
+            inProcessWorker: async (input, attempt, ct) =>
+            {
+                Interlocked.Increment(ref runs);
+                return metered
+                    ? await attempt.RunAsync("first", new OperationDependency("supplier"), FixtureFairnessJson.Default.Int32,
+                        _ => ValueTask.FromResult(Interlocked.Increment(ref sends)), Schema, ct)
+                    : input;
+            });
+        var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        kernel.SupervisedKernelAdmissionOff = broken;
+        var run = host.NewRun("t" + Guid.NewGuid().ToString("N"));
+        var intent = await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token);
+        await Assert.That(intent).IsNotNull();
+        var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: !broken, token);
+        await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(host.Database, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, token);
+        await Assert.That(row is not null).IsEqualTo(!broken);
+        await Assert.That(runs).IsEqualTo(metered ? 1 : 2);
+        await Assert.That(sends).IsEqualTo(metered ? 1 : 0);
     }
 
     [Test]

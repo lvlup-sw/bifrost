@@ -151,7 +151,7 @@ public sealed partial class DurableCoordinator
             firstCursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
             DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey),
-            SubmittedState: state);
+            SubmittedState: state, ExecutionDeadline: inputs.ExecutionDeadline);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -296,6 +296,11 @@ public sealed partial class DurableCoordinator
         CheckIngestedInput(execution.Bindings, execution.Table.StateSchema, initialState);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
         var now = kernelService.DatabaseNow;
+        if (inputs.ExecutionDeadline is { } cutoff && (cutoff.Offset != TimeSpan.Zero || cutoff <= now))
+        {
+            throw new ArgumentException("The execution cutoff must be a future UTC instant.", nameof(inputs));
+        }
+
         DispatchIntent? firstIntent = null;
         Guid? firstCursorId = null;
         KernelWaitKind startWaitKind = KernelWaitKind.None;
@@ -314,6 +319,11 @@ public sealed partial class DurableCoordinator
             if (startNode.Kind == NodeKind.Sleep)
             {
                 (TimeSpan dur, DateTimeOffset wakeAt) = ComputeSleepDurationAndWake(execution, startNode, cursor.State, now);
+                if (wakeAt >= inputs.ExecutionDeadline)
+                {
+                    throw new ArgumentException("The wake must precede the inherited execution deadline.", nameof(inputs));
+                }
+
                 startWaitKind = KernelWaitKind.Sleep;
                 startWaitNode = cursor.Node;
                 startSleepDuration = dur;
@@ -379,7 +389,7 @@ public sealed partial class DurableCoordinator
             firstIntent?.InvocationId,
             firstCursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
-            SubmittedState: initialState);
+            SubmittedState: initialState, ExecutionDeadline: inputs.ExecutionDeadline);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -728,7 +738,7 @@ public sealed partial class DurableCoordinator
                 firstCursorId,
                 EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
                 deliveryId,
-                SubmittedState: state);
+                SubmittedState: state, ExecutionDeadline: inputs.ExecutionDeadline);
             string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
             var transition = new EmbeddedKernelTransition(
@@ -980,7 +990,7 @@ public sealed partial class DurableCoordinator
                 ActivationId = row.ActivationId,
             };
             var existingInputs = row.Origin is { } origin
-                ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+                ? origin.ToInputs()
                 : new WorkflowActivationInputs(row.StartedAt, "{}");
 
             using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
@@ -1070,7 +1080,7 @@ public sealed partial class DurableCoordinator
             ActivationId = row.ActivationId,
         };
         var inputs = row.Origin is { } origin
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
         using var stateDoc = JsonDocument.Parse(work.StepStateJson);
         Guid cursorId = work.StepStaged?.CursorId ?? work.InvocationId;
@@ -1254,7 +1264,7 @@ public sealed partial class DurableCoordinator
         EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(runOriginJson)
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
-        var inputs = origin is not null ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson) : new WorkflowActivationInputs(now, "{}");
+        var inputs = origin is not null ? origin.ToInputs() : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         return WorkflowKernel.DecisionFailureOutcome.Review(failure).Match(
             review: evidence => new EmbeddedKernelTransition(
@@ -1462,7 +1472,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(sleep.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
 
@@ -1494,6 +1504,13 @@ public sealed partial class DurableCoordinator
             plan.Inputs,
             plan.IngressActor,
             workClass);
+        if (now >= inputs.ExecutionDeadline)
+        {
+            return new EmbeddedKernelTransition(
+                sleep.Revision, runIdentity, inputs, origin?.IngressActor, workClass, "Failed", state, loops,
+                nextCursorId: null, nextIntent: null, deterministicRunId: null, originJson: null);
+        }
+
         var edge = execution.Table.FindEdge(sleep.CurrentNode, EdgeKind.Next);
         var cursor = ResolveCursor(execution, edge?.Target, state, loops, stateAlreadyCloned: true);
         if (cursor.Node is null)
@@ -1592,7 +1609,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -1673,7 +1690,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -1781,7 +1798,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(due.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -1907,7 +1924,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -2153,7 +2170,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -2487,6 +2504,10 @@ public sealed partial class DurableCoordinator
         /// Gets the time that a sleep waits, or the authored timeout of a signal wait or of an approval. The kernel function
         /// adds it to its own clock sample, so the clock of the host moves no due time.
         /// </summary>
+        internal DateTimeOffset? SleepCutoff => this.waitKind == KernelWaitKind.Sleep && this.sleepWakeAt >= this.inputs.ExecutionDeadline
+            ? this.inputs.ExecutionDeadline
+            : null;
+
         internal TimeSpan? WaitDelay => this.waitKind == KernelWaitKind.Sleep ? this.sleepDuration : this.waitTimeout;
 
         internal string? TerminalEndNode => this.terminalEndNode;

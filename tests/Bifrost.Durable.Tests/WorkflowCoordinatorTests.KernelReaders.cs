@@ -254,6 +254,32 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task ExecutionDeadlineSurvivesAKernelStartAndItsSuccessors()
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+        var ct = timeout.Token;
+        string schema = "p" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using var host = await StartCarrierHostAsync(
+                CompileThreeStepWorkflow(), schema, (input, _, _) => ValueTask.FromResult(input + 10),
+                useWorkflowKernel: true);
+            var run = host.NewRun();
+            var cutoff = DateTimeOffset.UtcNow.AddMinutes(2);
+            var inputs = Inputs(cutoff.AddMinutes(1)) with { ExecutionDeadline = cutoff };
+            var first = await host.Coordinator.StartAsync(run, Json(5), inputs, ct);
+            await Assert.That(first?.ExecutionDeadline).IsEqualTo(cutoff);
+            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    [Test]
     public async Task GenerationTwoStartClosesInFlightKernelRunAndStartsNewGeneration()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

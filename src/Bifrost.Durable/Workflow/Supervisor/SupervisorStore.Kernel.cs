@@ -106,16 +106,17 @@ internal sealed partial class SupervisorStore
     /// <summary>
     /// Reads the work of a claim: the visit document of a document run, or else the carried step of a kernel run. The
     /// kernel read keeps the one lock order: the caller holds the generation row, this read takes the run row
-    /// <c>FOR KEY SHARE</c>, and the caller locks the intent after it. A kernel run that is no longer carried at the
+    /// <c>FOR NO KEY UPDATE</c>, and the caller locks the intent after it. A kernel run that is no longer carried at the
     /// generation of the intent, with no kernel lease and with no other active work, gives null.
     /// </summary>
     /// <param name="context">The transaction of the caller.</param>
     /// <param name="address">The address of the claim.</param>
     /// <param name="workId">The work of the claim.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="lockRun">False when the caller already holds the intent and must not lock the run.</param>
     /// <returns>The work, or null when neither kind of run holds it.</returns>
     internal async Task<SupervisedVisit?> LoadSupervisedVisitAsync(
-        WorkflowTransactionContext context, DispatchAddress address, Guid workId, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DispatchAddress address, Guid workId, CancellationToken cancellationToken, bool lockRun = true)
     {
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (document is not null)
@@ -124,7 +125,7 @@ internal sealed partial class SupervisorStore
         }
 
         return transactions.EmbeddedKernel is { } kernel &&
-            await kernel.ReadSupervisedStepAsync(context.Transaction, address, workId, lockRun: true, cancellationToken) is { } step
+            await kernel.ReadSupervisedStepAsync(context.Transaction, address, workId, lockRun, cancellationToken) is { } step
             ? SupervisedVisit.Kernel(step)
             : null;
     }

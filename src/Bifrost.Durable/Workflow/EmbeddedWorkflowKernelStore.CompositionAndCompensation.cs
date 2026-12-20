@@ -536,11 +536,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid invocationId,
         Guid workId,
         Guid effectGuid,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? appliedEffect = null)
     {
-        string effectId = effectGuid.ToString("N");
+        string effectId = (appliedEffect ?? effectGuid).ToString("N");
         var notice = new OutcomeNotification(new DispatchAddress(stepRunIdentity.Tenant, stepRunIdentity.Scope, stepRunIdentity.Generation, invocationId), workId, 1);
-        var (registered, verified) = await compensationEvidence.FindOutsideKernelTransactionAsync(dataSource, notice, cancellationToken);
+        var (registered, verified) = appliedEffect.HasValue ? (false, null) : await compensationEvidence.FindOutsideKernelTransactionAsync(dataSource, notice, cancellationToken);
         if (registered)
         {
             if (string.IsNullOrWhiteSpace(verified))
@@ -851,7 +852,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 payload.Inputs.CapturedAt,
                 payload.Inputs.FactsJson,
                 payload.IngressActor,
-                payload.WorkClass is { } wc ? (int)wc : null),
+                payload.WorkClass is { } wc ? (int)wc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, payload.RunIdentity, originJson, nowUtc);
         if (execution is null ||

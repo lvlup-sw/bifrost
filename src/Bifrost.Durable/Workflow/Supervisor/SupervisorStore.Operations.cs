@@ -44,7 +44,7 @@ internal sealed partial class SupervisorStore
                     launch.Request.RecoveryEpoch != this.RecoveryEpoch || request.RecoveryEpoch != this.RecoveryEpoch)
                     throw new InvalidOperationException("Stale operation authority.");
 
-                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
+                var visit = (await this.LoadSupervisedVisitAsync(context, address, claim.WorkId, ct, lockRun: false))?.View;
                 if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome ||
                     visit.Route.Operations is not { } operations || !operations.TryGetValue(dependency, out var resource))

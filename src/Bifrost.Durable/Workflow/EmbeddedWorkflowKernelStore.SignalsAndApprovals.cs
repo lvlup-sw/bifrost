@@ -104,7 +104,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <param name="close">The parent visit that the transition closes, or null.</param>
     /// <param name="retryDelay">The delay of a retried dispatch, or null.</param>
     /// <param name="fromSucceeded">True for an operator rollback that leaves a run that succeeded.</param>
-    /// <param name="lapsedCarrier">The intent of a carried step whose admission window passed, or null. Such a transition commits only through <c>commit_transition_v1</c> to an end or to a dispatch outside a carrier pool.</param>
+    /// <param name="lapsedCarrier">The intent of a carried step whose admission window passed, or null. Such a transition commits only through <c>commit_transition_v1</c> to an end or to a dispatch.</param>
     /// <param name="carrierClaim">
     /// The carrier lease of a carried step, or null (task 4.1, DR-8). It is the claim in place of <paramref name="claim"/>,
     /// and the commit completes the allocator intent of the step.

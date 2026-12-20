@@ -714,9 +714,29 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         CompletedYield? yielded) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
-            if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
+            var address = claim.Address;
+            if (await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, cancellationToken) != address.Generation)
+            {
+                return false;
+            }
+
+            var step = transactions.EmbeddedKernel is { } kernel
+                ? await kernel.ReadSupervisedStepAsync(context.Transaction, address, claim.WorkId, lockRun: true, cancellationToken)
+                : null;
+            var park = await Kernel.WorkflowKernel.SupervisedPark.LockAsync(context.Transaction, claim, cancellationToken);
+            var launch = park is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            if (park is null || launch is null || launch.Phase == SupervisorLaunchPhase.Closed || (launch.KernelRun && step is null))
+            {
+                return false;
+            }
+
+            bool parking = launch.Phase != SupervisorLaunchPhase.ExternalWait;
+            if (parking && (await this.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
+            {
+                return false;
+            }
+
+            if (await park.SampleAsync(cancellationToken) is not { } now)
             {
                 return false;
             }
@@ -724,7 +744,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             if (yielded is not null && (yielded.Spend < 0 || yielded.Spend > launch.Request.SpendLimit ||
                 launch.Request.HandlerReentryPolicy is null || now >= launch.Request.ExecutionDeadline || launch.YieldedLease.HasValue))
                 return false;
-            var until = yielded is null ? launch.ExternalDeadline ?? now!.Value.Add(limits.ExternalWait) :
+            var until = yielded is null ? launch.ExternalDeadline ?? now.Add(limits.ExternalWait) :
                 launch.Request.DurableProgress!.ExternalDeadline!.Value;
             if (yielded is null && until > launch.Request.ExecutionDeadline)
             {
@@ -736,16 +756,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return false;
             }
 
-            bool parking = launch.Phase != SupervisorLaunchPhase.ExternalWait;
-            if (parking && (await this.ReadBudgetAsync(context, cancellationToken)).Waits >= limits.WaitSlots)
-            {
-                return false;
-            }
-
             DateTimeOffset? recheckAt = observation.RecheckAt is { } requested && requested > until ? until : observation.RecheckAt;
-            if (recheckAt is { } next &&
-                !await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
-                    claim.LeaseId, next, cancellationToken))
+            if (recheckAt is { } next && !await park.ReleaseAsync(next, cancellationToken))
             {
                 return false;
             }
@@ -767,7 +779,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     WaitReason = reason,
                     WaitCount = launch.WaitCount + 1,
                 };
-                waiting = await RecordDependencyTransitionAsync(context, waiting, now!.Value, cancellationToken);
+                waiting = await RecordDependencyTransitionAsync(context, waiting, now, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, waiting, cancellationToken);
                 await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, waiting, cancellationToken);
             }

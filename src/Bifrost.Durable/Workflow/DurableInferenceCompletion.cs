@@ -66,6 +66,35 @@ public sealed class DurableInferenceCompletion(
         };
     }
 
+    internal async Task<WorkflowInferenceEvidenceDocument?> VerifyCarrierAsync(
+        WorkflowTransactionContext context, SupervisedClaim claim, KernelSupervisedStep step, WorkflowSupervisorLaunch launch,
+        CancellationToken cancellationToken)
+    {
+        if (launch.InferenceCandidate is not { } candidate || launch.Artifact is not { } artifact)
+        {
+            return null;
+        }
+
+        var request = launch.Request;
+        var admission = new WorkerInferenceAdmission(claim.Address, claim.WorkId, claim.LeaseId,
+            request.ActivationId, request.Executable, request.ResultSchema) { IsolatedLaunchId = launch.Id };
+        var verification = new InferenceCompletion(admission, candidate, activations, authority, artifact);
+        var proof = await verification.VerifyAsync(context, step.Payload.Intent, cancellationToken, step);
+        if (proof is null)
+        {
+            return null;
+        }
+
+        string digest = DurableOutcomeWriter.Digest(JsonSerializer.Serialize(
+            new InferenceProofPayload(proof, artifact, launch.Id), DurableDefaultJsonContext.Default.InferenceProofPayload));
+        return new WorkflowInferenceEvidenceDocument(
+            WorkflowResultDocument.Key(claim.WorkId, 1), claim.Address, request.ActivationId, request.Executable, digest, proof)
+        {
+            Artifact = artifact,
+            IsolatedLaunchId = launch.Id,
+        };
+    }
+
     internal Task<OutcomeResult> CommitIsolatedAsync(
         SupervisedClaim claim, IsolatedWorkerRequest request, WorkerInferenceCandidate candidate, WorkerResultArtifact artifact,
         WorkflowEffectIntent? effect, CancellationToken cancellationToken, RecoveryEpoch? recoveryFence = null)
@@ -127,7 +156,7 @@ internal sealed record InferenceCompletion(
     WorkerResultArtifact? Artifact = null)
 {
     internal async ValueTask<WorkerInferenceProvenance?> VerifyAsync(
-        WorkflowTransactionContext context, DispatchIntent intent, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DispatchIntent intent, CancellationToken cancellationToken, KernelSupervisedStep? carrier = null)
     {
         if (this.Candidate.Tenant != intent.Run.Tenant || this.Candidate.InvocationId != intent.InvocationId ||
             this.Candidate.Generation != intent.Run.Generation || this.Candidate.AttemptId != (this.Admission.IsolatedLaunchId ?? this.Admission.LeaseId) ||
@@ -139,8 +168,9 @@ internal sealed record InferenceCompletion(
             this.Candidate.Job != new CompiledJobIdentity(activation.Manifest.Service, intent.Job.Name, intent.Job.Version) ||
             !Fits(this.Candidate.Actor, 256) ||
             !this.MatchesPinnedSettings(activation.Manifest.EffectiveSettings, intent, out var retrieval) ||
-            await this.Authority.FindAdmittedActorAsync(context, intent, this.Admission.WorkId, cancellationToken)
-                != this.Candidate.Actor)
+            (carrier is not null && this.Authority is PersistedInferenceAuthority
+                ? carrier.Payload.IngressActor
+                : await this.Authority.FindAdmittedActorAsync(context, intent, this.Admission.WorkId, cancellationToken)) != this.Candidate.Actor)
         {
             return null;
         }

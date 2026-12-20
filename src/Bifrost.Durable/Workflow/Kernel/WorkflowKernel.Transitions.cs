@@ -296,7 +296,7 @@ internal abstract partial class WorkflowKernel
             }
 
             if (this.Carrier is { } carrier &&
-                (this.Node is null || this.RetryDelay is not null || this.Stop is not null ||
+                (this.Node is null || this.RetryDelay is not null ||
                  carrier.Request.InvocationId != this.Invocation?.Value || carrier.Request.Tenant != this.Run.Tenant ||
                  carrier.Request.Generation != this.Generation.Value || carrier.Request.Pool != this.Pool))
             {

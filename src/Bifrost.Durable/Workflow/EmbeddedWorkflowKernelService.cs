@@ -372,7 +372,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         foreach (string pool in supervisedPools)
         {
-            if (resolvedRoutes!.SupervisedKernelPoolLimits(pool, resolvedActivations, hasCustomReconciler) is not { } supervisedLimits ||
+            if (resolvedRoutes!.SupervisedKernelPoolLimits(pool) is not { } supervisedLimits ||
                 !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, supervisedLimits.Pending, supervisedLimits.Limits, cancellationToken))
             {
                 continue;
@@ -578,7 +578,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private bool CarriesSupervisedStep(string graphDigest, VersionedKey job, DurableJobRoute route, EmbeddedPoolKernel poolKernel) =>
         !this.SupervisedKernelAdmissionOff &&
         poolKernel.Supervised &&
-        this.routes!.SupervisedKernelCarries((graphDigest, job), route, this.activations, this.customEffectReconciler);
+        this.routes!.SupervisedKernelCarries((graphDigest, job), route);
 
     /// <summary>
     /// Gets or sets a value indicating whether the kernel keeps a graph that uses a carrier on the document path when it
@@ -752,17 +752,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             hasCompensations = true;
                             if (compDef.Dispatch is { } compDisp)
                             {
-                                usesCarrier |= this.routes.Find(graphDigest, compDisp.Job) is { } carriedComp &&
-                                    this.poolKernels.TryGetValue(carriedComp.Pool, out var carriedCompPool) &&
-                                    carriedCompPool.NeedsCarrier;
-                                if (this.routes.HasSpecialBindings(graphDigest, compDisp.Job) ||
-                                    this.routes.Find(graphDigest, compDisp.Job) is not { } compRoute ||
-                                    this.routes.RequiresSupervision((graphDigest, compDisp.Job), compRoute, customLaunchers, this.activations, this.customEffectReconciler, kernelTimedRetries: true) ||
+                                if (this.routes.Find(graphDigest, compDisp.Job) is not { } compRoute ||
                                     !this.poolKernels.TryGetValue(compRoute.Pool, out var compPoolKernel) ||
-                                    (compPoolKernel.NeedsCarrier && this.CarrierRestsOnDocumentPath))
+                                    (compPoolKernel.Supervised
+                                        ? !this.CarriesSupervisedStep(graphDigest, compDisp.Job, compRoute, compPoolKernel)
+                                        : !CarriesBindings(this.routes, graphDigest, compDisp.Job, compPoolKernel)))
                                 {
                                     return ineligible;
                                 }
+
+                                usesCarrier |= compPoolKernel.NeedsCarrier;
                             }
                         }
 
@@ -1722,7 +1721,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             ? null
             : JsonSerializer.Deserialize(step.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToInputs()
             : new WorkflowActivationInputs(step.Grant.AdmittedAt, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
 
@@ -1979,6 +1978,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     {
                         now = clock.GetUtcNow();
                         var deadline = now.Add(payload.Intent.ExecutionTimeout ?? this.executionTimeout);
+                        if (payload.Intent.ExecutionDeadline is { } cutoff)
+                        {
+                            TimeSpan remaining = cutoff - this.DatabaseNow;
+                            if (remaining <= TimeSpan.Zero)
+                            {
+                                stepOutcome = new StepExecutionOutcome
+                                {
+                                    Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+                                };
+                                break;
+                            }
+
+                            if (remaining < deadline - now)
+                            {
+                                deadline = now.Add(remaining);
+                            }
+                        }
+
                         var attemptId = Guid.CreateVersion7();
                         var request = new StepExecutionRequest
                         {
@@ -2252,7 +2269,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (EmbeddedWorkflowKernelStore.EntersComposition(transition))
                 {
                     string originJson = JsonSerializer.Serialize(
-                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } pwc ? (int)pwc : null),
+                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } pwc ? (int)pwc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                         DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
                     EmbeddedWorkflowKernelStore.KernelCompositionPlan? composition;
                     try
@@ -2373,7 +2390,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     transition.NextNode is { } waitNode)
                 {
                     string originJson = JsonSerializer.Serialize(
-                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } rwc ? (int)rwc : null),
+                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } rwc ? (int)rwc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                         DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
                     trackedLease.InTransition = true;
                     var waitHost = this.CreateWaitHost(poolKernel);
@@ -2417,7 +2434,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 if (transition.IsSettled && transition.Status == "Failed" && runHasCompensations)
                 {
                     string originJson = JsonSerializer.Serialize(
-                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } fwc ? (int)fwc : null),
+                        new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } fwc ? (int)fwc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                         DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
                     trackedLease.InTransition = true;
                     bool startedRollback = await EmbeddedWorkflowKernelStore.TryStartUnhandledKernelFailureRollbackAsync(
@@ -2459,7 +2476,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         poolKernel,
                         transition,
                         JsonSerializer.Serialize(
-                            new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null),
+                            new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
                             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin),
                         payload.Intent.InvocationId,
                         stoppingToken)
@@ -2607,7 +2624,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         EmbeddedKernelStepPayload payload,
         StepExecutionOutcome outcome,
         CarriedGrantHolder? holder,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AttemptSupervisor.CarrierEvidence? evidence = null)
     {
         ArgumentNullException.ThrowIfNull(poolKernel);
         ArgumentNullException.ThrowIfNull(claim);
@@ -2653,7 +2671,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         string restPool = this.RestPoolOf(payload) ?? poolKernel.PoolName;
         EmbeddedPoolKernel restKernel = this.TryGetPoolKernel(restPool, out var restPoolKernel) ? restPoolKernel : poolKernel;
         string originJson = JsonSerializer.Serialize(
-            new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null),
+            new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor, payload.WorkClass is { } ewc ? (int)ewc : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
             DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         if (payload.CompensationStaged is { } compStaged)
         {
@@ -2704,6 +2722,20 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 noRun: static _ => throw new InvalidOperationException("A step has a run."))]);
         }
 
+        if (finalOutcome.Kind == AllocationOutcomeKind.Succeeded && evidence is not null)
+        {
+            if (evidence.Proof is { } proof)
+            {
+                transition.Carry([WorkflowKernel.KernelSideRecord.Inference(proof)]);
+            }
+
+            if (evidence.Effect is { } appliedEffect)
+            {
+                transition.Carry([WorkflowKernel.KernelSideRecord.AppliedEffect(
+                    WorkflowKernel.InvocationId.From(claim.Address.InvocationId), claim.Claim.Work, appliedEffect.Id, appliedEffect.Revision)]);
+            }
+        }
+
         if (finalOutcome.Kind == AllocationOutcomeKind.Succeeded &&
             runHasCompensations &&
             activation!.FindWorkflow(payload.RunIdentity.Workflow) is { } completedTable &&
@@ -2717,7 +2749,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 payload.Intent.InvocationId,
                 workId,
                 payload.EffectId,
-                cancellationToken) is { } ledgerEntry)
+                cancellationToken,
+                evidence?.Effect?.Id) is { } ledgerEntry)
         {
             transition.Carry([ledgerEntry]);
         }
@@ -2990,12 +3023,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <summary>
     /// Reads, in the transaction of the supervisor, the step that a claim of a supervised pool carries (task 4.1 step
     /// (v-c)), and rebuilds its payload as the intake of a direct carrier pool does. With <paramref name="lockRun"/> the
-    /// run row is read <c>FOR KEY SHARE</c>, so the caller keeps the lock order generation, run, intent.
+    /// run row is read <c>FOR NO KEY UPDATE</c>, so the caller keeps the lock order generation, run, intent.
     /// </summary>
     /// <param name="transaction">The transaction of the supervisor.</param>
     /// <param name="address">The address of the claim.</param>
     /// <param name="workId">The carrier work of the claim.</param>
-    /// <param name="lockRun">True to read the run row <c>FOR KEY SHARE</c>.</param>
+    /// <param name="lockRun">True to read the run row <c>FOR NO KEY UPDATE</c>.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The carried step, or null when the claim carries no kernel run that is still carried.</returns>
     internal async Task<KernelSupervisedStep?> ReadSupervisedStepAsync(
@@ -3026,12 +3059,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <param name="outcome">The outcome of the step.</param>
     /// <param name="result">The typed result of a step that succeeded, or null.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="evidence">The launch evidence to commit with this claim.</param>
     /// <returns>What the sink committed.</returns>
     internal async Task<CarriedOutcomeSettlement> SettleSupervisedOutcomeAsync(
         SupervisedClaim claim,
         AllocationOutcome outcome,
         DurableTypedResult? result,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AttemptSupervisor.CarrierEvidence? evidence = null)
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(outcome);
@@ -3052,12 +3087,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return this.NotAppliedSettlement();
         }
 
-        return await this.SettleCarriedOutcomeAsync(
+        return await this.SettleCarriedOutcomeCoreAsync(
             poolKernel,
             step.ClaimFor(claim),
             step.Payload,
             new StepExecutionOutcome { Outcome = outcome, Result = result },
-            cancellationToken);
+            holder: null, cancellationToken, evidence);
     }
 
     /// <summary>
@@ -3070,7 +3105,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (this.routes is null ||
             this.TryReconstructRecoveredStepPayload(carrier.Step, out var payload) != PayloadReconstructionStatus.Success ||
             payload is null ||
-            payload.CompensationStaged is not null ||
             payload.Intent.Address != address)
         {
             return null;
