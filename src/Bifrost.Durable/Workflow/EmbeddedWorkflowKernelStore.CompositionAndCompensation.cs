@@ -1023,10 +1023,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         TimeSpan? retryDelay = null)
     {
         var marked = new List<WorkflowKernel.KernelSideRecord>(marks ?? []);
+        long sequence = pending.Count;
         foreach (var entry in pending)
         {
             var compContext = new CompensationContext(
-                entry.InvocationId.ToString("N"), entry.EffectId, rollback.RollbackId, entry.StepOrd, entry.NodeKey);
+                entry.InvocationId.ToString("N"), entry.EffectId, rollback.RollbackId, sequence, entry.NodeKey);
             var compDef = execution.Table.FindCompensation(entry.NodeKey, compContext)
                 ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' no longer declares its recorded compensation.");
             if (compDef.Dispatch is not null)
@@ -1045,6 +1046,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                         WakeAtUtc: delay is { } d ? (now + d).UtcDateTime.ToString("O", CultureInfo.InvariantCulture) : null,
                         RollbackId: rollback.RollbackId,
                         CompensationStepOrd: entry.StepOrd,
+                        CompensationSequence: sequence != entry.StepOrd ? sequence : null,
                         CompensationEntryRunId: entry.EntryRun,
                         CompensationOriginalInvocationId: entry.InvocationId,
                         CompensationEffectId: entry.EffectId,
@@ -1090,6 +1092,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             state = reduced;
             marked.Add(WorkflowKernel.KernelSideRecord.LedgerRolledBack(entry.StepOrd, entry.EntryRun));
+            sequence--;
             nextAttempt = 1;
             retryDelay = null;
         }
@@ -2524,7 +2527,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task<WorkflowRollbackState?> TryReadKernelRollbackStateInTxAsync(
+    internal static async Task<WorkflowRollbackState?> TryReadKernelRollbackStateInTxAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction? tx,
         Guid runId,

@@ -736,10 +736,34 @@ internal static partial class EmbeddedWorkflowKernelStore
         KernelParentWake.Rollback rollback,
         CancellationToken cancellationToken)
     {
+        var unwound = await ApplyParentRollbackAsync(host, tenant, run, identity, view, rollback, cancellationToken);
+        if (unwound is null)
+        {
+            return WorkflowKernel.WaitInputCode.NotFound;
+        }
+
+        if (!unwound.Applied)
+        {
+            return unwound.QueuedDispatch ? WorkflowKernel.WaitInputCode.Busy : WorkflowKernel.WaitInputCode.Stale;
+        }
+
+        NotifyKernelAfterTransitionCommit(host.Service, unwound);
+        if (unwound.FirstIntent is null && IsCascadingChildOrForkArmScope(run.Scope))
+        {
+            host.Service?.HintParentWake();
+        }
+
+        return WorkflowKernel.WaitInputCode.Applied;
+    }
+
+    private static async Task<KernelAppliedTransitionOutcome?> ApplyParentRollbackAsync(
+        KernelWaitHost host, string tenant, WorkflowKernel.Run run, WorkflowRunIdentity identity, WorkflowKernel.RunSnapshot view,
+        KernelParentWake.Rollback rollback, CancellationToken cancellationToken)
+    {
         var execution = DurableCoordinator.CreateKernelExecutionStatic(host.Activations, identity, view.OriginJson, view.Now);
         if (execution is null)
         {
-            return WorkflowKernel.WaitInputCode.NotFound;
+            return null;
         }
 
         KernelLedgerItem[] pending =
@@ -757,7 +781,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         var step = PlanKernelRollbackStep(
             execution, host.Routes, host.Pool, identity, view.Revision, ParseState(view.StateJson), ParseLoops(view.LoopsJson), pending,
             recorded ?? new KernelRollbackIdentity(Guid.CreateVersion7(), null, rollback.Reason, rollback.FinalOutcome), view.Now);
-        var unwound = await CommitKernelTransitionAsync(
+        return await CommitKernelTransitionAsync(
             host.Kernel,
             host.Pool,
             tenant,
@@ -766,24 +790,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             claim: null,
             step.Transition,
             step.Marks,
-            callerTransaction: null,
+            host.CallerTransaction,
             cancellationToken,
             rollback: step.Row,
             close: rollback.Fork ? WorkflowKernel.ParentVisitClose.Barrier(rollback.Visit) : WorkflowKernel.ParentVisitClose.ChildLink(rollback.Visit),
             retryDelay: step.RetryDelay,
             carriers: host.Service);
-        if (!unwound.Applied)
-        {
-            return unwound.QueuedDispatch ? WorkflowKernel.WaitInputCode.Busy : WorkflowKernel.WaitInputCode.Stale;
-        }
-
-        NotifyKernelAfterTransitionCommit(host.Service, unwound);
-        if (step.Transition.NextNode is null && IsCascadingChildOrForkArmScope(run.Scope))
-        {
-            host.Service?.HintParentWake();
-        }
-
-        return WorkflowKernel.WaitInputCode.Applied;
     }
 
     /// <summary>

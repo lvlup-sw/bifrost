@@ -369,7 +369,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
             UPDATE bifrost_server.workflow_run AS r
             SET staged_dispatch = r.staged_dispatch || jsonb_build_object(
-                'aw', CASE WHEN $7::interval IS NULL THEN to_jsonb(i.deadline)
+                'aw', CASE WHEN $7::interval IS NULL THEN
+                               to_jsonb(regexp_replace(r.staged_dispatch->>'u', '(\.[0-9]{6})[0-9]', '\1')::timestamptz)
                            WHEN (r.staged_dispatch->>'u')::timestamptz <= least(i.deadline, sample.at + $7::interval)
                            THEN r.staged_dispatch->'u' ELSE to_jsonb(least(i.deadline, sample.at + $7::interval)) END,
                 'at', $6::uuid, 'ac', $8::boolean)
@@ -414,7 +415,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     internal static async Task<AdmissionStatus?> CheckManualAdmissionAsync(
-        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken,
+        string? deadlineUtc = null, TimeSpan? maximumWindow = null)
     {
         var tx = context.Transaction;
         var pending = await ReadManualIntentAsync(tx, address, cancellationToken);
@@ -447,12 +449,14 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return AdmissionStatus.UnknownInvocation;
             }
 
+            opened = await row.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
             if (!row.GetBoolean(0))
             {
-                return null;
+                return maximumWindow is { } window &&
+                    DateTimeOffset.TryParse(deadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
+                    deadline - opened > window
+                    ? AdmissionStatus.ReplayWindowTooLong : null;
             }
-
-            opened = await row.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
         }
 
         await DurableWorkflowDocuments.OpenCaseAsync(
@@ -1355,11 +1359,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             return row;
         }
 
+        DateTimeOffset? carrierExpiry = null;
         if (ToRunSnapshot(row).CurrentInvocation is { } invocation)
         {
             await using var inspect = new NpgsqlCommand(
                 """
-                SELECT lease_id IS NOT NULL OR outcome_kind IS NOT NULL OR ever_leased IS TRUE OR external_recheck_at IS NOT NULL
+                SELECT outcome_kind IS NOT NULL OR external_recheck_at IS NOT NULL, ever_leased IS TRUE,
+                       work_id, lease_id, lease_expires_at
                 FROM bifrost_allocation.intent
                 WHERE tenant=$1 AND invocation_id=$2 AND scope=$3 AND generation=$4
                 FOR UPDATE
@@ -1368,9 +1374,25 @@ internal static partial class EmbeddedWorkflowKernelStore
             inspect.Parameters.AddWithValue(invocation);
             inspect.Parameters.AddWithValue(run.Scope);
             inspect.Parameters.AddWithValue(run.Generation);
-            if (await inspect.ExecuteScalarAsync(token) is true)
+            await using var reader = await inspect.ExecuteReaderAsync(token);
+            if (await reader.ReadAsync(token))
             {
-                return row;
+                if (reader.GetBoolean(0))
+                {
+                    return row;
+                }
+
+                if (reader.GetBoolean(1) || !reader.IsDBNull(3))
+                {
+                    if (plan.Step is not null || reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4) ||
+                        transactions.EmbeddedKernel?.OwnsActiveCarrier(new(run.Tenant, run.Scope, run.Generation, invocation),
+                            reader.GetGuid(2), reader.GetGuid(3)) != true)
+                    {
+                        return row;
+                    }
+
+                    carrierExpiry = await reader.GetFieldValueAsync<DateTimeOffset>(4, token);
+                }
             }
         }
 
@@ -1427,7 +1449,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             await StageManualAdmissionsAsync(context, transactions, applied, null, token);
             onRollback?.Invoke(applied);
         }
-        else if (await CancelKernelRunAsync(transactions.DataSource, tx, schema, run, active, decision, actor, reason, token) is not { Status: "Cancelled" })
+        else if (await CancelKernelRunAsync(transactions.DataSource, tx, schema, run, active, decision, actor, reason, token)
+            is not { Status: "Cancelled" } cancelled || carrierExpiry <= cancelled.UpdatedAt)
         {
             await tx.RollbackAsync(before, token);
             return row;
@@ -1439,16 +1462,21 @@ internal static partial class EmbeddedWorkflowKernelStore
                 """
                 WITH closed AS (
                     UPDATE bifrost_allocation.intent
-                    SET outcome_kind=3, revision=revision+1
+                    SET outcome_kind=3, revision=revision+1, lease_id=NULL, lease_expires_at=NULL
                     WHERE tenant=$1 AND invocation_id=$2 AND generation=$3 AND scope=$4
                         AND outcome_kind IS NULL AND work_id IS NOT NULL
-                    RETURNING work_id, revision
+                    RETURNING work_id, revision, pool, dispatch_shard, fast_claim, fairness_key
+                ), lowered AS MATERIALIZED (
+                    SELECT bifrost_server.lower_pool_counts_v1(ARRAY[pool], ARRAY[$1::text])
+                    FROM closed WHERE dispatch_shard IS NULL AND fast_claim AND fairness_key IS NULL
                 ), recorded AS (
                     INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
                     SELECT $1, closed.work_id, closed.revision, 3, $5, r.updated_at FROM closed
                     CROSS JOIN bifrost_server.workflow_run r WHERE r.run_id=$6
+                ), removed AS (
+                    DELETE FROM bifrost_allocation.workflow_pending WHERE tenant=$1 AND invocation_id=$2
                 )
-                DELETE FROM bifrost_allocation.workflow_pending WHERE tenant=$1 AND invocation_id=$2
+                SELECT count(*) FROM lowered
                 """, tx.Connection, tx);
             release.Parameters.AddWithValue(run.Tenant);
             release.Parameters.AddWithValue(withdrawn);

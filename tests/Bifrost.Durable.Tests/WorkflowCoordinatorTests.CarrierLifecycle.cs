@@ -135,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    /// <remarks>A private database isolates the trigger that rejects release after settlement, simulating a crash.</remarks>
+    /// <remarks>A private database preserves the pre-release lease during atomic settlement to simulate a lost release.</remarks>
     [Test]
     public async Task CarrierReleaseLostInACrashIsSupersededAsRunSettledWithoutRerunningAStep()
     {
@@ -143,7 +143,8 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         string schema = "p" + Guid.NewGuid().ToString("N");
         string trigger = "crash_" + Guid.NewGuid().ToString("N");
-        var compiled = CompileThreeStepWorkflow();
+        var compiled = CompileThreeStepWorkflow(fifo: true);
+        var limits = new AllocationLimits { Pool = 1, PerTenant = 1, FirstInFirstOut = true };
 
         string sharedConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         string database = "carrier_crash_" + Guid.NewGuid().ToString("N")[..16];
@@ -155,15 +156,17 @@ public sealed partial class WorkflowCoordinatorTests
         {
             WorkflowRunIdentity run;
             string pool;
-            await using (var host1 = await StartCarrierHostAsync(compiled, schema, (input, _, _) => ValueTask.FromResult(input + 10), connectionString: baseConn))
+            await using (var host1 = await StartCarrierHostAsync(compiled, schema, (input, _, _) => ValueTask.FromResult(input + 10), limits: limits, connectionString: baseConn))
             {
                 pool = host1.PhysicalPool;
                 run = host1.NewRun();
 
                 await ExecuteAsync(baseConn, $$"""
+                    CREATE TABLE public.{{trigger}} (work_id uuid PRIMARY KEY, lease_id uuid NOT NULL, expires_at timestamptz NOT NULL);
                     CREATE FUNCTION public.{{trigger}}() RETURNS trigger LANGUAGE plpgsql AS $f$
                     BEGIN
-                        RAISE EXCEPTION 'injected crash before carrier release';
+                        INSERT INTO public.{{trigger}} VALUES (OLD.work_id, OLD.lease_id, OLD.lease_expires_at);
+                        RETURN NEW;
                     END
                     $f$;
                     CREATE TRIGGER {{trigger}} BEFORE UPDATE ON bifrost_allocation.intent FOR EACH ROW
@@ -178,7 +181,16 @@ public sealed partial class WorkflowCoordinatorTests
                 await Task.Delay(500, ct);
             }
 
-            await ExecuteAsync(baseConn, $"DROP TRIGGER {trigger} ON bifrost_allocation.intent; DROP FUNCTION public.{trigger}();");
+            await ExecuteAsync(baseConn, $$"""
+                DROP TRIGGER {{trigger}} ON bifrost_allocation.intent;
+                DROP FUNCTION public.{{trigger}}();
+                DELETE FROM bifrost_allocation.outcome AS o USING public.{{trigger}} AS lost
+                WHERE o.work_id = lost.work_id;
+                UPDATE bifrost_allocation.intent AS i
+                SET outcome_kind = NULL, revision = i.revision - 1, lease_id = lost.lease_id, lease_expires_at = lost.expires_at
+                FROM public.{{trigger}} AS lost
+                WHERE i.work_id = lost.work_id AND NOT i.fast_claim;
+                """);
             await Assert.That(await OpenCarrierCountAsync(baseConn, run)).IsEqualTo(1L)
                 .Because("the crash left the settled run's carrier row leased");
             int expiredCarrierRows = await ExecuteAsync(
@@ -196,7 +208,7 @@ public sealed partial class WorkflowCoordinatorTests
                     Interlocked.Increment(ref host2Executions);
                     return ValueTask.FromResult(input + 10);
                 },
-                connectionString: baseConn))
+                limits: limits, connectionString: baseConn))
             {
                 await host2.WaitForAsync("carrier release after the lost one", async () =>
                     await OpenCarrierCountAsync(baseConn, run) == 0 ? Guid.NewGuid() : (Guid?)null);

@@ -780,7 +780,7 @@ public sealed partial class DurableCoordinator
                 origInv.ToString("N"),
                 work.StepStaged.CompensationEffectId ?? string.Empty,
                 rbId,
-                compOrd,
+                work.StepStaged.CompensationSequence ?? compOrd,
                 work.StepNode);
             DateTimeOffset deadline = work.StepStaged.DeadlineUtc is { } dlText &&
                 DateTimeOffset.TryParse(dlText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDl)
@@ -1056,7 +1056,8 @@ public sealed partial class DurableCoordinator
         CommittedDispatchOutcome committed,
         AllocationOutcome outcome,
         DateTimeOffset now,
-        out ContinuationDecision? decision)
+        out ContinuationDecision? decision,
+        bool draining = false)
     {
         decision = null;
         var notice = committed.Notification;
@@ -1097,6 +1098,15 @@ public sealed partial class DurableCoordinator
         if (decision.Mutation is not { } mutation)
         {
             return null;
+        }
+
+        if (draining && mutation.After.Phase == DispatchPhase.Completed)
+        {
+            decision = decision with { Mutation = mutation with { NextIntent = null, NextNode = null, NextCursorId = null } };
+            return new EmbeddedKernelTransition(
+                current.ExpectedRunRevision, current.RunIdentity, current.Inputs, current.IngressActor, current.WorkClass,
+                outcome.Kind == AllocationOutcomeKind.Succeeded ? "Succeeded" : "Failed", mutation.State, current.LoopIterations,
+                nextCursorId: null, nextIntent: null, deterministicRunId: null, originJson: null);
         }
 
         var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, current.LoopIterations, stateAlreadyCloned: true);

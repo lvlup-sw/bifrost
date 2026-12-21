@@ -188,6 +188,35 @@ internal static partial class EmbeddedWorkflowKernelStore
             : ContinuationDisposition.Ignored;
     }
 
+    internal static async Task<bool> IsQuiescingArmAsync(
+        NpgsqlTransaction tx, WorkflowRunIdentity arm, CancellationToken token)
+    {
+        if (!TryParseForkArmScope(arm.Scope, out var scope, out var barrier, out _))
+        {
+            return false;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH parent AS MATERIALIZED (
+                SELECT run_id, generation, revision FROM bifrost_server.workflow_run
+                WHERE tenant=$2 AND scope=$3 AND workflow_name=$4 AND workflow_version=$5 AND status='Waiting'
+                FOR NO KEY UPDATE
+            )
+            SELECT b.quiescing FROM parent AS p
+            JOIN bifrost_server.workflow_join_barrier AS b
+              ON b.parent_run_id=p.run_id AND b.generation=p.generation AND b.parent_revision=p.revision
+            WHERE b.barrier_id=$1 AND NOT b.joined
+            FOR NO KEY UPDATE OF b
+            """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue(barrier);
+        cmd.Parameters.AddWithValue(arm.Tenant);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(arm.Workflow.Name);
+        cmd.Parameters.AddWithValue(arm.Workflow.Version);
+        return await cmd.ExecuteScalarAsync(token) is true;
+    }
+
     private static async Task<KernelAppliedTransitionOutcome?> TryJoinManualForkAsync(
         WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowActivationCatalog activations,
         DurableDispatchRoutes routes, WorkflowRunIdentity arm, OutcomeNotification notice, CancellationToken token)
@@ -201,15 +230,58 @@ internal static partial class EmbeddedWorkflowKernelStore
         var host = KernelWaitHost.For(transactions, activations, routes, parent, context.Transaction);
         var view = await host.Kernel.ReadRunSnapshotAsync(KeyOf(parent), context.Transaction, token);
         if (view is not { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindFork } ||
-            view.Visit != barrier || view.Generation.Value != arm.Generation || view.DeploymentId != arm.ActivationId ||
-            view.GraphDigest != arm.GraphDigest || PlanKernelParentWakeOrReview(host, parent, view) is not KernelParentWake.Input input)
+            view.Visit != barrier || view.DeploymentId != arm.ActivationId ||
+            view.GraphDigest != arm.GraphDigest)
         {
             return null;
         }
 
+        parent = parent with { Generation = view.Generation.Value };
         await context.EnlistChildScopeAsync(new RecoveryScope(parent.Tenant, parent.Scope), barrier, token);
         var run = new WorkflowKernel.Run(parent.Workflow.Name, parent.Workflow.Version, parent.Scope,
             view.DeploymentId, view.GraphDigest, parent.Generation);
+        var wake = PlanKernelParentWakeOrReview(host, parent, view);
+        if (wake is KernelParentWake.Rollback rollback)
+        {
+            var applied = await ApplyParentRollbackAsync(host, parent.Tenant, run, parent, view, rollback, token);
+            if (applied is not { Applied: true })
+            {
+                throw new InvalidOperationException("The last fork arm and the parent rollback must commit together.");
+            }
+
+            await StageManualAdmissionsAsync(context, transactions, applied, null, token);
+            WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedKernelWake(transactions, applied));
+            return applied;
+        }
+
+        if (wake is not KernelParentWake.Input input)
+        {
+            if (view.VisitStatus == "Pending" && view.Ledger.Any(static entry => !entry.RolledBack) &&
+                view.Arms.Any(static settled => OutcomeEdge(settled.Outcome) == EdgeKind.Failure))
+            {
+                var tx = context.Transaction;
+                var runId = DurableWorkflowRunReader.Key(parent);
+                await using var cmd = new NpgsqlCommand(
+                    """
+                    UPDATE bifrost_server.workflow_join_barrier
+                    SET quiescing = true
+                    WHERE barrier_id = $1 AND parent_run_id = $2 AND parent_revision = $3 AND generation = $4
+                      AND NOT joined AND NOT quiescing AND remaining_arms > 0 AND failed_reason IS NOT NULL
+                    """, tx.Connection, tx);
+                cmd.Parameters.AddWithValue(barrier);
+                cmd.Parameters.AddWithValue(runId);
+                cmd.Parameters.AddWithValue(view.Revision);
+                cmd.Parameters.AddWithValue(parent.Generation);
+                if (await cmd.ExecuteNonQueryAsync(token) == 1)
+                {
+                    await UpsertKernelRollbackRowInTxAsync(tx.Connection!, tx, host.ServiceSchema, runId, parent,
+                        Guid.CreateVersion7(), null, "unhandled-fork-arm-failure", "Failed", barrier, null, null, 0, false, token);
+                }
+            }
+
+            return null;
+        }
+
         var arrival = input.Transition.IsSettled ? input.Transition.WithTerminalDispatch(notice) : input.Transition;
         var result = await ApplyKernelInputAsync(host, parent.Tenant, run, input.Wake, view.Revision, view.OriginJson,
             arrival, token, waitForLock: false);

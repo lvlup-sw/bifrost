@@ -201,6 +201,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <summary>A terminal message that a finish carries: its end node, its relay wake and the invocation that the observer names.</summary>
     private sealed record KernelStagedTerminalMessage(string End, IOutboxFlushHandle Wake, string InvocationHex);
 
+    internal bool OwnsActiveCarrier(DispatchAddress address, Guid workId, Guid leaseId) =>
+        !this.AcceptsManualAdmission &&
+        this.carriedAddresses.TryGetValue(workId, out var carried) && carried == address &&
+        this.activeLeases.TryGetValue(workId, out var lease) && lease.LeaseId == leaseId && !lease.InTransition;
+
     internal void CancelActiveLease(Guid workId)
     {
         if (this.activeLeases.TryGetValue(workId, out var lease))
@@ -1753,7 +1758,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 origInv.ToString("N"),
                 staged.CompensationEffectId ?? string.Empty,
                 rbId,
-                compOrd,
+                staged.CompensationSequence ?? compOrd,
                 step.CurrentNode);
             DateTimeOffset compDeadline = staged.DeadlineUtc is { } dlText &&
                 DateTimeOffset.TryParse(dlText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDl)

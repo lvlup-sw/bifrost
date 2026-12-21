@@ -451,6 +451,9 @@ public sealed class DurableDispatchRoutes
     internal int? GetPoolCeiling(string physicalPool) =>
         this.poolCeilings.TryGetValue(physicalPool, out int ceiling) ? ceiling : null;
 
+    internal TimeSpan? MaximumAdmissionWindowOf(string pool) =>
+        this.routes.Values.FirstOrDefault(route => route.Pool == pool)?.Limits.MaximumAdmissionWindow;
+
     internal bool RequiresRouteCarrier(string physicalPool) =>
         this.GetBatchLimits(physicalPool) is null ||
         this.routes.Values.Any(route => route.Pool == physicalPool &&

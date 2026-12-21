@@ -141,7 +141,9 @@ public sealed class DurableDispatcher(
                 return new(AdmissionStatus.Full);
             }
 
-            if (await EmbeddedWorkflowKernelStore.CheckManualAdmissionAsync(context, address, cancellationToken) is { } status)
+            if (await EmbeddedWorkflowKernelStore.CheckManualAdmissionAsync(
+                context, address, cancellationToken, stagedDispatch.DeadlineUtc,
+                transactions.DispatchRoutes?.MaximumAdmissionWindowOf(pending.Pool)) is { } status)
             {
                 return new(status);
             }

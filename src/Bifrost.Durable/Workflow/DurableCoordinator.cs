@@ -266,8 +266,10 @@ public sealed partial class DurableCoordinator(
 
             var payload = step.Payload;
             ContinuationDecision? decision = null;
+            bool draining = payload.CompensationStaged is null &&
+                await EmbeddedWorkflowKernelStore.IsQuiescingArmAsync(context.Transaction, payload.RunIdentity, cancellationToken);
             var planned = payload.CompensationStaged is null
-                ? PlanCommittedKernelOutcome(activations, routes, payload, committed, receipt.Outcome, receipt.RecordedAt, out decision)
+                ? PlanCommittedKernelOutcome(activations, routes, payload, committed, receipt.Outcome, receipt.RecordedAt, out decision, draining)
                 : null;
             if (payload.CompensationStaged is not null ||
                 planned is { IsSettled: true, Status: "Failed" } &&

@@ -105,6 +105,7 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("w"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WakeAtUtc = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Duration = null,
     [property: JsonPropertyName("rb"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RollbackId = null,
+    [property: JsonPropertyName("csq"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompensationSequence = null,
     [property: JsonPropertyName("cs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? CompensationStepOrd = null,
     [property: JsonPropertyName("cr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CompensationEntryRunId = null,
     [property: JsonPropertyName("co"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? CompensationOriginalInvocationId = null,
