@@ -319,26 +319,28 @@ public sealed partial class ServerDeploymentRegistryTests
         public override long GetTimestamp() => 1;
     }
 
+    /// <summary>Every trace with a stored local outcome has a live server replay.</summary>
+    public static IEnumerable<Func<string>> PublishedTraces() =>
+        TraceFiles.LoadAll(typeof(ServerDeploymentRegistryTests).Assembly)
+            .Where(static trace => trace.Golden.ContainsKey("local"))
+            .Select<TraceDocument, Func<string>>(static trace => () => trace.Name);
+
     [Test]
-    [Arguments("dispatch-retry-exhausted")]
-    [Arguments("dispatch-retry-keys")]
-    [Arguments("dispatch-retry-long-key")]
-    [Arguments("saga-reverse-compensation")]
-    [Arguments("loop-compensation-multi-visit")]
-    [Arguments("fork-arm-failure-rollback")]
-    [Arguments("generated-saga-1")]
-    [Arguments("generated-saga-2")]
-    [Arguments("generated-saga-3")]
-    [Arguments("generated-saga-4")]
-    [Arguments("generated-saga-5")]
-    [Arguments("generated-saga-6")]
-    [Arguments("fork-join-sum")]
-    [Arguments("subworkflow-call")]
-    [Arguments("subworkflow-child-failure")]
-    [Arguments("first-child-selection")]
+    [MethodDataSource(nameof(PublishedTraces))]
     public async Task ServerComposesThePublishedGoldenProgram(string name)
     {
         var trace = TraceFiles.LoadAll(typeof(ServerDeploymentRegistryTests).Assembly).Single(item => item.Name == name);
+        if (trace.Approvals.Contains("timeout", StringComparer.Ordinal))
+        {
+            trace = trace with
+            {
+                Workflows = [.. trace.Workflows.Select(workflow => workflow with
+                {
+                    Nodes = [.. workflow.Nodes.Select(node => node.Kind == "approval" ? node with { TimeoutSeconds = 1 } : node)],
+                })],
+            };
+        }
+
         var legacy = TraceProgramBuilder.Build(trace);
         var lowered = TracePortableProgram.Lower(trace, legacy.Service, TraceMutation.None);
         string digest = lowered.Service.Graph.Schemas.Single().Digest;
@@ -424,8 +426,31 @@ public sealed partial class ServerDeploymentRegistryTests
             Scope = trace.Name,
             InitialState = MakeEnvelope(TraceProgramBuilder.NumberSchema, 1, JsonSerializer.SerializeToElement(trace.Initial)),
         });
-        var finished = await WaitForRunAsync(runtime, trace.Workflow, trace.Name, static run =>
-            run.Status is ServerWorkflowRunStatus.Succeeded or ServerWorkflowRunStatus.Failed or ServerWorkflowRunStatus.ReviewRequired);
+        if (trace.Approvals is ["approved" or "rejected"])
+        {
+            var id = await PendingApprovalAsync(db.ConnectionString, PortableTenant, trace.Name);
+            var decided = await runtime.DecideTenantApprovalAsync(
+                PortableTenant, id, Guid.NewGuid(), "trace-approver", trace.Approvals[0] == "approved",
+                new HashSet<string>(StringComparer.Ordinal) { "approvers" }, CancellationToken.None);
+            await Assert.That(decided.Match(static _ => true, static _ => false, static _ => false, static () => false, static () => false)).IsTrue();
+        }
+
+        foreach (var (node, signal) in trace.Signals)
+        {
+            if (signal.StartsWith("deliver:", StringComparison.Ordinal))
+            {
+                await runtime.SignalWorkflowAsync(PortableTenant, trace.Workflow, 1, trace.Name, new ServerWorkflowSignalRequest
+                {
+                    SignalName = trace.Workflows.SelectMany(static wf => wf.Nodes).Single(n => n.Key == node).SignalName!,
+                    DeduplicationId = "trace-signal",
+                    Payload = JsonSerializer.Deserialize<JsonElement>(signal["deliver:".Length..]),
+                });
+            }
+        }
+
+        using var attach = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var finished = await runtime.AttachWorkflowAsync(PortableTenant, trace.Workflow, 1, trace.Name, attach.Token)
+            ?? throw new InvalidOperationException($"The server lost the run of {trace.Name}.");
         await Assert.That(runtime.RemoteBindingBatchCount - before).IsEqualTo(0L);
         var observed = new TraceObservation
         {

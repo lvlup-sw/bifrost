@@ -97,7 +97,8 @@ public static class TraceProgramBuilder
                 break;
 
             case "approval":
-                wf.Approval(key, "approvers", node.Approved, node.Rejected);
+                wf.Approval(key, "approvers", node.Approved, node.Rejected,
+                    node.TimeoutSeconds > 0 ? (Action<NodePolicyBuilder<int>>)(policy => policy.Timeout(TimeSpan.FromSeconds(node.TimeoutSeconds))) : null);
                 break;
 
             case "subworkflow":
