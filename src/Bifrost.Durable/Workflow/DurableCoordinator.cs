@@ -298,6 +298,14 @@ public sealed partial class DurableCoordinator(
 
             if (mutation.After.Phase == DispatchPhase.AwaitingReview)
             {
+                if (receipt.Outcome.Kind == AllocationOutcomeKind.ReviewRequired &&
+                    !JsonElement.DeepEquals(payload.State, mutation.State) &&
+                    !await EmbeddedWorkflowKernelStore.RecordManualReviewAsync(
+                        context, payload.RunIdentity, step.ExpectedRevision, notice, mutation.State, cancellationToken))
+                {
+                    return new(ContinuationDisposition.Ignored);
+                }
+
                 return decision;
             }
 

@@ -565,6 +565,57 @@ internal static partial class EmbeddedWorkflowKernelStore
         return DurablePendingRecovery.Queued;
     }
 
+    /// <summary>
+    /// Records the review edge while retaining the visit for the operator's decision. The caller already locked the
+    /// generation and run. Locking the exact review receipt before sampling the clock fences a concurrent decision.
+    /// </summary>
+    internal static async Task<bool> RecordManualReviewAsync(
+        WorkflowTransactionContext context, WorkflowRunIdentity run, int revision, OutcomeNotification notice,
+        JsonElement state, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            WITH receipt AS MATERIALIZED (
+                SELECT i.invocation_id FROM bifrost_allocation.intent AS i
+                WHERE i.tenant = $1 AND i.invocation_id = $2 AND i.work_id = $3 AND i.revision = $4
+                  AND i.scope = $5 AND i.generation = $6 AND i.outcome_kind = $7 AND i.lease_id IS NULL
+                FOR UPDATE
+            ), sample AS MATERIALIZED (
+                SELECT invocation_id, clock_timestamp() AS at FROM receipt
+            ), changed AS (
+                UPDATE bifrost_server.workflow_run AS r
+                SET revision = r.revision + 1, updated_at = s.at,
+                    staged_dispatch = r.staged_dispatch || jsonb_build_object('reviewRevision', $4::bigint)
+                FROM sample AS s
+                WHERE r.tenant = $1 AND r.workflow_name = $8 AND r.workflow_version = $9 AND r.scope = $5
+                  AND r.generation = $6 AND r.revision = $10 AND r.service_schema = $11
+                  AND r.status = 'Running' AND r.lease_id IS NULL AND r.active_work_id IS NULL
+                  AND (r.staged_dispatch->>'i')::uuid = s.invocation_id
+                  AND coalesce((r.staged_dispatch->>'reviewRevision')::bigint, 0) < $4
+                RETURNING r.run_id, r.revision, r.generation, r.current_node, r.current_effect_scope, r.staged_dispatch, r.updated_at
+            )
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+            SELECT r.run_id, r.revision, r.generation, r.current_node, r.current_effect_scope, $12::jsonb,
+                   c.loop_iterations, r.staged_dispatch, r.updated_at
+            FROM changed AS r
+            JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = r.run_id AND c.revision = $10
+            """, context.Transaction.Connection, context.Transaction);
+        command.Parameters.AddWithValue(run.Tenant);
+        command.Parameters.AddWithValue(notice.Address.InvocationId);
+        command.Parameters.AddWithValue(notice.WorkId);
+        command.Parameters.AddWithValue(notice.Revision);
+        command.Parameters.AddWithValue(run.Scope);
+        command.Parameters.AddWithValue(run.Generation);
+        command.Parameters.AddWithValue((short)AllocationOutcomeKind.ReviewRequired);
+        command.Parameters.AddWithValue(run.Workflow.Name);
+        command.Parameters.AddWithValue(run.Workflow.Version);
+        command.Parameters.AddWithValue(revision);
+        command.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+        command.Parameters.AddWithValue(state.GetRawText());
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
     internal static async Task<(string Pool, AllocationReceipt? Receipt)?> ReadManualIntentAsync(
         NpgsqlTransaction transaction, DispatchAddress address, CancellationToken cancellationToken)
     {

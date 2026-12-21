@@ -1078,7 +1078,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid? wakeToken,
         CancellationToken cancellationToken)
     {
-        if (transactions.EmbeddedKernel is { IsReady: true, ManualDispatch: true } && cursorId != Guid.Empty)
+        if (decision is not null && transactions.EmbeddedKernel is { IsReady: true, ManualDispatch: true } && cursorId != Guid.Empty)
         {
             return await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, cursorId, null,
                 new RecoveryScope(run.Tenant, run.Scope),
@@ -1169,11 +1169,18 @@ internal static partial class EmbeddedWorkflowKernelStore
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    applied = context is not null
-                        ? await ApplyManualWaitInScopeAsync(context, transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken)
-                        : await ApplyKernelInputAsync(
+                    if (manual)
+                    {
+                        applied = context is not null
+                            ? await ApplyManualWaitInScopeAsync(context, transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken)
+                            : await ApplyManualWaitAsync(transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken);
+                    }
+                    else
+                    {
+                        applied = await ApplyKernelInputAsync(
                             host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken,
                             _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
+                    }
                 }
                 catch (NpgsqlException exception) when (exception is not PostgresException server
                     || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
@@ -1209,6 +1216,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     {
                         await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
                     }
+
                     var receipt = staged! with
                     {
                         DecidedAt = at,
