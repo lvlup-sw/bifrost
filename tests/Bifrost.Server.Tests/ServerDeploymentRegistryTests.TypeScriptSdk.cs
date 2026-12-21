@@ -680,7 +680,7 @@ public sealed partial class ServerDeploymentRegistryTests
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static async Task<RunningApp> StartClientHostAsync(string connectionString, string? pool = null)
+    private static async Task<RunningApp> StartClientHostAsync(string connectionString, string? pool = null, Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -704,6 +704,7 @@ public sealed partial class ServerDeploymentRegistryTests
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });
 
+        configure?.Invoke(builder.Services);
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();

@@ -371,21 +371,28 @@ public sealed partial class ServerStepStore
         string graphDigest,
         string status,
         string? nextNode,
-        string? operationKey)
+        string? operationKey,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord>? records)
     {
         var insertCmd = new NpgsqlCommand(
             """
-            INSERT INTO bifrost_server.workflow_run (
-                tenant, workflow_name, workflow_version, scope, run_id,
-                deployment_id, graph_digest, generation, revision, status, current_node,
-                operation_key, started_at, updated_at
+            WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS sampled_at),
+            seeded AS (
+                INSERT INTO bifrost_server.workflow_run (
+                    tenant, workflow_name, workflow_version, scope, run_id,
+                    deployment_id, graph_digest, generation, revision, status, current_node,
+                    operation_key, started_at, updated_at
+                )
+                SELECT $1, $2, $3, $4, $5, $6, $7, 1, 1, $8, $9, $10, sampled_at, sampled_at
+                FROM stamp
+                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
+                RETURNING *
             )
-            VALUES (
-                $1, $2, $3, $4, $5,
-                $6, $7, 1, 1, $8, $9,
-                $10, clock_timestamp(), clock_timestamp()
-            )
-            ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
+            SELECT true, CASE WHEN $11 IS NOT NULL THEN bifrost_server.kernel_side_records_v1(
+                started_at, ARRAY[0], ARRAY[run_id], ARRAY[0], ARRAY[tenant], ARRAY[workflow_name],
+                ARRAY[workflow_version], ARRAY[scope], ARRAY[generation], ARRAY[0],
+                $11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) END
+            FROM seeded
             """,
             connection,
             tx);
@@ -399,6 +406,9 @@ public sealed partial class ServerStepStore
         insertCmd.Parameters.AddWithValue(status);
         insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nextNode ?? DBNull.Value });
         insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)operationKey ?? DBNull.Value });
+        var sides = new WorkflowKernel.KernelSideArrays();
+        sides.Add(0, records);
+        sides.AddTo(insertCmd);
         return new WorkflowCommand(insertCmd);
     }
 

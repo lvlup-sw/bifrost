@@ -2241,17 +2241,19 @@ public sealed partial class ServerWorkflowRuntime
         ServerTransition? planned = null)
     {
         bool startsInWait = IsWaitContinuation(continuation);
-        if (initialSignal is null && !startsInWait)
+        if (initialSignal is null && !startsInWait && planned?.SideRecords is not { Count: > 0 })
         {
             var startTransition = planned is null
                 ? new ServerTransition(this, continuation, validatedNext) { AdmissionDeadline = admissionDeadline }
                 : new ServerTransition(this, continuation, validatedNext, planned.RunStatus, planned.Failure, planned.SideRecords) { AdmissionDeadline = admissionDeadline };
-            return await this.LaneOf(planned?.Pool).Kernel.EnqueueNewWorkflowRunCommitAsync(
+            var snapshot = await this.LaneOf(planned?.Pool).Kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
                 operationKey,
                 startTransition,
                 cancellationToken);
+            this.NotifyProgramEmissions(startTransition.SideRecords);
+            return snapshot;
         }
 
         Guid runId = Guid.CreateVersion7();
@@ -2283,8 +2285,9 @@ public sealed partial class ServerWorkflowRuntime
                 binding.GraphDigest,
                 status.ToString(),
                 continuation.NextNode,
-                operationKey);
-            inserted = await insertCmd.ExecuteNonQueryAsync(cancellationToken) == 1;
+                operationKey,
+                planned?.SideRecords);
+            inserted = await insertCmd.ExecuteScalarAsync(cancellationToken) is true;
 
             if (inserted)
             {
@@ -2347,6 +2350,11 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             await tx.CommitAsync(cancellationToken);
+        }
+
+        if (inserted)
+        {
+            this.NotifyProgramEmissions(planned?.SideRecords);
         }
 
         if (inserted && planned?.Composition is { } startedChildren)

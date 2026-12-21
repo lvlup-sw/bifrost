@@ -270,11 +270,13 @@ public sealed partial class ServerWorkflowRuntime
             {
                 if (await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
                 {
+                    this.NotifyProgramEmissions(planned.SideRecords);
                     return (outcome, next);
                 }
             }
             else if (await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
             {
+                this.NotifyProgramEmissions(planned.SideRecords);
                 return (outcome, null);
             }
         }
@@ -284,11 +286,12 @@ public sealed partial class ServerWorkflowRuntime
             await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, resultText ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
         {
             grant.CompletedInline = true;
+            this.NotifyProgramEmissions(planned.SideRecords);
             this.NotifyProgramParent(run.Scope);
             return (outcome, null);
         }
 
-        _ = await this.TryCommitContinuationCasAsync(
+        bool committed = await this.TryCommitContinuationCasAsync(
             currentGrant.Tenant,
             run.WorkflowName,
             run.WorkflowVersion,
@@ -302,6 +305,11 @@ public sealed partial class ServerWorkflowRuntime
             requiredWorkId: currentGrant.WorkId,
             requiredLeaseId: currentLease.LeaseId,
             planned: planned);
+        if (committed)
+        {
+            this.NotifyProgramEmissions(planned.SideRecords);
+        }
+
         await this.LeaveLanesAsync(lane, grant, currentGrant, currentLease, fromDispatcherWorker);
         return (outcome, null);
     }
@@ -504,6 +512,7 @@ public sealed partial class ServerWorkflowRuntime
             NextDispatch = dispatch,
             SleepDurationMs = sleepMs,
         };
+        this.ProjectProgramEnd(program, planned, checked(expectedRevision + 1));
         return new ServerTransition(this, continuation, this.ValidateAndPrepareStateEnvelope(next), status, planned.Failure, planned.SideRecords)
         {
             Pool = planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
@@ -537,9 +546,34 @@ public sealed partial class ServerWorkflowRuntime
     private static ImmutableDictionary<string, int> LoopsOf(IReadOnlyDictionary<string, int>? loops) =>
         loops is not { Count: > 0 } ? ImmutableDictionary<string, int>.Empty : loops.ToImmutableDictionary(StringComparer.Ordinal);
 
+    private void ProjectProgramEnd(ServerProgram program, DurableCoordinator.EmbeddedKernelTransition transition, int revision)
+    {
+        if (EmbeddedWorkflowKernelStore.ProjectKernelTerminalMessage(
+                this.Programs?.TerminalMessages, program.Catalog, transition, null, revision) is { } message)
+        {
+            transition.Carry([message.Record]);
+        }
+    }
+
+    private void NotifyProgramEmissions(IReadOnlyList<WorkflowKernel.KernelSideRecord>? records)
+    {
+        if (records?.Any(static record => record.Kind == 4) == true)
+        {
+            this.Programs?.TerminalMessages?.Relay.Wake();
+        }
+    }
+
     private EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start EncodeComposition(
         ServerProgram program, EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start plan, StateEnvelopeV1 envelope)
     {
+        if (plan.EntryEnds is { } ends)
+        {
+            foreach (var end in ends.Values)
+            {
+                this.ProjectProgramEnd(program, end, 2);
+            }
+        }
+
         var children = new List<WorkflowKernel.ChildRunStart>(plan.Runs.Count);
         foreach (var child in plan.Runs)
         {
@@ -718,6 +752,15 @@ public sealed partial class ServerWorkflowRuntime
 
     private void NotifyProgramChildren(EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
     {
+        this.NotifyProgramEmissions(children.SideRecords);
+        if (children.EntryEnds is { } ends)
+        {
+            foreach (var end in ends.Values)
+            {
+                this.NotifyProgramEmissions(end.SideRecords);
+            }
+        }
+
         foreach (var pool in children.Runs.Where(static child => child.FirstDispatch is not null)
                      .Select(static child => child.Pool).Distinct(StringComparer.Ordinal))
         {
@@ -798,6 +841,7 @@ public sealed partial class ServerWorkflowRuntime
 
                 if (transition.IsSettled && result.Code == WorkflowKernel.WaitInputCode.Applied)
                 {
+                    this.NotifyProgramEmissions(transition.SideRecords);
                     this.NotifyProgramParent(run.Scope);
                 }
 

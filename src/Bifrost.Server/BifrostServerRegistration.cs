@@ -1397,9 +1397,20 @@ public static class BifrostServerRegistration
             ProgramPolicyOf(options, provider.GetRequiredService<IHttpContextAccessor>()),
             provider.GetService<ProgramPublicationLimits>(),
             options.AdditionalPools.Keys.Append(options.DefaultPool).ToHashSet(StringComparer.Ordinal)));
+        services.TryAddKeyedSingleton<DurableTerminalMessages>(typeof(ServerProgramPlanner), (provider, _) => new DurableTerminalMessages(
+            provider.GetServices<TerminalMessageCodec>(),
+            provider.GetRequiredService<ITerminalOutboxEmitter>(),
+            dataSourceResolver(provider),
+            provider.GetService<TimeProvider>() ?? TimeProvider.System,
+            provider.GetRequiredService<ILoggerFactory>()));
         services.TryAddSingleton(provider => new ServerProgramPlanner(
             provider.GetRequiredService<ProgramRegistry>(),
-            provider.GetService<TimeProvider>()));
+            provider.GetService<TimeProvider>())
+        {
+            TerminalMessages = provider.GetServices<TerminalMessageCodec>().Any()
+                ? provider.GetRequiredKeyedService<DurableTerminalMessages>(typeof(ServerProgramPlanner))
+                : null,
+        });
 
         services.AddSingleton(provider => new ServerStepStore(
             dataSourceResolver(provider),
@@ -2448,6 +2459,12 @@ public static class BifrostServerRegistration
             try
             {
                 var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
+                if (provider.GetRequiredService<ServerProgramPlanner>().TerminalMessages is { } messages)
+                {
+                    await provider.GetRequiredService<ITerminalOutboxEmitter>().ConfigureTransportAsync(cancellationToken);
+                    messages.Relay.StartRecovery();
+                }
+
                 var counts = await runtime.AdoptReleasedRunsAsync(cancellationToken);
                 if (counts.Total > 0)
                 {

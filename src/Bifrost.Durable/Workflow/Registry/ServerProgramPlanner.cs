@@ -44,6 +44,8 @@ internal sealed class ServerProgramPlanner
     /// <summary>The review reason of a run that reaches a composition node, which the server does not run yet.</summary>
     internal const string CompositionUnavailable = "ServerCompositionUnavailable";
 
+    internal DurableTerminalMessages? TerminalMessages { get; init; }
+
     private readonly ProgramRegistry registry;
     private readonly TimeProvider clock;
     private readonly ConcurrentDictionary<(string Tenant, string Digest), ServerProgram> programs = new();
@@ -131,7 +133,7 @@ internal sealed class ServerProgramPlanner
         var key = (published.Tenant, published.GraphDigest);
         return this.programs.TryGetValue(key, out var held)
             ? held
-            : this.programs.GetOrAdd(key, static (_, source) => ServerProgram.Create(source), published);
+            : this.programs.GetOrAdd(key, static (_, state) => ServerProgram.Create(state.published, state.TerminalMessages), (published, this.TerminalMessages));
     }
 
     /// <summary>
@@ -187,6 +189,7 @@ internal sealed class ServerProgram
     private static readonly JsonElement EmptySettings = JsonDocument.Parse("{}").RootElement.Clone();
 
     private readonly PortableFunctions functions;
+    private DurableTerminalMessages? Messages { get; init; }
 
     private ServerProgram(string tenant, CompiledService service, WorkflowActivation activation, WorkflowActivationCatalog catalog, PortableFunctions functions)
     {
@@ -490,8 +493,9 @@ internal sealed class ServerProgram
 
     /// <summary>Makes the program of the host from a published program.</summary>
     /// <param name="published">The published program.</param>
+    /// <param name="messages">The relay and codecs configured by this server.</param>
     /// <returns>The program.</returns>
-    internal static ServerProgram Create(ResolvedProgram.Published published)
+    internal static ServerProgram Create(ResolvedProgram.Published published, DurableTerminalMessages? messages = null)
     {
         var service = published.Service;
         var bindings = new PublishedBindings(service);
@@ -509,7 +513,12 @@ internal sealed class ServerProgram
         var catalog = new WorkflowActivationCatalog(activation);
         var functions = WorkflowProgramResolver.For(catalog).FunctionsOf(activation)
             ?? throw new InvalidOperationException("A published program has the functions of a format 4 program.");
-        return new ServerProgram(published.Tenant, service, activation, catalog, functions);
+        if (service.Coordinator.Workflows.Any(static flow => flow.Nodes.Any(static node => node.Emit is not null)))
+        {
+            (messages ?? throw new InvalidOperationException("The published program requires a terminal message emitter.")).Validate(activation);
+        }
+
+        return new ServerProgram(published.Tenant, service, activation, catalog, functions) { Messages = messages };
     }
 
     /// <summary>Resolves a join whose arms finish at entry through the same kernel planner as the embedded host.</summary>
@@ -522,13 +531,13 @@ internal sealed class ServerProgram
         }
 
         var plan = EmbeddedWorkflowKernelStore.PlanKernelComposition(
-            this.Catalog, routes: null, terminalMessages: null, defaultPool: "default", revision, runOriginJson: null, transition, now);
+            this.Catalog, routes: null, terminalMessages: this.Messages, defaultPool: "default", revision, runOriginJson: null, transition, now);
         if (plan is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
         {
             transition.Composition = children;
         }
 
-        return plan is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded { Wakes.Count: 0 } folded
+        return plan is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded folded
             ? folded.Transition
             : transition;
     }

@@ -12,6 +12,7 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
 using Bifrost.Server.Sdk;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Services.Tests.Traces;
 using Bifrost.Tests.Traces;
@@ -515,12 +516,117 @@ public sealed partial class ServerDeploymentRegistryTests
         return http;
     }
 
+    private const string EmissionShape =
+        """{"closed":true,"properties":{"count":{"maximum":9007199254740991,"minimum":0,"type":"integer"},"emissionId":{"type":"string"}},"required":["count","emissionId"],"type":"object"}""";
+
+    private static readonly string EmissionDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(EmissionShape)));
+    private static readonly string EmissionDeclaration =
+        $$$""",{"id":"acct.done","digest":"{{{EmissionDigest}}}","shape":{{{EmissionShape}}}}""";
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PublishedEmissionCommitsWithTheEndAndRelaysAfterRestart(bool restart)
+    {
+        const string emitting = """
+            {"key":{"name":"notify-flow","version":1},"stateSchema":"acct.v1","entry":"finish","steps":[
+             {"kind":"End","key":"finish","emit":{"messageSchema":"acct.done","messageVersion":1,
+              "projection":{"kind":"object","members":{"emissionId":{"kind":"field","input":"receipt","path":["emissionId"]},
+              "count":{"kind":"field","input":"state","path":["count"]}}}}}]}
+            """;
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        var emitter = new ServerEmitter();
+        await using (var host = await StartClientHostAsync(db.ConnectionString, configure: Configure))
+        {
+            await PublishAndActivateAsync(host.BaseUri, PortableProgram(emitting, emits: true));
+            var runtime = host.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+            if (restart)
+            {
+                await host.App.Services.GetRequiredKeyedService<DurableTerminalMessages>(typeof(ServerProgramPlanner)).Relay.StopAsync();
+            }
+
+            var result = await runtime.StartWorkflowAsync(PortableTenant, PortableStart("notify-flow", "notification", 27));
+            await Assert.That(result.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await Assert.That(runtime.RemoteBindingBatchCount).IsEqualTo(0L);
+            await Assert.That(await CountAsync(db.ConnectionString,
+                "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE tenant=$1 AND revision=1", PortableTenant)).IsEqualTo(1L);
+            if (restart)
+            {
+                await Assert.That(emitter.Delivered.Task.IsCompleted).IsFalse();
+            }
+            else
+            {
+                await VerifyAsync();
+            }
+        }
+
+        if (restart)
+        {
+            await using var second = await StartClientHostAsync(db.ConnectionString, configure: Configure);
+            await VerifyAsync();
+        }
+
+        void Configure(IServiceCollection services)
+        {
+            services.AddSingleton<ITerminalOutboxEmitter>(emitter);
+            services.AddWorkflowTerminalMessage("acct.done", 1, EmissionDigest,
+                (System.Text.Json.Serialization.Metadata.JsonTypeInfo<ServerNotice>)JsonSerializerOptions.Web.GetTypeInfo(typeof(ServerNotice)));
+        }
+
+        async Task VerifyAsync()
+        {
+            var notice = await emitter.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await Assert.That(notice.Count).IsEqualTo(27);
+            await using var connection = new NpgsqlConnection(db.ConnectionString);
+            await connection.OpenAsync();
+            await using var read = new NpgsqlCommand(
+                "SELECT emission_id FROM bifrost_server.workflow_emission_receipt WHERE tenant=$1 AND relay_state=1", connection);
+            read.Parameters.AddWithValue(PortableTenant);
+            await Assert.That((Guid)(await read.ExecuteScalarAsync())!).IsEqualTo(notice.EmissionId);
+        }
+    }
+
+    private sealed record ServerNotice(Guid EmissionId, int Count) : IWorkflowTerminalMessage;
+
+    private sealed class ServerEmitter : ITerminalOutboxEmitter
+    {
+        internal TaskCompletionSource<ServerNotice> Delivered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Uri ValidateRoute(Type messageType, string schema) => new("local://notices");
+
+        public Task ConfigureTransportAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task StageInContextAsync(WorkflowTransactionContext context, IWorkflowTerminalMessage message, Uri expectedDestination,
+            ReadOnlyMemory<byte> expectedBodyUtf8, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+
+        public Task<IOutboxFlushHandle> StageInTransactionAsync(NpgsqlTransaction transaction, IWorkflowTerminalMessage message,
+            Uri expectedDestination, ReadOnlyMemory<byte> expectedBodyUtf8, Func<ValueTask>? observeEnvelopeStaged = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (transaction.Connection is null || JsonSerializer.Deserialize<ServerNotice>(expectedBodyUtf8.Span, JsonSerializerOptions.Web) != (ServerNotice)message)
+            {
+                throw new InvalidOperationException("The relay requires the committed bytes and a live transaction.");
+            }
+
+            return Task.FromResult<IOutboxFlushHandle>(new Flush(this, (ServerNotice)message));
+        }
+
+        private sealed class Flush(ServerEmitter emitter, ServerNotice notice) : IOutboxFlushHandle
+        {
+            public Task FlushAsync(CancellationToken cancellationToken = default)
+            {
+                emitter.Delivered.TrySetResult(notice);
+                return Task.CompletedTask;
+            }
+        }
+    }
+
     /// <summary>Compiles a format 4 program of one job, <c>add</c>, over the state schema <c>acct.v1</c>, with the given workflows.</summary>
-    private static CompiledService PortableProgram(string workflows)
+    private static CompiledService PortableProgram(string workflows, bool emits = false)
     {
         string json = $$$$"""
             {"formatVersion":4,"serviceKey":"accounts",
-             "schemas":[{"id":"{{{{PortableSchema}}}}","digest":"{{{{PortableShapeDigest}}}}","shape":{{{{PortableShape}}}}}],
+             "schemas":[{"id":"{{{{PortableSchema}}}}","digest":"{{{{PortableShapeDigest}}}}","shape":{{{{PortableShape}}}}}{{{{(emits ? EmissionDeclaration : string.Empty)}}}}],
              "pools":[{"key":"default","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}],
              "jobs":[{"key":{"name":"add","version":1},"pool":"default","inputSchema":"{{{{PortableSchema}}}}","resultSchema":"{{{{PortableSchema}}}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.add"}],
              "workflows":[{{{{workflows}}}}],

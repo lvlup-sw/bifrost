@@ -481,6 +481,7 @@ public sealed partial class ServerWorkflowRuntime
 
             var run = decided.Run;
             var transition = decided.Transition;
+            this.NotifyProgramEmissions(transition.SideRecords);
             if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
             {
                 if (applied.Lease is { } granted)

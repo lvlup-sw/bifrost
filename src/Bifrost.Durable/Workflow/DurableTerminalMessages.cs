@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.DependencyInjection;
@@ -87,7 +88,7 @@ public static class TerminalMessageRegistration
             throw new ArgumentException("A lowercase SHA-256 reader digest is required.", nameof(readerDigest));
         }
 
-        DurableSchemaPreflight.Register(services, "workflow");
+        services.AddSingleton(new DurableSchemaPreflight.RequiredStore("workflow"));
         return services.AddSingleton(new TerminalMessageCodec(StringPool.Shared.GetOrAdd(schema), version, readerDigest, codec));
     }
 }
@@ -121,6 +122,15 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
             SqlDeliveryAndEmissionStore.SchemaOf(services.GetRequiredService<DurableRecordStore>()),
             services.GetService<TimeProvider>() ?? TimeProvider.System,
             (services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>()));
+    }
+
+    internal DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, ITerminalOutboxEmitter outboxEmitter,
+        NpgsqlDataSource source, TimeProvider clock, ILoggerFactory loggerFactory)
+    {
+        this.catalog = codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
+        this.outboxEmitter = outboxEmitter;
+        this.relay = new Lazy<TerminalMessageRelay>(() => new TerminalMessageRelay(
+            this, outboxEmitter, source, string.Empty, clock, loggerFactory.CreateLogger<TerminalMessageRelay>()));
     }
 
     /// <summary>Gets the relay of this host.</summary>
@@ -207,8 +217,10 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         var completion = new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
             run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
             arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
-        var projected = bindings.Invoke(emission.Projection,
-            [run.State, JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt)]);
+        var receiptInput = activation.PortableService is not null
+            ? PortableInputs.Receipt(completion)
+            : JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt);
+        var projected = bindings.Invoke(emission.Projection, [run.State, receiptInput]);
         if (projected.Deserialize(codec.Json) is not IWorkflowTerminalMessage message || message.GetType() != codec.Json.Type || message.EmissionId != id)
         {
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");
@@ -239,7 +251,9 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
         var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
-        var digest = activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
+        var digest = activation.PortableService is { } program
+            ? program.Graph.Schemas.Single(entry => entry.Id == schema).Digest
+            : activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
         if (!this.catalog.TryGetValue((schema, emission.MessageVersion, digest), out var codec))
         {
             throw new InvalidOperationException($"Missing terminal codec for {schema} version {emission.MessageVersion} and reader {digest}.");
