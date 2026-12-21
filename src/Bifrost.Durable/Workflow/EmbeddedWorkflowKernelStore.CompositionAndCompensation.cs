@@ -1722,7 +1722,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             stagedJson = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8);
             stateJson = reader.GetString(9);
             loopsJson = reader.GetString(10);
-            nowUtc = reader.GetFieldValue<DateTimeOffset>(11);
+            nowUtc = await reader.GetFieldValueAsync<DateTimeOffset>(11, cancellationToken);
         }
 
         if (run.Scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) &&

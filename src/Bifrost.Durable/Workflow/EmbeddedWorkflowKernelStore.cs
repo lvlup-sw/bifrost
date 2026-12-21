@@ -1194,7 +1194,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0,
-                reader.GetBoolean(5) || (resumed && !reader.IsDBNull(2) && reader.GetInt32(2) == (int)AllocationOutcomeKind.Cancelled));
+                reader.GetBoolean(5) || (resumed && !await reader.IsDBNullAsync(2, cancellationToken) && reader.GetInt32(2) == (int)AllocationOutcomeKind.Cancelled));
         }
 
         var state = work.TerminalOutcome switch
