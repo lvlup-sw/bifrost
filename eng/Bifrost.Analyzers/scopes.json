@@ -89,6 +89,7 @@
               "bifrost_allocation.workflow_pending",
               "bifrost_server.change_carrier_recovery_v1",
               "bifrost_server.inspect_admission_v1",
+              "bifrost_server.lower_pool_counts_v1",
               "bifrost_server.open_generation_v1",
               "bifrost_server.recover_admission_v1",
               "bifrost_server.release_slot_v2",
