@@ -638,7 +638,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     private const string HasKernelRunForServiceScopeSql = """
         SELECT EXISTS (
             SELECT 1
-            FROM bifrost_server.workflow_run AS wr
+            FROM bifrost_server.workflow_run_generations AS wr
             WHERE wr.service_schema = $1
               AND wr.tenant = $2
               AND wr.scope = $3
@@ -1103,11 +1103,14 @@ internal static partial class EmbeddedWorkflowKernelStore
             SELECT work_id, revision, outcome_kind::integer,
                    EXISTS (SELECT 1 FROM bifrost_allocation.reconciliation_case AS c
                            WHERE c.service_schema = $5 AND c.case_id = $6 AND c.opened_at >= i.deadline),
-                   EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g WHERE g.tenant=$1 AND g.scope=$3 AND g.generation>$4)
+                   EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g WHERE g.tenant=$1 AND g.scope=$3 AND g.generation>$4),
+                   EXISTS (SELECT 1 FROM bifrost_server.workflow_compensation_receipt AS r
+                           WHERE r.compensation_id=$7 AND r.service_schema=$5 AND r.tenant=$1 AND r.invocation_id=$2
+                             AND r.scope=$3 AND r.generation=$4 AND r.work_id=i.work_id)
             FROM bifrost_allocation.intent AS i
             WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4
             UNION ALL
-            SELECT NULL::uuid, 0::bigint, NULL::integer, true, false FROM bifrost_server.workflow_admission_hold
+            SELECT NULL::uuid, 0::bigint, NULL::integer, true, false, false FROM bifrost_server.workflow_admission_hold
             WHERE tenant = $1 AND invocation_id = $2 AND scope = $3 AND generation = $4 AND recovered_at IS NULL
             """);
         query.Parameters.AddWithValue(intent.Run.Tenant);
@@ -1116,6 +1119,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         query.Parameters.AddWithValue(intent.Run.Generation);
         query.Parameters.AddWithValue(store.SchemaName);
         query.Parameters.AddWithValue(WorkflowReconciliationDocument.Key(intent.InvocationId, 0));
+        query.Parameters.AddWithValue(DurableCoordinator.CompensationIdentity("visit", intent.Run.Tenant, intent.InvocationId));
         await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         if (await reader.ReadAsync(cancellationToken))
         {
@@ -1136,7 +1140,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 phase = DispatchPhase.Superseded;
             }
 
-            return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0);
+            return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0, reader.GetBoolean(5));
         }
 
         var state = work.TerminalOutcome switch
@@ -1310,6 +1314,42 @@ internal static partial class EmbeddedWorkflowKernelStore
             inspect.Parameters.AddWithValue(run.Scope);
             inspect.Parameters.AddWithValue(run.Generation);
             if (await inspect.ExecuteScalarAsync(token) is true)
+            {
+                return row;
+            }
+        }
+
+        if (row.Status == "Waiting" && ToRunSnapshot(row).CursorId is { } cursor)
+        {
+            await using var drain = new NpgsqlCommand(
+                """
+                WITH members AS MATERIALIZED (
+                    SELECT l.terminal_outcome FROM bifrost_server.workflow_child_link AS l
+                    WHERE l.parent_run_id=$1 AND l.wait_id=$2 AND l.parent_revision=$3 AND l.consumed_by_wait_id IS NULL
+                    ORDER BY l.call_id FOR UPDATE
+                )
+                UPDATE bifrost_server.workflow_child_wait AS w
+                SET draining=true
+                WHERE w.parent_run_id=$1 AND w.wait_id=$2 AND w.parent_revision=$3 AND w.resolved_at IS NULL
+                    AND NOT w.draining AND EXISTS (SELECT 1 FROM members WHERE terminal_outcome IS NULL)
+                """, tx.Connection, tx);
+            drain.Parameters.AddWithValue(row.RunId);
+            drain.Parameters.AddWithValue(cursor);
+            drain.Parameters.AddWithValue(row.Revision);
+            if (await drain.ExecuteNonQueryAsync(token) == 1)
+            {
+                await UpsertKernelRollbackRowInTxAsync(tx.Connection!, tx, schema, row.RunId, run, decision, actor, reason,
+                    "Cancelled", null, null, null, 0, false, token);
+                return await ReadAsync();
+            }
+
+            await using var waiting = new NpgsqlCommand(
+                "SELECT draining FROM bifrost_server.workflow_child_wait WHERE parent_run_id=$1 AND wait_id=$2 AND parent_revision=$3",
+                tx.Connection, tx);
+            waiting.Parameters.AddWithValue(row.RunId);
+            waiting.Parameters.AddWithValue(cursor);
+            waiting.Parameters.AddWithValue(row.Revision);
+            if (await waiting.ExecuteScalarAsync(token) is true)
             {
                 return row;
             }

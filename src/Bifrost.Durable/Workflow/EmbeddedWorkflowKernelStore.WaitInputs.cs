@@ -44,6 +44,38 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return await command.ExecuteScalarAsync(ct) is true;
             }, cancellationToken);
 
+    private static async Task StageChildNotificationAsync(
+        WorkflowTransactionContext context, WorkflowRunIdentity child, Guid call, CancellationToken token)
+    {
+        WorkflowRunIdentity parent;
+        await using (var command = new NpgsqlCommand(
+            """
+            SELECT r.scope, r.generation, r.workflow_name, r.workflow_version, r.graph_digest, r.deployment_id
+            FROM bifrost_server.workflow_child_link AS l
+            JOIN bifrost_server.workflow_run AS r ON r.run_id=l.parent_run_id AND r.generation=l.parent_generation
+                AND r.service_schema=l.service_schema
+            WHERE l.call_id=$1 AND l.parent_tenant=$2 AND l.child_scope=$3 AND l.child_generation=$4
+                AND l.service_schema=$5 AND l.terminal_outcome IS NOT NULL AND l.consumed_by_wait_id IS NULL
+            """, context.Transaction.Connection, context.Transaction))
+        {
+            command.Parameters.AddWithValue(call);
+            command.Parameters.AddWithValue(child.Tenant);
+            command.Parameters.AddWithValue(child.Scope);
+            command.Parameters.AddWithValue(child.Generation);
+            command.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token))
+            {
+                return;
+            }
+
+            parent = new WorkflowRunIdentity(child.Tenant, reader.GetString(0), reader.GetInt64(1),
+                new VersionedKey(reader.GetString(2), reader.GetInt32(3)), reader.GetString(4)) { ActivationId = reader.GetString(5) };
+        }
+
+        await context.SendTracedAsync(new DurableChildOutcomeMessage(parent, call));
+    }
+
     internal static async Task<ContinuationDisposition> ResumeChildAsync(
         WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
         DurableChildOutcomeMessage message, CancellationToken cancellationToken)
@@ -190,6 +222,11 @@ internal static partial class EmbeddedWorkflowKernelStore
                 if (result.Commit is { } commit)
                 {
                     await context.ObserveWriteAsync(write, token);
+                    if (transition.IsSettled && TryExtractChildCallId(identity.Scope) is { } call)
+                    {
+                        await StageChildNotificationAsync(context, identity, call, token);
+                    }
+
                     await StageManualAdmissionsAsync(context, transactions, commit.Applied, commit.Children, token);
                     if (commit.Children is { } children)
                     {
@@ -1249,7 +1286,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 _ = await ApplySavedKernelApprovalAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
             }
-            else if (view.VisitKind is WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork)
+            else if (view.VisitKind == WorkflowKernel.WaitKindFork ||
+                     (view.VisitKind == WorkflowKernel.WaitKindChildren && host.Service is not { ManualDispatch: true }))
             {
                 await ApplyKernelParentWakeAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
             }

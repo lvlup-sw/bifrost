@@ -21,6 +21,7 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Durable.Workflow.Recovery;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -337,10 +338,16 @@ internal static partial class EmbeddedWorkflowKernelStore
                     var activation = activations.FindPinned(run.DeploymentId, run.GraphDigest)
                         ?? throw new InvalidOperationException("The workflow activation is unavailable.");
                     await EnsureKernelActivationRecordedAsync(null, tx.Connection!, tx, serviceSchema, activation.Manifest, ct);
-                    if (transactions.EmbeddedKernel!.TryGetPoolKernel(poolName, out var target))
+                    IEnumerable<string> pools = plan.Composition is KernelCompositionPlan.Start children
+                        ? children.Runs.Select(child => child.Pool ?? poolName).Append(poolName)
+                        : [poolName];
+                    foreach (var pool in pools.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
                     {
-                        await new PostgresAllocator().ConfigureWorkflowPoolAsync(tx, poolName, target.ConfiguredPendingLimits,
-                            target.ConfiguredAllocationLimits, ct);
+                        if (transactions.EmbeddedKernel!.TryGetPoolKernel(pool, out var target))
+                        {
+                            await new PostgresAllocator().ConfigureWorkflowPoolAsync(tx, pool, target.ConfiguredPendingLimits,
+                                target.ConfiguredAllocationLimits, ct);
+                        }
                     }
                 }
 
@@ -398,6 +405,26 @@ internal static partial class EmbeddedWorkflowKernelStore
                 if (child.FirstDispatch is { } dispatch)
                 {
                     await StageAsync(dispatch);
+                }
+                else if (child.Call is { } call && children.EntryEnds?.TryGetValue(call.Value, out var terminal) == true)
+                {
+                    string pool = child.Pool ?? throw new InvalidOperationException("An entry end needs its control pool.");
+                    var message = ProjectKernelTerminalMessage(transactions.TerminalMessages,
+                        transactions.Services.GetRequiredService<WorkflowActivationCatalog>(), terminal, child.OriginJson, 2);
+                    var ended = await CommitKernelTransitionAsync(
+                        ControlKernelFor(null, transactions.DocumentStore.SchemaName, pool), pool, child.Run.Tenant, RunOf(child),
+                        1, null, terminal, message is { } emission ? [emission.Record] : [], context.Transaction, cancellationToken);
+                    if (!ended.Applied)
+                    {
+                        throw new InvalidOperationException("The newly opened child could not settle its entry end.");
+                    }
+
+                    if (message is { } emitted)
+                    {
+                        WorkflowTransactions.RegisterPostCommitFlushHandle(context, emitted.Wake);
+                    }
+
+                    await StageChildNotificationAsync(context, terminal.RunIdentity, call.Value, cancellationToken);
                 }
             }
 
@@ -513,9 +540,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             context.Transaction, cancellationToken, plannedComposition: plan.Composition, carriers: transactions.EmbeddedKernel);
         if (applied.Applied)
         {
-            if (transition.IsSettled && TryExtractChildCallId(run.Scope) is not null)
+            if (transition.IsSettled && TryExtractChildCallId(run.Scope) is { } call)
             {
                 await context.ObserveWriteAsync("workflow-child-result", cancellationToken);
+                if (transactions.EmbeddedKernel is { ManualDispatch: true })
+                {
+                    await StageChildNotificationAsync(context, transition.RunIdentity, call, cancellationToken);
+                }
             }
 
             await StageManualAdmissionsAsync(context, transactions, applied, plan.Composition, cancellationToken);
@@ -546,8 +577,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         public async Task FlushAsync(CancellationToken cancellationToken = default)
         {
             var view = await host.Kernel.ReadRunSnapshotAsync(KeyOf(identity), null, cancellationToken);
-            if (view is { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindSignal, Node: { } node,
-                StateJson: { } state, NextSignal: { } buffered } &&
+            if (view is { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindSignal } && view.Node is { } node &&
+                view.StateJson is { } state && view.NextSignal is { } buffered &&
                 view.Generation.Value == identity.Generation && view.DeploymentId == identity.ActivationId && view.GraphDigest == identity.GraphDigest)
             {
                 if (await ConsumeBufferedKernelSignalsAsync(host, identity.Tenant, run, identity, view.Revision, node,
@@ -1385,7 +1416,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             originJson = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
             stateJson = reader.GetString(6);
             loopsJson = reader.GetString(7);
-            planningTime = reader.GetFieldValue<DateTimeOffset>(8);
+            planningTime = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
         }
 
         var manual = transactions.EmbeddedKernel;
@@ -2527,7 +2558,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         return view with
         {
-            Visit = visit with { CancellationRequested = stop.HasValue },
+            Visit = visit with { CancellationRequested = stop.HasValue || visit.CancellationRequested },
             IsKernelProjection = true,
             StopDecisionId = stop,
             RerunLineage = await row.IsDBNullAsync(3, cancellationToken) ? null : new(row.GetGuid(3), row.GetGuid(4)),

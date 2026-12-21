@@ -181,7 +181,10 @@ internal static partial class EmbeddedWorkflowKernelStore
                         child.Value.FirstIntent,
                         Consumed: null,
                         MembersJson: null,
-                        parent.Activation.Manifest),
+                        parent.Activation.Manifest)
+                    {
+                        EntryEnds = child.Value.End is { } end ? new() { [call] = end } : null,
+                    },
                     carried,
                     wakes);
             }
@@ -498,6 +501,17 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (view.VisitKind != WorkflowKernel.WaitKindChildren || definition.Subworkflow is not { } link)
         {
             return new KernelParentWake.Nothing();
+        }
+
+        if (view.VisitStatus == "Quiescing")
+        {
+            if (view.Children.Count == 0 || view.Children.Any(static child => child.Outcome is null))
+            {
+                return new KernelParentWake.Nothing();
+            }
+
+            return new KernelParentWake.Rollback(WorkflowKernel.VisitId.From(view.Children[0].Call.Value), node,
+                "children-drained", "Cancelled", Fork: false);
         }
 
         var winner = view.Children.FirstOrDefault(static child => child is { Outcome: not null, StateJson: not null, CanWin: true });
@@ -842,6 +856,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         var members = new List<KernelChildMemberRecord>(retained.Count + selection.Starts.Length);
         members.AddRange(retained);
         var runs = new List<WorkflowKernel.ChildRunStart>(selection.Starts.Length);
+        Dictionary<Guid, DurableCoordinator.EmbeddedKernelTransition>? ends = null;
         DispatchIntent? firstIntent = null;
         foreach (var start in selection.Starts)
         {
@@ -851,6 +866,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             if (child is null)
             {
                 return null;
+            }
+
+            if (child.Value.End is { } end)
+            {
+                (ends ??= []).Add(call, end);
             }
 
             firstIntent ??= child.Value.FirstIntent;
@@ -874,11 +894,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             firstIntent,
             consumed,
             JsonSerializer.Serialize([.. members], DurableDefaultJsonContext.Default.KernelChildMemberRecordArray),
-            parent.Activation.Manifest);
+            parent.Activation.Manifest) { EntryEnds = ends };
     }
 
     /// <summary>Plans one child: its run, its first position and its pool.</summary>
-    private static (WorkflowKernel.ChildRunStart Run, DispatchIntent? FirstIntent)? PlanKernelChild(
+    private static (WorkflowKernel.ChildRunStart Run, DispatchIntent? FirstIntent, DurableCoordinator.EmbeddedKernelTransition? End)? PlanKernelChild(
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         string defaultPool,
@@ -939,7 +959,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         }
 
-        return (PositionOf(run, first, defaultPool, runOriginJson), first.NextIntent);
+        return (PositionOf(run, first, defaultPool, runOriginJson), first.NextIntent, first.IsSettled ? first : null);
     }
 
     /// <summary>
@@ -1035,6 +1055,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             string? MembersJson,
             ActivationManifest Activation) : KernelCompositionPlan
         {
+            internal Dictionary<Guid, DurableCoordinator.EmbeddedKernelTransition>? EntryEnds { get; init; }
+
             /// <summary>Gets the terminal messages of the arms that ended at entry. They commit with the start.</summary>
             internal IReadOnlyList<WorkflowKernel.KernelSideRecord> SideRecords { get; init; } = [];
 

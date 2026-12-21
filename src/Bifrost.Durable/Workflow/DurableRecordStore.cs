@@ -139,6 +139,12 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         ];
         for (int i = 0; i < statements.Length; i++)
         {
+            if (statements[i] == EmbeddedWorkflowKernelStore.ReadKernelRunByKeySql &&
+                !await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(connection, null, cancellationToken))
+            {
+                continue;
+            }
+
             await using var cmd = new NpgsqlCommand(statements[i], connection);
             if (i == 1)
             {

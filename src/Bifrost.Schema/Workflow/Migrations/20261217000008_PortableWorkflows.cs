@@ -663,7 +663,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                               COALESCE(l.wait_id, l.call_id) AS visit_id,
                               (l.wait_id IS NULL OR EXISTS (
                                   SELECT 1 FROM bifrost_server.workflow_child_wait AS w
-                                  WHERE w.wait_id = l.wait_id AND l.call_id = ANY(w.eligible_ids))) AS eligible
+                                  WHERE w.wait_id = l.wait_id AND (w.draining OR l.call_id = ANY(w.eligible_ids)))) AS eligible
                 )
                 INSERT INTO bifrost_server.workflow_queue AS q
                     (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
@@ -944,7 +944,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                   AND l.consumed_by_wait_id IS NULL
                   AND (l.wait_id IS NULL OR EXISTS (
                       SELECT 1 FROM bifrost_server.workflow_child_wait AS w
-                      WHERE w.wait_id = l.wait_id AND l.call_id = ANY(w.eligible_ids)))
+                      WHERE w.wait_id = l.wait_id AND (w.draining OR l.call_id = ANY(w.eligible_ids))))
                 ORDER BY l.terminal_sequence, l.call_id
                 LIMIT 1;
                 IF FOUND THEN
@@ -2524,7 +2524,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                       AND w.parent_revision = p_expected_rev
                       AND w.parent_generation = p_expected_gen
                       AND w.resolved_at IS NULL
-                      AND p_consume_call_id = ANY(w.eligible_ids)
+                      AND NOT w.draining AND p_consume_call_id = ANY(w.eligible_ids)
                     RETURNING w.wait_id INTO v_prev_wait;
 
                     PERFORM bifrost_server.stamp_settlements_v1(v_run_id, p_expected_rev);
@@ -2815,6 +2815,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 status = p_next_status,
                 current_node = NULLIF(p_next_node, ''),
                 current_effect_scope = v_effect,
+                run_origin = CASE WHEN v_dispatch AND p_service_schema <> '' AND wr.operation_key IS NULL
+                        AND wr.run_origin ? 'initial' AND NOT wr.run_origin ? 'i' AND NULLIF(p_staged, '')::jsonb ? 'i'
+                    THEN wr.run_origin || jsonb_build_object('i', p_staged::jsonb->'i') ELSE wr.run_origin END,
                 staged_dispatch = NULLIF(p_staged, '')::jsonb,
                 active_work_id = CASE WHEN v_admit THEN p_next_work END,
                 lease_id = CASE WHEN v_admit THEN p_next_lease END,
@@ -3687,6 +3690,10 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     ELSIF v_status <> 'Waiting' THEN
                         o_code := 6;
                         v_snap := true;
+                    ELSIF EXISTS (SELECT 1 FROM bifrost_server.workflow_child_wait AS w
+                                      WHERE w.wait_id = it.visit_id AND w.draining) THEN
+                        o_code := 6;
+                        v_snap := true;
                     ELSIF v_ready = 0 THEN
                         o_code := 14;
                         PERFORM bifrost_server.sync_wait_queue_v1(v_run_id, it.tenant, it.wf_name, it.wf_ver, it.scope, v_rgen, v_rrev, v_now);
@@ -3977,7 +3984,10 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                        AND NOT b.joined
                      LIMIT 1)
                     UNION ALL
-                    (SELECT 7::smallint, COALESCE(l.wait_id, l.call_id), 'Pending'::text,
+                    (SELECT 7::smallint, COALESCE(l.wait_id, l.call_id),
+                            CASE WHEN EXISTS (SELECT 1 FROM bifrost_server.workflow_child_wait AS w
+                                              WHERE w.wait_id = l.wait_id AND w.draining)
+                                 THEN 'Quiescing' ELSE 'Pending' END,
                             NULL::timestamptz, NULL::uuid, l.parent_node, ''::text, NULL::text, NULL::text, NULL::timestamptz
                      FROM bifrost_server.workflow_child_link AS l
                      WHERE r.status = 'Waiting'
@@ -4012,7 +4022,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                        cr.run_id AS child_run_id,
                        CASE WHEN l.wait_id IS NULL OR EXISTS (
                                SELECT 1 FROM bifrost_server.workflow_child_wait AS w
-                               WHERE w.wait_id = l.wait_id AND l.call_id = ANY(w.eligible_ids))
+                               WHERE w.wait_id = l.wait_id AND (w.draining OR l.call_id = ANY(w.eligible_ids)))
                             THEN 'Eligible' ELSE 'Owned' END AS member
                 FROM visits AS v
                 JOIN runs AS r ON r.ord = v.ord

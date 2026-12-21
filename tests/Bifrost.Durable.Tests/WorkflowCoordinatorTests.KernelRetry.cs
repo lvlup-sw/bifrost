@@ -1119,7 +1119,8 @@ public sealed partial class WorkflowCoordinatorTests
                         await Assert.That(persistedPrimaryAttempts.Count).IsEqualTo(0);
                     }
 
-                    attemptHistoryCountV1 = Math.Max(1, persistedPrimaryAttempts.Count);
+                    var primary = (await attemptHistory.FindAttemptHistoryAsync(principal, jobKey, primaryWorkId, 0, 20, ct))!;
+                    attemptHistoryCountV1 = primary.Entries.Count();
                 }
             }
 
@@ -1263,7 +1264,10 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT coalesce(r.active_work_id, i.work_id)
             FROM bifrost_server.workflow_run AS r
             LEFT JOIN bifrost_allocation.intent AS i ON i.tenant=r.tenant AND i.scope=r.scope
-                AND i.generation=r.generation AND i.invocation_id=$5
+                AND i.generation=r.generation AND i.invocation_id=coalesce((
+                    SELECT (cp.staged_dispatch->>'i')::uuid FROM bifrost_server.workflow_checkpoint AS cp
+                    WHERE cp.run_id=r.run_id AND cp.generation=r.generation AND cp.staged_dispatch ? 'i'
+                    ORDER BY cp.revision DESC LIMIT 1), $5)
             WHERE r.tenant = $1 AND r.workflow_name = $2 AND r.workflow_version = $3 AND r.scope = $4
             """,
             conn);

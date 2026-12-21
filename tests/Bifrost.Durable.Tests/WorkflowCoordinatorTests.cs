@@ -739,6 +739,10 @@ public sealed partial class WorkflowCoordinatorTests
                 inspector, documentSchema, tenant, invocation, default) is { } work)
             {
                 projected = await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(this.Documents, routes, work, visit, null, default);
+                if (work.RunRow.Origin?.WorkClass is { } workClass)
+                {
+                    route = route with { WorkClass = (WorkflowWorkClass)workClass };
+                }
             }
 
             return (projected ?? new WorkflowVisitDocument(invocation, visit, route)) with
