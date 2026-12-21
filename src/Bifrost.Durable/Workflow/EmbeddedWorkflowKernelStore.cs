@@ -1386,9 +1386,10 @@ internal static partial class EmbeddedWorkflowKernelStore
                     return row;
                 }
 
-                if (reader.GetBoolean(1) || !reader.IsDBNull(3))
+                bool leased = !await reader.IsDBNullAsync(3, token);
+                if (reader.GetBoolean(1) || leased)
                 {
-                    if (plan.Step is not null || reader.IsDBNull(2) || reader.IsDBNull(3) || reader.IsDBNull(4) ||
+                    if (plan.Step is not null || !leased || await reader.IsDBNullAsync(2, token) || await reader.IsDBNullAsync(4, token) ||
                         transactions.EmbeddedKernel?.OwnsActiveCarrier(new(run.Tenant, run.Scope, run.Generation, invocation),
                             reader.GetGuid(2), reader.GetGuid(3)) != true)
                     {
