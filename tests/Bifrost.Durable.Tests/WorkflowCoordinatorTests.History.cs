@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions.Enums;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
@@ -188,6 +189,9 @@ public sealed partial class WorkflowCoordinatorTests
         var second = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
         runner.Fail(second);
         await supervisor.AdvanceAsync(claim);
+        var receipt = await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1);
+        await Assert.That(receipt!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
+        await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, receipt.Revision));
         var closed = (await Read())!.Entries.Skip(started.Count).ToArray();
         await Assert.That(closed.Select(row => row.Kind)).IsEquivalentTo(
             ["WorkerReserved", "WorkerClosed", "WorkerReserved", "WorkerClosed", "WorkflowFailed"], CollectionOrdering.Matching)

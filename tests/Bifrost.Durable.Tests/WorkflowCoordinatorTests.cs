@@ -1263,7 +1263,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await host.Services.MigrateBifrostWorkflowEffectsAsync();
                 }
 
-                if (!listen && supervisedRunner is null && host.Services.GetService<EmbeddedWorkflowKernelService>() is { } manual)
+                if (!listen && !productionFastPath && supervisedRunner is null && host.Services.GetService<EmbeddedWorkflowKernelService>() is { } manual)
                 {
                     manual.ExplicitWaitDelivery = true;
                 }

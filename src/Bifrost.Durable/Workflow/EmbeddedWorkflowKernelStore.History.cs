@@ -188,10 +188,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                   AND t.scope = r.scope AND t.generation = wc.generation AND t.revision = wc.revision
                 LIMIT 1) AS tm ON true
             WHERE NOT (wc.staged_dispatch ? 'control' AND wc.staged_dispatch IS NOT NULL)
-              AND NOT (wc.node_key IS NULL AND wc.staged_dispatch IS NULL AND EXISTS (
-                  SELECT 1 FROM bifrost_server.workflow_operator_event AS e
-                  WHERE e.tenant = r.tenant AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version
-                    AND e.scope = r.scope AND e.prior_generation = r.generation AND e.action = 'Cancel' AND e.revision = wc.revision))
 
             UNION ALL
             SELECT c.revision, 0, 0::bigint, 0, c.recorded_at, 0::bigint, 'OperatorRollbackStarted',

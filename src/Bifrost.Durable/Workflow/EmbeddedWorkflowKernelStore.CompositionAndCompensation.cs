@@ -343,6 +343,11 @@ internal static partial class EmbeddedWorkflowKernelStore
                     IEnumerable<string> pools = plan.Composition is KernelCompositionPlan.Start children
                         ? children.Runs.Select(child => child.Pool ?? poolName).Append(poolName)
                         : [poolName];
+                    if (transition.WaitKind != KernelWaitKind.None && transactions.DispatchRoutes is { } routes)
+                    {
+                        pools = pools.Concat(routes.PoolsFor(new HashSet<string>(StringComparer.Ordinal) { run.GraphDigest }));
+                    }
+
                     foreach (var pool in pools.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
                     {
                         if (transactions.EmbeddedKernel!.TryGetPoolKernel(pool, out var target))
@@ -1548,102 +1553,132 @@ internal static partial class EmbeddedWorkflowKernelStore
             throw new InvalidOperationException("The compensation requires a valid workflow state result.");
         }
 
-        return await transactions.ExecuteScopedAsync<DurableCompensationResult>(
-            ExecutionTransaction.Resume, address.InvocationId, null, new RecoveryScope(run.Tenant, run.Scope), async (context, token) =>
+        if (manual is { AcceptsManualAdmission: true })
+        {
+            return await transactions.ExecuteScopedAsync<DurableCompensationResult>(
+                ExecutionTransaction.Resume, address.InvocationId, null, new RecoveryScope(run.Tenant, run.Scope),
+                (context, token) => ApplyAsync(context.Transaction, WorkflowKernel.FencedCall.None, context, token), cancellationToken);
+        }
+
+        await using var batch = await EnterFenceAsync(dataSource, cancellationToken);
+        await using var owned = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await batch.StageAsync(owned, cancellationToken);
+        var result = await ApplyAsync(owned, batch, null, cancellationToken);
+        if (result.Applied)
+        {
+            await batch.CommitAsync(owned, cancellationToken);
+        }
+        else
+        {
+            await owned.RollbackAsync(cancellationToken);
+            await batch.NoMutationAsync();
+        }
+
+        return result;
+
+        async Task<DurableCompensationResult> ApplyAsync(
+            NpgsqlTransaction writeTx, WorkflowKernel.FencedCall fence, WorkflowTransactionContext? context, CancellationToken token)
+        {
+            const string lockGeneration = """
+                WITH active AS MATERIALIZED (
+                    SELECT generation FROM bifrost_allocation.generation WHERE tenant=$4 AND scope=$5 FOR UPDATE
+                )
+                SELECT 1 FROM bifrost_server.workflow_run
+                WHERE run_id=$1 AND revision=$2 AND generation=$3 AND generation=(SELECT generation FROM active)
+                """;
+            await using var lockRun = new NpgsqlCommand(
+                pending ? lockGeneration + " AND status = 'Running' FOR UPDATE" : lockGeneration + " AND status = 'Succeeded' FOR UPDATE",
+                writeTx.Connection, writeTx);
+            lockRun.Parameters.AddWithValue(runId);
+            lockRun.Parameters.AddWithValue(currentRev);
+            lockRun.Parameters.AddWithValue(run.Generation);
+            lockRun.Parameters.AddWithValue(run.Tenant);
+            lockRun.Parameters.AddWithValue(run.Scope);
+            if (await fence.ScalarInTransactionAsync(lockRun, token) is null ||
+                await compensationEvidence.FindAppliedEffectAsync(writeTx, notice, token) != verifiedEffect)
             {
-                var writeTx = context.Transaction;
-                if (await PostgresAllocator.LockGenerationAsync(writeTx, run.Tenant, run.Scope, token) != run.Generation)
-                {
-                    return new(false, Reason: "The workflow generation changed before compensation.");
-                }
+                return new(false, Reason: "The workflow or its applied effect changed before compensation.");
+            }
 
-                await using var lockRun = new NpgsqlCommand(
-                    "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 AND revision = $2 AND status = $3 AND generation = $4 FOR UPDATE",
-                    writeTx.Connection, writeTx);
-                lockRun.Parameters.AddWithValue(runId);
-                lockRun.Parameters.AddWithValue(currentRev);
-                lockRun.Parameters.AddWithValue(status);
-                lockRun.Parameters.AddWithValue(run.Generation);
-                if (await lockRun.ExecuteScalarAsync(token) is null ||
-                    await compensationEvidence.FindAppliedEffectAsync(writeTx, notice, token) != verifiedEffect)
-                {
-                    return new(false, Reason: "The workflow or its applied effect changed before compensation.");
-                }
+            await using var sample = new NpgsqlCommand("SELECT clock_timestamp()", writeTx.Connection, writeTx);
+            var recordedAt = new DateTimeOffset((DateTime)(await sample.ExecuteScalarAsync(token))!);
+            await using (var insRec = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_server.workflow_compensation_receipt
+                    (compensation_id, decision_doc_id, decision_id, service_schema, tenant, workflow_name, workflow_version,
+                     scope, generation, invocation_id, work_id, proof_revision, effect_id, compensation_key, actor, result_state, recorded_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
+                """,
+                writeTx.Connection,
+                writeTx))
+            {
+                insRec.Parameters.AddWithValue(compId);
+                insRec.Parameters.AddWithValue(decDocId);
+                insRec.Parameters.AddWithValue(request.DecisionId);
+                insRec.Parameters.AddWithValue(serviceSchema);
+                insRec.Parameters.AddWithValue(run.Tenant);
+                insRec.Parameters.AddWithValue(run.Workflow.Name);
+                insRec.Parameters.AddWithValue(run.Workflow.Version);
+                insRec.Parameters.AddWithValue(run.Scope);
+                insRec.Parameters.AddWithValue(run.Generation);
+                insRec.Parameters.AddWithValue(address.InvocationId);
+                insRec.Parameters.AddWithValue(notice.WorkId);
+                insRec.Parameters.AddWithValue(notice.Revision);
+                insRec.Parameters.AddWithValue(verifiedEffect);
+                insRec.Parameters.AddWithValue(compensation.Compensation);
+                insRec.Parameters.AddWithValue(request.Actor);
+                insRec.Parameters.AddWithValue(compState.GetRawText());
+                insRec.Parameters.AddWithValue(recordedAt);
+                await insRec.ExecuteNonQueryAsync(token);
+            }
 
-                var recordedAt = await DatabaseNowAsync(context, token);
-                await using (var insRec = new NpgsqlCommand(
-                    """
-                    INSERT INTO bifrost_server.workflow_compensation_receipt
-                        (compensation_id, decision_doc_id, decision_id, service_schema, tenant, workflow_name, workflow_version,
-                         scope, generation, invocation_id, work_id, proof_revision, effect_id, compensation_key, actor, result_state, recorded_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)
-                    """,
-                    writeTx.Connection,
-                    writeTx))
-                {
-                    insRec.Parameters.AddWithValue(compId);
-                    insRec.Parameters.AddWithValue(decDocId);
-                    insRec.Parameters.AddWithValue(request.DecisionId);
-                    insRec.Parameters.AddWithValue(serviceSchema);
-                    insRec.Parameters.AddWithValue(run.Tenant);
-                    insRec.Parameters.AddWithValue(run.Workflow.Name);
-                    insRec.Parameters.AddWithValue(run.Workflow.Version);
-                    insRec.Parameters.AddWithValue(run.Scope);
-                    insRec.Parameters.AddWithValue(run.Generation);
-                    insRec.Parameters.AddWithValue(address.InvocationId);
-                    insRec.Parameters.AddWithValue(notice.WorkId);
-                    insRec.Parameters.AddWithValue(notice.Revision);
-                    insRec.Parameters.AddWithValue(verifiedEffect);
-                    insRec.Parameters.AddWithValue(compensation.Compensation);
-                    insRec.Parameters.AddWithValue(request.Actor);
-                    insRec.Parameters.AddWithValue(compState.GetRawText());
-                    insRec.Parameters.AddWithValue(recordedAt);
-                    await insRec.ExecuteNonQueryAsync(token);
-                }
+            await using (var updRun = new NpgsqlCommand(
+                """
+                WITH upd AS (
+                    UPDATE bifrost_server.workflow_run
+                    SET revision = $2 + 1,
+                        status = 'Cancelled',
+                        current_node = NULL,
+                        current_effect_scope = NULL,
+                        staged_dispatch = NULL,
+                        updated_at = $4
+                    WHERE run_id = $1 AND revision = $2
+                    RETURNING run_id
+                )
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+                SELECT upd.run_id, $2 + 1, $5, NULL, NULL, $3::jsonb, $6::jsonb, '{"c":"00000000-0000-0000-0000-000000000000","ts":"Cancelled"}'::jsonb, $4
+                FROM upd
+                """,
+                writeTx.Connection,
+                writeTx))
+            {
+                updRun.Parameters.AddWithValue(runId);
+                updRun.Parameters.AddWithValue(currentRev);
+                updRun.Parameters.AddWithValue(compState.GetRawText());
+                updRun.Parameters.AddWithValue(recordedAt);
+                updRun.Parameters.AddWithValue(run.Generation);
+                updRun.Parameters.AddWithValue(loopsJson);
+                await updRun.ExecuteNonQueryAsync(token);
+            }
 
-                await using (var updRun = new NpgsqlCommand(
-                    """
-                    WITH upd AS (
-                        UPDATE bifrost_server.workflow_run
-                        SET revision = $2 + 1,
-                            status = 'Cancelled',
-                            current_node = NULL,
-                            current_effect_scope = NULL,
-                            staged_dispatch = NULL,
-                            updated_at = $4
-                        WHERE run_id = $1 AND revision = $2
-                        RETURNING run_id
-                    )
-                    INSERT INTO bifrost_server.workflow_checkpoint
-                        (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-                    SELECT upd.run_id, $2 + 1, $5, NULL, NULL, $3::jsonb, $6::jsonb, '{"c":"00000000-0000-0000-0000-000000000000","ts":"Cancelled"}'::jsonb, $4
-                    FROM upd
-                    """,
-                    writeTx.Connection,
-                    writeTx))
-                {
-                    updRun.Parameters.AddWithValue(runId);
-                    updRun.Parameters.AddWithValue(currentRev);
-                    updRun.Parameters.AddWithValue(compState.GetRawText());
-                    updRun.Parameters.AddWithValue(recordedAt);
-                    updRun.Parameters.AddWithValue(run.Generation);
-                    updRun.Parameters.AddWithValue(loopsJson);
-                    await updRun.ExecuteNonQueryAsync(token);
-                }
-
+            if (context is not null)
+            {
                 await context.ObserveWriteAsync("workflow-compensation", token);
-                var savedReceipt = new WorkflowCompensationDocument(
-                    compId,
-                    request.DecisionId,
-                    pinnedRun,
-                    notice,
-                    verifiedEffect,
-                    compensation.Compensation,
-                    request.Actor,
-                    compState,
-                    recordedAt);
-                return new DurableCompensationResult(true, savedReceipt);
-            }, cancellationToken);
+            }
+
+            var savedReceipt = new WorkflowCompensationDocument(
+                compId,
+                request.DecisionId,
+                pinnedRun,
+                notice,
+                verifiedEffect,
+                compensation.Compensation,
+                request.Actor,
+                compState,
+                recordedAt);
+            return new DurableCompensationResult(true, savedReceipt);
+        }
     }
 
     /// <summary>

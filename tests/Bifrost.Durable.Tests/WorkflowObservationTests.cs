@@ -124,8 +124,9 @@ public sealed partial class WorkflowCoordinatorTests
         var fresh = RunClient(reconnect.ServiceProvider, tenant, observation: services.GetRequiredService<IRunObservation>());
         var resumed = await fresh.GetRunAsync(RunHandle(service), run.Id, timeout.Token);
         var updates = await CollectUpdatesAsync(resumed!.WatchAsync(processed, 2, timeout.Token));
-        await Assert.That(updates.Select(row => row.Cursor.Sequence).SequenceEqual([2L, 3L, 4L, 5L, 6L])).IsTrue();
-        await Assert.That(updates[^1].Kind).IsEqualTo("CancellationRequested");
+        await Assert.That(updates.Select(row => row.Cursor.Sequence).SequenceEqual([2L, 3L, 4L, 5L, 6L, 7L])).IsTrue();
+        await Assert.That(updates[^2].Kind).IsEqualTo("CancellationRequested");
+        await Assert.That(updates[^1].Kind).IsEqualTo("WorkflowCancelled");
     }
 
     [Test]

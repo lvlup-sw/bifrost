@@ -1461,7 +1461,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             return row;
         }
 
-        if (ToRunSnapshot(row).CurrentInvocation is { } withdrawn)
+        if ((carrierExpiry is not null || transactions.EmbeddedKernel is { AcceptsManualAdmission: true }) &&
+            ToRunSnapshot(row).CurrentInvocation is { } withdrawn)
         {
             await using var release = new NpgsqlCommand(
                 """

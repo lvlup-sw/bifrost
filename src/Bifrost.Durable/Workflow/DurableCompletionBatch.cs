@@ -369,6 +369,7 @@ internal sealed class DurableCompletionBatch
         WorkflowTransactionContext context,
         CancellationToken ct)
     {
+        context.CompletingBatch = entries.Count > 1;
         var staged = new List<OutcomeResult>(entries.Count);
         foreach (var item in entries)
         {

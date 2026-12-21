@@ -386,7 +386,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         foreach (var child in runs)
         {
             string childPool = child.Pool ?? pool;
-            if (callerTransaction is not null && child.FirstWait is { } wait && child.Node is { } node)
+            if (callerTransaction is not null && carriers is not { AcceptsManualAdmission: false } &&
+                child.FirstWait is { } wait && child.Node is { } node)
             {
                 var registered = await kernel.RegisterWaitAsync(new WorkflowKernel.WaitRegistration
                 {

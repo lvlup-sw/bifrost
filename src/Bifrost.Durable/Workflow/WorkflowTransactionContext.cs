@@ -50,6 +50,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     // The host grants its pools in batches: outcomes and recorded visits pulse the pool instead of granting a successor.
     internal bool BatchDispatch { get; init; }
 
+    internal bool CompletingBatch { get; set; }
+
     // Pools this transaction already found without pending work, so a batch probes each pool once.
     internal HashSet<string>? PoolsWithoutPending { get; set; }
 
