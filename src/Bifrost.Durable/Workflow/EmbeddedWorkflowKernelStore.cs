@@ -800,7 +800,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using var cmd = new NpgsqlCommand(
             """
             SELECT (cp.staged_dispatch->>'i')::uuid, r.revision
-            FROM bifrost_server.workflow_run AS r
+            FROM bifrost_server.workflow_run_generations AS r
             JOIN bifrost_server.workflow_checkpoint AS cp ON cp.run_id = r.run_id
                 AND cp.generation = r.generation AND cp.revision = r.revision - 1
             WHERE r.tenant = $1 AND r.scope = $2 AND r.workflow_name = $3 AND r.workflow_version = $4

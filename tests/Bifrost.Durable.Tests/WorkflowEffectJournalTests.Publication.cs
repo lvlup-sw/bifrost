@@ -41,6 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
             new WorkflowEffectObservation.Unknown("lookup empty while original delivery is delayed"))).Case!;
         var nextRun = run with { Generation = run.Generation + 1 };
         var next = await FinishPublicationSourceAsync(fixture, nextRun);
+        await Assert.That(await fixture.Effects.ReadPublicationAnchorAsync(original.Run)).IsEqualTo(original);
         var nextIntent = NewEffect("publish-successor");
         await Assert.That((await fixture.Effects.AuthorizePublicationAsync(original, intent)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
