@@ -210,6 +210,7 @@
               "bifrost_effects.event",
               "bifrost_effects.review_case",
               "bifrost_server.close_visits_v1",
+              "bifrost_server.kernel_side_records_v1",
               "bifrost_server.materialize_carrier_v2",
               "bifrost_server.sync_wait_queue_v1",
               "bifrost_server.workflow_approval",
@@ -232,21 +233,25 @@
             ],
             "Bifrost.Server.OperationsStore": [
               "bifrost_allocation.attempt_event",
-              "bifrost_allocation.coordinator_record",
               "bifrost_allocation.generation",
               "bifrost_allocation.inline_operation",
               "bifrost_allocation.intent",
               "bifrost_allocation.operations_index",
               "bifrost_allocation.operations_run",
               "bifrost_allocation.operator_queue",
-              "bifrost_allocation.project_operations_run",
               "bifrost_allocation.supervisor_launch",
-              "bifrost_allocation.visit_record",
               "bifrost_allocation.workflow_pending",
               "bifrost_diagnostics.segment",
               "bifrost_diagnostics.task_log",
               "bifrost_producer.delivery",
-              "bifrost_schedule.occurrence"
+              "bifrost_schedule.occurrence",
+              "bifrost_server.project_operations_run_v1",
+              "bifrost_server.workflow_activation",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_child_link",
+              "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_run_generations"
             ]
           },
           "entryPoint": "the typed conditional command of the store that owns the row"

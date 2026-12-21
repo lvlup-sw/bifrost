@@ -447,11 +447,15 @@ public sealed class ScopeFileTests
         string programs = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "ServerWorkflowRuntime.GroupCommit.cs", StringComparison.Ordinal));
         sources[programs] += "\n// DELETE FROM bifrost_server.workflow_run";
 
+        string registry = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "ServerDeploymentRegistry.cs", StringComparison.Ordinal));
+        sources[registry] += "\n// UPDATE bifrost_server.workflow_slot SET depth = 0";
+
         var problems = KernelTableWriteProblems(sources).ToList();
 
         await Assert.That(problems).IsEquivalentTo(
         [
             "src/Bifrost.Server/HttpStepExecutor.cs writes bifrost_server.workflow_slot and declares no owner",
+            "src/Bifrost.Server/ServerDeploymentRegistry.cs writes bifrost_server.workflow_slot and declares no owner",
             "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_server.workflow_run and declares no owner",
         ]);
     }
@@ -716,12 +720,12 @@ public sealed class ScopeFileTests
         WorkflowOwners.Concat(ServerOwners).SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
-    /// Lists each file of <c>Bifrost.Durable</c> that writes a kernel table and declares no owner. A write to
+    /// Lists each Durable or Server file that writes a kernel table and declares no owner. A write to
     /// <c>bifrost_allocation.intent</c> is allowed in the files of <see cref="IntentWriterFiles"/>.
     /// </summary>
     private static List<string> KernelTableWriteProblems(IReadOnlyDictionary<string, string> sources)
     {
-        var writers = WorkflowOwners
+        var writers = WorkflowOwners.Concat(ServerOwners)
             .SelectMany(owner => FilesDeclaring(owner, sources).Select(file => (File: Relative(file), Owner: owner)))
             .ToLookup(pair => pair.File, pair => pair.Owner, StringComparer.Ordinal);
         var tables = RepositoryTables();
