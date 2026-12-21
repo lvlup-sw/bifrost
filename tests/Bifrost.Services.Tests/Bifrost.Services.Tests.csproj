@@ -23,8 +23,10 @@
     <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="../../samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.PrAssurance/Bifrost.PrAssurance.csproj" />
     <ProjectReference Include="../../samples/Bifrost.RelaxedDispatch/Bifrost.RelaxedDispatch.csproj" />
     <ProjectReference Include="../../samples/ContentPipeline/ContentPipeline.csproj" />
     <ProjectReference Include="../../samples/MultiModelRouter/MultiModelRouter.csproj" />
+    <ProjectReference Include="../../samples/OrderExport/OrderExport.csproj" />
   </ItemGroup>
 </Project>

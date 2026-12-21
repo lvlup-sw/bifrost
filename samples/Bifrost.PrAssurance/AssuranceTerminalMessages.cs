@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
@@ -7,14 +9,46 @@ using Wolverine;
 namespace Bifrost.PrAssurance;
 
 /// <summary>The review worker's verified evidence for this head.</summary>
-public sealed record ReviewAssessed(Guid EmissionId, ReviewSnapshot Snapshot, ArtifactRefV1 Evidence) : IWorkflowTerminalMessage;
+public sealed record ReviewAssessed(Guid EmissionId, ReviewSnapshot Snapshot, ArtifactRefV1? Evidence)
+    : IWorkflowTerminalMessage, IJsonOnDeserialized
+{
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (this.Evidence is null)
+        {
+            throw new JsonException("Missing review evidence.");
+        }
+    }
+}
 
 /// <summary>The winning gate closed the repair without publication.</summary>
-public sealed record RepairClosed(Guid EmissionId, ReviewSnapshot Snapshot, TerminalApproval Decision) : IWorkflowTerminalMessage;
+public sealed record RepairClosed(Guid EmissionId, ReviewSnapshot Snapshot, TerminalApproval? Decision)
+    : IWorkflowTerminalMessage, IJsonOnDeserialized
+{
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (this.Decision is not { Outcome: "Rejected" or "TimedOut" } ||
+            this.Decision is not { Node: "authorize-repair", Grant: RepairFinding.SpendGrant } and not
+                { Node: "approve-patch", Grant: RepairFinding.ApplyGrant })
+        {
+            throw new JsonException("Closing a repair requires a rejection or timeout at a declared gate.");
+        }
+    }
+}
 
 /// <summary>The apply authority approved the exact isolated worker candidate for this base and head.</summary>
-public sealed record PatchAuthorized(Guid EmissionId, ReviewSnapshot Snapshot, ArtifactRefV1 Candidate, TerminalApproval Decision)
-    : IWorkflowTerminalMessage;
+public sealed record PatchAuthorized(Guid EmissionId, ReviewSnapshot Snapshot, ArtifactRefV1? Candidate, TerminalApproval? Decision)
+    : IWorkflowTerminalMessage, IJsonOnDeserialized
+{
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (this.Decision is not { Node: "approve-patch", Grant: RepairFinding.ApplyGrant, Outcome: "Approved", Actor: not null }
+            || this.Candidate is null)
+        {
+            throw new JsonException("Patch authorization requires the approved candidate and apply decision.");
+        }
+    }
+}
 
 /// <summary>The case service's record of a terminal message accepted for the current generation.</summary>
 public sealed record AssuranceCaseUpdate(Guid Id, Guid RunId, string Schema, string PayloadDigest);
@@ -65,7 +99,7 @@ public static class AssuranceCaseHandler
             {
                 if (patch.Snapshot.Tenant != receipt.Completion.Tenant || patch.Snapshot.Scope != receipt.Completion.Scope ||
                     patch.Snapshot.Generation != receipt.Completion.Generation || patch.Decision != receipt.Completion.Approval ||
-                    patch.Decision is not { Node: "approve-patch", Grant: RepairFinding.ApplyGrant, Outcome: "Approved" })
+                    patch.Candidate is null || patch.Decision is not { Node: "approve-patch", Grant: RepairFinding.ApplyGrant, Outcome: "Approved", Actor: not null })
                 {
                     throw new InvalidDataException("The candidate and its approval must belong to this case.");
                 }

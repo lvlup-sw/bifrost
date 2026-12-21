@@ -128,7 +128,7 @@ internal static class AssuranceHostParity
 
         void Register<T>(string schema) where T : class, IWorkflowTerminalMessage
         {
-            options.Services.AddWorkflowTerminalMessage(schema, 1, AssuranceDefinition.ComponentDigest(schema),
+            options.Services.AddWorkflowTerminalMessage(schema, 1, AssuranceDefinition.MessageDigest(schema),
                 (JsonTypeInfo<T>)AssuranceJson.Options.GetTypeInfo(typeof(T)));
             options.PublishMessage<T>().ToPostgresqlQueue("assurance_case").UseDurableOutbox();
         }

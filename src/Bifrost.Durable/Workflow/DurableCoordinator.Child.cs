@@ -115,7 +115,7 @@ public sealed partial class DurableCoordinator
 
         var cursor = terminal.Outcome == EdgeKind.Success
             ? ResolveCursor(execution, execution.Table.FindEdge(call.ParentNode, EdgeKind.Next)?.Target,
-                execution.Bindings.Invoke(link.Completion, [parent.State, terminal.State]), parent.LoopIterations)
+                execution.Walker.FoldChild(link, parent.State, call.Id, terminal.Outcome, terminal.State), parent.LoopIterations)
             : new Cursor(null, parent.State, parent.LoopIterations);
         var entry = await this.EnterCursorAsync(context, execution, parent.Run, checked(parent.Revision + 1), cursor, null, null,
             terminal.RecordedAt, cancellationToken);

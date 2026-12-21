@@ -1,207 +1,846 @@
 {
-  "serviceKey": "pr-assurance",
-  "formatVersion": 2,
-  "pools": [
-    {
-      "key": "reviews",
-      "ordering": "TenantRotation",
-      "capacity": 16,
-      "perTenantConcurrency": 1,
-      "minimumCapacity": 1,
-      "maximumCapacity": 64
-    },
-    {
-      "key": "repairs",
-      "ordering": "TenantRotation",
-      "capacity": 8,
-      "perTenantConcurrency": 1,
-      "minimumCapacity": 1,
-      "maximumCapacity": 32
-    }
-  ],
+  "formatVersion": 4,
+  "imports": [],
   "jobs": [
     {
-      "key": {
-        "name": "static-review",
-        "version": 1
-      },
-      "pool": "reviews",
-      "inputSchema": "assurance.review-request.v1",
-      "resultSchema": "assurance.evidence-artifact.v1",
-      "recovery": "Idempotent",
-      "handler": {
-        "id": "assurance.static-review",
-        "inputSchemas": [
-          "assurance.review-request.v1"
-        ],
-        "outputSchema": "assurance.evidence-artifact.v1"
-      }
-    },
-    {
+      "handler": "assurance.repair.run",
+      "inputSchema": "assurance.repair-request.v1",
       "key": {
         "name": "prepare-patch",
         "version": 1
       },
       "pool": "repairs",
-      "inputSchema": "assurance.repair-request.v1",
-      "resultSchema": "assurance.patch.v1",
       "recovery": "Reconcile",
-      "handler": {
-        "id": "assurance.repair.run",
-        "inputSchemas": [
-          "assurance.repair-request.v1"
+      "resultSchema": "assurance.patch.v1"
+    },
+    {
+      "handler": "assurance.static-review",
+      "inputSchema": "assurance.review-request.v1",
+      "key": {
+        "name": "static-review",
+        "version": 1
+      },
+      "pool": "reviews",
+      "recovery": "Idempotent",
+      "resultSchema": "assurance.evidence-artifact.v1"
+    }
+  ],
+  "pools": [
+    {
+      "capacity": 8,
+      "key": "repairs",
+      "maximumCapacity": 32,
+      "minimumCapacity": 1,
+      "ordering": "TenantRotation",
+      "perTenantConcurrency": 1
+    },
+    {
+      "capacity": 16,
+      "key": "reviews",
+      "maximumCapacity": 64,
+      "minimumCapacity": 1,
+      "ordering": "TenantRotation",
+      "perTenantConcurrency": 1
+    }
+  ],
+  "requiredCapabilities": [],
+  "roleContracts": [
+    {
+      "requiredCapabilities": [
+        "bifrost.terminal-emission.postgresql.v1"
+      ],
+      "role": "Coordinator",
+      "schemaVersion": 2
+    }
+  ],
+  "schedules": [],
+  "schemas": [
+    {
+      "digest": "755f2a123c4da157c795943ea9c5c3efd55705e04330663dfac37acd2cef2bfa",
+      "id": "assurance.evaluation.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "deadline": {
+            "format": "instant",
+            "type": "string"
+          },
+          "evidence": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "location": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "schemaVersion": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "location",
+              "mediaType",
+              "schemaVersion",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "pendingReview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "receivedAt": {
+            "format": "instant",
+            "nullable": true,
+            "type": "string"
+          },
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deadline",
+          "operation",
+          "snapshot",
+          "summary"
         ],
-        "outputSchema": "assurance.patch.v1"
+        "type": "object"
+      }
+    },
+    {
+      "digest": "755231f80c0f03f3b53cda350cc6b6d3c9ba304c2731574acb4de8d0265d1bcf",
+      "id": "assurance.evidence-artifact.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "length": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "location": {
+            "type": "string"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "length",
+          "location",
+          "mediaType",
+          "schemaVersion",
+          "sha256"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "b69db8e9362757f5af375e2722a1066009874863a8fb8e5c800edd0d568f40bb",
+      "id": "assurance.patch-authorized.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "candidate": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "location": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "schemaVersion": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "location",
+              "mediaType",
+              "schemaVersion",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          "decision": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "actor": {
+                "nullable": true,
+                "type": "string"
+              },
+              "cursorId": {
+                "type": "string"
+              },
+              "decidedAt": {
+                "format": "instant",
+                "type": "string"
+              },
+              "decisionId": {
+                "type": "string"
+              },
+              "grant": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cursorId",
+              "decidedAt",
+              "decisionId",
+              "grant",
+              "node",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          "emissionId": {
+            "type": "string"
+          },
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "emissionId",
+          "snapshot"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "328c9fc388482ee84dfeef425f98b35b7d8c425e3ab013b8e860401b1cf7701e",
+      "id": "assurance.patch.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "artifact": {
+            "closed": true,
+            "properties": {
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "location": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "schemaVersion": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "location",
+              "mediaType",
+              "schemaVersion",
+              "sha256"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "artifact"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "32df262c5a450fe83833ebf08f23c973e2f8af00b6b993398968c6b31847cab3",
+      "id": "assurance.repair-closed.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "decision": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "actor": {
+                "nullable": true,
+                "type": "string"
+              },
+              "cursorId": {
+                "type": "string"
+              },
+              "decidedAt": {
+                "format": "instant",
+                "type": "string"
+              },
+              "decisionId": {
+                "type": "string"
+              },
+              "grant": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cursorId",
+              "decidedAt",
+              "decisionId",
+              "grant",
+              "node",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          "emissionId": {
+            "type": "string"
+          },
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "emissionId",
+          "snapshot"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "269cfe158029bbee225fa28b662391f5182ef4bc11425a738cdff750132c89cc",
+      "id": "assurance.repair-request.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot",
+          "summary"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "5a37960be721c785526609f47fefa332368443d3f9f1038c9404152983f11286",
+      "id": "assurance.repair-state.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "candidate": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "artifact": {
+                "closed": true,
+                "properties": {
+                  "length": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "location": {
+                    "type": "string"
+                  },
+                  "mediaType": {
+                    "type": "string"
+                  },
+                  "schemaVersion": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "length",
+                  "location",
+                  "mediaType",
+                  "schemaVersion",
+                  "sha256"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "artifact"
+            ],
+            "type": "object"
+          },
+          "deadline": {
+            "format": "instant",
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "pendingReview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deadline",
+          "operation",
+          "snapshot",
+          "summary"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "d1536341301a43e08eabb8826710a9f8a3fb244659ddccba9fc114debd26e703",
+      "id": "assurance.review-assessed.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "emissionId": {
+            "type": "string"
+          },
+          "evidence": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "location": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "schemaVersion": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "location",
+              "mediaType",
+              "schemaVersion",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "emissionId",
+          "snapshot"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "269cfe158029bbee225fa28b662391f5182ef4bc11425a738cdff750132c89cc",
+      "id": "assurance.review-request.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "snapshot": {
+            "closed": true,
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "installation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "policy": {
+                "type": "string"
+              },
+              "pull": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "tenant": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "base",
+              "generation",
+              "head",
+              "installation",
+              "policy",
+              "pull",
+              "repository",
+              "tenant"
+            ],
+            "type": "object"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot",
+          "summary"
+        ],
+        "type": "object"
       }
     }
   ],
+  "serviceKey": "pr-assurance",
   "workflows": [
     {
-      "key": {
-        "name": "review-generation",
-        "version": 1
-      },
-      "stateSchema": "assurance.evaluation.v1",
-      "entry": "review",
-      "nodes": [
-        {
-          "key": "done",
-          "kind": "End",
-          "edges": [],
-          "joinSources": [],
-          "emit": {
-            "projection": {
-              "id": "assurance.emit-review-assessed",
-              "inputSchemas": [
-                "assurance.evaluation.v1",
-                "bifrost.terminal-receipt.v1"
-              ],
-              "outputSchema": "assurance.review-assessed.v1"
-            },
-            "messageVersion": 1
-          }
-        },
-        {
-          "key": "review",
-          "kind": "Dispatch",
-          "edges": [
-            {
-              "kind": "Success",
-              "label": "success",
-              "target": "done",
-              "function": {
-                "id": "assurance.select-evidence",
-                "inputSchemas": [
-                  "assurance.evaluation.v1",
-                  "assurance.evidence-artifact.v1"
-                ],
-                "outputSchema": "assurance.evaluation.v1"
-              }
-            },
-            {
-              "kind": "Failure",
-              "label": "failure",
-              "function": {
-                "id": "assurance.review-failed",
-                "inputSchemas": [
-                  "assurance.evaluation.v1",
-                  "bifrost.failure.v1"
-                ],
-                "outputSchema": "assurance.evaluation.v1"
-              }
-            },
-            {
-              "kind": "Cancelled",
-              "label": "cancelled",
-              "function": {
-                "id": "assurance.review-cancelled",
-                "inputSchemas": [
-                  "assurance.evaluation.v1",
-                  "bifrost.cancellation.v1"
-                ],
-                "outputSchema": "assurance.evaluation.v1"
-              }
-            },
-            {
-              "kind": "Superseded",
-              "label": "superseded"
-            },
-            {
-              "kind": "ReviewRequired",
-              "label": "review-required",
-              "function": {
-                "id": "assurance.await-review",
-                "inputSchemas": [
-                  "assurance.evaluation.v1",
-                  "bifrost.review-required.v1"
-                ],
-                "outputSchema": "assurance.evaluation.v1"
-              }
-            }
-          ],
-          "dispatch": {
-            "job": {
-              "name": "static-review",
-              "version": 1
-            },
-            "request": {
-              "id": "assurance.request",
-              "inputSchemas": [
-                "assurance.evaluation.v1"
-              ],
-              "outputSchema": "assurance.review-request.v1"
-            },
-            "operation": {
-              "id": "assurance.operation",
-              "inputSchemas": [
-                "assurance.evaluation.v1"
-              ],
-              "outputSchema": "bifrost.operation-key.v1"
-            },
-            "deadline": {
-              "id": "assurance.deadline",
-              "inputSchemas": [
-                "assurance.evaluation.v1"
-              ],
-              "outputSchema": "bifrost.instant.v1"
-            }
-          },
-          "joinSources": []
-        }
-      ]
-    },
-    {
+      "entry": "authorize-repair",
       "key": {
         "name": "repair-finding",
         "version": 1
       },
       "stateSchema": "assurance.repair-state.v1",
-      "entry": "authorize-repair",
-      "nodes": [
+      "steps": [
         {
-          "key": "authorize-repair",
-          "kind": "Approval",
-          "approvalGrant": "assurance.repair.spend",
-          "timeout": "1.00:00:00",
-          "edges": [
-            {
-              "kind": "Approved",
-              "label": "approved",
-              "target": "prepare-patch"
-            },
-            {
-              "kind": "Rejected",
-              "label": "rejected",
-              "target": "closed-without-change"
-            }
-          ]
-        },
-        {
+          "approvalGrant": "assurance.repair.apply",
           "key": "approve-patch",
           "kind": "Approval",
-          "approvalGrant": "assurance.repair.apply",
-          "timeout": "1.00:00:00",
-          "edges": [
+          "routes": [
             {
               "kind": "Approved",
               "label": "approved",
@@ -212,139 +851,470 @@
               "label": "rejected",
               "target": "closed-without-change"
             }
-          ]
+          ],
+          "timeout": "PT86400S"
         },
         {
+          "approvalGrant": "assurance.repair.spend",
+          "key": "authorize-repair",
+          "kind": "Approval",
+          "routes": [
+            {
+              "kind": "Approved",
+              "label": "approved",
+              "target": "prepare-patch"
+            },
+            {
+              "kind": "Rejected",
+              "label": "rejected",
+              "target": "closed-without-change"
+            }
+          ],
+          "timeout": "PT86400S"
+        },
+        {
+          "emit": {
+            "messageSchema": "assurance.repair-closed.v1",
+            "messageVersion": 1,
+            "projection": {
+              "kind": "object",
+              "members": {
+                "decision": {
+                  "input": "receipt",
+                  "kind": "field",
+                  "path": [
+                    "approval"
+                  ]
+                },
+                "emissionId": {
+                  "input": "receipt",
+                  "kind": "field",
+                  "path": [
+                    "emissionId"
+                  ]
+                },
+                "snapshot": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "snapshot"
+                  ]
+                }
+              }
+            }
+          },
+          "key": "closed-without-change",
+          "kind": "End"
+        },
+        {
+          "dispatch": {
+            "deadline": {
+              "input": "state",
+              "kind": "field",
+              "path": [
+                "deadline"
+              ]
+            },
+            "job": {
+              "name": "prepare-patch",
+              "version": 1
+            },
+            "operation": {
+              "input": "state",
+              "kind": "field",
+              "path": [
+                "operation"
+              ]
+            },
+            "request": {
+              "kind": "object",
+              "members": {
+                "snapshot": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "snapshot"
+                  ]
+                },
+                "summary": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "summary"
+                  ]
+                }
+              }
+            }
+          },
           "key": "prepare-patch",
           "kind": "Dispatch",
-          "edges": [
+          "routes": [
             {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "candidate"
+                    ],
+                    "value": {
+                      "input": "result",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
               "kind": "Success",
               "label": "success",
-              "target": "approve-patch",
-              "function": {
-                "id": "repair.attach-patch",
-                "inputSchemas": [
-                  "assurance.repair-state.v1",
-                  "assurance.patch.v1"
-                ],
-                "outputSchema": "assurance.repair-state.v1"
-              }
+              "target": "approve-patch"
             },
             {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
               "kind": "Failure",
-              "label": "failure",
-              "function": {
-                "id": "repair.patch-failed",
-                "inputSchemas": [
-                  "assurance.repair-state.v1",
-                  "bifrost.failure.v1"
-                ],
-                "outputSchema": "assurance.repair-state.v1"
-              }
+              "label": "failure"
             },
             {
-              "kind": "Cancelled",
-              "label": "cancelled",
-              "function": {
-                "id": "repair.patch-cancelled",
-                "inputSchemas": [
-                  "assurance.repair-state.v1",
-                  "bifrost.cancellation.v1"
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
                 ],
-                "outputSchema": "assurance.repair-state.v1"
-              }
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "Cancelled",
+              "label": "cancelled"
             },
             {
               "kind": "Superseded",
               "label": "superseded"
             },
             {
-              "kind": "ReviewRequired",
-              "label": "review-required",
-              "function": {
-                "id": "repair.await-review",
-                "inputSchemas": [
-                  "assurance.repair-state.v1",
-                  "bifrost.review-required.v1"
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "input": "review",
+                      "kind": "field",
+                      "path": [
+                        "code"
+                      ]
+                    }
+                  }
                 ],
-                "outputSchema": "assurance.repair-state.v1"
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ]
+        },
+        {
+          "emit": {
+            "messageSchema": "assurance.patch-authorized.v1",
+            "messageVersion": 1,
+            "projection": {
+              "kind": "object",
+              "members": {
+                "candidate": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "candidate",
+                    "artifact"
+                  ]
+                },
+                "decision": {
+                  "input": "receipt",
+                  "kind": "field",
+                  "path": [
+                    "approval"
+                  ]
+                },
+                "emissionId": {
+                  "input": "receipt",
+                  "kind": "field",
+                  "path": [
+                    "emissionId"
+                  ]
+                },
+                "snapshot": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "snapshot"
+                  ]
+                }
               }
             }
-          ],
+          },
+          "key": "publication-authorized",
+          "kind": "End"
+        }
+      ]
+    },
+    {
+      "entry": "review",
+      "key": {
+        "name": "review-generation",
+        "version": 1
+      },
+      "stateSchema": "assurance.evaluation.v1",
+      "steps": [
+        {
+          "emit": {
+            "messageSchema": "assurance.review-assessed.v1",
+            "messageVersion": 1,
+            "projection": {
+              "kind": "object",
+              "members": {
+                "emissionId": {
+                  "input": "receipt",
+                  "kind": "field",
+                  "path": [
+                    "emissionId"
+                  ]
+                },
+                "evidence": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "evidence"
+                  ]
+                },
+                "snapshot": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "snapshot"
+                  ]
+                }
+              }
+            }
+          },
+          "key": "done",
+          "kind": "End"
+        },
+        {
           "dispatch": {
+            "deadline": {
+              "input": "state",
+              "kind": "field",
+              "path": [
+                "deadline"
+              ]
+            },
             "job": {
-              "name": "prepare-patch",
+              "name": "static-review",
               "version": 1
             },
-            "request": {
-              "id": "repair.request",
-              "inputSchemas": [
-                "assurance.repair-state.v1"
-              ],
-              "outputSchema": "assurance.repair-request.v1"
-            },
             "operation": {
-              "id": "repair.operation",
-              "inputSchemas": [
-                "assurance.repair-state.v1"
-              ],
-              "outputSchema": "bifrost.operation-key.v1"
+              "input": "state",
+              "kind": "field",
+              "path": [
+                "operation"
+              ]
             },
-            "deadline": {
-              "id": "repair.deadline",
-              "inputSchemas": [
-                "assurance.repair-state.v1"
-              ],
-              "outputSchema": "bifrost.instant.v1"
+            "request": {
+              "kind": "object",
+              "members": {
+                "snapshot": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "snapshot"
+                  ]
+                },
+                "summary": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "summary"
+                  ]
+                }
+              }
             }
-          }
-        },
-        {
-          "key": "closed-without-change",
-          "kind": "End",
-          "edges": [],
-          "emit": {
-            "projection": {
-              "id": "assurance.emit-repair-closed",
-              "inputSchemas": [
-                "assurance.repair-state.v1",
-                "bifrost.terminal-receipt.v1"
-              ],
-              "outputSchema": "assurance.repair-closed.v1"
+          },
+          "key": "review",
+          "kind": "Dispatch",
+          "routes": [
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "evidence"
+                    ],
+                    "value": {
+                      "input": "result",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "Success",
+              "label": "success",
+              "target": "done"
             },
-            "messageVersion": 1
-          }
-        },
-        {
-          "key": "publication-authorized",
-          "kind": "End",
-          "edges": [],
-          "emit": {
-            "projection": {
-              "id": "assurance.emit-patch-authorized",
-              "inputSchemas": [
-                "assurance.repair-state.v1",
-                "bifrost.terminal-receipt.v1"
-              ],
-              "outputSchema": "assurance.patch-authorized.v1"
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "Failure",
+              "label": "failure"
             },
-            "messageVersion": 1
-          }
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "Cancelled",
+              "label": "cancelled"
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded"
+            },
+            {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "input": "review",
+                      "kind": "field",
+                      "path": [
+                        "code"
+                      ]
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ]
         }
       ]
     }
-  ],
-  "schedules": [],
-  "requiredCapabilities": [],
-  "roleContracts": [
-    {
-      "role": "Coordinator",
-      "schemaVersion": 2,
-      "requiredCapabilities": [
-        "bifrost.terminal-emission.postgresql.v1"
-      ]
-    }
-  ],
-  "imports": []
+  ]
 }

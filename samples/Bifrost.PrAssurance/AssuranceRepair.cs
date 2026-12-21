@@ -25,7 +25,7 @@ internal sealed class AssuranceRepair(AssuranceHost host)
             throw new InvalidOperationException("The repair intake window has insufficient remaining time for the spend gate and patch admission.");
         }
 
-        var state = new RepairState(snapshot, review.Summary, deadline);
+        var state = new RepairState(snapshot, review.Summary, deadline, snapshot.RepairOperation());
         await using var scope = host.Services.CreateAsyncScope();
         var producer = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();
         producer.AuthorizeRepair(state, actor);
