@@ -12,6 +12,8 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 
 namespace Bifrost.Server;
@@ -152,7 +154,7 @@ public sealed partial class ServerWorkflowRuntime
     /// continuation of the worker is not read.
     /// </summary>
     /// <returns>The transition, or null when the resident payload has no state or the node is not a dispatch of the program.</returns>
-    private ServerTransition? PlanPortableStep(ServerProgram program, AllocatedWorkGrant grant, DispatchedGrantPayload payload, StepExecutionOutcome outcome)
+    private DurableCoordinator.EmbeddedKernelTransition? PlanPortableStep(ServerProgram program, AllocatedWorkGrant grant, DispatchedGrantPayload payload, StepExecutionOutcome outcome)
     {
         if (payload.ContinuationContext is not { CurrentState: { } envelope } context
             || string.IsNullOrEmpty(context.CurrentNode))
@@ -171,8 +173,10 @@ public sealed partial class ServerWorkflowRuntime
             grant.WorkId,
             outcome.Outcome,
             outcome.Result,
-            this.clock.GetUtcNow());
-        return planned is null ? null : this.ToServerTransition(program, planned, envelope, context.ExpectedRunRevision);
+            this.clock.GetUtcNow(),
+            payload.ParsedEffectId != Guid.Empty ? payload.ParsedEffectId :
+                Guid.TryParse(payload.EffectScope, out var effect) ? effect : grant.InvocationId);
+        return planned;
     }
 
     /// <summary>
@@ -210,14 +214,37 @@ public sealed partial class ServerWorkflowRuntime
             return (new AllocationOutcome(quarantined.Outcome.Kind, Reason: quarantined.Outcome.Reason), null);
         }
 
-        if (this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome) is not { } planned)
+        var run = DescribeRun(currentPayload);
+        var context = currentPayload.ContinuationContext;
+        var decision = currentPayload.Compensation is null
+            ? this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome) : null;
+        if (context?.CurrentState is not { } envelope || (decision is null && currentPayload.Compensation is null))
         {
             return (new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableStepUnplanned"), null);
         }
 
         string? resultText = stepOutcome.Result?.Value.GetRawText();
         var outcome = new AllocationOutcome(stepOutcome.Outcome.Kind, ResultReference: resultText, Reason: stepOutcome.Outcome.Reason);
-        var run = DescribeRun(currentPayload);
+        if (currentPayload.Compensation is not null || (decision is { IsSettled: true, Status: "Failed", TerminalEndNode: null } &&
+            program.Table(run.WorkflowName, run.WorkflowVersion)?.Nodes.Values.Any(static n => n.Compensation is not null) == true &&
+            !EmbeddedWorkflowKernelStore.TryParseForkArmScope(run.Scope, out _, out _, out _)))
+        {
+            var rollback = await this.RollBackProgramAsync(lane, program, run, currentGrant, currentLease,
+                currentPayload, stepOutcome, decision, envelope, cancellationToken);
+            if (rollback is not null)
+            {
+                if (rollback.Applied)
+                {
+                    this.workReleasedByWaitRegistration[currentGrant.WorkId] = 0;
+                    await this.LeaveLanesAsync(lane, grant, currentGrant, currentLease, fromDispatcherWorker);
+                    this.NotifyProgramRollback(currentGrant.Tenant, run, rollback);
+                }
+
+                return (rollback.Applied ? outcome : new AllocationOutcome(AllocationOutcomeKind.None), null);
+            }
+        }
+
+        var planned = this.ToServerTransition(program, decision!, envelope, context.ExpectedRunRevision);
         planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
         if (planned.Composition is { } children)
         {
@@ -612,6 +639,83 @@ public sealed partial class ServerWorkflowRuntime
         return true;
     }
 
+    private EmbeddedWorkflowKernelStore.TransitionEncoding EncodeProgramRollback(
+        ServerProgram program, StateEnvelopeV1 envelope, DurableCoordinator.EmbeddedKernelTransition step)
+    {
+        var transition = this.ToServerTransition(program, step, envelope, step.ExpectedRunRevision);
+        if (transition.Continuation.NextDispatch is not { } dispatch)
+        {
+            return new(transition.StateJson, step.StagedJson, null);
+        }
+
+        using var cursor = JsonDocument.Parse(step.StagedJson);
+        return new(transition.StateJson, SerializeStoredStagedDispatch(dispatch, cursor.RootElement),
+            transition.Pool ?? this.options.DefaultPool);
+    }
+
+    private async Task<EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome?> RollBackProgramAsync(
+        ServerPoolLane lane, ServerProgram program, WorkflowKernel.Run run, AllocatedWorkGrant grant, AllocationLease lease,
+        DispatchedGrantPayload payload, StepExecutionOutcome outcome, DurableCoordinator.EmbeddedKernelTransition? decision,
+        StateEnvelopeV1 envelope, CancellationToken token)
+    {
+        var context = payload.ContinuationContext!;
+        var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+        var now = this.clock.GetUtcNow();
+        if (payload.Compensation is { } cursor)
+        {
+            var job = new VersionedKey(payload.JobName, payload.JobVersion);
+            var intent = new DispatchIntent(identity, context.CurrentNode!, cursor.CursorId, grant.InvocationId, job,
+                payload.RequestSchemaId!, outcome.Result?.Schema ?? "bifrost.json", payload.OperationKey, DateTimeOffset.MaxValue, []);
+            var step = new EmbeddedKernelStepPayload(identity, new WorkflowActivationInputs(now, "{}"), null, null,
+                context.ExpectedRunRevision, UnwrapOrSerializeJsonElement(envelope.Payload), LoopsOf(context.LoopIterations),
+                intent, grant.InvocationId, grant.InvocationId.ToString("N"), cursor.CompensationAttempt ?? 1, cursor);
+            return await EmbeddedWorkflowKernelStore.CompleteKernelCompensationStepAsync(
+                null, lane.Kernel, this.dataSource, this.options.DefaultPool, grant.Tenant, run, context.ExpectedRunRevision,
+                grant.WorkId, lease.LeaseId, step, cursor, outcome.Outcome, outcome.Result, program.Catalog, null, now, token,
+                encode: next => this.EncodeProgramRollback(program, envelope, next));
+        }
+
+        var pending = await EmbeddedWorkflowKernelStore.ReadPendingKernelLedgerAsync(
+            this.dataSource, grant.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, token);
+        if (pending.Count == 0)
+        {
+            return null;
+        }
+
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(program.Catalog, identity, null, now)
+            ?? throw new InvalidOperationException("The pinned program must be available during rollback.");
+        var rollback = new EmbeddedWorkflowKernelStore.KernelRollbackIdentity(
+            Guid.CreateVersion7(), null, outcome.Outcome.Reason ?? "unhandled-step-failure", "Failed");
+        var first = EmbeddedWorkflowKernelStore.PlanKernelRollbackStep(execution, null, this.options.DefaultPool,
+            identity, context.ExpectedRunRevision, decision!.StateElement, decision.LoopIterations, pending, rollback, now);
+        var claim = new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId));
+        return await EmbeddedWorkflowKernelStore.CommitKernelTransitionAsync(lane.Kernel, this.options.DefaultPool, grant.Tenant,
+            run, context.ExpectedRunRevision, claim, first.Transition, first.Marks, null, token, rollback: first.Row,
+            retryDelay: first.RetryDelay, encode: next => this.EncodeProgramRollback(program, envelope, next));
+    }
+
+    private void NotifyProgramRollback(string tenant, WorkflowKernel.Run run, EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome result)
+    {
+        if (result.FirstIntent is null)
+        {
+            this.PulseAttachWaiters(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+            this.NotifyProgramParent(run.Scope);
+            return;
+        }
+
+        var lane = this.LaneOf(result.TargetPool);
+        if (result.ScheduledWakeAtUtc is { } due)
+        {
+            lane.Kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(due, notifyPeers: true, lane.Name);
+        }
+        else
+        {
+            lane.Kernel.RecordQueuedWaiterAdded();
+            this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, lane.Name);
+        }
+    }
+
     private void NotifyProgramChildren(EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
     {
         foreach (var pool in children.Runs.Where(static child => child.FirstDispatch is not null)
@@ -674,6 +778,15 @@ public sealed partial class ServerWorkflowRuntime
         var parentWake = EmbeddedWorkflowKernelStore.PlanKernelParentWakeOrReview(host, identity, view);
         switch (parentWake)
         {
+            case EmbeddedWorkflowKernelStore.KernelParentWake.Rollback rollback:
+                var applied = await EmbeddedWorkflowKernelStore.ApplyParentRollbackAsync(host, due.Tenant, run,
+                    identity, view, rollback, token, step => this.EncodeProgramRollback(program, envelope, step));
+                if (applied is { Applied: true })
+                {
+                    this.NotifyProgramRollback(due.Tenant, run, applied);
+                }
+
+                break;
             case EmbeddedWorkflowKernelStore.KernelParentWake.Input input:
                 var planned = program.FoldComposition(input.Transition, view.Revision, view.Now);
                 var transition = this.ToServerTransition(program, planned, envelope, view.Revision);

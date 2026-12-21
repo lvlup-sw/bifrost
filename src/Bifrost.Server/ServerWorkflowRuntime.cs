@@ -1389,7 +1389,8 @@ public sealed partial class ServerWorkflowRuntime
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableProgramUnavailable");
                 }
 
-                var retry = program is not null && currentPayload.ContinuationContext is { CurrentNode: { } node } &&
+                var retry = program is not null && currentPayload.Compensation is null &&
+                    currentPayload.ContinuationContext is { CurrentNode: { } node } &&
                     program.Table(currentPayload.WorkflowName!, currentPayload.EffectiveWorkflowVersion) is { } table &&
                     table.Nodes.TryGetValue(node, out var definition)
                     ? definition.Retry : null;
@@ -3416,10 +3417,11 @@ public sealed partial class ServerWorkflowRuntime
         };
     }
 
-    internal static string SerializeStoredStagedDispatch(StagedDispatchIntentV1 staged) =>
+    internal static string SerializeStoredStagedDispatch(StagedDispatchIntentV1 staged, JsonElement? compensation = null) =>
         HttpStepExecutor.SerializeToString(
             new CompactStoredStagedDispatch
             {
+                Compensation = compensation,
                 JobName = staged.JobName,
                 JobVersion = staged.JobVersion != 1 ? staged.JobVersion : null,
                 OperationKey = staged.OperationKey,
@@ -3541,8 +3543,12 @@ public sealed partial class ServerWorkflowRuntime
         _ = Task.Run(() => this.DrainDueTimedWaitsAsync(stopToken), CancellationToken.None);
     }
 
-    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json)
+    internal static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json) =>
+        DeserializeStoredStagedDispatch(json, out _);
+
+    private static StagedDispatchIntentV1? DeserializeStoredStagedDispatch(string json, out EmbeddedKernelStagedDispatch? compensation)
     {
+        compensation = null;
         if (string.IsNullOrWhiteSpace(json))
         {
             return null;
@@ -3558,6 +3564,11 @@ public sealed partial class ServerWorkflowRuntime
         if (!root.TryGetProperty("j", out _))
         {
             return null;
+        }
+
+        if (root.TryGetProperty("undo", out var undo))
+        {
+            compensation = undo.Deserialize(DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
         }
 
         return HydrateCompactStagedDispatchElement(root);
@@ -3590,6 +3601,9 @@ public sealed partial class ServerWorkflowRuntime
 
     internal sealed record DispatchedGrantPayload
     {
+        [JsonIgnore]
+        internal EmbeddedKernelStagedDispatch? Compensation { get; init; }
+
         [JsonPropertyName("kind")]
         public required string Kind { get; init; }
 
@@ -3855,6 +3869,10 @@ internal sealed record CompactStoredStateEnvelope
 
 internal sealed record CompactStoredStagedDispatch
 {
+    [JsonPropertyName("undo")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Compensation { get; init; }
+
     [JsonPropertyName("j")]
     public required string JobName { get; init; }
 

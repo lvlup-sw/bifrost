@@ -135,7 +135,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         bool fromSucceeded = false,
         WorkflowKernel.InvocationId? lapsedCarrier = null,
         WorkflowKernel.CarrierLeaseClaim? carrierClaim = null,
-        EmbeddedWorkflowKernelService? carriers = null)
+        EmbeddedWorkflowKernelService? carriers = null,
+        Func<DurableCoordinator.EmbeddedKernelTransition, TransitionEncoding>? encode = null)
     {
         if (claim is not null && carrierClaim is not null)
         {
@@ -185,7 +186,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             return NotApplied;
         }
 
-        string targetPool = current.TargetPool ?? defaultPool;
+        var encoded = encode?.Invoke(current);
+        string targetPool = encoded?.Pool ?? current.TargetPool ?? defaultPool;
         CarrierIntent? carrier = node is not null && carriers is not null && carriers.TryGetPoolKernel(targetPool, out var targetKernel)
             ? carriers.CarrierFor(targetKernel, tenant, run, current, continuation: expectedRevision != 0, firstGrantDelay: retryDelay)
             : null;
@@ -209,9 +211,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                 Status = current.Status,
                 Node = node,
                 EffectScope = node is null ? null : invocation.ToString("N"),
-                StateJson = current.StateJson,
+                StateJson = encoded?.StateJson ?? current.StateJson,
                 LoopsJson = current.LoopsJson,
-                StagedJson = staged,
+                StagedJson = encoded?.StagedJson ?? staged,
                 Pool = node is null ? null : targetPool,
                 Invocation = node is null ? null : WorkflowKernel.InvocationId.From(invocation),
                 RetryDelay = node is null || carrier is not null ? null : retryDelay,
@@ -242,6 +244,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         DateTimeOffset? due = node is not null && carrier is null && retryDelay is { Ticks: > 0 } delay ? committed.Now + delay : null;
         return new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, due, node is not null && due is null, parentWake);
     }
+
+    internal sealed record TransitionEncoding(string StateJson, string? StagedJson, string? Pool);
 
     /// <summary>
     /// Commits the continuation of an overdue queued start that the sweeper planned. The composition and the terminal

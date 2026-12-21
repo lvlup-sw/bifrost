@@ -772,9 +772,10 @@ internal static partial class EmbeddedWorkflowKernelStore
         return WorkflowKernel.WaitInputCode.Applied;
     }
 
-    private static async Task<KernelAppliedTransitionOutcome?> ApplyParentRollbackAsync(
+    internal static async Task<KernelAppliedTransitionOutcome?> ApplyParentRollbackAsync(
         KernelWaitHost host, string tenant, WorkflowKernel.Run run, WorkflowRunIdentity identity, WorkflowKernel.RunSnapshot view,
-        KernelParentWake.Rollback rollback, CancellationToken cancellationToken)
+        KernelParentWake.Rollback rollback, CancellationToken cancellationToken,
+        Func<DurableCoordinator.EmbeddedKernelTransition, TransitionEncoding>? encode = null)
     {
         var execution = DurableCoordinator.CreateKernelExecutionStatic(host.Activations, identity, view.OriginJson, view.Now);
         if (execution is null)
@@ -811,7 +812,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             rollback: step.Row,
             close: rollback.Fork ? WorkflowKernel.ParentVisitClose.Barrier(rollback.Visit) : WorkflowKernel.ParentVisitClose.ChildLink(rollback.Visit),
             retryDelay: step.RetryDelay,
-            carriers: host.Service);
+            carriers: host.Service,
+            encode: encode);
     }
 
     /// <summary>

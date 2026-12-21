@@ -567,7 +567,8 @@ public sealed partial class ServerWorkflowRuntime
         var state = DeserializeStoredStateEnvelope(step.StateJson);
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(step.LoopsJson, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = step.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
+        Durable.Workflow.EmbeddedKernelStagedDispatch? compensation = null;
+        var staged = step.StagedJson is { } json ? DeserializeStoredStagedDispatch(json, out compensation) : null;
         if (currentNode is null || state is null || staged is null)
         {
             return null;
@@ -576,6 +577,7 @@ public sealed partial class ServerWorkflowRuntime
         return new DispatchedGrantPayload
         {
             Kind = "workflow-step",
+            Compensation = compensation,
             DeploymentId = deploymentId,
             GraphDigest = graphDigest,
             WorkflowName = workflowName,

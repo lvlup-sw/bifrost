@@ -322,6 +322,15 @@ public sealed partial class ServerDeploymentRegistryTests
     [Arguments("dispatch-retry-exhausted")]
     [Arguments("dispatch-retry-keys")]
     [Arguments("dispatch-retry-long-key")]
+    [Arguments("saga-reverse-compensation")]
+    [Arguments("loop-compensation-multi-visit")]
+    [Arguments("fork-arm-failure-rollback")]
+    [Arguments("generated-saga-1")]
+    [Arguments("generated-saga-2")]
+    [Arguments("generated-saga-3")]
+    [Arguments("generated-saga-4")]
+    [Arguments("generated-saga-5")]
+    [Arguments("generated-saga-6")]
     [Arguments("fork-join-sum")]
     [Arguments("subworkflow-call")]
     [Arguments("subworkflow-child-failure")]
@@ -333,9 +342,6 @@ public sealed partial class ServerDeploymentRegistryTests
         var lowered = TracePortableProgram.Lower(trace, legacy.Service, TraceMutation.None);
         string digest = lowered.Service.Graph.Schemas.Single().Digest;
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var server = await StartClientHostAsync(db.ConnectionString, legacy.PoolName);
-        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var operations = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -366,7 +372,6 @@ public sealed partial class ServerDeploymentRegistryTests
                         operations.Enqueue(job.NodeKey + "=" + context.OperationKey);
                     }
 
-
                     if (trace.Name == "first-child-selection" && input.GetInt64() == 1)
                     {
                         await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
@@ -382,6 +387,10 @@ public sealed partial class ServerDeploymentRegistryTests
                 }, TraceProgramBuilder.NumberSchema, TraceProgramBuilder.NumberSchema);
             }
         });
+
+        await using var server = await StartClientHostAsync(db.ConnectionString, legacy.PoolName);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         if (worker is not null)
         {
             await registry.RegisterDeploymentAsync(PortableTenant,
@@ -427,6 +436,8 @@ public sealed partial class ServerDeploymentRegistryTests
             },
             State = ((JsonElement)finished.State.Payload!).GetInt64(),
             Operations = [.. operations],
+            RolledBack = await CountAsync(db.ConnectionString,
+                "SELECT count(*) FROM bifrost_server.workflow_rollback WHERE tenant = $1 AND completed", PortableTenant) == 1,
             Calls = trace.Unordered ? [.. calls.Order(StringComparer.Ordinal)] : [.. calls],
         };
         await TraceChecks.AssertEqualAsync(trace.Golden["local"], observed, trace.Name);

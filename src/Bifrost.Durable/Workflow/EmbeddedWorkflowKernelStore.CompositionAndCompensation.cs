@@ -927,6 +927,12 @@ internal static partial class EmbeddedWorkflowKernelStore
             effectId = verified;
         }
 
+        return PlanKernelLedgerEntry(stepRunIdentity, nodeKey, invocationId, workId, effectId);
+    }
+
+    internal static WorkflowKernel.KernelSideRecord PlanKernelLedgerEntry(
+        WorkflowRunIdentity stepRunIdentity, string nodeKey, Guid invocationId, Guid workId, string effectId)
+    {
         Guid? fork = null;
         int? armIndex = null;
         if (TryParseForkArmScope(stepRunIdentity.Scope, out _, out Guid barrier, out int arm))
@@ -1206,7 +1212,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// compensation again after its delay. Any other failure ends the run, and the rollback stays open.
     /// </summary>
     internal static async Task<KernelAppliedTransitionOutcome> CompleteKernelCompensationStepAsync(
-        EmbeddedWorkflowKernelService kernelService,
+        EmbeddedWorkflowKernelService? kernelService,
         WorkflowKernel kernel,
         NpgsqlDataSource dataSource,
         string defaultPool,
@@ -1223,7 +1229,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableDispatchRoutes? routes,
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken,
-        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null, NpgsqlTransaction? caller = null)
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null, NpgsqlTransaction? caller = null,
+        Func<DurableCoordinator.EmbeddedKernelTransition, TransitionEncoding>? encode = null)
     {
         string originJson = JsonSerializer.Serialize(
             new EmbeddedKernelRunOrigin(
@@ -1296,7 +1303,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 customStagedJson: failedStagedJson);
             var failed = await CommitKernelTransitionAsync(
                 kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, failTransition, [], callerTransaction: caller, cancellationToken,
-                carrierClaim: carrierClaim, carriers: kernelService);
+                carrierClaim: carrierClaim, carriers: kernelService, encode: encode);
             if (!failed.Applied)
             {
                 return NotApplied;
@@ -1312,7 +1319,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var unwound = await CommitKernelTransitionAsync(
             kernel, defaultPool, tenant, kernelRun, expectedRevision, claim, step.Transition, step.Marks, callerTransaction: caller, cancellationToken,
-            rollback: step.Row, retryDelay: step.RetryDelay, carrierClaim: carrierClaim, carriers: kernelService);
+            rollback: step.Row, retryDelay: step.RetryDelay, carrierClaim: carrierClaim, carriers: kernelService, encode: encode);
         if (!unwound.Applied)
         {
             return NotApplied;

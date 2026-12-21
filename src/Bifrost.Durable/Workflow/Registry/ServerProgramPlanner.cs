@@ -311,6 +311,7 @@ internal sealed class ServerProgram
     /// <param name="outcome">The outcome of the job.</param>
     /// <param name="result">The result of a success, or null.</param>
     /// <param name="now">The recorded instant of the plan.</param>
+    /// <param name="appliedEffect">The effect scope of this step. Fused handoffs keep the carrier invocation and assign a fresh effect scope per visit.</param>
     /// <returns>The transition, or null when the node is not a dispatch of the program.</returns>
     internal DurableCoordinator.EmbeddedKernelTransition? PlanStepOutcome(
         WorkflowRunIdentity run,
@@ -322,7 +323,7 @@ internal sealed class ServerProgram
         Guid workId,
         AllocationOutcome outcome,
         DurableTypedResult? result,
-        DateTimeOffset now)
+        DateTimeOffset now, Guid? appliedEffect = null)
     {
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
@@ -365,6 +366,13 @@ internal sealed class ServerProgram
         if (invalid is { } record && transition.Failure is null)
         {
             transition.Carry([record]);
+        }
+
+        if (definition.Compensation is not null && outcome.Kind == AllocationOutcomeKind.Succeeded)
+        {
+            var visit = appliedEffect ?? invocationId;
+            transition.Carry([EmbeddedWorkflowKernelStore.PlanKernelLedgerEntry(
+                run, node, visit, workId, visit.ToString("N"))]);
         }
 
         transition = this.FoldComposition(transition, expectedRevision, now);
