@@ -41,7 +41,8 @@ internal sealed record EmbeddedKernelStepPayload(
     int Attempt,
     EmbeddedKernelStagedDispatch? CompensationStaged = null,
     WorkflowEffectTransfer? EffectTransfer = null,
-    DateTimeOffset? InheritedDeadline = null);
+    DateTimeOffset? InheritedDeadline = null,
+    bool ManualAdmission = false);
 
 internal sealed record EmbeddedKernelStartOutcome(
     bool Inserted,
@@ -1086,7 +1087,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         CancellationToken cancellationToken,
         bool refreshTimedHorizon = false)
     {
-        if (!this.isReady)
+        if (!this.isReady || (this.ManualDispatch && this.ExplicitWaitDelivery))
         {
             return;
         }
@@ -1797,7 +1798,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return currentNode is null ? PayloadReconstructionStatus.InvalidState : PayloadReconstructionStatus.RestingPosition;
         }
 
-        var prepared = plan.Planner.Prepare(runIdentity, step.CurrentNode, cursorId, state);
+        var prepared = DurableCoordinator.RestoreManualRequest(activation, runIdentity, step.CurrentNode, staged)
+            ?? plan.Planner.Prepare(runIdentity, step.CurrentNode, cursorId, state);
         Guid invocationId = staged?.InvocationId is { } sInv && sInv != Guid.Empty ? sInv : step.Grant.InvocationId;
         string operationKey = staged?.OperationKey ?? prepared.OperationKey;
         var intent = prepared with
@@ -1821,7 +1823,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             step.EffectScope,
             Math.Max(1, step.Attempt + 1),
             EffectTransfer: staged?.EffectTransfer,
-            InheritedDeadline: staged?.InheritedDeadline);
+            InheritedDeadline: staged?.InheritedDeadline,
+            ManualAdmission: staged?.ManualRequest is not null);
         return PayloadReconstructionStatus.Success;
     }
 

@@ -6,6 +6,7 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
@@ -805,11 +806,39 @@ public sealed partial class DurableCoordinator
             return null;
         }
 
-        var prepared = plan.Planner.Prepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement);
+        var prepared = RestoreManualRequest(activation, runIdentity, work.StepNode, work.StepStaged)
+            ?? plan.Planner.Prepare(runIdentity, work.StepNode, cursorId, stateDoc.RootElement);
         return prepared with
         {
             InvocationId = work.InvocationId,
             OperationKey = work.StepStaged?.OperationKey ?? prepared.OperationKey,
+        };
+    }
+
+    /// <summary>Reads the immutable request projected at admission without invoking the bindings again.</summary>
+    internal static DispatchIntent? RestoreManualRequest(
+        WorkflowActivation activation, WorkflowRunIdentity run, string node, EmbeddedKernelStagedDispatch? staged)
+    {
+        if (staged?.ManualRequest is not { } bytes)
+        {
+            return null;
+        }
+
+        var definition = activation.FindWorkflow(run.Workflow)?.Nodes.GetValueOrDefault(node);
+        if (definition?.Dispatch is not { } dispatch ||
+            activation.Coordinator.Jobs.FirstOrDefault(job => job.Key == dispatch.Job) is not { } job ||
+            !DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) ||
+            staged.OperationKey is not { } operation || staged.InvocationId == Guid.Empty)
+        {
+            throw new InvalidOperationException("The staged request does not match the pinned dispatch.");
+        }
+
+        return new DispatchIntent(run, node, staged.CursorId, staged.InvocationId, job.Key, job.InputSchema, job.ResultSchema,
+            operation, deadline, ImmutableCollectionsMarshal.AsImmutableArray(bytes))
+        {
+            Executable = activation.Manifest.GetExecutable(job.Key),
+            ExecutionTimeout = definition.Timeout,
+            AuthoredRetry = definition.Retry,
         };
     }
 
@@ -1114,7 +1143,8 @@ public sealed partial class DurableCoordinator
             mutation.NextIntent,
             workId,
             now,
-            previousOutcomeCode);
+            previousOutcomeCode,
+            manualAdmission: current.ManualAdmission);
 
         static bool finalIsTerminalOrNonContinuation(AllocationOutcomeKind kind, string? nextNode, DispatchPhase afterPhase) =>
             nextNode is null ||
@@ -2098,6 +2128,7 @@ public sealed partial class DurableCoordinator
             targetPool: nextTargetPool,
             previousStepOutcome: currentPrevOutcome)
         {
+            ManualAdmission = manualAdmission,
             WorkerIndex = execution.Activation.Manifest.Workers.Length > 1 && nextIntent.Executable is { } worker
                 ? execution.Activation.Manifest.Workers.IndexOf(worker)
                 : null,
@@ -2279,10 +2310,13 @@ public sealed partial class DurableCoordinator
             {
                 Failure = this.Failure,
                 WorkerIndex = this.WorkerIndex,
+                ManualAdmission = this.ManualAdmission,
             };
 
         /// <summary>Index in the immutable activation manifest for traces. A single worker needs no discriminator.</summary>
         internal int? WorkerIndex { get; init; }
+
+        internal bool ManualAdmission { get; init; }
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;
 
@@ -2383,6 +2417,7 @@ public sealed partial class DurableCoordinator
                         EmbeddedKernelStagedDispatch.CompactKey(intent.InvocationId, intent.OperationKey),
                         intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
                         WorkerIndex: this.WorkerIndex,
+                        ManualRequest: this.ManualAdmission ? ImmutableCollectionsMarshal.AsArray(intent.InputBytes) : null,
                         PreviousStepOutcome: this.previousStepOutcome),
                     DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
                 : (this.sleepNode is not null && this.nextCursorId is { } scid

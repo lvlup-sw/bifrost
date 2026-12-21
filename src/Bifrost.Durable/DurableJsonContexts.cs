@@ -125,6 +125,7 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? AdmissionToken = null,
     [property: JsonPropertyName("ac"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CapacityRetry = false,
     [property: JsonPropertyName("wi"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WorkerIndex = null,
+    [property: JsonPropertyName("mr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ManualRequest = null,
     [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null)
 {
     /// <summary>

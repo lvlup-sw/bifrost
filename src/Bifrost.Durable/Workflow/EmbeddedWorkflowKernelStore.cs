@@ -369,13 +369,14 @@ internal static partial class EmbeddedWorkflowKernelStore
             WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
             UPDATE bifrost_server.workflow_run AS r
             SET staged_dispatch = r.staged_dispatch || jsonb_build_object(
-                'aw', least(i.deadline, (r.staged_dispatch->>'u')::timestamptz, sample.at + $7::interval),
+                'aw', CASE WHEN (r.staged_dispatch->>'u')::timestamptz <= least(i.deadline, sample.at + $7::interval)
+                           THEN r.staged_dispatch->'u' ELSE to_jsonb(least(i.deadline, sample.at + $7::interval)) END,
                 'at', $6::uuid, 'ac', $8::boolean)
             FROM bifrost_allocation.intent AS i CROSS JOIN sample
             WHERE r.tenant = $1 AND r.scope = $2 AND r.generation = $3 AND r.service_schema = $4
               AND r.status = 'Running' AND (r.staged_dispatch->>'i')::uuid = $5
               AND i.tenant = r.tenant AND i.invocation_id = $5 AND i.work_id IS NULL
-            RETURNING (r.staged_dispatch->>'aw')::timestamptz
+            RETURNING r.staged_dispatch->>'aw'
             """, context.Transaction.Connection, context.Transaction);
         cmd.Parameters.AddWithValue(address.Tenant);
         cmd.Parameters.AddWithValue(address.Scope);
@@ -385,9 +386,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         cmd.Parameters.AddWithValue(token);
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = (object?)delay ?? DBNull.Value });
         cmd.Parameters.AddWithValue(capacityRetry);
-        if (await cmd.ExecuteScalarAsync(cancellationToken) is DateTime next)
+        if (await cmd.ExecuteScalarAsync(cancellationToken) is string next)
         {
-            var due = new DateTimeOffset(next);
+            var due = DateTimeOffset.Parse(next, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
             await context.ScheduleTracedAsync(message with { WakeAt = due, WakeToken = token }, due);
             await context.ObserveWriteAsync("admission-retry", cancellationToken);
         }

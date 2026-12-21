@@ -543,8 +543,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             JsonElement state = live ? ParseState(view.StateJson) : default;
             if (live && !validated)
             {
-                DurableCoordinator.ValidateKernelSignalDelivery(
-                    host.Activations, pinnedRun, view.OriginJson, state, signal.Name, signal.PayloadSchema, payload, view.Now);
+                if (host.Service is not { ManualDispatch: true } ||
+                    !await HasBufferedDeliveryAsync(host, pinnedRun, signal, payload, cancellationToken))
+                {
+                    DurableCoordinator.ValidateKernelSignalDelivery(
+                        host.Activations, pinnedRun, view.OriginJson, state, signal.Name, signal.PayloadSchema, payload, view.Now);
+                }
+
                 validated = true;
             }
 
@@ -798,6 +803,31 @@ internal static partial class EmbeddedWorkflowKernelStore
             null,
             fresh.Now,
             fresh.VisitOpenedAt ?? updatedAt);
+
+    /// <summary>Checks for an identical buffered delivery before invoking the state-dependent validation binding.</summary>
+    private static async ValueTask<bool> HasBufferedDeliveryAsync(
+        KernelWaitHost host, WorkflowRunIdentity run, WorkflowSignal signal, JsonElement payload, CancellationToken token)
+    {
+        await using var owned = host.CallerTransaction is null ? await host.DataSource.OpenConnectionAsync(token) : null;
+        await using var query = new NpgsqlCommand(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM bifrost_server.workflow_signal
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                  AND deduplication_id = $5 AND signal_name = $6 AND payload_schema = $7 AND payload_sha256 = $8
+                  AND NOT consumed AND (awakeable_generation IS NULL OR awakeable_generation = $9))
+            """, host.CallerTransaction?.Connection ?? owned, host.CallerTransaction);
+        query.Parameters.AddWithValue(run.Tenant);
+        query.Parameters.AddWithValue(run.Workflow.Name);
+        query.Parameters.AddWithValue(run.Workflow.Version);
+        query.Parameters.AddWithValue(run.Scope);
+        query.Parameters.AddWithValue(signal.DeliveryKey);
+        query.Parameters.AddWithValue(signal.Name);
+        query.Parameters.AddWithValue(signal.PayloadSchema);
+        query.Parameters.AddWithValue(CanonicalJsonDigest.ComputeHex(payload));
+        query.Parameters.AddWithValue(run.Generation);
+        return await query.ExecuteScalarAsync(token) is true;
+    }
 
     /// <summary>
     /// Answers a callback that does not name the open wait. A redelivery of the callback that resolved the cursor is a

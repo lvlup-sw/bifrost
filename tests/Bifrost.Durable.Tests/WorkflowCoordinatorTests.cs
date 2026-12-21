@@ -698,7 +698,7 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT r.tenant, h.recovered_at IS NULL AND h.invocation_id IS NOT NULL,
                        CASE WHEN p.invocation_id IS NOT NULL THEN coalesce((r.staged_dispatch->>'at')::uuid, h.wake_token) END,
                        p.invocation_id IS NOT NULL, i.fairness_key, i.is_continuation,
-                       CASE WHEN p.invocation_id IS NOT NULL THEN (r.staged_dispatch->>'aw')::timestamptz END,
+                       CASE WHEN p.invocation_id IS NOT NULL THEN r.staged_dispatch->>'aw' END,
                        p.invocation_id IS NOT NULL AND coalesce((r.staged_dispatch->>'ac')::boolean, false)
                 FROM bifrost_server.workflow_run_generations AS r
                 JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = r.run_id
@@ -721,7 +721,7 @@ public sealed partial class WorkflowCoordinatorTests
             bool pending = row.GetBoolean(3);
             string? fairness = row.IsDBNull(4) ? null : row.GetString(4);
             bool continuation = !row.IsDBNull(5) && row.GetBoolean(5);
-            DateTimeOffset? due = row.IsDBNull(6) ? null : row.GetFieldValue<DateTimeOffset>(6);
+            DateTimeOffset? due = row.IsDBNull(6) ? null : DateTimeOffset.Parse(row.GetString(6), System.Globalization.CultureInfo.InvariantCulture);
             bool capacity = row.GetBoolean(7);
             var reader = this.Services.GetRequiredService<DurableWorkflowRunReader>();
             if (await reader.ReadDispatchAsync(tenant, invocation) is not { } visit)
@@ -1253,11 +1253,12 @@ public sealed partial class WorkflowCoordinatorTests
                     await host.Services.MigrateBifrostWorkflowEffectsAsync();
                 }
 
-                await host.StartAsync();
-                if (!listen && host.Services.GetService<EmbeddedWorkflowKernelService>() is { ManualDispatch: true } manual)
+                if (!listen && supervisedRunner is null && host.Services.GetService<EmbeddedWorkflowKernelService>() is { } manual)
                 {
                     manual.ExplicitWaitDelivery = true;
                 }
+
+                await host.StartAsync();
 
                 return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc")
                 {

@@ -247,7 +247,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = Compile();
         var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
+        await using var database = await CountDatabase.CreateAsync();
         await using var fixture = await Fixture.StartAsync(
+            connectionString: database.ConnectionString,
             listen: true,
             service: service,
             productionFastPath: true,
@@ -266,6 +268,26 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(claims.Count).IsEqualTo(1);
         var claim1 = claims[0];
 
+        await fixture.ExecuteEffectFixtureSqlAsync(
+            """
+            CREATE TABLE public.fused_writes (kind text NOT NULL, id uuid NOT NULL, xid xid8 NOT NULL);
+            CREATE FUNCTION public.trace_fused_write() RETURNS trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+                INSERT INTO public.fused_writes VALUES
+                    (TG_ARGV[0], (to_jsonb(NEW)->>TG_ARGV[1])::uuid, pg_current_xact_id());
+                RETURN NEW;
+            END
+            $body$;
+            CREATE TRIGGER record_result AFTER UPDATE OF outcome_kind ON bifrost_allocation.intent
+                FOR EACH ROW WHEN (NEW.outcome_kind IS NOT NULL)
+                EXECUTE FUNCTION public.trace_fused_write('result', 'work_id');
+            CREATE TRIGGER record_run AFTER UPDATE OF revision ON bifrost_server.workflow_run
+                FOR EACH ROW WHEN (NEW.revision <> OLD.revision)
+                EXECUTE FUNCTION public.trace_fused_write('run', 'run_id');
+            CREATE TRIGGER record_next AFTER INSERT ON bifrost_allocation.intent
+                FOR EACH ROW EXECUTE FUNCTION public.trace_fused_write('next', 'invocation_id');
+            """);
+
         var step1Outcome = await fixture.Writer.CompleteAsync(
             firstIntent.Address,
             claim1.WorkId,
@@ -279,22 +301,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(advancedRun.CurrentInvocation).IsNotNull();
         await Assert.That(advancedRun.CurrentInvocation).IsNotEqualTo(firstIntent.InvocationId);
 
-        string docSchema = fixture.Documents.Options.DatabaseSchemaName;
         long distinctTransactions = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
             """
-            SELECT count(DISTINCT txid) FROM (
-                SELECT xmin::text AS txid FROM bifrost_allocation.outcome WHERE tenant = $1 AND work_id = $2
-                UNION ALL
-                SELECT xmin::text AS txid FROM bifrost_server.workflow_run WHERE service_schema = $5 AND run_id = $3
-                UNION ALL
-                SELECT xmin::text AS txid FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $4
-            ) AS fused_writes
+            SELECT count(DISTINCT xid) FROM public.fused_writes
+            WHERE (kind = 'result' AND id = $1) OR (kind = 'run' AND id = $2) OR (kind = 'next' AND id = $3)
+            HAVING count(DISTINCT kind) = 3
             """,
-            run.Tenant,
             claim1.WorkId,
             DurableWorkflowRunReader.Key(run),
-            advancedRun.CurrentInvocation!.Value,
-            docSchema))!;
+            advancedRun.CurrentInvocation!.Value))!;
 
         await Assert.That(distinctTransactions).IsEqualTo(1L);
     }
