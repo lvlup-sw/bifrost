@@ -56,7 +56,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var visit = retained.Document.Visit;
         var intent = visit.Intent;
-        var status = await allocator.FindStatusAsync(transaction, intent, physicalPool, cancellationToken, includeAttempts: true);
+        var status = await allocator.FindStatusAsync(transaction, retained.Document.AllocatorIntent, physicalPool, cancellationToken, includeAttempts: true);
         if (status?.Receipt != retained.Receipt)
         {
             return null;
