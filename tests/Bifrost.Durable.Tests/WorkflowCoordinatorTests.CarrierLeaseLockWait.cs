@@ -1527,20 +1527,23 @@ public sealed partial class WorkflowCoordinatorTests
                 await entered.Task.WaitAsync(ct);
             }
 
-            await using var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
+            await CarryKernelRunAsync(connection, run, pool, windowed, ct);
+            var configured = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var host2 = await StartCarrierHostAsync(compiled, schema, async (input, context, token) =>
             {
+                await configured.Task.WaitAsync(token);
                 effects.Enqueue((input, context.EffectId));
                 if (input == 5 && Interlocked.Increment(ref firstAttempts) == 1)
                 {
                     throw new InvalidOperationException("The first attempt fails.");
                 }
 
-                return ValueTask.FromResult(input + 10);
+                return input + 10;
             }, limits: windowed, useWorkflowKernel: true);
             var kernelService = host2.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
             await Assert.That(kernelService.TryGetPoolKernel(pool, out var carrierKernel) && carrierKernel.NeedsCarrier).IsTrue();
             carrierKernel!.CarrierRetryOnRunRow = broken;
-            await CarryKernelRunAsync(connection, run, pool, windowed, ct);
+            configured.SetResult(true);
             kernelService.TriggerTimedPoolSweep(pool);
 
             bool parkedSeen = false;
