@@ -1,84 +1,1081 @@
 {
-  "serviceKey": "order-export",
-  "formatVersion": 1,
-  "pools": [
-    {
-      "key": "exports",
-      "ordering": "TenantRotation",
-      "capacity": 8,
-      "perTenantConcurrency": 1,
-      "minimumCapacity": 1,
-      "maximumCapacity": 64
-    }
-  ],
+  "formatVersion": 4,
+  "imports": [],
   "jobs": [
     {
+      "handler": "orders.export.preview",
+      "inputSchema": "orders.export.request.v2",
       "key": {
         "name": "preview-orders",
         "version": 1
       },
       "pool": "exports",
-      "inputSchema": "orders.export.request.v2",
-      "resultSchema": "orders.export.preview.v1",
       "recovery": "Idempotent",
-      "handler": {
-        "id": "orders.export.preview",
-        "inputSchemas": [
-          "orders.export.request.v2"
-        ],
-        "outputSchema": "orders.export.preview.v1"
-      }
+      "resultSchema": "orders.export.preview.v1"
     },
     {
+      "handler": "orders.export.write",
+      "inputSchema": "orders.export.request.v2",
       "key": {
         "name": "write-csv",
         "version": 2
       },
       "pool": "exports",
-      "inputSchema": "orders.export.request.v2",
-      "resultSchema": "orders.export.result.v2",
+      "receiptRetention": "PT86400S",
       "recovery": "Idempotent",
-      "receiptRetention": "1.00:00:00",
-      "handler": {
-        "id": "orders.export.write",
-        "inputSchemas": [
-          "orders.export.request.v2"
+      "resultSchema": "orders.export.result.v2"
+    }
+  ],
+  "pools": [
+    {
+      "capacity": 8,
+      "key": "exports",
+      "maximumCapacity": 64,
+      "minimumCapacity": 1,
+      "ordering": "TenantRotation",
+      "perTenantConcurrency": 1
+    }
+  ],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "schedules": [],
+  "schemas": [
+    {
+      "digest": "62f9019d4e4fcfccb7817cdf122bcc933bc4594386bb7be16ef9879008da4eb7",
+      "id": "orders.export.preview.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "artifact": {
+            "closed": true,
+            "properties": {
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "location": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "schemaVersion": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "location",
+              "mediaType",
+              "schemaVersion",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          "effectId": {
+            "type": "string"
+          },
+          "rows": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "source": {
+            "closed": true,
+            "properties": {
+              "groupCount": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "pageSize": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "rowsSha256": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "totalQuantity": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "groupCount",
+              "length",
+              "pageSize",
+              "rowsSha256",
+              "sha256",
+              "totalQuantity",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "artifact",
+          "effectId",
+          "rows",
+          "source"
         ],
-        "outputSchema": "orders.export.result.v2"
+        "type": "object"
+      }
+    },
+    {
+      "digest": "72ccc6836d17100c5ebbdcea3b8f5fc6b3677c6559d367f6a141f40018ddbfde",
+      "id": "orders.export.request.v2",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "batch": {
+            "type": "string"
+          },
+          "checkedRows": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "metadataReady": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "closed": true,
+              "properties": {
+                "order": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "order",
+                "quantity"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "source": {
+            "closed": true,
+            "properties": {
+              "groupCount": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "pageSize": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "rowsSha256": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "totalQuantity": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "groupCount",
+              "length",
+              "pageSize",
+              "rowsSha256",
+              "sha256",
+              "totalQuantity",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "batch",
+          "checkedRows",
+          "metadataReady",
+          "rows",
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "62f9019d4e4fcfccb7817cdf122bcc933bc4594386bb7be16ef9879008da4eb7",
+      "id": "orders.export.result.v2",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "artifact": {
+            "closed": true,
+            "properties": {
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "location": {
+                "type": "string"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "schemaVersion": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "location",
+              "mediaType",
+              "schemaVersion",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          "effectId": {
+            "type": "string"
+          },
+          "rows": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "source": {
+            "closed": true,
+            "properties": {
+              "groupCount": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "pageSize": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "rowsSha256": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "totalQuantity": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "groupCount",
+              "length",
+              "pageSize",
+              "rowsSha256",
+              "sha256",
+              "totalQuantity",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "artifact",
+          "effectId",
+          "rows",
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "5732748d56eb09a00e623a986ec6c7fc95f8b9cd7c24bcc45ce95afc917f647c",
+      "id": "orders.export.state.v2",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "admissionDeadline": {
+            "format": "instant",
+            "type": "string"
+          },
+          "batch": {
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "pendingReview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "result": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "artifact": {
+                "closed": true,
+                "properties": {
+                  "length": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "location": {
+                    "type": "string"
+                  },
+                  "mediaType": {
+                    "type": "string"
+                  },
+                  "schemaVersion": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "length",
+                  "location",
+                  "mediaType",
+                  "schemaVersion",
+                  "sha256"
+                ],
+                "type": "object"
+              },
+              "effectId": {
+                "type": "string"
+              },
+              "rows": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "source": {
+                "closed": true,
+                "properties": {
+                  "groupCount": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "length": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "pageSize": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "rowsSha256": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "totalQuantity": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "groupCount",
+                  "length",
+                  "pageSize",
+                  "rowsSha256",
+                  "sha256",
+                  "totalQuantity",
+                  "version"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "artifact",
+              "effectId",
+              "rows",
+              "source"
+            ],
+            "type": "object"
+          },
+          "rows": {
+            "items": {
+              "closed": true,
+              "properties": {
+                "order": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "maximum": 2147483647,
+                  "minimum": -2147483648,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "order",
+                "quantity"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "source": {
+            "closed": true,
+            "properties": {
+              "groupCount": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "pageSize": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "rowsSha256": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "totalQuantity": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "groupCount",
+              "length",
+              "pageSize",
+              "rowsSha256",
+              "sha256",
+              "totalQuantity",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "admissionDeadline",
+          "batch",
+          "generation",
+          "rows",
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "38e361fbb52ef6c060beb2861801b49b5d074166b3a5f0ee700f3f07dadd1128",
+      "id": "orders.grouping.state.v1",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "count": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "source": {
+            "closed": true,
+            "properties": {
+              "groupCount": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "length": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "pageSize": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "rowsSha256": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "totalQuantity": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "groupCount",
+              "length",
+              "pageSize",
+              "rowsSha256",
+              "sha256",
+              "totalQuantity",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "count",
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "digest": "3a2d36efc674e00f4c643119c3d25ad93f0d281a5c279a8f5eb831173ea8793d",
+      "id": "orders.prepare.state.v2",
+      "shape": {
+        "closed": true,
+        "properties": {
+          "checkedRows": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "export": {
+            "closed": true,
+            "properties": {
+              "admissionDeadline": {
+                "format": "instant",
+                "type": "string"
+              },
+              "batch": {
+                "type": "string"
+              },
+              "generation": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "pendingReview": {
+                "nullable": true,
+                "type": "string"
+              },
+              "result": {
+                "closed": true,
+                "nullable": true,
+                "properties": {
+                  "artifact": {
+                    "closed": true,
+                    "properties": {
+                      "length": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "location": {
+                        "type": "string"
+                      },
+                      "mediaType": {
+                        "type": "string"
+                      },
+                      "schemaVersion": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "sha256": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "length",
+                      "location",
+                      "mediaType",
+                      "schemaVersion",
+                      "sha256"
+                    ],
+                    "type": "object"
+                  },
+                  "effectId": {
+                    "type": "string"
+                  },
+                  "rows": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "source": {
+                    "closed": true,
+                    "properties": {
+                      "groupCount": {
+                        "maximum": 2147483647,
+                        "minimum": -2147483648,
+                        "type": "integer"
+                      },
+                      "length": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "pageSize": {
+                        "maximum": 2147483647,
+                        "minimum": -2147483648,
+                        "type": "integer"
+                      },
+                      "rowsSha256": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string"
+                      },
+                      "totalQuantity": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "version": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "groupCount",
+                      "length",
+                      "pageSize",
+                      "rowsSha256",
+                      "sha256",
+                      "totalQuantity",
+                      "version"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "artifact",
+                  "effectId",
+                  "rows",
+                  "source"
+                ],
+                "type": "object"
+              },
+              "rows": {
+                "items": {
+                  "closed": true,
+                  "properties": {
+                    "order": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "order",
+                    "quantity"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "closed": true,
+                "properties": {
+                  "groupCount": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "length": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "pageSize": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "rowsSha256": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "totalQuantity": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "groupCount",
+                  "length",
+                  "pageSize",
+                  "rowsSha256",
+                  "sha256",
+                  "totalQuantity",
+                  "version"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "admissionDeadline",
+              "batch",
+              "generation",
+              "rows",
+              "source"
+            ],
+            "type": "object"
+          },
+          "groupCount": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "metadataReady": {
+            "type": "boolean"
+          },
+          "pendingReview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "preview": {
+            "closed": true,
+            "nullable": true,
+            "properties": {
+              "artifact": {
+                "closed": true,
+                "properties": {
+                  "length": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "location": {
+                    "type": "string"
+                  },
+                  "mediaType": {
+                    "type": "string"
+                  },
+                  "schemaVersion": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "length",
+                  "location",
+                  "mediaType",
+                  "schemaVersion",
+                  "sha256"
+                ],
+                "type": "object"
+              },
+              "effectId": {
+                "type": "string"
+              },
+              "rows": {
+                "maximum": 2147483647,
+                "minimum": -2147483648,
+                "type": "integer"
+              },
+              "source": {
+                "closed": true,
+                "properties": {
+                  "groupCount": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "length": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "pageSize": {
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  "rowsSha256": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "totalQuantity": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "groupCount",
+                  "length",
+                  "pageSize",
+                  "rowsSha256",
+                  "sha256",
+                  "totalQuantity",
+                  "version"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "artifact",
+              "effectId",
+              "rows",
+              "source"
+            ],
+            "type": "object"
+          },
+          "previewRequested": {
+            "type": "boolean"
+          },
+          "rowCount": {
+            "maximum": 2147483647,
+            "minimum": -2147483648,
+            "type": "integer"
+          },
+          "totalQuantity": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checkedRows",
+          "export",
+          "groupCount",
+          "metadataReady",
+          "previewRequested",
+          "rowCount",
+          "totalQuantity"
+        ],
+        "type": "object"
       }
     }
   ],
+  "serviceKey": "order-export",
   "workflows": [
     {
+      "entry": "write-file",
       "key": {
         "name": "export-batch",
         "version": 2
       },
       "stateSchema": "orders.export.state.v2",
-      "entry": "write-file",
-      "nodes": [
+      "steps": [
         {
           "key": "complete",
-          "kind": "End",
-          "edges": [],
-          "joinSources": []
+          "kind": "End"
         },
         {
+          "dispatch": {
+            "deadline": {
+              "input": "state",
+              "kind": "field",
+              "path": [
+                "admissionDeadline"
+              ]
+            },
+            "job": {
+              "name": "write-csv",
+              "version": 2
+            },
+            "operation": {
+              "kind": "text",
+              "parts": [
+                {
+                  "kind": "literal",
+                  "value": {
+                    "type": "string",
+                    "value": "export:"
+                  }
+                },
+                {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "batch"
+                  ]
+                },
+                {
+                  "kind": "literal",
+                  "value": {
+                    "type": "string",
+                    "value": ":"
+                  }
+                },
+                {
+                  "kind": "unary",
+                  "op": "integer-to-string",
+                  "operand": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "generation"
+                    ]
+                  }
+                }
+              ]
+            },
+            "request": {
+              "kind": "object",
+              "members": {
+                "batch": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "batch"
+                  ]
+                },
+                "checkedRows": {
+                  "kind": "unary",
+                  "op": "length",
+                  "operand": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "rows"
+                    ]
+                  }
+                },
+                "metadataReady": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "boolean",
+                    "value": true
+                  }
+                },
+                "rows": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "rows"
+                  ]
+                },
+                "source": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "source"
+                  ]
+                }
+              }
+            }
+          },
           "key": "write-file",
           "kind": "Dispatch",
-          "edges": [
+          "routes": [
             {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "result"
+                    ],
+                    "value": {
+                      "input": "result",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
               "kind": "Success",
               "label": "success",
-              "target": "complete",
-              "function": {
-                "id": "orders.export.record",
-                "inputSchemas": [
-                  "orders.export.state.v2",
-                  "orders.export.result.v2"
-                ],
-                "outputSchema": "orders.export.state.v2"
-              }
+              "target": "complete"
             },
             {
               "kind": "Failure",
@@ -93,121 +1090,186 @@
               "label": "superseded"
             },
             {
-              "kind": "ReviewRequired",
-              "label": "review-required",
-              "function": {
-                "id": "orders.export.await-review",
-                "inputSchemas": [
-                  "orders.export.state.v2",
-                  "bifrost.review-required.v1"
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "input": "review",
+                      "kind": "field",
+                      "path": [
+                        "code"
+                      ]
+                    }
+                  }
                 ],
-                "outputSchema": "orders.export.state.v2"
-              }
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "ReviewRequired",
+              "label": "review-required"
             }
-          ],
-          "dispatch": {
-            "job": {
-              "name": "write-csv",
-              "version": 2
-            },
-            "request": {
-              "id": "orders.export.request",
-              "inputSchemas": [
-                "orders.export.state.v2"
-              ],
-              "outputSchema": "orders.export.request.v2"
-            },
-            "operation": {
-              "id": "orders.export.operation",
-              "inputSchemas": [
-                "orders.export.state.v2"
-              ],
-              "outputSchema": "bifrost.operation-key.v1"
-            },
-            "deadline": {
-              "id": "orders.export.deadline",
-              "inputSchemas": [
-                "orders.export.state.v2"
-              ],
-              "outputSchema": "bifrost.instant.v1"
-            }
-          },
-          "joinSources": []
+          ]
         }
       ]
     },
     {
+      "entry": "count-groups",
       "key": {
         "name": "group-orders",
         "version": 1
       },
       "stateSchema": "orders.grouping.state.v1",
-      "entry": "count-groups",
-      "nodes": [
+      "steps": [
         {
+          "expression": {
+            "kind": "update",
+            "set": [
+              {
+                "path": [
+                  "count"
+                ],
+                "value": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "source",
+                    "groupCount"
+                  ]
+                }
+              }
+            ],
+            "target": {
+              "input": "state",
+              "kind": "field",
+              "path": []
+            }
+          },
           "key": "count-groups",
           "kind": "Step",
-          "edges": [
+          "routes": [
             {
               "kind": "Next",
               "label": "next",
               "target": "grouping-done"
             }
-          ],
-          "function": {
-            "id": "orders.grouping.count",
-            "inputSchemas": [
-              "orders.grouping.state.v1"
-            ],
-            "outputSchema": "orders.grouping.state.v1"
-          },
-          "joinSources": []
+          ]
         },
         {
           "key": "grouping-done",
-          "kind": "End",
-          "edges": [],
-          "joinSources": []
+          "kind": "End"
         }
       ]
     },
     {
+      "entry": "load-metadata",
       "key": {
         "name": "prepare-export",
         "version": 2
       },
       "stateSchema": "orders.prepare.state.v2",
-      "entry": "load-metadata",
-      "nodes": [
+      "steps": [
         {
           "key": "closed",
-          "kind": "End",
-          "edges": [],
-          "joinSources": []
+          "kind": "End"
         },
         {
+          "expression": {
+            "kind": "update",
+            "set": [
+              {
+                "path": [
+                  "checkedRows"
+                ],
+                "value": {
+                  "condition": {
+                    "kind": "binary",
+                    "left": {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "rowCount"
+                        ]
+                      },
+                      "op": "subtract",
+                      "right": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "checkedRows"
+                        ]
+                      }
+                    },
+                    "op": "less-than-or-equal",
+                    "right": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "export",
+                        "source",
+                        "pageSize"
+                      ]
+                    }
+                  },
+                  "else": {
+                    "kind": "binary",
+                    "left": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "checkedRows"
+                      ]
+                    },
+                    "op": "add",
+                    "right": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "export",
+                        "source",
+                        "pageSize"
+                      ]
+                    }
+                  },
+                  "kind": "if",
+                  "then": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "rowCount"
+                    ]
+                  }
+                }
+              }
+            ],
+            "target": {
+              "input": "state",
+              "kind": "field",
+              "path": []
+            }
+          },
           "key": "consume-page",
           "kind": "Step",
-          "edges": [
+          "routes": [
             {
               "kind": "Next",
               "label": "next",
               "target": "page-orders"
             }
-          ],
-          "function": {
-            "id": "orders.prepare.consume-page",
-            "inputSchemas": [
-              "orders.prepare.state.v2"
-            ],
-            "outputSchema": "orders.prepare.state.v2"
-          },
-          "joinSources": []
+          ]
         },
         {
           "key": "group-orders",
           "kind": "Subworkflow",
-          "edges": [
+          "routes": [
             {
               "kind": "Next",
               "label": "next",
@@ -215,51 +1277,95 @@
             }
           ],
           "subworkflow": {
+            "completion": {
+              "kind": "update",
+              "set": [
+                {
+                  "path": [
+                    "groupCount"
+                  ],
+                  "value": {
+                    "input": "child",
+                    "kind": "field",
+                    "path": [
+                      "state",
+                      "count"
+                    ]
+                  }
+                }
+              ],
+              "target": {
+                "input": "state",
+                "kind": "field",
+                "path": []
+              }
+            },
+            "input": {
+              "kind": "object",
+              "members": {
+                "count": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "integer",
+                    "value": 0
+                  }
+                },
+                "source": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "source"
+                  ]
+                }
+              }
+            },
+            "kind": "Single",
             "workflow": {
               "name": "group-orders",
               "version": 1
-            },
-            "input": {
-              "id": "orders.prepare.start-group",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "orders.grouping.state.v1"
-            },
-            "completion": {
-              "id": "orders.prepare.finish-group",
-              "inputSchemas": [
-                "orders.prepare.state.v2",
-                "orders.grouping.state.v1"
-              ],
-              "outputSchema": "orders.prepare.state.v2"
             }
-          },
-          "joinSources": []
+          }
         },
         {
+          "expression": {
+            "kind": "update",
+            "set": [
+              {
+                "path": [
+                  "totalQuantity"
+                ],
+                "value": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "source",
+                    "totalQuantity"
+                  ]
+                }
+              }
+            ],
+            "target": {
+              "input": "state",
+              "kind": "field",
+              "path": []
+            }
+          },
           "key": "load-columns",
           "kind": "Step",
-          "edges": [
+          "routes": [
             {
               "kind": "Next",
               "label": "next",
               "target": "metadata-ready"
             }
-          ],
-          "function": {
-            "id": "orders.prepare.load-columns",
-            "inputSchemas": [
-              "orders.prepare.state.v2"
-            ],
-            "outputSchema": "orders.prepare.state.v2"
-          },
-          "joinSources": []
+          ]
         },
         {
           "key": "load-metadata",
           "kind": "Fork",
-          "edges": [
+          "routes": [
             {
               "kind": "Next",
               "label": "load-window",
@@ -270,92 +1376,528 @@
               "label": "load-columns",
               "target": "load-columns"
             }
-          ],
-          "joinSources": []
+          ]
         },
         {
+          "expression": {
+            "kind": "update",
+            "set": [
+              {
+                "path": [
+                  "rowCount"
+                ],
+                "value": {
+                  "kind": "unary",
+                  "op": "length",
+                  "operand": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "export",
+                      "rows"
+                    ]
+                  }
+                }
+              }
+            ],
+            "target": {
+              "input": "state",
+              "kind": "field",
+              "path": []
+            }
+          },
           "key": "load-window",
           "kind": "Step",
-          "edges": [
+          "routes": [
             {
               "kind": "Next",
               "label": "next",
               "target": "metadata-ready"
             }
-          ],
-          "function": {
-            "id": "orders.prepare.load-window",
-            "inputSchemas": [
-              "orders.prepare.state.v2"
-            ],
-            "outputSchema": "orders.prepare.state.v2"
-          },
-          "joinSources": []
+          ]
         },
         {
+          "joinSources": [
+            "load-columns",
+            "load-window"
+          ],
           "key": "metadata-ready",
           "kind": "Join",
-          "edges": [
+          "merge": {
+            "kind": "update",
+            "set": [
+              {
+                "path": [
+                  "rowCount"
+                ],
+                "value": {
+                  "kind": "member",
+                  "operand": {
+                    "kind": "binary",
+                    "left": {
+                      "input": "arms",
+                      "kind": "field",
+                      "path": []
+                    },
+                    "op": "index",
+                    "right": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "integer",
+                        "value": 0
+                      }
+                    }
+                  },
+                  "path": [
+                    "state",
+                    "rowCount"
+                  ]
+                }
+              },
+              {
+                "path": [
+                  "totalQuantity"
+                ],
+                "value": {
+                  "kind": "member",
+                  "operand": {
+                    "kind": "binary",
+                    "left": {
+                      "input": "arms",
+                      "kind": "field",
+                      "path": []
+                    },
+                    "op": "index",
+                    "right": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "integer",
+                        "value": 1
+                      }
+                    }
+                  },
+                  "path": [
+                    "state",
+                    "totalQuantity"
+                  ]
+                }
+              },
+              {
+                "path": [
+                  "metadataReady"
+                ],
+                "value": {
+                  "kind": "all",
+                  "operands": [
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "unary",
+                        "op": "length",
+                        "operand": {
+                          "input": "arms",
+                          "kind": "field",
+                          "path": []
+                        }
+                      },
+                      "op": "equal",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "integer",
+                          "value": 2
+                        }
+                      }
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "member",
+                        "operand": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "arms",
+                            "kind": "field",
+                            "path": []
+                          },
+                          "op": "index",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 0
+                            }
+                          }
+                        },
+                        "path": [
+                          "arm"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "string",
+                          "value": "load-window"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "member",
+                        "operand": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "arms",
+                            "kind": "field",
+                            "path": []
+                          },
+                          "op": "index",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 0
+                            }
+                          }
+                        },
+                        "path": [
+                          "outcome"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "string",
+                          "value": "succeeded"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "member",
+                        "operand": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "arms",
+                            "kind": "field",
+                            "path": []
+                          },
+                          "op": "index",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 1
+                            }
+                          }
+                        },
+                        "path": [
+                          "arm"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "string",
+                          "value": "load-columns"
+                        }
+                      }
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "member",
+                        "operand": {
+                          "kind": "binary",
+                          "left": {
+                            "input": "arms",
+                            "kind": "field",
+                            "path": []
+                          },
+                          "op": "index",
+                          "right": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "integer",
+                              "value": 1
+                            }
+                          }
+                        },
+                        "path": [
+                          "outcome"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "kind": "literal",
+                        "value": {
+                          "type": "string",
+                          "value": "succeeded"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "target": {
+              "input": "state",
+              "kind": "field",
+              "path": []
+            }
+          },
+          "routes": [
             {
               "kind": "Next",
               "label": "next",
               "target": "group-orders"
             }
-          ],
-          "function": {
-            "id": "orders.prepare.merge-metadata",
-            "inputSchemas": [
-              "orders.prepare.state.v2",
-              "bifrost.join-arms.v1"
-            ],
-            "outputSchema": "orders.prepare.state.v2"
-          },
-          "joinSources": [
-            "load-columns",
-            "load-window"
           ]
         },
         {
           "key": "page-orders",
           "kind": "Loop",
-          "edges": [
+          "maxIterations": 5,
+          "routes": [
             {
+              "expression": {
+                "kind": "binary",
+                "left": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "checkedRows"
+                  ]
+                },
+                "op": "less-than",
+                "right": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "rowCount"
+                  ]
+                }
+              },
               "kind": "Iterate",
               "label": "iterate",
-              "target": "consume-page",
-              "function": {
-                "id": "orders.prepare.more-pages",
-                "inputSchemas": [
-                  "orders.prepare.state.v2"
-                ],
-                "outputSchema": "bifrost.boolean.v1"
-              }
+              "target": "consume-page"
             },
             {
               "kind": "Exit",
               "label": "exit",
               "target": "preview-policy"
             }
-          ],
-          "maxIterations": 5,
-          "joinSources": []
+          ]
         },
         {
+          "compensation": {
+            "expression": {
+              "kind": "update",
+              "set": [
+                {
+                  "path": [
+                    "preview"
+                  ],
+                  "value": {
+                    "kind": "literal",
+                    "value": {
+                      "type": "null"
+                    }
+                  }
+                }
+              ],
+              "target": {
+                "input": "state",
+                "kind": "field",
+                "path": []
+              }
+            },
+            "key": "release-preview"
+          },
+          "dispatch": {
+            "deadline": {
+              "input": "state",
+              "kind": "field",
+              "path": [
+                "export",
+                "admissionDeadline"
+              ]
+            },
+            "job": {
+              "name": "preview-orders",
+              "version": 1
+            },
+            "operation": {
+              "kind": "text",
+              "parts": [
+                {
+                  "kind": "literal",
+                  "value": {
+                    "type": "string",
+                    "value": "preview:"
+                  }
+                },
+                {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "batch"
+                  ]
+                },
+                {
+                  "kind": "literal",
+                  "value": {
+                    "type": "string",
+                    "value": ":"
+                  }
+                },
+                {
+                  "kind": "unary",
+                  "op": "integer-to-string",
+                  "operand": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "export",
+                      "generation"
+                    ]
+                  }
+                }
+              ]
+            },
+            "request": {
+              "kind": "object",
+              "members": {
+                "batch": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "batch"
+                  ]
+                },
+                "checkedRows": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "checkedRows"
+                  ]
+                },
+                "metadataReady": {
+                  "kind": "all",
+                  "operands": [
+                    {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "metadataReady"
+                      ]
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "groupCount"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "export",
+                          "source",
+                          "groupCount"
+                        ]
+                      }
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "totalQuantity"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "export",
+                          "source",
+                          "totalQuantity"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "rows": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "rows"
+                  ]
+                },
+                "source": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "source"
+                  ]
+                }
+              }
+            }
+          },
           "key": "preview",
           "kind": "Dispatch",
-          "edges": [
+          "routes": [
             {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "preview"
+                    ],
+                    "value": {
+                      "input": "result",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
               "kind": "Success",
               "label": "success",
-              "target": "preview-approval",
-              "function": {
-                "id": "orders.prepare.attach-preview",
-                "inputSchemas": [
-                  "orders.prepare.state.v2",
-                  "orders.export.preview.v1"
-                ],
-                "outputSchema": "orders.prepare.state.v2"
-              }
+              "target": "preview-approval"
             },
             {
               "kind": "Failure",
@@ -370,62 +1912,38 @@
               "label": "superseded"
             },
             {
-              "kind": "ReviewRequired",
-              "label": "review-required",
-              "function": {
-                "id": "orders.prepare.await-review",
-                "inputSchemas": [
-                  "orders.prepare.state.v2",
-                  "bifrost.review-required.v1"
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "input": "review",
+                      "kind": "field",
+                      "path": [
+                        "code"
+                      ]
+                    }
+                  }
                 ],
-                "outputSchema": "orders.prepare.state.v2"
-              }
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "ReviewRequired",
+              "label": "review-required"
             }
-          ],
-          "dispatch": {
-            "job": {
-              "name": "preview-orders",
-              "version": 1
-            },
-            "request": {
-              "id": "orders.prepare.request",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "orders.export.request.v2"
-            },
-            "operation": {
-              "id": "orders.prepare.preview-operation",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "bifrost.operation-key.v1"
-            },
-            "deadline": {
-              "id": "orders.prepare.deadline",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "bifrost.instant.v1"
-            }
-          },
-          "compensation": {
-            "key": "release-preview",
-            "function": {
-              "id": "orders.prepare.release-preview",
-              "inputSchemas": [
-                "orders.prepare.state.v2",
-                "bifrost.compensation.v1"
-              ],
-              "outputSchema": "orders.prepare.state.v2"
-            }
-          },
-          "joinSources": []
+          ]
         },
         {
+          "approvalGrant": "orders.export.approve",
           "key": "preview-approval",
           "kind": "Approval",
-          "edges": [
+          "routes": [
             {
               "kind": "Approved",
               "label": "approved",
@@ -437,50 +1955,268 @@
               "target": "closed"
             }
           ],
-          "approvalGrant": "orders.export.approve",
-          "timeout": "1.00:00:00",
-          "joinSources": []
+          "timeout": "PT86400S"
         },
         {
           "key": "preview-policy",
           "kind": "Branch",
-          "edges": [
+          "routes": [
             {
+              "expression": {
+                "input": "state",
+                "kind": "field",
+                "path": [
+                  "previewRequested"
+                ]
+              },
               "kind": "Case",
               "label": "preview",
-              "target": "preview",
-              "function": {
-                "id": "orders.prepare.preview-required",
-                "inputSchemas": [
-                  "orders.prepare.state.v2"
-                ],
-                "outputSchema": "bifrost.boolean.v1"
-              }
+              "target": "preview"
             },
             {
               "kind": "Otherwise",
               "label": "otherwise",
               "target": "write"
             }
-          ],
-          "joinSources": []
+          ]
         },
         {
+          "dispatch": {
+            "deadline": {
+              "condition": {
+                "input": "state",
+                "kind": "field",
+                "path": [
+                  "previewRequested"
+                ]
+              },
+              "else": {
+                "input": "state",
+                "kind": "field",
+                "path": [
+                  "export",
+                  "admissionDeadline"
+                ]
+              },
+              "kind": "if",
+              "then": {
+                "kind": "binary",
+                "left": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "admissionDeadline"
+                  ]
+                },
+                "op": "add",
+                "right": {
+                  "kind": "literal",
+                  "value": {
+                    "type": "duration",
+                    "value": "PT86400S"
+                  }
+                }
+              }
+            },
+            "job": {
+              "name": "write-csv",
+              "version": 2
+            },
+            "operation": {
+              "kind": "text",
+              "parts": [
+                {
+                  "kind": "literal",
+                  "value": {
+                    "type": "string",
+                    "value": "prepare-export:"
+                  }
+                },
+                {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "batch"
+                  ]
+                },
+                {
+                  "kind": "literal",
+                  "value": {
+                    "type": "string",
+                    "value": ":"
+                  }
+                },
+                {
+                  "kind": "unary",
+                  "op": "integer-to-string",
+                  "operand": {
+                    "input": "state",
+                    "kind": "field",
+                    "path": [
+                      "export",
+                      "generation"
+                    ]
+                  }
+                }
+              ]
+            },
+            "request": {
+              "kind": "object",
+              "members": {
+                "batch": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "batch"
+                  ]
+                },
+                "checkedRows": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "checkedRows"
+                  ]
+                },
+                "metadataReady": {
+                  "kind": "all",
+                  "operands": [
+                    {
+                      "input": "state",
+                      "kind": "field",
+                      "path": [
+                        "metadataReady"
+                      ]
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "groupCount"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "export",
+                          "source",
+                          "groupCount"
+                        ]
+                      }
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "totalQuantity"
+                        ]
+                      },
+                      "op": "equal",
+                      "right": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "export",
+                          "source",
+                          "totalQuantity"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "rows": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "rows"
+                  ]
+                },
+                "source": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "export",
+                    "source"
+                  ]
+                }
+              }
+            }
+          },
           "key": "write",
           "kind": "Dispatch",
-          "edges": [
+          "routes": [
             {
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "export"
+                    ],
+                    "value": {
+                      "kind": "update",
+                      "set": [
+                        {
+                          "path": [
+                            "result"
+                          ],
+                          "value": {
+                            "input": "result",
+                            "kind": "field",
+                            "path": []
+                          }
+                        },
+                        {
+                          "path": [
+                            "pendingReview"
+                          ],
+                          "value": {
+                            "kind": "literal",
+                            "value": {
+                              "type": "null"
+                            }
+                          }
+                        }
+                      ],
+                      "target": {
+                        "input": "state",
+                        "kind": "field",
+                        "path": [
+                          "export"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "kind": "literal",
+                      "value": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                ],
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
               "kind": "Success",
               "label": "success",
-              "target": "closed",
-              "function": {
-                "id": "orders.prepare.attach-file",
-                "inputSchemas": [
-                  "orders.prepare.state.v2",
-                  "orders.export.result.v2"
-                ],
-                "outputSchema": "orders.prepare.state.v2"
-              }
+              "target": "closed"
             },
             {
               "kind": "Failure",
@@ -495,52 +2231,34 @@
               "label": "superseded"
             },
             {
-              "kind": "ReviewRequired",
-              "label": "review-required",
-              "function": {
-                "id": "orders.prepare.await-review",
-                "inputSchemas": [
-                  "orders.prepare.state.v2",
-                  "bifrost.review-required.v1"
+              "expression": {
+                "kind": "update",
+                "set": [
+                  {
+                    "path": [
+                      "pendingReview"
+                    ],
+                    "value": {
+                      "input": "review",
+                      "kind": "field",
+                      "path": [
+                        "code"
+                      ]
+                    }
+                  }
                 ],
-                "outputSchema": "orders.prepare.state.v2"
-              }
+                "target": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": []
+                }
+              },
+              "kind": "ReviewRequired",
+              "label": "review-required"
             }
-          ],
-          "dispatch": {
-            "job": {
-              "name": "write-csv",
-              "version": 2
-            },
-            "request": {
-              "id": "orders.prepare.request",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "orders.export.request.v2"
-            },
-            "operation": {
-              "id": "orders.prepare.write-operation",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "bifrost.operation-key.v1"
-            },
-            "deadline": {
-              "id": "orders.prepare.write-deadline",
-              "inputSchemas": [
-                "orders.prepare.state.v2"
-              ],
-              "outputSchema": "bifrost.instant.v1"
-            }
-          },
-          "joinSources": []
+          ]
         }
       ]
     }
-  ],
-  "schedules": [],
-  "requiredCapabilities": [],
-  "roleContracts": [],
-  "imports": []
+  ]
 }

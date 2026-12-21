@@ -48,7 +48,7 @@ internal sealed class ExportProducer : IDurableWorkflowStartPolicy
         }
 
         var export = prepares ? InitialExport(state) : state.Deserialize(ExportJson.Default.ExportState);
-        if (export is not { Result: null } || export.Generation != this.Run.Generation || !ExportSourceSnapshot.Matches(export.Source, export.Rows))
+        if (export is not { Result: null, PendingReview: null } || export.Generation != this.Run.Generation || !ExportSourceSnapshot.Matches(export.Source, export.Rows))
         {
             return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Forbidden));
         }
@@ -60,5 +60,5 @@ internal sealed class ExportProducer : IDurableWorkflowStartPolicy
 
     private static ExportState? InitialExport(JsonElement state) =>
         state.Deserialize(ExportJson.Default.PrepareExportState) is
-            { RowCount: 0, TotalQuantity: 0, CheckedRows: 0, GroupCount: 0, Preview: null } initial ? initial.Export : null;
+            { RowCount: 0, TotalQuantity: 0, CheckedRows: 0, GroupCount: 0, MetadataReady: false, Preview: null, PendingReview: null } initial ? initial.Export : null;
 }

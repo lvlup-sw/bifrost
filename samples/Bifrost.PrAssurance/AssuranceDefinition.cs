@@ -10,7 +10,7 @@ using Bifrost.Execution.Continuation;
 
 namespace Bifrost.PrAssurance;
 
-[Service(ServiceKey)]
+[Service(ServiceKey, Portable = true)]
 [Services.Routes.IncludesWorkflow(typeof(ReviewGeneration))]
 [Services.Routes.IncludesWorkflow(typeof(RepairFinding))]
 internal static partial class AssuranceDefinition
@@ -54,9 +54,9 @@ internal static partial class AssuranceDefinition
     {
         var csharp = CompiledService;
         var portable = Require(ServiceCompiler.CompileJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "assurance.bifrost.json"))));
-        if (csharp.PortableJson != portable.PortableJson || csharp.Digest != portable.Digest || RoleArtifacts.Write(csharp.Coordinator) != RoleArtifacts.Write(portable.Coordinator) ||
-            RoleArtifacts.Write(csharp.Dispatcher) != RoleArtifacts.Write(portable.Dispatcher) ||
-            RoleArtifacts.Write(csharp.Worker) != RoleArtifacts.Write(portable.Worker))
+        if (portable.Graph.FormatVersion != 4 || ProgramDefinition.PortableJson != portable.PortableJson || ProgramDefinition.Digest != portable.Digest || RoleArtifacts.Write(ProgramDefinition.Coordinator) != RoleArtifacts.Write(portable.Coordinator) ||
+            RoleArtifacts.Write(ProgramDefinition.Dispatcher) != RoleArtifacts.Write(portable.Dispatcher) ||
+            RoleArtifacts.Write(ProgramDefinition.Worker) != RoleArtifacts.Write(portable.Worker))
         {
             throw new InvalidOperationException("PR Assurance C# and portable definition artifacts differ.");
         }
@@ -84,8 +84,11 @@ internal static partial class AssuranceDefinition
             throw new InvalidOperationException("The original format-1 review contract changed.");
         }
 
-        return CompiledService;
+        return ProgramDefinition;
     }
+
+    internal static CompiledService ProgramDefinition { get; } =
+        Require(ServiceCompiler.CompileJson(AssuranceDefinitionPortableExpressions.Document));
 
     internal static WorkflowRunIdentity Run(ReviewSnapshot snapshot, string graphDigest) =>
         new(snapshot.Tenant, snapshot.Scope, snapshot.Generation, new VersionedKey(Flow, 1), graphDigest);
@@ -97,7 +100,7 @@ internal static partial class AssuranceDefinition
     internal static ReviewRequest Request(ReviewState state) => new(state.Snapshot, state.Summary);
 
     [Services.Routes.Binding("assurance.operation")]
-    internal static OperationKey Operation(ReviewState state) => new("review." + state.Snapshot.IdentityDigest());
+    internal static OperationKey Operation(ReviewState state) => new(state.Operation);
 
     [Services.Routes.Binding("assurance.deadline")]
     internal static DateTimeOffset Deadline(ReviewState state) => state.Deadline;
@@ -114,47 +117,20 @@ internal static partial class AssuranceDefinition
             ComponentDigest(job.Handler.Id), ComponentDigest(job.InputSchema), ComponentDigest(job.ResultSchema)));
         var activation = ActivationManifest.Create(service.Coordinator, service.Worker, ImageDigest,
             bindings.Bindings, bindings.Readers, workers, AssuranceJson.Element(new { }));
-        return new WorkflowActivationCatalog(new WorkflowActivation(activation, service.Coordinator, bindings));
+        return new WorkflowActivationCatalog(new WorkflowActivation(activation, service, bindings));
     }
+
+    internal static string MessageDigest(string schema) => ProgramDefinition.Graph.Schemas.Single(entry => entry.Id == schema).Digest;
 
     internal static string ComponentDigest(string name) => AssuranceIdentity.Digest(ImageDigest, name);
 
     internal sealed class RuntimeBindings : IActivatedContinuationBindings, Bifrost.Durable.Workflow.IDurableResultReader
     {
-        internal static HostRegistration Registration { get; } = new(HostExecutionMode.Durable,
-            [
-                new("assurance.request", [StateSchema], InputSchema),
-                new("assurance.operation", [StateSchema], PlatformSchemas.OperationKey),
-                new("assurance.deadline", [StateSchema], PlatformSchemas.Instant),
-                new("assurance.select-evidence", [StateSchema, ResultSchema], StateSchema),
-                new("assurance.await-review", [StateSchema, PlatformSchemas.ReviewRequired], StateSchema),
-                new("assurance.review-failed", [StateSchema, PlatformSchemas.Failure], StateSchema),
-                new("assurance.review-cancelled", [StateSchema, PlatformSchemas.Cancellation], StateSchema),
-                new("assurance.emit-review-assessed", [StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Assessed),
-                new("assurance.emit-patch-authorized", [RepairFinding.StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Authorized),
-                new("assurance.emit-repair-closed", [RepairFinding.StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Closed),
-                new("repair.request", [RepairFinding.StateSchema], RepairFinding.InputSchema),
-                new("repair.operation", [RepairFinding.StateSchema], PlatformSchemas.OperationKey),
-                new("repair.deadline", [RepairFinding.StateSchema], PlatformSchemas.Instant),
-                new("repair.attach-patch", [RepairFinding.StateSchema, RepairFinding.ResultSchema], RepairFinding.StateSchema),
-                new("repair.await-review", [RepairFinding.StateSchema, PlatformSchemas.ReviewRequired], RepairFinding.StateSchema),
-                new("repair.patch-failed", [RepairFinding.StateSchema, PlatformSchemas.Failure], RepairFinding.StateSchema),
-                new("repair.patch-cancelled", [RepairFinding.StateSchema, PlatformSchemas.Cancellation], RepairFinding.StateSchema),
-            ],
-            [StateSchema, InputSchema, ResultSchema, RepairFinding.StateSchema, RepairFinding.InputSchema, RepairFinding.ResultSchema,
-                PlatformSchemas.OperationKey, PlatformSchemas.Instant, PlatformSchemas.ReviewRequired, PlatformSchemas.Failure,
-                PlatformSchemas.Cancellation, TerminalEmission.ReceiptSchema, AssuranceCaseHandler.Assessed,
-                AssuranceCaseHandler.Authorized, AssuranceCaseHandler.Closed], [TerminalEmission.Capability], []);
-
-        private readonly AssuranceDefinitionContinuationBindings generated = new(AssuranceJson.Options);
-
         public string ArtifactDigest => ImageDigest;
 
-        public ImmutableArray<ActivationComponent> Bindings { get; } = Registration.Bindings
-            .OrderBy(binding => binding.Id, StringComparer.Ordinal).Select(binding => new ActivationComponent(binding.Id, ComponentDigest(binding.Id)))
-            .ToImmutableArray();
+        public ImmutableArray<ActivationComponent> Bindings => [];
 
-        public ImmutableArray<ActivationComponent> Readers { get; } = Registration.SchemaIds
+        public ImmutableArray<ActivationComponent> Readers { get; } = RoleArtifacts.Requirements(ProgramDefinition.Coordinator).SchemaIds
             .Order(StringComparer.Ordinal).Select(schema => new ActivationComponent(schema, ComponentDigest(schema))).ToImmutableArray();
 
         public bool Accepts(string schema, string readerDigest, JsonElement value)
@@ -182,7 +158,7 @@ internal static partial class AssuranceDefinition
         }
 
         public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context) =>
-            this.generated.Invoke(binding, arguments);
+            throw new InvalidOperationException($"The portable program must evaluate {binding.Id}.");
     }
 }
 
@@ -191,6 +167,11 @@ internal static class AssuranceJson
     internal static JsonSerializerOptions Options { get; } = new(JsonSerializerDefaults.Web)
     {
         TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+    };
+
+    internal static JsonSerializerOptions State { get; } = new(Options)
+    {
+        Converters = { new PortableInstantConverter() },
     };
 
     internal static JsonSerializerOptions WorkerWire { get; } = new(Options)
@@ -222,6 +203,10 @@ internal static class AssuranceIdentity
 /// <summary>The authenticated pull request revision and policy reviewed by the worker.</summary>
 public sealed record ReviewSnapshot(string Tenant, long Installation, string Repository, int Pull, string Head, string Base, string Policy, long Generation)
 {
+    internal string ReviewOperation() => "review." + this.IdentityDigest();
+
+    internal string RepairOperation() => "repair." + AssuranceIdentity.Digest(this.IdentityDigest(), RepairFinding.Finding);
+
     internal string IdentityDigest() => AssuranceIdentity.Digest(this.Scope,
         this.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture), this.Head, this.Base, this.Policy);
 
@@ -233,7 +218,7 @@ public sealed record ReviewSnapshot(string Tenant, long Installation, string Rep
 }
 
 internal sealed record ReviewState(
-    ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, ArtifactRefV1? Evidence = null, string? PendingReview = null)
+    ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, string Operation, ArtifactRefV1? Evidence = null, string? PendingReview = null)
 {
     public DateTimeOffset? ReceivedAt { get; init; }
 }

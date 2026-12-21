@@ -18,16 +18,19 @@ internal static partial class ExportVerification
         foreach (var (mode, preview, approve) in new[] { ("approved", true, true), ("rejected", true, false), ("direct", false, false) })
         {
             var run = new WorkflowRunIdentity(Tenant, $"warehouse:{suffix}:{mode}", 1, OrderExportDefinition.Preparation, graph.Digest);
-            var initial = new PrepareExportState(new(mode, 1, DateTimeOffset.UtcNow.AddMinutes(2), source.Identity, source.Rows), preview);
+            var initial = new PrepareExportState(new(mode, 1, DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).AddMinutes(2), source.Identity, source.Rows), preview);
             int before = runner.Starts;
             var publishedDirectory = Path.Combine(destination, run.Tenant, run.Scope);
             Require(await publisher.StartAsync(run, initial with { CheckedRows = 1 }, ct) is WorkflowStartResult.Rejected { Reason: JobStartFailure.Forbidden },
                 "Intake must reject caller-supplied preparation results.");
+            var forged = initial.Export with { Source = source.Identity with { TotalQuantity = 1 } };
+            Require(await publisher.StartAsync(run, initial with { Export = forged }, ct) is WorkflowStartResult.Rejected { Reason: JobStartFailure.Forbidden },
+                "Intake must recompute source metadata before accepting a workflow.");
             var start = await publisher.StartAsync(run, initial, ct);
             Require(start is WorkflowStartResult.Accepted, "Warehouse intake must start the preparation workflow.");
             var first = await WaitForCursorAsync(documents, run, preview ? "preview" : "write", ct);
             var state = first.State.Deserialize(ExportJson.Default.PrepareExportState)!;
-            Require(state is { RowCount: 4, TotalQuantity: 10, GroupCount: 3, CheckedRows: 4 },
+            Require(state is { RowCount: 4, TotalQuantity: 10, GroupCount: 3, CheckedRows: 4, MetadataReady: true },
                 "The join, grouping child and paging loop must finish before the first dispatch.");
             await using (var read = documents.QuerySession())
             {

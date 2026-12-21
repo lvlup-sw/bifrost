@@ -42,5 +42,5 @@ internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<Revi
 
     [Binding("assurance.emit-review-assessed")]
     internal static ReviewAssessed Assess(ReviewState state, CompletionReceipt receipt) =>
-        new(receipt.EmissionId, state.Snapshot, state.Evidence ?? throw new InvalidOperationException("Missing review evidence."));
+        new(receipt.EmissionId, state.Snapshot, state.Evidence);
 }

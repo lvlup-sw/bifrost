@@ -12,7 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 if (args is ["--write-definition", var output])
 {
-    await File.WriteAllTextAsync(output, AssuranceDefinition.CompiledService.PortableJson + "\n");
+    await File.WriteAllTextAsync(output, AssuranceDefinitionPortableExpressions.Document + "\n");
     return 0;
 }
 

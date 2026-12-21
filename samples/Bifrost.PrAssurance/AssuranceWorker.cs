@@ -17,7 +17,7 @@ internal sealed class AssuranceWorker : IAsyncDisposable
 
     internal AssuranceWorker(PrivateEvidence evidence)
     {
-        var service = AssuranceDefinition.CompiledService;
+        var service = AssuranceDefinition.ProgramDefinition;
         var activation = AssuranceDefinition.Activation(service, new()).Current.Manifest;
         var services = new ServiceCollection();
         services.AddSingleton(evidence);

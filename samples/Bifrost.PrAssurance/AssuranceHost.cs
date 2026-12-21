@@ -83,7 +83,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 }
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
-                    [service.Dispatcher],
+                    [DurableDispatchRoutes.ManifestOf(service)],
                     service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, job.Pool, new() { Pool = poolCapacity, PerTenant = 1 })
                     {
                         Pending = new() { Pool = service.Dispatcher.Pools.Single(pool => pool.Key == job.Pool).Capacity, PerTenant = 4 },
@@ -100,7 +100,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 if (role.HasFlag(AssuranceRole.Dispatcher))
                 {
-                    options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
+                    options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(service)), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableDispatcher>();
                     options.Services.AddScoped(services => new AssuranceAdmissions(
                         services.GetRequiredService<DurableDispatcher>(), controls));
@@ -201,9 +201,9 @@ internal sealed class AssuranceIngress(IServiceScopeFactory scopes)
 
         var snapshot = new ReviewSnapshot(authority.Tenant, authority.Installation, repository, contribution.Pull,
             contribution.Head, contribution.Base, contribution.Policy, contribution.Generation);
-        var state = new ReviewState(snapshot, contribution.Summary, contribution.Deadline.ToUniversalTime())
+        var state = new ReviewState(snapshot, contribution.Summary, DateTimeOffset.FromUnixTimeMilliseconds(contribution.Deadline.ToUnixTimeMilliseconds()), snapshot.ReviewOperation())
         {
-            ReceivedAt = contribution.ReceivedAt.ToUniversalTime(),
+            ReceivedAt = DateTimeOffset.FromUnixTimeMilliseconds(contribution.ReceivedAt.ToUnixTimeMilliseconds()),
         };
         await using var scope = scopes.CreateAsyncScope();
         var authorityForStart = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();

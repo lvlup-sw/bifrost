@@ -53,7 +53,7 @@ internal static class AssuranceHostDefinition
                 TerminalRoute.For(AssuranceMessages.Closed),
                 TerminalRoute.For(AssuranceMessages.Authorized),
             ],
-            ReaderDigest = AssuranceDefinition.ComponentDigest,
+            ReaderDigest = AssuranceDefinition.MessageDigest,
             Json = AssuranceJson.Options,
         },
     };

@@ -502,7 +502,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableCoordinator.EmbeddedKernelTransition? next;
         if (outcome == EdgeKind.Success)
         {
-            JsonElement folded = execution.Bindings.Invoke(link.Completion, [state, childState]).Clone();
+            JsonElement folded = execution.Walker.FoldChild(link, state, winner.Call.Value, outcome, childState).Clone();
             var resolved = DurableCoordinator.ResolveKernelCursorStatic(
                 execution, execution.Table.FindEdge(node, EdgeKind.Next)?.Target, folded, loops, stateAlreadyCloned: true);
             next = DurableCoordinator.PlanResolvedKernelCursorStatic(

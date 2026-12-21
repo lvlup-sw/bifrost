@@ -47,7 +47,7 @@ internal static partial class ExportVerification
             bindings.Bindings, bindings.Readers,
             graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, artifactDigest, artifactDigest, artifactDigest, artifactDigest)),
             JsonSerializer.SerializeToElement(new { environment = "source-verification" }));
-        var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, graph.Coordinator, bindings));
+        var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, graph, bindings));
         var runSuffix = Guid.NewGuid().ToString("N");
         string schema = "s" + runSuffix;
         string pool = OrderExportDefinition.Pool + ":" + runSuffix;
@@ -64,7 +64,7 @@ internal static partial class ExportVerification
             ExportProducer.Register(services);
             services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
             ExportWorkers.Register(services, graph.Worker, activation, artifacts);
-            services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(
+            services.AddSingleton(new DurableDispatchRoutes([DurableDispatchRoutes.ManifestOf(graph)], graph.Dispatcher.Jobs.Select(
                 job => new DurableJobRoute(graph.Digest, job.Key, pool, new() { Pool = slots, PerTenant = slots }))));
             services.AddSingleton(provider => new LocalExportWorker(candidates, activation, fence, artifacts,
                 provider.GetRequiredService<DurableWorkerHandlers>()));
@@ -73,7 +73,7 @@ internal static partial class ExportVerification
             services.AddSingleton<IWorkerEffectReconciler>(provider => provider.GetRequiredService<LocalExportWorker>());
             services.AddSingleton(new SupervisorLimits { Budget = pool, CpuSlots = slots, ProviderPermits = slots, SpendLimit = 12, LaunchSpend = 2, WaitSlots = 1, ExternalWait = TimeSpan.FromMinutes(1), HeartbeatLease = TimeSpan.FromSeconds(20), ExecutionTimeout = TimeSpan.FromMinutes(2) });
             services.AddBifrostDurableWorkflow(connection, new DurableWorkflowSchemas { Documents = schema + "docs", Messages = schema + "messages", Queues = schema + "queues" },
-                Check(RoleArtifacts.Requirements(graph.Coordinator)), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
+                Check(RoleArtifacts.Requirements(graph.Coordinator)), Check(RoleArtifacts.Requirements(DurableDispatchRoutes.ManifestOf(graph))));
             services.AddBifrostWorkflowSupervisor();
             services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
         }).Build();
@@ -145,7 +145,7 @@ internal static partial class ExportVerification
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix, 1, OrderExportDefinition.Workflow, graph.Digest);
         var newRun = oldRun with { Generation = 2 };
-        var captured = DateTimeOffset.UtcNow;
+        var captured = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var deadline = captured.AddMinutes(2);
         var oldSource = await CaptureSourceAsync(sourcePath, "snapshot/v1", [new("order-old", 1)], ct);
         var original = await StartIssuedAsync(publisher, documents, oldRun,
@@ -296,7 +296,7 @@ internal static partial class ExportVerification
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix + ":candidate-fence",
             1, OrderExportDefinition.Workflow, graph.Digest);
-        var captured = DateTimeOffset.UtcNow;
+        var captured = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var source = await CaptureSourceAsync(sourcePath, "snapshot/candidate-fence", [new("order-fence", 3)], ct);
         var initial = new ExportState("batch-fence", oldRun.Generation, captured.AddMinutes(2), source.Identity, source.Rows);
         var original = await StartIssuedAsync(publisher, documents, oldRun, initial, ct)
@@ -366,7 +366,7 @@ internal static partial class ExportVerification
         string sourcePath, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "snapshot/parallel", [new("order-parallel", 1)], ct);
-        var captured = DateTimeOffset.UtcNow;
+        var captured = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var claims = new List<SupervisedClaim>();
         foreach (string scope in new[] { "east", "west" })
         {
