@@ -95,6 +95,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// The revision from which the composition command runs, when it is not <paramref name="expectedRevision"/>: an
     /// input that is applied first moves the run one revision. It only names the ids of the calls and of the wait.
     /// </param>
+    /// <param name="enterChildFork">Plan a child entry fork when the caller also owns its admissions.</param>
     /// <returns>
     /// The start of the children, or the transition that follows when the composition starts no run: a fork whose arms
     /// all end at entry, or a child set that is complete at once. Null when the program does not hold the node.
@@ -108,7 +109,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? runOriginJson,
         DurableCoordinator.EmbeddedKernelTransition transition,
         DateTimeOffset now,
-        int? composesFromRevision = null)
+        int? composesFromRevision = null,
+        bool enterChildFork = false)
     {
         var current = transition;
         int idRevision = checked((composesFromRevision ?? expectedRevision) + 1);
@@ -171,6 +173,13 @@ internal static partial class EmbeddedWorkflowKernelStore
                     return null;
                 }
 
+                KernelCompositionPlan.Start? entry = null;
+                if (enterChildFork && child.Value.First.WaitKind == KernelWaitKind.Fork)
+                {
+                    entry = PlanKernelComposition(activations, routes, terminalMessages, defaultPool,
+                        1, child.Value.Run.OriginJson, child.Value.First, now) as KernelCompositionPlan.Start;
+                }
+
                 return Carrying(
                     new KernelCompositionPlan.Start(
                         WorkflowKernel.Composition.Children(WorkflowKernel.VisitId.From(call)),
@@ -178,12 +187,13 @@ internal static partial class EmbeddedWorkflowKernelStore
                         current.StateJson,
                         current.LoopsJson,
                         [child.Value.Run],
-                        child.Value.FirstIntent,
+                        entry?.FirstIntent ?? child.Value.FirstIntent,
                         Consumed: null,
                         MembersJson: null,
                         parent.Activation.Manifest)
                     {
-                        EntryEnds = child.Value.End is { } end ? new() { [call] = end } : null,
+                        EntryFork = entry,
+                        EntryEnds = child.Value.First.IsSettled ? new() { [call] = child.Value.First } : null,
                     },
                     carried,
                     wakes);
@@ -868,7 +878,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return null;
             }
 
-            if (child.Value.End is { } end)
+            if (child.Value.First is { IsSettled: true } end)
             {
                 (ends ??= []).Add(call, end);
             }
@@ -898,7 +908,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     /// <summary>Plans one child: its run, its first position and its pool.</summary>
-    private static (WorkflowKernel.ChildRunStart Run, DispatchIntent? FirstIntent, DurableCoordinator.EmbeddedKernelTransition? End)? PlanKernelChild(
+    private static (WorkflowKernel.ChildRunStart Run, DispatchIntent? FirstIntent, DurableCoordinator.EmbeddedKernelTransition First)? PlanKernelChild(
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         string defaultPool,
@@ -959,7 +969,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         }
 
-        return (PositionOf(run, first, defaultPool, runOriginJson), first.NextIntent, first.IsSettled ? first : null);
+        return (PositionOf(run, first, defaultPool, runOriginJson), first.NextIntent, first);
     }
 
     /// <summary>
@@ -1055,6 +1065,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             string? MembersJson,
             ActivationManifest Activation) : KernelCompositionPlan
         {
+            internal Start? EntryFork { get; init; }
+
             internal Dictionary<Guid, DurableCoordinator.EmbeddedKernelTransition>? EntryEnds { get; init; }
 
             /// <summary>Gets the terminal messages of the arms that ended at entry. They commit with the start.</summary>

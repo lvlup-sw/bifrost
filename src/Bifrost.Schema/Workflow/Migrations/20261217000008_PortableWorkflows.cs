@@ -1796,7 +1796,12 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             FROM bifrost_server.kernel_leave_step_v1(
                 p_service_schema, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, p_expected_rev, p_work_id, p_lease_id,
                 CASE WHEN p_wait_kind = 9 THEN 'ReviewRequired' ELSE 'Waiting' END,
-                p_node, replace(p_wait_id::text, '-', ''), p_state, p_loops, p_staged, p_check_generation, p_wait) AS k;
+                p_node, replace(p_wait_id::text, '-', ''), p_state, p_loops,
+                CASE WHEN p_wait_kind = 5 AND p_delay IS NULL AND p_deadline IS NULL AND p_service_schema <> ''
+                    THEN (COALESCE(NULLIF(p_staged, '')::jsonb, '{}'::jsonb) ||
+                          jsonb_build_object('unboundedGrant', COALESCE(p_required_grant, ''), 'approvalPool', p_pool, 'unboundedVisit', p_wait_id))::text
+                    ELSE p_staged END,
+                p_check_generation, p_wait) AS k;
 
             IF v_code <> 1 THEN
                 RETURN QUERY SELECT v_code, v_rev, v_now, NULL::timestamptz,
@@ -2667,6 +2672,12 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 END;
             END IF;
 
+            IF p_work_id IS NULL AND p_expected_rev = 1 THEN
+                DELETE FROM bifrost_server.workflow_queue AS q
+                WHERE q.tenant = p_tenant AND q.workflow_name = p_wf_name AND q.workflow_version = p_wf_ver
+                  AND q.scope = p_scope AND q.queue_kind = 0;
+            END IF;
+
             IF p_consume_call_id IS NOT NULL THEN
                 PERFORM bifrost_server.sync_wait_queue_v1(v_run_id, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, v_rev, v_now);
             END IF;
@@ -3459,6 +3470,29 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     WHERE wa.approval_id = it.visit_id
                     FOR UPDATE;
 
+                    IF NOT FOUND AND p_service_schema <> '' AND v_status = 'Waiting'
+                       AND v_proposal AND it.expected_rev = v_rrev AND it.expected_gen = v_rgen
+                       AND (NOT p_check_generation OR v_gen = v_rgen)
+                       AND v_escope = replace(it.visit_id::text, '-', '')
+                       AND v_staged::jsonb ? 'unboundedGrant' THEN
+                        IF v_staged::jsonb->>'unboundedGrant' <> '' AND NOT EXISTS (
+                            SELECT 1 FROM unnest(p_grant_ord, p_grant) AS g(ord, name)
+                            WHERE g.ord = it.ord AND g.name = v_staged::jsonb->>'unboundedGrant') THEN
+                            o_code := 9;
+                            RETURN NEXT;
+                            CONTINUE;
+                        END IF;
+
+                        INSERT INTO bifrost_server.workflow_approval
+                            (approval_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, revision,
+                             node_key, required_grant, status, opened_at, pool)
+                        SELECT it.visit_id, p_service_schema, it.tenant, it.wf_name, it.wf_ver, it.scope, v_rgen, v_rrev,
+                               v_node, v_staged::jsonb->>'unboundedGrant', 'Pending', r.updated_at, v_staged::jsonb->>'approvalPool'
+                        FROM bifrost_server.workflow_run AS r
+                        WHERE r.run_id = v_run_id AND r.service_schema = p_service_schema
+                        RETURNING * INTO v_wa;
+                    END IF;
+
                     IF NOT FOUND OR v_wa.tenant <> it.tenant OR v_wa.workflow_name <> it.wf_name
                        OR v_wa.workflow_version <> it.wf_ver OR v_wa.scope <> it.scope THEN
                         o_code := 10;
@@ -3994,6 +4028,12 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                        AND l.parent_run_id = r.run_id AND l.parent_generation = r.generation AND l.parent_revision = r.revision
                      ORDER BY l.call_id
                      LIMIT 1)
+                    UNION ALL
+                    (SELECT 5::smallint, (r.staged::jsonb->>'unboundedVisit')::uuid, 'Pending'::text, NULL::timestamptz,
+                            NULL::uuid, r.staged::jsonb->>'unboundedGrant', ''::text, NULL::text, NULL::text, NULL::timestamptz
+                     WHERE r.status = 'Waiting' AND r.staged::jsonb ? 'unboundedGrant'
+                       AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_approval AS a
+                                       WHERE a.approval_id = (r.staged::jsonb->>'unboundedVisit')::uuid))
                     ) AS every
                     LIMIT 1
                 ) AS v
@@ -5485,7 +5525,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             v_now := clock_timestamp();
 
             FOR it IN
-                SELECT u.*
+                SELECT u.*, COALESCE(o.kind, 1)::smallint AS disposition, o.reason
                 FROM unnest(
                     p_ord, p_tenant, p_wf_name, p_wf_ver, p_scope, p_expected_gen, p_expected_rev, p_work_id, p_prev_lease_id,
                     p_next_node, p_state, p_loops, p_next_effect_scope, p_staged, p_source_pool, p_target_pool, p_reserved,
@@ -5494,6 +5534,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                         ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, work_id, prev_lease_id,
                         next_node, state, loops, next_effect_scope, staged, source_pool, target_pool, reserved,
                         next_work_id, next_lease_id, next_invocation_id, workflow_capacity, tenant_capacity, pool_limit, tenant_limit, pos)
+                LEFT JOIN unnest(p_side_ord, p_side_kind, p_side_uuid1, p_side_int, p_side_text1)
+                    AS o(item, tag, work_id, kind, reason)
+                    ON o.tag = 10 AND o.item = u.ord AND o.work_id = u.work_id
                 ORDER BY u.tenant COLLATE "C", u.wf_name COLLATE "C", u.wf_ver, u.scope COLLATE "C", u.pos
             LOOP
                 o_ord := it.ord; o_code := NULL; o_admitted := false; o_committed_at := NULL; o_lease_expires_at := NULL; o_carried := false;
@@ -5668,12 +5711,12 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 IF v_src_carrier THEN
                     UPDATE bifrost_allocation.intent AS i
                     SET external_recheck_at = NULL,
-                        outcome_kind = 1,
+                        outcome_kind = it.disposition,
                         revision = i.revision + 1,
                         lease_id = NULL,
                         lease_expires_at = NULL,
                         completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN v_now ELSE i.completed_at END,
-                        outcome_reason = NULL
+                        outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN it.reason ELSE i.outcome_reason END
                     WHERE i.tenant = it.tenant AND i.work_id = it.work_id AND i.lease_id = it.prev_lease_id AND i.outcome_kind IS NULL
                     RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL),
                               (i.work_id IS NOT NULL AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL)
@@ -5682,7 +5725,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     IF NOT (v_i_fast AND v_i_rev = 1) THEN
                         INSERT INTO bifrost_allocation.outcome
                             (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
-                        VALUES (it.tenant, it.work_id, v_i_rev, 1, NULL, NULL, it.prev_lease_id, v_now);
+                        VALUES (it.tenant, it.work_id, v_i_rev, it.disposition, NULL, it.reason, it.prev_lease_id, v_now);
                     END IF;
 
                     IF v_i_counted THEN

@@ -1254,6 +1254,11 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 await host.StartAsync();
+                if (!listen && host.Services.GetService<EmbeddedWorkflowKernelService>() is { ManualDispatch: true } manual)
+                {
+                    manual.ExplicitWaitDelivery = true;
+                }
+
                 return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc")
                 {
                     OwnedSchema = providerSchema is null ? schema : null,

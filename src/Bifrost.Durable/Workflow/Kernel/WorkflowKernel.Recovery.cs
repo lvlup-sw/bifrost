@@ -605,7 +605,7 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     private const string ExpiredKernelCarriersSql = """
         SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.payload, COALESCE(i.admitted_at, clock_timestamp()),
-               i.supervisor_retry_at IS NOT NULL, i.fairness_key
+               i.supervisor_retry_at IS NOT NULL, i.fairness_key, i.lease_id
         FROM bifrost_allocation.open_work AS ow
         JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
         WHERE ow.pool = $1
@@ -880,7 +880,8 @@ internal abstract partial class WorkflowKernel
         List<CarriedStep> taken,
         CancellationToken cancellationToken)
     {
-        var candidates = new List<(DispatchAddress Address, Guid WorkId, DateTimeOffset AdmittedAt, bool Retry, string? FairnessKey)>();
+        var candidates = new List<(DispatchAddress Address, Guid WorkId, DateTimeOffset AdmittedAt, bool Retry,
+            string? FairnessKey, string Name, int Version, string Scope, Guid? Lease)>();
         await using (var read = new NpgsqlCommand(ExpiredKernelCarriersSql, transaction.Connection, transaction))
         {
             read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pool });
@@ -888,20 +889,54 @@ internal abstract partial class WorkflowKernel
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (CarrierIntent.TryReadKernelPayload(reader.GetString(5), out _, out _, out _))
+                if (CarrierIntent.TryReadKernelPayload(reader.GetString(5), out var name, out int version, out var scope))
                 {
                     candidates.Add((
                         new DispatchAddress(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3)),
                         reader.GetGuid(4),
                         await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
                         reader.GetBoolean(7),
-                        await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8)));
+                        await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
+                        name, version, scope, await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9)));
                 }
             }
         }
 
-        foreach (var (address, workId, admittedAt, retry, fairnessKey) in candidates)
+        foreach (var (address, workId, admittedAt, retry, fairnessKey, name, version, scope, priorLease) in candidates)
         {
+            Guid? interrupted = null;
+            if (priorLease is { } owner && !retry)
+            {
+                await using var pin = new NpgsqlCommand(
+                    """
+                    WITH generation AS MATERIALIZED (
+                        SELECT g.generation FROM bifrost_allocation.generation AS g
+                        WHERE g.tenant=$1 AND g.scope=$2 AND g.generation=$3 FOR SHARE SKIP LOCKED
+                    ), target AS MATERIALIZED (
+                        SELECT r.run_id FROM generation AS g JOIN bifrost_server.workflow_run AS r ON r.generation=g.generation
+                        WHERE r.tenant=$1 AND r.workflow_name=$4 AND r.workflow_version=$5 AND r.scope=$6
+                        FOR NO KEY UPDATE OF r SKIP LOCKED
+                    )
+                    SELECT t.run_id FROM target AS t CROSS JOIN bifrost_allocation.intent AS i
+                    WHERE i.tenant=$1 AND i.work_id=$7 AND i.lease_id=$8 AND i.outcome_kind IS NULL
+                    FOR NO KEY UPDATE OF i SKIP LOCKED
+                    """, transaction.Connection, transaction);
+                pin.Parameters.AddWithValue(address.Tenant);
+                pin.Parameters.AddWithValue(address.Scope);
+                pin.Parameters.AddWithValue(address.Generation);
+                pin.Parameters.AddWithValue(name);
+                pin.Parameters.AddWithValue(version);
+                pin.Parameters.AddWithValue(scope);
+                pin.Parameters.AddWithValue(workId);
+                pin.Parameters.AddWithValue(owner);
+                if (await pin.ExecuteScalarAsync(cancellationToken) is not Guid runId)
+                {
+                    continue;
+                }
+
+                interrupted = runId;
+            }
+
             if (retry &&
                 !await PostgresAllocator.DueRetryHasPlaceAsync(transaction, pool, address.Tenant, workId, fairnessKey, limits, cancellationToken))
             {
@@ -912,6 +947,21 @@ internal abstract partial class WorkflowKernel
             if (lease is null)
             {
                 continue;
+            }
+
+            if (interrupted is { } run)
+            {
+                await using var advance = new NpgsqlCommand(
+                    """
+                    UPDATE bifrost_server.workflow_run AS r SET attempt = r.attempt + 1
+                    WHERE r.run_id=$1 AND r.status='Running' AND r.lease_id IS NULL
+                      AND (r.active_work_id IS NULL OR r.active_work_id=$2)
+                      AND (r.staged_dispatch->>'i')::uuid=$3
+                    """, transaction.Connection, transaction);
+                advance.Parameters.AddWithValue(run);
+                advance.Parameters.AddWithValue(workId);
+                advance.Parameters.AddWithValue(address.InvocationId);
+                await advance.ExecuteNonQueryAsync(cancellationToken);
             }
 
             if (retry)

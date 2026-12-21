@@ -944,7 +944,13 @@ public sealed partial class WorkflowCoordinatorTests
                 var attemptHistoryV2 = scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
                 var v1Page = (await attemptHistoryV1.FindAttemptHistoryAsync(principal, jobKey, settledWorkId, 0, 20, ct))!;
                 var v2Page = (await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, settledWorkId, 0, 20, ct))!;
-                if (transientFailures > 0)
+                if (!plainPool)
+                {
+                    await Assert.That(settledWorkId).IsEqualTo(workIds[0]);
+                    await Assert.That(v1Page.Entries.Count()).IsEqualTo(transientFailures + 1);
+                    await Assert.That(v2Page.Entries.Count()).IsEqualTo(transientFailures + 2);
+                }
+                else if (transientFailures > 0)
                 {
                     await Assert.That(settledWorkId).IsNotEqualTo(workIds[0]);
                     var prior = await attemptHistoryV2.FindAttemptHistoryV2Async(principal, jobKey, workIds[0], 0, 20, ct);
@@ -1265,7 +1271,9 @@ public sealed partial class WorkflowCoordinatorTests
             FROM bifrost_server.workflow_run AS r
             LEFT JOIN bifrost_allocation.intent AS i ON i.tenant=r.tenant AND i.scope=r.scope
                 AND i.generation=r.generation AND i.invocation_id=coalesce((
-                    SELECT (cp.staged_dispatch->>'i')::uuid FROM bifrost_server.workflow_checkpoint AS cp
+                    SELECT owner.invocation_id FROM bifrost_server.workflow_checkpoint AS cp
+                    JOIN bifrost_allocation.intent AS owner ON owner.tenant=r.tenant AND owner.scope=r.scope
+                        AND owner.generation=r.generation AND owner.invocation_id=(cp.staged_dispatch->>'i')::uuid
                     WHERE cp.run_id=r.run_id AND cp.generation=r.generation AND cp.staged_dispatch ? 'i'
                     ORDER BY cp.revision DESC LIMIT 1), $5)
             WHERE r.tenant = $1 AND r.workflow_name = $2 AND r.workflow_version = $3 AND r.scope = $4

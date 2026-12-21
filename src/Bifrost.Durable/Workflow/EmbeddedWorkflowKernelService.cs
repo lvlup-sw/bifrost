@@ -586,6 +586,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// </summary>
     internal bool CarrierPoolsDrainNoSleeps { get; set; }
 
+    /// <summary>Gets or sets whether the manual host delivers the wait messages itself, without a concurrent listener.</summary>
+    internal bool ExplicitWaitDelivery { get; set; }
+
     private KernelGraphEligibility ComputeGraphEligibility(
         WorkflowActivation activation,
         VersionedKey workflowKey,
@@ -1090,7 +1093,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (poolKernel.Supervised || poolKernel.NeedsCarrier)
         {
-            if (!this.CarrierPoolsDrainNoSleeps && (reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits))
+            if (!this.ExplicitWaitDelivery && !this.CarrierPoolsDrainNoSleeps && (reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits))
             {
                 await this.DrainDueSleepsOnPoolAsync(poolKernel, cancellationToken);
                 await this.RefreshCarrierPoolTimedWakeAsync(poolKernel, cancellationToken);
@@ -1108,7 +1111,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        bool inspectTimed = reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits;
+        bool inspectTimed = !this.ExplicitWaitDelivery && (reclaimExpired || refreshTimedHorizon || poolKernel.HasPotentialTimedWaits);
         if (inspectTimed)
         {
             await this.DrainDueSleepsOnPoolAsync(poolKernel, cancellationToken);
@@ -2860,8 +2863,14 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
             bool samePool = string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal);
-            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached))
+            bool failedStep = finalOutcome.Kind != AllocationOutcomeKind.Succeeded;
+            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached || failedStep))
             {
+                if (failedStep)
+                {
+                    transition.Carry([WorkflowKernel.KernelSideRecord.CarrierOutcome(WorkflowKernel.CarrierWorkId.From(workId), finalOutcome)]);
+                }
+
                 holder?.Tracked.InTransition = true;
                 var (crossApplied, crossNext, crossCarried) = await this.TryTransferStepHandoffAsync(
                     poolKernel,

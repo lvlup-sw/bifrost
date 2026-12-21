@@ -2235,7 +2235,11 @@ public sealed partial class DurableCoordinator
         internal EmbeddedKernelTransition WithStartIdentity(Guid runId, string origin) =>
             this.Copy(runId, origin, this.terminalApproval, this.terminalApprovalGrant);
 
-        private EmbeddedKernelTransition Copy(Guid? runId, string? origin, WorkflowApprovalDocument? approval, string? grant) =>
+        internal EmbeddedKernelTransition WithTerminalDispatch(OutcomeNotification notice) =>
+            this.Copy(this.deterministicRunId, this.originJson, this.terminalApproval, this.terminalApprovalGrant, notice);
+
+        private EmbeddedKernelTransition Copy(Guid? runId, string? origin, WorkflowApprovalDocument? approval, string? grant,
+            OutcomeNotification? dispatch = null) =>
             new(
                 this.expectedRunRevision,
                 this.runIdentity,
@@ -2262,7 +2266,7 @@ public sealed partial class DurableCoordinator
                 this.terminalEndNode,
                 approval,
                 grant,
-                this.terminalDispatch,
+                dispatch ?? this.terminalDispatch,
                 this.terminalChildCall,
                 this.previousStepOutcome,
                 this.waitTimeout)

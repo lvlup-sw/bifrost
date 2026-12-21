@@ -277,7 +277,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         var wakes = new List<IOutboxFlushHandle>();
         if (EntersComposition(transition))
         {
-            composition = PlanKernelComposition(activations, routes, transactions.TerminalMessages, poolName, revision, originJson, transition, nowUtc);
+            composition = PlanKernelComposition(activations, routes, transactions.TerminalMessages, poolName, revision, originJson, transition, nowUtc,
+                enterChildFork: transactions.EmbeddedKernel is { ManualDispatch: true });
             switch (composition)
             {
                 case KernelCompositionPlan.Start started:
@@ -405,6 +406,23 @@ internal static partial class EmbeddedWorkflowKernelStore
                 if (child.FirstDispatch is { } dispatch)
                 {
                     await StageAsync(dispatch);
+                }
+                else if (children.EntryFork is { } fork)
+                {
+                    string pool = child.Pool ?? throw new InvalidOperationException("A fork at child entry needs a control pool.");
+                    string schema = transactions.DocumentStore.SchemaName;
+                    var started = await StartKernelChildrenAsync(ControlKernelFor(null, schema, pool), null, schema, pool,
+                        child.Run.Tenant, RunOf(child), 1, null, fork, context.Transaction, cancellationToken, carriers: kernel);
+                    if (!started.Applied)
+                    {
+                        throw new InvalidOperationException("The newly opened child could not start its entry fork.");
+                    }
+
+                    await StageManualAdmissionsAsync(context, transactions, started, fork, cancellationToken);
+                    foreach (var wake in fork.Wakes)
+                    {
+                        WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);
+                    }
                 }
                 else if (child.Call is { } call && children.EntryEnds?.TryGetValue(call.Value, out var terminal) == true)
                 {
@@ -556,7 +574,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowActivationCatalog activations,
         DurableDispatchRoutes routes, EmbeddedWorkflowKernelService.EmbeddedPoolKernel kernel,
         WorkflowKernel.Run run, int revision, string? origin, DurableCoordinator.EmbeddedKernelTransition transition,
-        DateTimeOffset now, Action<DispatchIntent> onDispatch, CancellationToken cancellationToken)
+        DateTimeOffset now, OutcomeNotification notice, Action<DispatchIntent> onDispatch, CancellationToken cancellationToken)
     {
         var plan = PlanKernelStart(transactions, activations, routes, kernel.PoolName, transition, now, revision, origin);
         if (plan is null)
@@ -586,7 +604,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedKernelWake(transactions, applied));
             if (transition.IsSettled && transactions.EmbeddedKernel is { ManualDispatch: true } &&
-                await TryJoinManualForkAsync(context, transactions, activations, routes, transition.RunIdentity, cancellationToken) is { } joined)
+                await TryJoinManualForkAsync(context, transactions, activations, routes, transition.RunIdentity, notice, cancellationToken) is { } joined)
             {
                 return joined;
             }

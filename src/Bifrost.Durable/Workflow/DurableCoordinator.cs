@@ -319,7 +319,7 @@ public sealed partial class DurableCoordinator(
                 ? JsonSerializer.Serialize(stored, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin)
                 : null;
             var applied = await EmbeddedWorkflowKernelStore.CommitManualOutcomeAsync(
-                context, transactions, activations, routes, pool, step.Run, step.ExpectedRevision, origin, planned, receipt.RecordedAt, onDispatch, cancellationToken);
+                context, transactions, activations, routes, pool, step.Run, step.ExpectedRevision, origin, planned, receipt.RecordedAt, notice, onDispatch, cancellationToken);
             return applied.Applied
                 ? decision with { Mutation = mutation with { NextIntent = applied.FirstIntent } }
                 : Reconcile("The run changed before the outcome could commit.");

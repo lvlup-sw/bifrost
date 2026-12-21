@@ -2946,7 +2946,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             ProducerOrigin = producerOrigin,
             WorkClass = workClass,
             TerminalOutcome = MapTerminalStatus(row.Status),
-            LastTerminalInvocation = MapTerminalStatus(row.Status) is not null ? stagedInvId ?? row.Origin?.FirstInvocationId ?? row.RunId : null,
+            LastTerminalInvocation = MapTerminalStatus(row.Status) is not null
+                ? stagedInvId ?? (row.Origin?.FirstCursorId is not null ? row.Origin.FirstInvocationId : null)
+                : null,
             Rollback = rollbackState,
         };
     }

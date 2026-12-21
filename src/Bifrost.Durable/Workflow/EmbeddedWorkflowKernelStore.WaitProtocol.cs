@@ -348,7 +348,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             var composition = PlanKernelComposition(
                 host.Activations, host.Routes, host.TerminalMessages, host.Pool, expectedRevision, runOriginJson, transition,
-                host.Service?.DatabaseNow ?? throw new InvalidOperationException("Missing workflow kernel clock."), composesFromRevision: expectedRevision + 1);
+                host.Service?.DatabaseNow ?? throw new InvalidOperationException("Missing workflow kernel clock."), composesFromRevision: expectedRevision + 1,
+                enterChildFork: host.CallerTransaction is not null && host.Service is { ManualDispatch: true });
             if (composition is KernelCompositionPlan.Folded folded)
             {
                 transition = folded.Transition;

@@ -190,7 +190,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
     private static async Task<KernelAppliedTransitionOutcome?> TryJoinManualForkAsync(
         WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowActivationCatalog activations,
-        DurableDispatchRoutes routes, WorkflowRunIdentity arm, CancellationToken token)
+        DurableDispatchRoutes routes, WorkflowRunIdentity arm, OutcomeNotification notice, CancellationToken token)
     {
         if (!TryParseForkArmScope(arm.Scope, out var scope, out var barrier, out _))
         {
@@ -210,8 +210,9 @@ internal static partial class EmbeddedWorkflowKernelStore
         await context.EnlistChildScopeAsync(new RecoveryScope(parent.Tenant, parent.Scope), barrier, token);
         var run = new WorkflowKernel.Run(parent.Workflow.Name, parent.Workflow.Version, parent.Scope,
             view.DeploymentId, view.GraphDigest, parent.Generation);
+        var arrival = input.Transition.IsSettled ? input.Transition.WithTerminalDispatch(notice) : input.Transition;
         var result = await ApplyKernelInputAsync(host, parent.Tenant, run, input.Wake, view.Revision, view.OriginJson,
-            input.Transition, token, waitForLock: false);
+            arrival, token, waitForLock: false);
         if (result.Commit is not { } commit)
         {
             return null;
@@ -1334,10 +1335,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
                 host.Activations, host.Routes, runIdentity, due.Revision, due.CurrentNode, ParseState(due.StateJson), ParseLoops(due.LoopsJson),
                 due.RunOriginJson, DurableApprovalOutcome.TimedOut, now);
-            transition = transition?.WithTerminalApproval(
-                BuildApprovalDocument(due.CursorId, runIdentity, due.CurrentNode, now, now, null, "TimedOut", due.CursorId, null, now, null),
-                transition.TerminalApprovalGrant);
-            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wakeToken: null);
+            WorkflowKernel.WakeToken? expected = null;
+            if (transition?.TerminalEndNode is not null &&
+                host.Activations.FindPinned(runIdentity.ActivationId, runIdentity.GraphDigest)?.FindWorkflow(runIdentity.Workflow) is { } table &&
+                table.Nodes.TryGetValue(transition.TerminalEndNode, out var end) && end.Emit is not null)
+            {
+                if (await FindKernelApprovalAsync(host, due.CursorId, cancellationToken) is not { WakeToken: { } token } saved ||
+                    saved.Run != runIdentity)
+                {
+                    return;
+                }
+
+                expected = WorkflowKernel.WakeToken.From(token);
+                transition = transition.WithTerminalApproval(
+                    saved with { Outcome = DurableApprovalOutcome.TimedOut, DecisionId = token, DecidedAt = now },
+                    transition.TerminalApprovalGrant);
+            }
+
+            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, expected);
         }
         else
         {
