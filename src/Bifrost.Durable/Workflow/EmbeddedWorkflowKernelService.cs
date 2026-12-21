@@ -1104,7 +1104,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 await this.TakeCarriedStepsAsync(poolKernel, refreshTimedHorizon, cancellationToken);
             }
-            else if (this.manualSupervision)
+            else if (this.manualSupervision && rootServices.GetService<DurableWorkflowOptions>()?.BatchDispatch is not true)
             {
                 await this.AdmitManualStepsAsync(poolKernel, cancellationToken);
             }

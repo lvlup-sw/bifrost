@@ -188,6 +188,23 @@ internal static partial class EmbeddedWorkflowKernelStore
                   AND t.scope = r.scope AND t.generation = wc.generation AND t.revision = wc.revision
                 LIMIT 1) AS tm ON true
             WHERE NOT (wc.staged_dispatch ? 'control' AND wc.staged_dispatch IS NOT NULL)
+              AND NOT (wc.node_key IS NULL AND wc.staged_dispatch IS NULL AND EXISTS (
+                  SELECT 1 FROM bifrost_server.workflow_operator_event AS e
+                  WHERE e.tenant = r.tenant AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version
+                    AND e.scope = r.scope AND e.prior_generation = r.generation AND e.action = 'Cancel' AND e.revision = wc.revision))
+
+            UNION ALL
+            SELECT c.revision, 0, 0::bigint, 0, c.recorded_at, 0::bigint, 'OperatorRollbackStarted',
+                   r.workflow_name, rb.rollback_id, NULL::integer, rb.reason
+            FROM r JOIN bifrost_server.workflow_rollback AS rb ON rb.run_id = r.run_id AND rb.actor IS NOT NULL
+            JOIN LATERAL (
+                SELECT wc.revision, wc.recorded_at FROM bifrost_server.workflow_checkpoint AS wc
+                WHERE wc.run_id = r.run_id AND (wc.staged_dispatch->>'rb')::uuid = rb.rollback_id
+                ORDER BY wc.revision LIMIT 1) AS c ON true
+            WHERE NOT EXISTS (
+                SELECT 1 FROM bifrost_server.workflow_operator_event AS e
+                WHERE e.tenant = r.tenant AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version
+                  AND e.scope = r.scope AND e.prior_generation = r.generation AND e.action = 'Rollback')
 
             UNION ALL
             SELECT COALESCE(e.history_rev, e.revision), CASE WHEN e.history_key = -1 THEN 0 ELSE 2 END, e.history_key, 0,

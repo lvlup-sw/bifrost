@@ -603,7 +603,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedKernelWake(transactions, applied));
-            if (transition.IsSettled && transactions.EmbeddedKernel is { ManualDispatch: true } &&
+            if (transition.IsSettled && transactions.EmbeddedKernel is { AcceptsManualAdmission: true } &&
                 await TryJoinManualForkAsync(context, transactions, activations, routes, transition.RunIdentity, notice, cancellationToken) is { } joined)
             {
                 return joined;
