@@ -385,13 +385,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         LIMIT 1
         """;
 
-    private const string HasAnyKernelRunInScopeSql = """
+    private const string HasNewerKernelRunInScopeSql = """
         SELECT EXISTS (
             SELECT 1
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.tenant = $1
               AND wr.scope = $2
-              AND wr.generation >= $3)
+              AND wr.generation > $3)
         """;
 
     private const string HasKernelRunForServiceScopeSql = """
@@ -1145,7 +1145,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             cancellationToken);
     }
 
-    internal static async ValueTask<bool> HasAnyKernelRunInScopeAsync(
+    internal static async ValueTask<bool> HasNewerKernelRunInScopeAsync(
         NpgsqlDataSource dataSource,
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
@@ -1159,7 +1159,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return false;
         }
 
-        await using var cmd = new NpgsqlCommand(HasAnyKernelRunInScopeSql, connection, transaction);
+        await using var cmd = new NpgsqlCommand(HasNewerKernelRunInScopeSql, connection, transaction);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(scope);
         cmd.Parameters.AddWithValue(minGeneration);

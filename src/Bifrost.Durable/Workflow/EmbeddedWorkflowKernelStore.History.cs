@@ -33,6 +33,10 @@ internal static partial class EmbeddedWorkflowKernelStore
                  'workerRun', wr.run_id, 'workerRev', wr.revision, 'workerOrder', nextval('bifrost_server.workflow_history_key'),
                  'workerLaunch', $14::uuid, 'workerPhase', $15::text, 'workerDetail', $16::text)
              FROM bifrost_server.workflow_run_generations AS wr
+             JOIN bifrost_allocation.intent AS i ON i.tenant = wr.tenant AND i.work_id = $2
+                 AND i.scope = wr.scope AND i.generation = wr.generation
+                 AND wr.workflow_name = i.payload::jsonb->'bifrost.kernel.run'->>'w'
+                 AND wr.workflow_version = (i.payload::jsonb->'bifrost.kernel.run'->>'v')::integer
              WHERE wr.tenant = $1 AND wr.scope = $12 AND wr.generation = $13)
         """;
 
