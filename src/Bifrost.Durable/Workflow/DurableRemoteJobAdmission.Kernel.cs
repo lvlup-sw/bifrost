@@ -474,6 +474,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 selection.AdmittedBefore,
                 scope: scopeFilter,
                 generation: selection.Generation,
+                forkScopes: selection.ForkScopes,
                 physicalPool: poolFilter,
                 limit: SearchBatchSize,
                 afterAdmittedAt: kernelCursorAt,
@@ -545,6 +546,7 @@ internal sealed partial class DurableRemoteJobAdmission
                 selection.AdmittedBefore,
                 scope: scopeFilter,
                 generation: selection.Generation,
+                forkScopes: selection.ForkScopes,
                 physicalPool: poolFilter,
                 limit: 1,
                 afterAdmittedAt: kernelCursorAt,
@@ -572,10 +574,11 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         combined.AddRange(kernelVisible);
-        combined.Sort(static (a, b) =>
+        combined.Sort((a, b) =>
         {
-            int c = b.AdmittedAt.CompareTo(a.AdmittedAt);
-            return c != 0 ? c : b.WorkId.CompareTo(a.WorkId);
+            int c = a.AdmittedAt.CompareTo(b.AdmittedAt);
+            int order = c != 0 ? c : a.WorkId.CompareTo(b.WorkId);
+            return selection.Generation is null ? -order : order;
         });
 
         bool hasMore = hasMoreDocuments || hasMoreKernel || combined.Count > selection.Limit;
@@ -592,9 +595,9 @@ internal sealed partial class DurableRemoteJobAdmission
 
     private bool SelectionContainsKernelWork(RetainedWorkSelection selection, ResolvedKernelWork work, DispatchIntent intent)
     {
-        if (selection.Generation is { } gen)
+        if (selection.Generation is not null)
         {
-            return work.RunRow.Scope == selection.Key && work.RunRow.Generation == gen;
+            return selection.ContainsScope(work.RunRow.Scope, work.RunRow.Generation);
         }
 
         if (work.Pool != selection.Key)

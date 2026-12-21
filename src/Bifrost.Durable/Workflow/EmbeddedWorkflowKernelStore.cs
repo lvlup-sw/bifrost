@@ -653,11 +653,15 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.active_work_id = s.work_id
           AND s.taken_at >= $3
           AND s.taken_at < $4
-          AND ($5::text IS NULL OR s.scope = $5)
-          AND ($6::bigint IS NULL OR wr.generation = $6)
+          AND ($5::text IS NULL OR (s.scope = $5 AND wr.generation = $6)
+               OR (wr.generation = 1 AND s.scope = ANY($11)))
           AND ($7::text IS NULL OR s.pool = $7)
-          AND ($9::timestamptz IS NULL OR (s.taken_at, s.work_id) < ($9::timestamptz, $10::uuid))
-        ORDER BY s.taken_at DESC, s.work_id DESC
+          AND ($9::timestamptz IS NULL OR CASE WHEN $5::text IS NULL
+               THEN (s.taken_at, s.work_id) < ($9::timestamptz, $10::uuid)
+               ELSE (s.taken_at, s.work_id) > ($9::timestamptz, $10::uuid) END)
+        ORDER BY CASE WHEN $5::text IS NOT NULL THEN s.taken_at END,
+                 CASE WHEN $5::text IS NOT NULL THEN s.work_id END,
+                 s.taken_at DESC, s.work_id DESC
         LIMIT $8
         """;
 
@@ -1873,6 +1877,47 @@ internal static partial class EmbeddedWorkflowKernelStore
             ExplicitStepOutcome: explicitOutcome);
     }
 
+    /// <summary>Resolve actual arms through the authorized generation and its barriers, excluding independent child runs.</summary>
+    internal static async Task<string[]> ReadForkScopesAsync(
+        NpgsqlDataSource database, string schema, string tenant, string scope, long generation, CancellationToken token)
+    {
+        await using var connection = await database.OpenConnectionAsync(token);
+        if (!await IsWorkflowSchemaPresentAsync(database, connection, null, token))
+        {
+            return [];
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH RECURSIVE members AS (
+                SELECT run_id, scope FROM bifrost_server.workflow_run_generations
+                WHERE tenant=$1 AND scope=$2 AND generation=$3 AND service_schema=$4
+                UNION ALL
+                SELECT a.run_id, a.scope FROM members AS m
+                JOIN bifrost_server.workflow_join_barrier AS b ON b.parent_run_id=m.run_id
+                    AND b.service_schema=$4 AND b.tenant=$1 AND b.scope=m.scope
+                CROSS JOIN generate_series(0, $5 - 1) AS arm(idx)
+                JOIN bifrost_server.workflow_run AS a ON a.tenant=$1 AND a.service_schema=$4 AND a.generation=1
+                    AND a.workflow_name=b.workflow_name AND a.workflow_version=b.workflow_version
+                    AND a.scope=m.scope || chr(31) || 'fork:' || replace(b.barrier_id::text, '-', '') || ':' || arm.idx::text
+            )
+            SELECT scope FROM members WHERE scope <> $2
+            """, connection);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(generation);
+        cmd.Parameters.AddWithValue(schema);
+        cmd.Parameters.AddWithValue(Bifrost.Services.Compilation.PortableLimits.MaximumForkArms);
+        var scopes = new List<string>();
+        await using var rows = await cmd.ExecuteReaderAsync(token);
+        while (await rows.ReadAsync(token))
+        {
+            scopes.Add(rows.GetString(0));
+        }
+
+        return scopes.ToArray();
+    }
+
     internal static async Task<List<ResolvedKernelWork>> SearchKernelWorkAsync(
         NpgsqlDataSource dataSource,
         string serviceSchema,
@@ -1881,6 +1926,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         DateTimeOffset admittedBefore,
         string? scope,
         long? generation,
+        string[] forkScopes,
         string? physicalPool,
         int limit,
         DateTimeOffset? afterAdmittedAt,
@@ -1913,6 +1959,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             NpgsqlDbType = NpgsqlDbType.Uuid,
             Value = afterWorkId is { } cursorWork ? cursorWork : DBNull.Value,
         });
+        cmd.Parameters.AddWithValue(forkScopes);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
