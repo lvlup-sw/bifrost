@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.DependencyInjection;
@@ -203,12 +204,16 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End);
         var ticket = arrival.Approval;
         var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, arrival.Grant!, ticket.DecisionId!.Value,
-            ticket.Outcome!.Value.ToString(), ticket.Actor, ticket.DecidedAt!.Value);
+            ticket.Outcome!.Value.ToString(), ticket.Actor, activation.PortableService is null
+                ? ticket.DecidedAt!.Value
+                : DateTimeOffset.FromUnixTimeMilliseconds(ticket.DecidedAt!.Value.ToUnixTimeMilliseconds()));
         var completion = new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
             run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
             arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
-        var projected = bindings.Invoke(emission.Projection,
-            [run.State, JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt)]);
+        var receiptInput = activation.PortableService is not null
+            ? PortableInputs.Receipt(completion)
+            : JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt);
+        var projected = bindings.Invoke(emission.Projection, [run.State, receiptInput]);
         if (projected.Deserialize(codec.Json) is not IWorkflowTerminalMessage message || message.GetType() != codec.Json.Type || message.EmissionId != id)
         {
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");
@@ -239,7 +244,9 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
     {
         var schema = StringPool.Shared.GetOrAdd(emission.Projection.OutputSchema);
-        var digest = activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
+        var digest = activation.PortableService is { } program
+            ? program.Graph.Schemas.Single(entry => entry.Id == schema).Digest
+            : activation.Manifest.CoordinatorReaders.Single(reader => reader.Name == schema).Digest;
         if (!this.catalog.TryGetValue((schema, emission.MessageVersion, digest), out var codec))
         {
             throw new InvalidOperationException($"Missing terminal codec for {schema} version {emission.MessageVersion} and reader {digest}.");

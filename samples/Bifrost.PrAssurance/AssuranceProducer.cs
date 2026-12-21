@@ -22,7 +22,7 @@ internal sealed class AssuranceProducer : IDurableWorkflowStartPolicy
         services.AddScoped<IDurableWorkflowStartPolicy>(s => s.GetRequiredService<AssuranceProducer>());
         services.AddScoped(s => s.GetRequiredService<AssuranceProducer>().Principal);
         services.AddScoped<AssuranceIngress>();
-        services.AddDurableWorkflowStarts(AssuranceJson.Options);
+        services.AddDurableWorkflowStarts(AssuranceJson.State);
     }
 
     internal void Authorize(ReviewSnapshot snapshot, string actor)
@@ -52,7 +52,9 @@ internal sealed class AssuranceProducer : IDurableWorkflowStartPolicy
 
         var allowed = this.authorizedRepair is { } repair
             ? Matches(AssuranceDefinition.Workflows.RepairFindingV1) && AssuranceJson.Read<RepairState>(state) == repair
-            : Matches(AssuranceDefinition.Workflows.ReviewGenerationV1) && AssuranceJson.Read<ReviewState>(state).Snapshot == this.Snapshot;
+                && repair.Operation == this.Snapshot.RepairOperation() && repair.Candidate is null && repair.PendingReview is null
+            : Matches(AssuranceDefinition.Workflows.ReviewGenerationV1) && AssuranceJson.Read<ReviewState>(state) is
+                { Evidence: null, PendingReview: null } review && review.Snapshot == this.Snapshot && review.Operation == this.Snapshot.ReviewOperation();
         if (!allowed)
         {
             return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Forbidden));
