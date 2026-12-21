@@ -529,7 +529,6 @@ internal static class ServerRecoveryRehearsal
         serverBuilder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
-            opts.DefaultHandlerBaseUri = workerUri;
             opts.DefaultPoolCapacity = 16;
             opts.StepLeaseDuration = stepLeaseDuration;
             opts.EnableBackgroundRecovery = enableBackgroundRecovery;
@@ -538,6 +537,8 @@ internal static class ServerRecoveryRehearsal
         });
 
         var serverApp = serverBuilder.Build();
+        serverApp.Services.GetRequiredService<ServerHandlerEndpointRegistry>()
+            .RegisterDeployment(Tenant, DeploymentId, workerUri);
         serverApp.MapBifrostServer();
         await serverApp.StartAsync();
 
