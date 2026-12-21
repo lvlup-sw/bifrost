@@ -32,6 +32,84 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    public async Task ManualSupervisorRetriesTheSelectedGenerationAfterItsLockIsReleased()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner,
+            supervisedLimits: NewSupervisorLimits());
+        var kernel = fixture.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        var run = fixture.NewRun();
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        DispatchIntent intent;
+        using (await kernel.HoldPoolSweepsAsync(CancellationToken.None))
+        {
+            intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+            await using var command = new NpgsqlCommand(
+                "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE",
+                connection, transaction);
+            command.Parameters.AddWithValue(run.Tenant);
+            command.Parameters.AddWithValue(run.Scope);
+            await Assert.That(await command.ExecuteScalarAsync()).IsEqualTo((object)run.Generation);
+        }
+
+        async Task<Guid?> ReadWorkAsync() => await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
+            run.Tenant, intent.InvocationId) as Guid?;
+
+        await kernel.SweepPoolAsync(fixture.PhysicalPool, false, CancellationToken.None);
+        await Assert.That(await ReadWorkAsync()).IsNull();
+        await transaction.CommitAsync();
+        var work = await fixture.WaitForAsync("admission after releasing the generation lock", ReadWorkAsync);
+        await Assert.That(await fixture.Supervisor.ClaimAsync(intent.Address, work)).IsNotNull();
+    }
+
+    [Test]
+    public async Task SiblingWorkflowsShareGenerationUntilReplacementFencesBothApprovals()
+    {
+        var service = Service.Create("sibling-review");
+        var number = new Schema<int>(Schema);
+        var job = service.Job("execute", 1, number, number).In(service.Pool("logical")).Handler("durable.execute");
+        foreach (var name in new[] { "review", "repair" })
+        {
+            service.Workflow(name, 1, number)
+                .Approval("gate", TerminalEmissionProbe.Grant, "work", "rejected")
+                .Dispatch("work", job, d => d
+                    .Request("durable.request", Project)
+                    .Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce))
+                .End("rejected");
+        }
+
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        await using var fixture = await Fixture.StartAsync(service: compiled, supervisedLimits: NewSupervisorLimits());
+        var review = fixture.NewRun() with { Workflow = new("review", 1) };
+        var repair = review with { Workflow = new("repair", 1) };
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        await fixture.Coordinator.StartAsync(review, Json(1), inputs);
+        var first = (await fixture.ReadRunOrKernelAsync(review))!;
+        await fixture.Coordinator.StartAsync(repair, Json(2), inputs);
+        var second = (await fixture.ReadRunOrKernelAsync(repair))!;
+        await Assert.That(first.CursorId).IsNotNull();
+        await Assert.That(second.CursorId).IsNotNull();
+        await Assert.That((await fixture.ReadRunOrKernelAsync(review))!.CursorId).IsEqualTo(first.CursorId);
+
+        var next = review with { Generation = 2 };
+        await fixture.Coordinator.StartAsync(next, Json(3), inputs);
+        foreach (var prior in new[] { first, second })
+        {
+            var stale = await fixture.Coordinator.DecideApprovalAsync(prior.Run, prior.CursorId!.Value,
+                new WorkflowApprovalDecision(Guid.NewGuid(), "operator", true, new HashSet<string> { TerminalEmissionProbe.Grant }));
+            await Assert.That(stale.Receipt).IsNull();
+            await Assert.That(stale.NextIntent).IsNull();
+        }
+
+        var current = (await fixture.ReadRunOrKernelAsync(next))!;
+        await Assert.That(current.Run.Generation).IsEqualTo(2L);
+        await Assert.That(current.CursorId).IsNotNull();
+    }
+
+    [Test]
     public async Task InFlightKernelStepIsFoundByStatusAndSearchAndStopEndsTheRun()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

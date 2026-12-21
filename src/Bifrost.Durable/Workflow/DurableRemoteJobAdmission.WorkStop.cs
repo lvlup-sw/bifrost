@@ -72,14 +72,15 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var address = target.Visit.Intent.Address;
+        var ownedLease = target.IsKernelProjection ? transactions.EmbeddedKernel?.EffectFreeCarrierLease(address, workId) : null;
         return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope),
-            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, expectedRevision, reason, token, handoff), cancellationToken);
+            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, expectedRevision, reason, token, handoff, ownedLease), cancellationToken);
     }
 
     private async Task<RemoteJobWorkStop> StageWorkStopAsync(
         WorkflowTransactionContext context, IRemoteWorkflowWorkStopAccess stopAccess, RemoteJobPrincipal principal,
-        JobKeyV1 job, DispatchAddress address, Guid workId, Guid decisionId, long expectedRevision, string reason, CancellationToken cancellationToken, ImportedWorkHandoff? handoff = null)
+        JobKeyV1 job, DispatchAddress address, Guid workId, Guid decisionId, long expectedRevision, string reason, CancellationToken cancellationToken, ImportedWorkHandoff? handoff = null, Guid? ownedLease = null)
     {
         var tx = context.Transaction;
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
@@ -128,7 +129,7 @@ internal sealed partial class DurableRemoteJobAdmission
         bool launched = await Supervisor.SqlSupervisorAndBatchStore.HasAnyLaunchForWorkAsync(
             context, workId, cancellationToken);
         var stopped = await allocator.RequestStopAsync(tx, address.Tenant, workId, decisionId, principal.ActorId, reason, cancellationToken,
-            neverLaunched: !launched);
+            neverLaunched: !launched, effectFreeCarrierLease: ownedLease);
         if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { } stopReceipt })
         {
             return new(RemoteJobWorkStopStatus.Conflict);

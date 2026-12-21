@@ -61,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
         await AssertRetiredDirectAsync(true, ct);
     }
 
-    private static async Task AssertRetiredDirectAsync(bool shutdown, CancellationToken ct)
+    private static async Task AssertRetiredDirectAsync(bool shutdown, CancellationToken ct, bool carrier = true)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -71,6 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         var budget = shutdown ? TimeSpan.FromSeconds(30) : TimeSpan.FromSeconds(2);
         await using var fixture = await Fixture.StartAsync(
             supervisedLimits: NewSupervisorLimits() with { ExecutionTimeout = budget },
+            allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, MaximumAdmissionWindow = carrier ? TimeSpan.FromHours(1) : null },
             polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
             effects: true, effectPlan: new FixtureRerunEffectPlan(),
             configureProducer: services => services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(250)),
@@ -92,10 +93,19 @@ public sealed partial class WorkflowCoordinatorTests
             work = (await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value;
             if (shutdown) fixture.Services.GetRequiredService<DurableWorkerDrain>().BeginDrain();
             await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-            await fixture.WaitForAsync("noncooperative execution to enter review",
-                async () => await fixture.FindOutcomeAsync(run.Tenant, work, 1) is null ? null : work, ct);
-            var receipt = (await fixture.FindOutcomeAsync(run.Tenant, work, 1))!;
-            await Assert.That(receipt.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+            if (carrier)
+            {
+                await fixture.WaitForAsync("noncooperative execution to enter review",
+                    async () => await fixture.FindOutcomeAsync(run.Tenant, work, 1) is null ? null : work, ct);
+                var receipt = (await fixture.FindOutcomeAsync(run.Tenant, work, 1))!;
+                await Assert.That(receipt.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+            }
+            else
+            {
+                await fixture.WaitForAsync("noncooperative slot to enter review",
+                    async () => await KernelRunStatusAsync(run.Tenant, run.Scope) == "ReviewRequired" ? work : null, ct);
+            }
+
             await Assert.That(finished.Task.IsCompleted).IsFalse();
         }
         finally
@@ -104,8 +114,16 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await finished.Task.WaitAsync(ct);
-        await Assert.That((await fixture.FindOutcomeAsync(run.Tenant, work, 1))!.Outcome.Kind)
-            .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+        if (carrier)
+        {
+            await Assert.That((await fixture.FindOutcomeAsync(run.Tenant, work, 1))!.Outcome.Kind)
+                .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+        }
+        else
+        {
+            await Assert.That(await KernelRunStatusAsync(run.Tenant, run.Scope)).IsEqualTo("ReviewRequired");
+        }
+
         await Assert.That(Volatile.Read(ref calls)).IsEqualTo(1);
     }
 }

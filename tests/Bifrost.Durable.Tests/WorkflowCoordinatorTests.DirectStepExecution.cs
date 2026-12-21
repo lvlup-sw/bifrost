@@ -17,6 +17,15 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task StalledAttemptOnDirectSlotCannotFinishAfterRetirement(bool shutdown)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await AssertRetiredDirectAsync(shutdown, timeout.Token, carrier: false);
+    }
+
     /// <summary>
     /// Verifies that in-process routes without external work, spend budgets, or dependency quotas execute steps
     /// directly via <see cref="IStepExecutor"/> with zero supervisor or launch-output documents.

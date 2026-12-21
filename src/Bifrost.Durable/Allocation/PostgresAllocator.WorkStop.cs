@@ -12,7 +12,7 @@ public sealed partial class PostgresAllocator
             UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
                 outcome_kind = CASE
-                    WHEN $7 AND i.foreign_leased IS FALSE THEN 3::smallint
+                    WHEN $7 AND (i.foreign_leased IS FALSE OR $8::uuid IS NOT NULL) THEN 3::smallint
                     WHEN i.ever_leased IS DISTINCT FROM false OR i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL THEN 4::smallint
                     ELSE 3::smallint
                 END,
@@ -21,6 +21,7 @@ public sealed partial class PostgresAllocator
                 lease_expires_at = NULL
             FROM timing
             WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $3 AND i.outcome_kind IS NULL AND i.revision = 0
+                AND ($8::uuid IS NULL OR (i.lease_id = $8 AND i.lease_expires_at > timing.now AND i.external_recheck_at IS NULL))
                 AND NOT EXISTS (
                     SELECT 1 FROM bifrost_allocation.outcome AS prior
                     WHERE prior.tenant = $1 AND prior.work_id = $2 AND prior.decision_id = $4
@@ -58,7 +59,7 @@ public sealed partial class PostgresAllocator
     // when a lease was granted.
     internal async Task<OutcomeResult> RequestStopAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid decisionId, string actor, string reason, CancellationToken cancellationToken,
-        bool neverLaunched = false)
+        bool neverLaunched = false, Guid? effectFreeCarrierLease = null)
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
@@ -79,6 +80,7 @@ public sealed partial class PostgresAllocator
         AddTextParam(write, actor);
         AddTextParam(write, reason);
         AddBoolParam(write, neverLaunched);
+        write.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)effectFreeCarrierLease ?? DBNull.Value);
 
         AllocationOutcomeReceipt receipt;
         await using (var reader = await write.ExecuteReaderAsync(cancellationToken))

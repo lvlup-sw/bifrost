@@ -5,18 +5,20 @@ namespace Bifrost.Durable.Allocation;
 public sealed partial class PostgresAllocator
 {
     internal static async Task<IReadOnlyList<AllocationReceipt>> FindRetainedScopePageAsync(
-        NpgsqlTransaction transaction, string tenant, string scope, long generation, DateTimeOffset from, DateTimeOffset before,
+        NpgsqlTransaction transaction, string tenant, string scope, long generation, string[] forkScopes,
+        DateTimeOffset from, DateTimeOffset before,
         AllocationReceipt? after, int limit, CancellationToken cancellationToken)
     {
         await using var command = Command(transaction, """
             SELECT invocation_id, work_id, admitted_at
             FROM bifrost_allocation.intent
-            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND work_id IS NOT NULL AND pruned_at IS NULL
+            WHERE tenant = $1 AND ((scope = $2 AND generation = $3) OR (scope = ANY($9) AND generation = 1))
+              AND work_id IS NOT NULL AND pruned_at IS NULL
               AND admitted_at >= $4 AND admitted_at < $5 AND (admitted_at, work_id) > ($6, $7)
             ORDER BY admitted_at, work_id
             LIMIT $8
             """, tenant, scope, generation, from.ToUniversalTime(), before.ToUniversalTime(),
-            after?.AdmittedAt ?? from.ToUniversalTime(), after?.WorkId ?? Guid.Empty, limit);
+            after?.AdmittedAt ?? from.ToUniversalTime(), after?.WorkId ?? Guid.Empty, limit, forkScopes);
         return await ReadSearchReceiptsAsync(command, limit, cancellationToken);
     }
 

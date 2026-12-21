@@ -893,8 +893,16 @@ public sealed partial class WorkflowCoordinatorTests
             var snapshot = EmbeddedWorkflowKernelStore.ToRunSnapshot(row);
             await using var query = inspector.CreateCommand(
                 """
-                SELECT step_ord, node_key, invocation_id, work_id, outcome_revision, effect_id, fork_id, arm_index, rolled_back
-                FROM bifrost_server.workflow_compensation_ledger WHERE run_id=$1 ORDER BY step_ord
+                WITH RECURSIVE owners(run_id) AS (
+                    SELECT $1::uuid
+                    UNION
+                    SELECT a.run_id FROM owners AS o
+                    JOIN bifrost_server.workflow_join_barrier AS b ON b.parent_run_id = o.run_id
+                    JOIN bifrost_server.workflow_arm_outcome AS a ON a.barrier_id = b.barrier_id
+                )
+                SELECT l.step_ord, l.node_key, l.invocation_id, l.work_id, l.outcome_revision, l.effect_id, l.fork_id, l.arm_index, l.rolled_back
+                FROM owners AS o JOIN bifrost_server.workflow_compensation_ledger AS l ON l.run_id = o.run_id
+                ORDER BY l.recorded_at, l.arm_index NULLS FIRST, l.step_ord
                 """);
             query.Parameters.AddWithValue(row.RunId);
             var entries = ImmutableArray.CreateBuilder<CompletedVisitEntry>();
@@ -906,7 +914,9 @@ public sealed partial class WorkflowCoordinatorTests
                     reader.GetBoolean(8)));
             }
 
-            return snapshot with { CompletedVisits = entries.ToImmutable() };
+            await using var connection = await inspector.OpenConnectionAsync();
+            var recorded = await EmbeddedWorkflowKernelStore.TryReadKernelRollbackStateInTxAsync(connection, null, row.RunId, default);
+            return snapshot with { CompletedVisits = entries.ToImmutable(), Rollback = recorded ?? snapshot.Rollback };
         }
 
         public Task<KernelRunSnapshot?> ReadRunOrKernelAsync(WorkflowRunIdentity run) => this.ReadRunAsync(run);
@@ -1253,7 +1263,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await host.Services.MigrateBifrostWorkflowEffectsAsync();
                 }
 
-                if (!listen && supervisedRunner is null && host.Services.GetService<EmbeddedWorkflowKernelService>() is { } manual)
+                if (!listen && !productionFastPath && supervisedRunner is null && host.Services.GetService<EmbeddedWorkflowKernelService>() is { } manual)
                 {
                     manual.ExplicitWaitDelivery = true;
                 }

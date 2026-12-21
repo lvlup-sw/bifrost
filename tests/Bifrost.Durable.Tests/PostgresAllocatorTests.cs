@@ -170,6 +170,36 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
+    public async Task AnEffectFreeCarrierStopMustStillOwnTheLeaseAfterTheLockWait()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var owner = await dataSource.OpenConnectionAsync();
+        await using var caller = await dataSource.OpenConnectionAsync();
+        await using var audit = await dataSource.OpenConnectionAsync();
+        var request = NewRequest();
+        var work = await this.AdmitAsync(owner, request);
+        var first = await InTransactionAsync(owner, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
+        await using var held = await owner.BeginTransactionAsync();
+        await ExecuteAsync(owner, held,
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
+            request.Tenant, work);
+        var blocked = StopAsync(first!.LeaseId);
+        await WaitUntilBlockedAsync(audit, caller.ProcessID);
+        await held.CommitAsync();
+        await Assert.That((await blocked).Status).IsEqualTo(OutcomeStatus.Stale);
+        var active = await InTransactionAsync(owner, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
+        await Assert.That((await StopAsync(first.LeaseId)).Status).IsEqualTo(OutcomeStatus.Stale);
+        await Assert.That(await InTransactionAsync(owner, tx => this.allocator.FindOutcomeAsync(tx, request.Tenant, work, 1))).IsNull();
+        var stopped = await StopAsync(active!.LeaseId);
+        await Assert.That(stopped.Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That(stopped.Receipt!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Cancelled);
+
+        Task<OutcomeResult> StopAsync(Guid lease) =>
+            InTransactionAsync(caller, tx => this.allocator.RequestStopAsync(tx, request.Tenant, work, Guid.NewGuid(),
+                "operator", "withdraw", CancellationToken.None, neverLaunched: true, effectFreeCarrierLease: lease));
+    }
+
+    [Test]
     public async Task ExpiredLeaseCannotWriteBeforeOrAfterReplacementAndOutcomeCanRollBack()
     {
         await using var dataSource = await this.StartAsync();

@@ -369,7 +369,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
             UPDATE bifrost_server.workflow_run AS r
             SET staged_dispatch = r.staged_dispatch || jsonb_build_object(
-                'aw', CASE WHEN $7::interval IS NULL THEN to_jsonb(i.deadline)
+                'aw', CASE WHEN $7::interval IS NULL THEN
+                               to_jsonb(regexp_replace(r.staged_dispatch->>'u', '(\.[0-9]{6})[0-9]', '\1')::timestamptz)
                            WHEN (r.staged_dispatch->>'u')::timestamptz <= least(i.deadline, sample.at + $7::interval)
                            THEN r.staged_dispatch->'u' ELSE to_jsonb(least(i.deadline, sample.at + $7::interval)) END,
                 'at', $6::uuid, 'ac', $8::boolean)
@@ -414,7 +415,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     internal static async Task<AdmissionStatus?> CheckManualAdmissionAsync(
-        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken,
+        string? deadlineUtc = null, TimeSpan? maximumWindow = null)
     {
         var tx = context.Transaction;
         var pending = await ReadManualIntentAsync(tx, address, cancellationToken);
@@ -447,12 +449,14 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return AdmissionStatus.UnknownInvocation;
             }
 
+            opened = await row.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
             if (!row.GetBoolean(0))
             {
-                return null;
+                return maximumWindow is { } window &&
+                    DateTimeOffset.TryParse(deadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
+                    deadline - opened > window
+                    ? AdmissionStatus.ReplayWindowTooLong : null;
             }
-
-            opened = await row.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
         }
 
         await DurableWorkflowDocuments.OpenCaseAsync(
@@ -679,13 +683,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         LIMIT 1
         """;
 
-    private const string HasAnyKernelRunInScopeSql = """
+    private const string HasNewerKernelRunInScopeSql = """
         SELECT EXISTS (
             SELECT 1
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.tenant = $1
               AND wr.scope = $2
-              AND wr.generation >= $3)
+              AND wr.generation > $3)
         """;
 
     private const string HasKernelRunForServiceScopeSql = """
@@ -947,11 +951,15 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.active_work_id = s.work_id
           AND s.taken_at >= $3
           AND s.taken_at < $4
-          AND ($5::text IS NULL OR s.scope = $5)
-          AND ($6::bigint IS NULL OR wr.generation = $6)
+          AND ($5::text IS NULL OR (s.scope = $5 AND wr.generation = $6)
+               OR (wr.generation = 1 AND s.scope = ANY($11)))
           AND ($7::text IS NULL OR s.pool = $7)
-          AND ($9::timestamptz IS NULL OR (s.taken_at, s.work_id) < ($9::timestamptz, $10::uuid))
-        ORDER BY s.taken_at DESC, s.work_id DESC
+          AND ($9::timestamptz IS NULL OR CASE WHEN $5::text IS NULL
+               THEN (s.taken_at, s.work_id) < ($9::timestamptz, $10::uuid)
+               ELSE (s.taken_at, s.work_id) > ($9::timestamptz, $10::uuid) END)
+        ORDER BY CASE WHEN $5::text IS NOT NULL THEN s.taken_at END,
+                 CASE WHEN $5::text IS NOT NULL THEN s.work_id END,
+                 s.taken_at DESC, s.work_id DESC
         LIMIT $8
         """;
 
@@ -1090,7 +1098,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using var cmd = new NpgsqlCommand(
             """
             SELECT (cp.staged_dispatch->>'i')::uuid, r.revision
-            FROM bifrost_server.workflow_run AS r
+            FROM bifrost_server.workflow_run_generations AS r
             JOIN bifrost_server.workflow_checkpoint AS cp ON cp.run_id = r.run_id
                 AND cp.generation = r.generation AND cp.revision = r.revision - 1
             WHERE r.tenant = $1 AND r.scope = $2 AND r.workflow_name = $3 AND r.workflow_version = $4
@@ -1194,7 +1202,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0,
-                reader.GetBoolean(5) || (resumed && !reader.IsDBNull(2) && reader.GetInt32(2) == (int)AllocationOutcomeKind.Cancelled));
+                reader.GetBoolean(5) || (resumed && !await reader.IsDBNullAsync(2, cancellationToken) && reader.GetInt32(2) == (int)AllocationOutcomeKind.Cancelled));
         }
 
         var state = work.TerminalOutcome switch
@@ -1355,11 +1363,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             return row;
         }
 
+        DateTimeOffset? carrierExpiry = null;
         if (ToRunSnapshot(row).CurrentInvocation is { } invocation)
         {
             await using var inspect = new NpgsqlCommand(
                 """
-                SELECT lease_id IS NOT NULL OR outcome_kind IS NOT NULL OR ever_leased IS TRUE OR external_recheck_at IS NOT NULL
+                SELECT outcome_kind IS NOT NULL OR external_recheck_at IS NOT NULL, ever_leased IS TRUE,
+                       work_id, lease_id, lease_expires_at
                 FROM bifrost_allocation.intent
                 WHERE tenant=$1 AND invocation_id=$2 AND scope=$3 AND generation=$4
                 FOR UPDATE
@@ -1368,9 +1378,26 @@ internal static partial class EmbeddedWorkflowKernelStore
             inspect.Parameters.AddWithValue(invocation);
             inspect.Parameters.AddWithValue(run.Scope);
             inspect.Parameters.AddWithValue(run.Generation);
-            if (await inspect.ExecuteScalarAsync(token) is true)
+            await using var reader = await inspect.ExecuteReaderAsync(token);
+            if (await reader.ReadAsync(token))
             {
-                return row;
+                if (reader.GetBoolean(0))
+                {
+                    return row;
+                }
+
+                bool leased = !await reader.IsDBNullAsync(3, token);
+                if (reader.GetBoolean(1) || leased)
+                {
+                    if (plan.Step is not null || !leased || await reader.IsDBNullAsync(2, token) || await reader.IsDBNullAsync(4, token) ||
+                        transactions.EmbeddedKernel?.OwnsActiveCarrier(new(run.Tenant, run.Scope, run.Generation, invocation),
+                            reader.GetGuid(2), reader.GetGuid(3)) != true)
+                    {
+                        return row;
+                    }
+
+                    carrierExpiry = await reader.GetFieldValueAsync<DateTimeOffset>(4, token);
+                }
             }
         }
 
@@ -1427,28 +1454,35 @@ internal static partial class EmbeddedWorkflowKernelStore
             await StageManualAdmissionsAsync(context, transactions, applied, null, token);
             onRollback?.Invoke(applied);
         }
-        else if (await CancelKernelRunAsync(transactions.DataSource, tx, schema, run, active, decision, actor, reason, token) is not { Status: "Cancelled" })
+        else if (await CancelKernelRunAsync(transactions.DataSource, tx, schema, run, active, decision, actor, reason, token)
+            is not { Status: "Cancelled" } cancelled || carrierExpiry <= cancelled.UpdatedAt)
         {
             await tx.RollbackAsync(before, token);
             return row;
         }
 
-        if (ToRunSnapshot(row).CurrentInvocation is { } withdrawn)
+        if ((carrierExpiry is not null || transactions.EmbeddedKernel is { AcceptsManualAdmission: true }) &&
+            ToRunSnapshot(row).CurrentInvocation is { } withdrawn)
         {
             await using var release = new NpgsqlCommand(
                 """
                 WITH closed AS (
                     UPDATE bifrost_allocation.intent
-                    SET outcome_kind=3, revision=revision+1
+                    SET outcome_kind=3, revision=revision+1, lease_id=NULL, lease_expires_at=NULL
                     WHERE tenant=$1 AND invocation_id=$2 AND generation=$3 AND scope=$4
                         AND outcome_kind IS NULL AND work_id IS NOT NULL
-                    RETURNING work_id, revision
+                    RETURNING work_id, revision, pool, dispatch_shard, fast_claim, fairness_key
+                ), lowered AS MATERIALIZED (
+                    SELECT bifrost_server.lower_pool_counts_v1(ARRAY[pool], ARRAY[$1::text])
+                    FROM closed WHERE dispatch_shard IS NULL AND fast_claim AND fairness_key IS NULL
                 ), recorded AS (
                     INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
                     SELECT $1, closed.work_id, closed.revision, 3, $5, r.updated_at FROM closed
                     CROSS JOIN bifrost_server.workflow_run r WHERE r.run_id=$6
+                ), removed AS (
+                    DELETE FROM bifrost_allocation.workflow_pending WHERE tenant=$1 AND invocation_id=$2
                 )
-                DELETE FROM bifrost_allocation.workflow_pending WHERE tenant=$1 AND invocation_id=$2
+                SELECT count(*) FROM lowered
                 """, tx.Connection, tx);
             release.Parameters.AddWithValue(run.Tenant);
             release.Parameters.AddWithValue(withdrawn);
@@ -1635,7 +1669,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             cancellationToken);
     }
 
-    internal static async ValueTask<bool> HasAnyKernelRunInScopeAsync(
+    internal static async ValueTask<bool> HasNewerKernelRunInScopeAsync(
         NpgsqlDataSource dataSource,
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
@@ -1649,7 +1683,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return false;
         }
 
-        await using var cmd = new NpgsqlCommand(HasAnyKernelRunInScopeSql, connection, transaction);
+        await using var cmd = new NpgsqlCommand(HasNewerKernelRunInScopeSql, connection, transaction);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(scope);
         cmd.Parameters.AddWithValue(minGeneration);
@@ -2367,6 +2401,47 @@ internal static partial class EmbeddedWorkflowKernelStore
             ExplicitStepOutcome: explicitOutcome);
     }
 
+    /// <summary>Resolve actual arms through the authorized generation and its barriers, excluding independent child runs.</summary>
+    internal static async Task<string[]> ReadForkScopesAsync(
+        NpgsqlDataSource database, string schema, string tenant, string scope, long generation, CancellationToken token)
+    {
+        await using var connection = await database.OpenConnectionAsync(token);
+        if (!await IsWorkflowSchemaPresentAsync(database, connection, null, token))
+        {
+            return [];
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            WITH RECURSIVE members AS (
+                SELECT run_id, scope FROM bifrost_server.workflow_run_generations
+                WHERE tenant=$1 AND scope=$2 AND generation=$3 AND service_schema=$4
+                UNION ALL
+                SELECT a.run_id, a.scope FROM members AS m
+                JOIN bifrost_server.workflow_join_barrier AS b ON b.parent_run_id=m.run_id
+                    AND b.service_schema=$4 AND b.tenant=$1 AND b.scope=m.scope
+                CROSS JOIN generate_series(0, $5 - 1) AS arm(idx)
+                JOIN bifrost_server.workflow_run AS a ON a.tenant=$1 AND a.service_schema=$4 AND a.generation=1
+                    AND a.workflow_name=b.workflow_name AND a.workflow_version=b.workflow_version
+                    AND a.scope=m.scope || chr(31) || 'fork:' || replace(b.barrier_id::text, '-', '') || ':' || arm.idx::text
+            )
+            SELECT scope FROM members WHERE scope <> $2
+            """, connection);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(scope);
+        cmd.Parameters.AddWithValue(generation);
+        cmd.Parameters.AddWithValue(schema);
+        cmd.Parameters.AddWithValue(Bifrost.Services.Compilation.PortableLimits.MaximumForkArms);
+        var scopes = new List<string>();
+        await using var rows = await cmd.ExecuteReaderAsync(token);
+        while (await rows.ReadAsync(token))
+        {
+            scopes.Add(rows.GetString(0));
+        }
+
+        return scopes.ToArray();
+    }
+
     internal static async Task<List<ResolvedKernelWork>> SearchKernelWorkAsync(
         NpgsqlDataSource dataSource,
         string serviceSchema,
@@ -2375,6 +2450,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         DateTimeOffset admittedBefore,
         string? scope,
         long? generation,
+        string[] forkScopes,
         string? physicalPool,
         int limit,
         DateTimeOffset? afterAdmittedAt,
@@ -2407,6 +2483,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             NpgsqlDbType = NpgsqlDbType.Uuid,
             Value = afterWorkId is { } cursorWork ? cursorWork : DBNull.Value,
         });
+        cmd.Parameters.AddWithValue(forkScopes);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

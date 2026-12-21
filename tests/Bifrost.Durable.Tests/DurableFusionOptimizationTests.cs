@@ -5,7 +5,6 @@ using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -265,9 +264,6 @@ public sealed class DurableFusionOptimizationTests
                 .Throws<JsonException>();
         }
 
-        var readOutcomeMethod = typeof(DurableCoordinator).GetMethod("ReadOutcomeAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var readOutcome = readOutcomeMethod.CreateDelegate<Func<WorkflowTransactionContext, DispatchIntent, OutcomeNotification, AllocationOutcomeReceipt, CancellationToken, Task<CommittedDispatchOutcome?>>>();
-
         var run = new WorkflowRunIdentity(TenantId, "scope-res", 1, new VersionedKey("wf", 1), new string('a', 64))
         {
             ActivationId = new string('b', 64),
@@ -302,10 +298,9 @@ public sealed class DurableFusionOptimizationTests
         var sessionValid = CreateSingleResultSession(
             docKey,
             new WorkflowResultDocument(docKey, address, run.ActivationId!, SchemaName, validDigest, validResultJson));
-        var ctxValid = CreateMockTransactionContext(sessionValid, invocationId);
 
-        var firstRead = await readOutcome(ctxValid, intent, notice, receipt, CancellationToken.None);
-        var secondRead = await readOutcome(ctxValid, intent, notice, receipt, CancellationToken.None);
+        var firstRead = await DurableCoordinator.ReadOutcomeAsync(sessionValid, intent, notice, receipt, CancellationToken.None);
+        var secondRead = await DurableCoordinator.ReadOutcomeAsync(sessionValid, intent, notice, receipt, CancellationToken.None);
         await Assert.That(firstRead).IsNotNull();
         await Assert.That(secondRead).IsNotNull();
         await Assert.That(secondRead!.Result.GetProperty("value").GetInt32()).IsEqualTo(123);
@@ -313,11 +308,11 @@ public sealed class DurableFusionOptimizationTests
         var sessionTamperedJson = CreateSingleResultSession(
             docKey,
             new WorkflowResultDocument(docKey, address, run.ActivationId!, SchemaName, validDigest, """{"status":"ok","value":999}"""));
-        var tamperedRead = await readOutcome(CreateMockTransactionContext(sessionTamperedJson, invocationId), intent, notice, receipt, CancellationToken.None);
+        var tamperedRead = await DurableCoordinator.ReadOutcomeAsync(sessionTamperedJson, intent, notice, receipt, CancellationToken.None);
         await Assert.That(tamperedRead).IsNull();
 
         var sessionDeleted = CreateSingleResultSession(docKey, null);
-        var deletedRead = await readOutcome(CreateMockTransactionContext(sessionDeleted, invocationId), intent, notice, receipt, CancellationToken.None);
+        var deletedRead = await DurableCoordinator.ReadOutcomeAsync(sessionDeleted, intent, notice, receipt, CancellationToken.None);
         await Assert.That(deletedRead).IsNull();
     }
 
@@ -944,26 +939,6 @@ public sealed class DurableFusionOptimizationTests
         void DurableRecordStore.ITestRecordOverride.Store(string kind, string key, Guid guidId, object? entity, bool deleted)
         {
         }
-    }
-
-    private static WorkflowTransactionContext CreateMockTransactionContext(DurableRecordSession session, Guid invocationId)
-    {
-        var outbox = new NoopOutboxSession();
-        return new WorkflowTransactionContext(null!, session, outbox, ExecutionTransaction.Resume, invocationId, null, null);
-    }
-
-    private sealed class NoopOutboxSession : IDurableOutboxSession
-    {
-        public ValueTask SendAsync<T>(
-            T message,
-            DateTimeOffset? scheduledTime = null,
-            IReadOnlyDictionary<string, string?>? headers = null,
-            CancellationToken cancellationToken = default)
-            where T : class =>
-            ValueTask.CompletedTask;
-
-        public Task FlushOutgoingMessagesAsync(CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
     }
 
     private static string ResolveShortSocketDirectory()

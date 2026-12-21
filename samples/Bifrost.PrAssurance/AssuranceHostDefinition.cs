@@ -45,6 +45,10 @@ internal static class AssuranceHostDefinition
     {
         Listen = [new(Outcomes) { DurableInbox = true }, new(Cases) { DurableInbox = true }],
         Handlers = [typeof(DurableOutcomeHandler), typeof(DurableApprovalTimeoutHandler), typeof(AssuranceCaseHandler)],
+    };
+
+    internal static WolverineRole TerminalPublisher { get; } = new()
+    {
         TerminalMessages = new(Cases)
         {
             Contracts =
@@ -71,6 +75,11 @@ internal static class AssuranceHostDefinition
             new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" },
             RegisterCustomRecords);
         Shared.Apply(options);
+        if ((role & (AssuranceRole.Coordinator | AssuranceRole.Dispatcher)) != 0)
+        {
+            TerminalPublisher.Apply(options);
+        }
+
         if (role.HasFlag(AssuranceRole.Coordinator))
         {
             Coordinator.Apply(options);
