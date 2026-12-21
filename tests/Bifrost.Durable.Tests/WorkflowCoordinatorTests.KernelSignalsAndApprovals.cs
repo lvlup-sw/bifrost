@@ -481,8 +481,6 @@ public sealed partial class WorkflowCoordinatorTests
 {
     /// <summary>
     /// Three early signals are buffered and consumed in arrival order, with the same result on both paths.
-    /// The kernel run can have more revisions than the document run: the kernel protocol commits each wait registration
-    /// and each consumed signal as its own transition (DR-7), so the revisions are compared with "at least".
     /// </summary>
     [Test]
     [Arguments(true)]
@@ -491,20 +489,20 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         string workflowKey = imperative ? "imperative-three-signal-fifo" : "fluent-three-signal-fifo";
-        var martenObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, useWorkflowKernel: false);
-        var kernelObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, useWorkflowKernel: true);
+        var windowedObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, plainPool: false);
+        var kernelObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, plainPool: true);
 
         await Assert.That(kernelObs.FirstSignalDisposition).IsEqualTo(WorkflowSignalDisposition.Buffered);
         await Assert.That(kernelObs.DuplicateDisposition).IsEqualTo(WorkflowSignalDisposition.Duplicate);
         await Assert.That(kernelObs.ConflictDisposition).IsEqualTo(WorkflowSignalDisposition.Conflict);
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(102030L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(175);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
-        await Assert.That(kernelObs.Revision).IsGreaterThanOrEqualTo(martenObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
@@ -521,14 +519,14 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey = deliverBeforeTimeout
             ? (imperative ? "imperative-active-signal" : "fluent-active-signal")
             : (imperative ? "imperative-signal-timeout" : "fluent-signal-timeout");
-        var martenObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, useWorkflowKernel: false);
-        var kernelObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, useWorkflowKernel: true);
+        var windowedObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, plainPool: false);
+        var kernelObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, plainPool: true);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
 
         if (deliverBeforeTimeout)
@@ -551,7 +549,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false, "approve")]
     [Arguments(false, "reject")]
     [Arguments(false, "timeout")]
-    public async Task KernelApprovalEnforcesRbacGrantsSupportsDecisionAndTimeoutParityWithZeroMartenDocuments(
+    public async Task KernelApprovalEnforcesRbacGrantsSupportsDecisionAndTimeoutParityWithZeroSideRecords(
         bool imperative,
         string mode)
     {
@@ -560,8 +558,8 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey = isTimeout
             ? (imperative ? "imperative-approval-timeout" : "fluent-approval-timeout")
             : (imperative ? "imperative-approval-gate" : "fluent-approval-gate");
-        var martenObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, useWorkflowKernel: false);
-        var kernelObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, useWorkflowKernel: true);
+        var windowedObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, plainPool: false);
+        var kernelObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, plainPool: true);
 
         if (!isTimeout)
         {
@@ -569,12 +567,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(kernelObs.UnauthorizedRejected).IsTrue();
         }
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome ?? EdgeKind.Success);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         string expectedStatus = mode switch { "approve" => "Approved", "reject" => "Rejected", _ => "TimedOut" };
-        foreach (var observed in new[] { kernelObs, martenObs })
+        foreach (var observed in new[] { kernelObs, windowedObs })
         {
             await Assert.That(observed.ResolvedApprovalStatus).IsEqualTo(expectedStatus);
             await Assert.That(observed.Snapshot.State.OrderScore).IsEqualTo(mode == "approve" ? 1L : 0L);
@@ -582,7 +580,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(observed.Snapshot.State.Status).IsEqualTo(mode == "approve" ? "settled" : "awaiting-approval");
         }
 
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
@@ -590,22 +588,22 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task KernelStartDirectlyAtApprovalOpensPendingTicketAndCompletesWithoutDispatch()
     {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
-        var martenObs = await RunStartAtApprovalArmAsync(deadline, useWorkflowKernel: false);
-        var kernelObs = await RunStartAtApprovalArmAsync(deadline, useWorkflowKernel: true);
+        var windowedObs = await RunStartAtApprovalArmAsync(deadline, plainPool: false);
+        var kernelObs = await RunStartAtApprovalArmAsync(deadline, plainPool: true);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(windowedObs.Revision);
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(7L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(60);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
     private static async Task<ThreeSignalFifoObservation> RunThreeSignalFifoArmAsync(
         string workflowKey,
         DateTimeOffset deadline,
-        bool useWorkflowKernel)
+        bool plainPool)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = cts.Token;
@@ -624,7 +622,7 @@ public sealed partial class WorkflowCoordinatorTests
             prefix,
             tenant,
             poolName,
-            useWorkflowKernel,
+            plainPool,
             async (_, value, _, token) =>
             {
                 prepareEntered.TrySetResult();
@@ -663,8 +661,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
-            var (terminalOutcome, revision, _, martenDocs, _) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            var (terminalOutcome, revision, _, sideRecords, _) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
             long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
 
             await host.StopAsync(ct);
@@ -677,7 +675,7 @@ public sealed partial class WorkflowCoordinatorTests
                 snapshot,
                 terminalOutcome,
                 revision,
-                martenDocs,
+                sideRecords,
                 intentRows);
         }
         finally
@@ -690,7 +688,7 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey,
         bool deliverBeforeTimeout,
         DateTimeOffset deadline,
-        bool useWorkflowKernel)
+        bool plainPool)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = cts.Token;
@@ -706,7 +704,7 @@ public sealed partial class WorkflowCoordinatorTests
             prefix,
             tenant,
             poolName,
-            useWorkflowKernel,
+            plainPool,
             static (_, value, _, _) => ValueTask.FromResult(value + 5),
             static (_, value, _, _) => ValueTask.FromResult(value + 100));
         try
@@ -738,8 +736,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
-            var (terminalOutcome, revision, _, martenDocs, _) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            var (terminalOutcome, revision, _, sideRecords, _) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
             long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
 
             await host.StopAsync(ct);
@@ -750,7 +748,7 @@ public sealed partial class WorkflowCoordinatorTests
                 snapshot,
                 terminalOutcome,
                 revision,
-                martenDocs,
+                sideRecords,
                 intentRows);
         }
         finally
@@ -763,7 +761,7 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey,
         string mode,
         DateTimeOffset deadline,
-        bool useWorkflowKernel)
+        bool plainPool)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = cts.Token;
@@ -779,7 +777,7 @@ public sealed partial class WorkflowCoordinatorTests
             prefix,
             tenant,
             poolName,
-            useWorkflowKernel,
+            plainPool,
             static (_, value, _, _) => ValueTask.FromResult(value + 5),
             static (_, value, _, _) => ValueTask.FromResult(value + 200));
         try
@@ -869,8 +867,8 @@ public sealed partial class WorkflowCoordinatorTests
                 }
             }
 
-            var (terminalOutcome, revision, _, martenDocs, _) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            var (terminalOutcome, revision, _, sideRecords, _) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
             long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
 
             await host.StopAsync(ct);
@@ -883,7 +881,7 @@ public sealed partial class WorkflowCoordinatorTests
                 TerminalOutcome: terminalOutcome,
                 Revision: revision,
                 ResolvedApprovalStatus: resolvedStatus,
-                MartenDocumentCount: martenDocs,
+                SideRecordCount: sideRecords,
                 AllocatorIntentCount: intentRows);
         }
         finally
@@ -894,7 +892,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<StartAtApprovalObservation> RunStartAtApprovalArmAsync(
         DateTimeOffset deadline,
-        bool useWorkflowKernel)
+        bool plainPool)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = cts.Token;
@@ -910,7 +908,7 @@ public sealed partial class WorkflowCoordinatorTests
             prefix,
             tenant,
             poolName,
-            useWorkflowKernel,
+            plainPool,
             static (_, value, _, _) => ValueTask.FromResult(value),
             static (_, value, _, _) => ValueTask.FromResult(value));
         try
@@ -944,8 +942,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
-            var (_, revision, _, martenDocs, _) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            var (_, revision, _, sideRecords, _) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
             long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
 
             await host.StopAsync(ct);
@@ -954,7 +952,7 @@ public sealed partial class WorkflowCoordinatorTests
                 completion,
                 snapshot,
                 revision,
-                martenDocs,
+                sideRecords,
                 intentRows);
         }
         finally
@@ -968,7 +966,7 @@ public sealed partial class WorkflowCoordinatorTests
         string prefix,
         string tenant,
         string poolName,
-        bool useWorkflowKernel,
+        bool plainPool,
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> prepareHandler,
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> settleHandler,
         Action<IServiceCollection>? services = null)
@@ -995,7 +993,7 @@ public sealed partial class WorkflowCoordinatorTests
                 service.Digest,
                 job.Key,
                 poolName,
-                new() { Pool = 8, PerTenant = 4 })
+                new() { Pool = 8, PerTenant = 4, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
             {
                 Pending = new() { Pool = 32, PerTenant = 16 },
             })]);
@@ -1023,8 +1021,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel)
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 })
                     .Bind(KernelSignalsApprovalsCatalog.Jobs.PrepareV1, prepareHandler)
                     .Bind(KernelSignalsApprovalsCatalog.Jobs.SettleV1, settleHandler);
             })
@@ -1104,7 +1101,7 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowSnapshot<KernelSignalApprovalOrder> Snapshot,
         EdgeKind? TerminalOutcome,
         long Revision,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 
     private sealed record ActiveSignalOrTimeoutObservation(
@@ -1113,7 +1110,7 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowSnapshot<KernelSignalApprovalOrder> Snapshot,
         EdgeKind? TerminalOutcome,
         long Revision,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 
     private sealed record ApprovalGateObservation(
@@ -1124,13 +1121,13 @@ public sealed partial class WorkflowCoordinatorTests
         EdgeKind? TerminalOutcome,
         long Revision,
         string? ResolvedApprovalStatus,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 
     private sealed record StartAtApprovalObservation(
         WorkflowCompletion<KernelSignalApprovalOrder> Completion,
         WorkflowSnapshot<KernelSignalApprovalOrder> Snapshot,
         long Revision,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 }

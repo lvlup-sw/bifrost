@@ -96,7 +96,7 @@ public sealed class WolverineDurableMessagingTests
         try
         {
             var store = new DurableRecordStore(dataSource, serviceSchema);
-            var run = new WorkflowRunIdentity("tenant-a", "scope-1", 1, new VersionedKey("flow", 1), Digest("graph"))
+            var run = new WorkflowRunIdentity("tenant-a", "scope-1", 1, new VersionedKey("standalone", 1), Digest("graph"))
             {
                 ActivationId = "act-1",
             };
@@ -116,7 +116,10 @@ public sealed class WolverineDurableMessagingTests
             var visitDoc = new WorkflowVisitDocument(
                 intent.InvocationId,
                 new DispatchVisit(intent, DispatchPhase.AwaitingOutcome) { WorkId = workId },
-                route);
+                route)
+            {
+                Origin = new StandaloneOrigin(new JobStartKeyV1(1, new JobKeyV1("service", "job", 1), "submission"), "actor", "{}"),
+            };
             var resultDoc = WorkflowResultDocument.ForResult(
                 WorkflowResultDocument.Key(workId, 1),
                 intent.Address,
@@ -325,7 +328,6 @@ public sealed class WolverineDurableMessagingTests
                     opts.UseBifrostDurableWorkflow(
                         connStr,
                         schemas,
-                        wf => wf.UseWorkflowKernel = true,
                         checks);
                     opts.UseBifrostStepExecution();
                     opts.AddBifrostWolverineMessaging();
@@ -485,7 +487,7 @@ public sealed class WolverineDurableMessagingTests
         {
             "bifrost_allocation.visit_record",
             "bifrost_allocation.work_result",
-            "bifrost_allocation.coordinator_record",
+            "bifrost_allocation.application_record",
             "bifrost_allocation.internal_message",
             "bifrost_allocation.handled_message",
         })
@@ -510,7 +512,7 @@ public sealed class WolverineDurableMessagingTests
         {
             "bifrost_allocation.visit_record",
             "bifrost_allocation.work_result",
-            "bifrost_allocation.coordinator_record",
+            "bifrost_allocation.application_record",
             "bifrost_allocation.internal_message",
             "bifrost_allocation.handled_message",
             "bifrost_allocation.supervisor_budget",

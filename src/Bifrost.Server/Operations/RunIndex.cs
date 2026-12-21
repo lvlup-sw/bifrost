@@ -32,14 +32,14 @@ public sealed partial class OperationsStore
     }
 
     /// <summary>Enrolls this service in the run index of allocator migration 50 and adds its existing runs. Existing completions have unknown completion time.</summary>
-    /// <remarks>The index follows the run records of hosts that set <c>UseWorkflowKernel = false</c>. The installer holds a
+    /// <remarks>The index follows the kernel runs of this service. The installer holds a
     /// write lock on the run records while it adds history, so use a maintenance window on a large database.</remarks>
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await using (var gate = new NpgsqlCommand(
-            "LOCK TABLE bifrost_allocation.coordinator_record IN SHARE ROW EXCLUSIVE MODE", connection, tx))
+            "LOCK TABLE bifrost_server.workflow_run IN SHARE ROW EXCLUSIVE MODE", connection, tx))
         {
             await gate.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -52,9 +52,10 @@ public sealed partial class OperationsStore
         }
 
         await using (var backfill = new NpgsqlCommand("""
-            SELECT bifrost_allocation.project_operations_run(d.service_schema,d.run_id,d.payload,true)
-            FROM bifrost_allocation.coordinator_record d
-            WHERE d.service_schema=$1 AND d.record_kind='run'
+            SELECT bifrost_server.project_operations_run_v1(d.service_schema,d.tenant,d.run_id,d.workflow_name,d.scope,
+                d.started_at,d.status,d.updated_at,d.run_origin->>'a',d.run_origin ? 'd',true)
+            FROM bifrost_server.workflow_run_generations d
+            WHERE d.service_schema=$1
               AND NOT EXISTS (SELECT FROM bifrost_allocation.operations_run i
                   WHERE i.service_schema=d.service_schema AND i.run_id=d.run_id AND i.retired IS NULL)
             """, connection, tx))

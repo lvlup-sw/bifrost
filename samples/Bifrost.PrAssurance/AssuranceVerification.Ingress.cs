@@ -67,9 +67,9 @@ internal static partial class AssuranceVerification
         Require(conflict.StatusCode == HttpStatusCode.Conflict, "A changed replay overwrote the immutable intake event.");
 
         var verified = receipt!;
-        await using var session = host.Services.GetRequiredService<DurableRecordStore>().QuerySession();
+        var runs = host.Services.GetRequiredService<DurableWorkflowRunReader>();
         var run = AssuranceDefinition.Run(verified.Snapshot, compiled.Digest);
-        var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+        var saved = await runs.ReadAsync(run, AssuranceStateReader.StateType<ReviewState>(), ct);
         Require(saved?.IngressActor == actor && saved.FirstInvocation == verified.InvocationId,
             "The coordinator did not retain the TLS-authenticated actor and original visit.");
 

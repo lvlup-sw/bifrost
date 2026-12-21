@@ -254,20 +254,20 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunThreePoolPipelineArmAsync(imperative, deadline, useWorkflowKernel: false, ct);
-        var kernelObs = await RunThreePoolPipelineArmAsync(imperative, deadline, useWorkflowKernel: true, ct);
+        var windowedObs = await RunThreePoolPipelineArmAsync(imperative, deadline, plainPool: false, ct);
+        var kernelObs = await RunThreePoolPipelineArmAsync(imperative, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(docObs.FirstCompletion);
-        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(docObs.FirstSnapshot);
-        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(docObs.SecondCompletion);
-        await Assert.That(kernelObs.SecondSnapshot).IsEqualTo(docObs.SecondSnapshot);
+        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(windowedObs.FirstCompletion);
+        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(windowedObs.FirstSnapshot);
+        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(windowedObs.SecondCompletion);
+        await Assert.That(kernelObs.SecondSnapshot).IsEqualTo(windowedObs.SecondSnapshot);
         await Assert.That(kernelObs.FirstSnapshot.State.Value).IsEqualTo(1111);
         await Assert.That(kernelObs.SecondSnapshot.State.Value).IsEqualTo(1211);
         await Assert.That(kernelObs.IngestActiveWhileSecondQueuedOnCompute).IsEqualTo(0);
         await Assert.That(kernelObs.ComputeQueuedWhileBlocked).IsEqualTo(1L);
         await Assert.That(kernelObs.TotalRemainingActiveAfterSettle).IsEqualTo(0L);
         await Assert.That(kernelObs.TotalRemainingQueueAfterSettle).IsEqualTo(0L);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
@@ -284,14 +284,14 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, useWorkflowKernel: false, ct);
-        var kernelObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, useWorkflowKernel: true, ct);
+        var windowedObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, plainPool: false, ct);
+        var kernelObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(docObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(docObs.Snapshot);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(docObs.TerminalOutcome);
+        await Assert.That(kernelObs.Completion).IsEqualTo(windowedObs.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(windowedObs.Snapshot);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
@@ -302,23 +302,23 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunCancelCleanupArmAsync(deadline, useWorkflowKernel: false, ct);
-        var kernelObs = await RunCancelCleanupArmAsync(deadline, useWorkflowKernel: true, ct);
+        var windowedObs = await RunCancelCleanupArmAsync(deadline, plainPool: false, ct);
+        var kernelObs = await RunCancelCleanupArmAsync(deadline, plainPool: true, ct);
 
-        await Assert.That(kernelObs.Snapshot.State with { CancelReason = null })
-            .IsEqualTo(docObs.Snapshot.State with { CancelReason = null });
+        await Assert.That(kernelObs.Snapshot.State)
+            .IsEqualTo(windowedObs.Snapshot.State);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("cleaned-up");
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(1525);
         await Assert.That(kernelObs.Snapshot.State.CancelReason)
             .IsEqualTo("An authorized stop withdrew work before its first worker launch.");
-        await Assert.That(docObs.Snapshot.State.CancelReason)
-            .IsEqualTo("An authorized stop withdrew work before its first worker lease.");
+        await Assert.That(windowedObs.Snapshot.State.CancelReason)
+            .IsEqualTo("An authorized stop withdrew work before its first worker launch.");
         await Assert.That(kernelObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
-        await Assert.That(docObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(docObs.TerminalOutcome);
+        await Assert.That(windowedObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(windowedObs.TerminalOutcome);
         await Assert.That(kernelObs.ReplayStopStatus).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(kernelObs.CleanupSettleCalls).IsEqualTo(1);
-        await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
+        await Assert.That(kernelObs.SideRecordCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
         await Assert.That(kernelObs.TotalRemainingActiveAfterSettle).IsEqualTo(0L);
     }
@@ -326,7 +326,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<ThreePoolArmObservation> RunThreePoolPipelineArmAsync(
         bool imperative,
         DateTimeOffset deadline,
-        bool useWorkflowKernel,
+        bool plainPool,
         CancellationToken ct)
     {
         string prefix = "p" + Guid.NewGuid().ToString("N");
@@ -353,7 +353,7 @@ public sealed partial class WorkflowCoordinatorTests
                 poolB,
                 poolC,
                 tenant,
-                useWorkflowKernel,
+                plainPool,
                 computePerTenantLimit: 1,
                 ingestHandler: (_, input, _, _) =>
                 {
@@ -400,7 +400,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             int ingestActiveWhileBlocked = 0;
             long computeQueuedWhileBlocked = 0;
-            if (useWorkflowKernel)
             {
                 computeQueuedWhileBlocked = await WaitForPoolQueueRowCountAsync(source, poolB, expectedMin: 1, ct);
                 ingestActiveWhileBlocked = await ReadPoolActiveCountAsync(source, poolA, ct);
@@ -413,8 +412,8 @@ public sealed partial class WorkflowCoordinatorTests
             var firstSnapshot = await firstStart.Run.GetSnapshotAsync(ct);
             var secondSnapshot = await secondStart.Run.GetSnapshotAsync(ct);
 
-            var (_, _, _, martenDocs, intentRows) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, firstStart.Receipt, useWorkflowKernel, ct);
+            var (_, _, _, sideRecords, intentRows) =
+                await InspectRunStorageAsync(source, prefix, tenant, firstStart.Receipt, ct);
 
             long remainingActive =
                 await ReadPoolActiveCountAsync(source, poolA, ct) +
@@ -433,7 +432,7 @@ public sealed partial class WorkflowCoordinatorTests
                 computeQueuedWhileBlocked,
                 remainingActive,
                 remainingQueue,
-                martenDocs,
+                sideRecords,
                 intentRows);
         }
         finally
@@ -446,7 +445,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool imperative,
         int initialValue,
         DateTimeOffset deadline,
-        bool useWorkflowKernel,
+        bool plainPool,
         CancellationToken ct)
     {
         string prefix = "p" + Guid.NewGuid().ToString("N");
@@ -459,7 +458,7 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
-            using var host = BuildZeroDispatchHost(source, prefix, tenant, useWorkflowKernel);
+            using var host = BuildZeroDispatchHost(source, prefix, tenant, plainPool);
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -474,8 +473,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
-            var (terminalOutcome, _, _, martenDocs, intentRows) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
+            var (terminalOutcome, _, _, sideRecords, intentRows) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
 
             await host.StopAsync(ct);
 
@@ -483,7 +482,7 @@ public sealed partial class WorkflowCoordinatorTests
                 completion,
                 snapshot,
                 terminalOutcome,
-                martenDocs,
+                sideRecords,
                 intentRows);
         }
         finally
@@ -497,7 +496,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<CancelCleanupArmObservation> RunCancelCleanupArmAsync(
         DateTimeOffset deadline,
-        bool useWorkflowKernel,
+        bool plainPool,
         CancellationToken ct)
     {
         string prefix = "p" + Guid.NewGuid().ToString("N");
@@ -520,7 +519,7 @@ public sealed partial class WorkflowCoordinatorTests
                 poolB,
                 poolC,
                 tenant,
-                useWorkflowKernel,
+                plainPool,
                 computePerTenantLimit: 4,
                 ingestHandler: async (_, input, ctx, token) =>
                 {
@@ -533,8 +532,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     Interlocked.Increment(ref cleanupSettleCalls);
                     return ValueTask.FromResult(input + 1000);
-                },
-                superviseFallback: true);
+                });
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -554,20 +552,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "cancel-cleanup-" + Guid.NewGuid().ToString("N"),
                 ct);
             Guid activeWorkId;
-            if (useWorkflowKernel)
-            {
-                activeWorkId = await enteredIngest.Task.WaitAsync(ct);
-            }
-            else
-            {
-                await using var conn = await source.OpenConnectionAsync(ct);
-                await using var findWorkCmd = new NpgsqlCommand(
-                    "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2 AND work_id IS NOT NULL LIMIT 1",
-                    conn);
-                findWorkCmd.Parameters.AddWithValue(tenant);
-                findWorkCmd.Parameters.AddWithValue(started.Receipt.Scope);
-                activeWorkId = (Guid)(await findWorkCmd.ExecuteScalarAsync(ct))!;
-            }
+            activeWorkId = await enteredIngest.Task.WaitAsync(ct);
 
             Guid stopDecisionId = Guid.CreateVersion7();
             var stopRes = await workStop.RequestStopAsync(
@@ -587,22 +572,12 @@ public sealed partial class WorkflowCoordinatorTests
                 "stop-and-cleanup",
                 ct);
 
-            if (!useWorkflowKernel)
-            {
-                await host.Services.GetRequiredService<SupervisorPollingService>().StartAsync(ct);
-            }
-
             releaseIngest.TrySetResult();
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
             var snapshot = await started.Run.GetSnapshotAsync(ct);
-            var (terminalOutcome, _, _, martenDocs, intentRows) =
-                await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
-
-            if (!useWorkflowKernel)
-            {
-                await host.Services.GetRequiredService<SupervisorPollingService>().StopAsync(ct);
-            }
+            var (terminalOutcome, _, _, sideRecords, intentRows) =
+                await InspectRunStorageAsync(source, prefix, tenant, started.Receipt, ct);
 
             long remainingActive =
                 await ReadPoolActiveCountAsync(source, poolA, ct) +
@@ -618,7 +593,7 @@ public sealed partial class WorkflowCoordinatorTests
                 stopRes.Audit?.DecisionReason,
                 replayStop.Status,
                 cleanupSettleCalls,
-                martenDocs,
+                sideRecords,
                 intentRows,
                 remainingActive);
         }
@@ -635,12 +610,11 @@ public sealed partial class WorkflowCoordinatorTests
         string poolB,
         string poolC,
         string tenant,
-        bool useWorkflowKernel,
+        bool plainPool,
         int computePerTenantLimit,
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> ingestHandler,
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> computeHandler,
-        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> settleHandler,
-        bool superviseFallback = false)
+        Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> settleHandler)
     {
         var service = KernelMultiPoolCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
@@ -660,7 +634,7 @@ public sealed partial class WorkflowCoordinatorTests
         var routes = new DurableDispatchRoutes(
             [service.Dispatcher],
             [
-                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Ingest.Key, KernelMultiPoolCatalog.Ingest.Version), poolA, new() { Pool = 8, PerTenant = 4 })
+                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Ingest.Key, KernelMultiPoolCatalog.Ingest.Version), poolA, new() { Pool = 8, PerTenant = 4, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
                 {
                     Pending = new() { Pool = 32, PerTenant = 16 },
                     WorkClass = WorkflowWorkClass.Interactive,
@@ -670,7 +644,7 @@ public sealed partial class WorkflowCoordinatorTests
                     Pending = new() { Pool = 32, PerTenant = 16 },
                     WorkClass = WorkflowWorkClass.Batch,
                 },
-                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Settle.Key, KernelMultiPoolCatalog.Settle.Version), poolC, new() { Pool = 8, PerTenant = 4 })
+                new DurableJobRoute(service.Digest, new VersionedKey(KernelMultiPoolCatalog.Settle.Key, KernelMultiPoolCatalog.Settle.Version), poolC, new() { Pool = 8, PerTenant = 4, MaximumAdmissionWindow = plainPool ? null : TimeSpan.FromHours(1) })
                 {
                     Pending = new() { Pool = 32, PerTenant = 16 },
                 },
@@ -688,14 +662,7 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddBifrostDurableWorkStop<KernelTestAllowAllStopAccess>();
                 options.Services.AddWorkflowHistory();
                 options.Services.AddSingleton<IWorkerEffectPlan>(new FixtureRerunEffectPlan());
-                if (!useWorkflowKernel && superviseFallback)
-                {
-                    options.Services.AddSingleton<IWorkerEffectReconciler>(new SafeToRetryEffectReconciler());
-                }
-                else
-                {
-                    options.Services.AddBifrostJournalWorkerEffectReconciliation();
-                }
+                options.Services.AddBifrostJournalWorkerEffectReconciliation();
 
                 options.Services.AddBifrostEffectReview<FixtureEffectReviewAccess>();
                 options.Services.AddBifrostWorkflowEffects(
@@ -712,25 +679,10 @@ public sealed partial class WorkflowCoordinatorTests
                             Interval = TimeSpan.FromMilliseconds(20),
                             MaxOwned = 8,
                             ScanBatch = 16,
-                        },
-                        configure: workflowOptions =>
-                        {
-                            workflowOptions.UseWorkflowKernel = useWorkflowKernel;
-                            if (!useWorkflowKernel && superviseFallback)
-                            {
-                                workflowOptions.BatchDispatch = false;
-                            }
                         })
                     .Bind(KernelMultiPoolCatalog.Jobs.IngestV1, ingestHandler)
                     .Bind(KernelMultiPoolCatalog.Jobs.ComputeV1, computeHandler)
                     .Bind(KernelMultiPoolCatalog.Jobs.SettleV1, settleHandler);
-
-                if (!useWorkflowKernel && superviseFallback)
-                {
-                    var poller = options.Services.Single(d => d.ImplementationType == typeof(SupervisorPollingService));
-                    options.Services.Remove(poller);
-                    options.Services.AddSingleton<SupervisorPollingService>();
-                }
             })
             .Build();
     }
@@ -739,7 +691,7 @@ public sealed partial class WorkflowCoordinatorTests
         NpgsqlDataSource source,
         string prefix,
         string tenant,
-        bool useWorkflowKernel)
+        bool plainPool)
     {
         var service = KernelZeroDispatchCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
@@ -781,8 +733,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel);
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = plainPool ? 8 : 1, ScanBatch = 16 });
             })
             .Build();
     }
@@ -872,14 +823,14 @@ public sealed partial class WorkflowCoordinatorTests
         long ComputeQueuedWhileBlocked,
         long TotalRemainingActiveAfterSettle,
         long TotalRemainingQueueAfterSettle,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 
     private sealed record ZeroDispatchArmObservation(
         WorkflowCompletion<KernelMultiPoolOrder> Completion,
         WorkflowSnapshot<KernelMultiPoolOrder> Snapshot,
         EdgeKind? TerminalOutcome,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount);
 
     private sealed record CancelCleanupArmObservation(
@@ -889,7 +840,7 @@ public sealed partial class WorkflowCoordinatorTests
         string? AuditDecisionReason,
         RemoteJobWorkStopStatus ReplayStopStatus,
         int CleanupSettleCalls,
-        int MartenDocumentCount,
+        int SideRecordCount,
         long AllocatorIntentCount,
         long TotalRemainingActiveAfterSettle);
 

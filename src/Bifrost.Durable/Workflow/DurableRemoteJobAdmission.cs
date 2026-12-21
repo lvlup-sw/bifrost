@@ -162,7 +162,7 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
         var intent = visit.Visit.Intent;
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var page = await PostgresAllocator.FindOutcomeHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit, cancellationToken);
+        var page = await PostgresAllocator.FindOutcomeHistoryAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId, after, limit, cancellationToken);
         return page is null ? null : new(1, Receipt(job, intent, page.Receipt),
             [.. page.Entries.Select(item => new JobOutcomeHistoryEntryV1(item.Revision, ToWireOutcome(item.Kind), item.RecordedAt))],
             page.NextAfter);
@@ -209,8 +209,11 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
         var intent = visit.Visit.Intent;
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit,
-            includeFinished, cancellationToken);
+        var page = visit.IsKernelProjection
+            ? await EmbeddedWorkflowKernelStore.ReadCarrierAttemptHistoryAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId,
+                after, limit, includeFinished, cancellationToken)
+            : await PostgresAllocator.FindAttemptHistoryAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, workId, after, limit,
+                includeFinished, cancellationToken);
         return page is null ? null : (Receipt(job, intent, page.Receipt), page);
     }
 
@@ -236,7 +239,7 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
     private async Task<WorkflowVisitDocument?> ResolveLinkedVisitAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid invocationId, CancellationToken cancellationToken, bool anyVersion = false)
     {
-        var visit = await this.LoadVisitAsync(invocationId, cancellationToken);
+        var visit = await this.LoadVisitAsync(principal.TenantId, invocationId, cancellationToken);
         return visit is { Visit: { WorkId: var linked, Intent: var intent } } && linked == workId &&
             intent.Job.Name == job.Job && (anyVersion || intent.Job.Version == job.Version) &&
             await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken)
@@ -342,7 +345,7 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
             return null;
         }
 
-        var visit = await this.LoadVisitAsync(invocationId, cancellationToken, caller);
+        var visit = await this.LoadVisitAsync(principal.TenantId, invocationId, cancellationToken, caller);
         return visit is { Origin: null, Visit.Intent: var intent } && await this.AllowsVisitAsync(principal, intent, submit, cancellationToken)
             ? visit : null;
     }
@@ -350,10 +353,32 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
     private async ValueTask<bool> AllowsVisitAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
         intent.Run.Tenant == principal.TenantId && await access.AllowsAsync(principal, intent, submit, cancellationToken);
 
-    private async Task<WorkflowVisitDocument?> LoadVisitAsync(Guid invocationId, CancellationToken cancellationToken, NpgsqlTransaction? caller = null)
+    private async Task<WorkflowVisitDocument?> LoadVisitAsync(string tenant, Guid invocationId, CancellationToken cancellationToken, NpgsqlTransaction? caller = null)
     {
         await using var session = caller is null ? documents.QuerySession() : documents.QuerySession(caller);
-        return await session.LoadAsync<WorkflowVisitDocument>(invocationId, cancellationToken);
+        return await ReadRetainedVisitAsync(documents, activations, dispatchRoutes, session, tenant, invocationId, caller, cancellationToken);
+    }
+
+    internal static async Task<WorkflowVisitDocument?> ReadRetainedVisitAsync(
+        DurableRecordStore store, WorkflowActivationCatalog catalog, DurableDispatchRoutes? routes, DurableRecordSession session,
+        string tenant, Guid invocationId, NpgsqlTransaction? caller, CancellationToken cancellationToken)
+    {
+        var stored = await session.LoadAsync<WorkflowVisitDocument>(invocationId, cancellationToken);
+        if (stored is not null || routes is null)
+        {
+            return stored;
+        }
+
+        var work = await EmbeddedWorkflowKernelStore.TryResolveKernelWorkByInvocationIdAsync(
+            store.DataSource, store.SchemaName, tenant, invocationId, cancellationToken);
+        if (work is null || DurableCoordinator.ReconstructKernelIntentStatic(catalog, work) is not { } intent ||
+            intent.InvocationId != invocationId || intent.Run.Tenant != tenant)
+        {
+            return null;
+        }
+
+        var dispatch = await EmbeddedWorkflowKernelStore.ReadDispatchVisitAsync(store, work, intent, cancellationToken);
+        return await EmbeddedWorkflowKernelStore.ReadCarrierViewAsync(store, routes, work, dispatch, caller, cancellationToken);
     }
 
     private async Task<Guid?> FindInvocationAsync(string tenant, Guid workId, CancellationToken cancellationToken)
@@ -367,7 +392,7 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        return await allocator.FindStatusAsync(transaction, visit.Visit.Intent, visit.Route.Pool, cancellationToken);
+        return await allocator.FindStatusAsync(transaction, visit.AllocatorIntent, visit.Route.Pool, cancellationToken);
     }
 
     private static bool Matches(DispatchIntent intent, JobRequestV1 request) =>
@@ -396,7 +421,7 @@ internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore docum
         var intent = visit.Visit.Intent;
         var connection = transaction.Connection!;
         var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool,
-            intent.OperationKey, cancellationToken);
+            visit.AllocatorIntent.OperationKey, cancellationToken);
         if (receipt is not null && receipt.InvocationId != intent.InvocationId)
         {
             throw new InvalidOperationException("The retained receipt belongs to a different persisted workflow visit.");

@@ -777,7 +777,7 @@ public sealed partial class WorkflowCoordinatorTests
                 prefix,
                 "tenant-" + prefix,
                 "kcp-pool-" + prefix,
-                useWorkflowKernel: true,
+                plainPool: true,
                 bindings ?? InvokeCompositionProtocolBindings,
                 [
                     ("work", work ?? (static (_, input, _, _) => ValueTask.FromResult(input + 1))),
@@ -896,7 +896,7 @@ public sealed partial class WorkflowCoordinatorTests
             prefix,
             tenant,
             poolName,
-            useWorkflowKernel: true,
+            plainPool: true,
             InvokeSubworkflowParityBindings,
             [
                 ("parent-job", static (_, input, _, _) => ValueTask.FromResult(input + 5)),

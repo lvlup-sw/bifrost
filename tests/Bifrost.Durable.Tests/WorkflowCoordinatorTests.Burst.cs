@@ -7,7 +7,7 @@ using Bifrost.Execution;
 using Bifrost.Services;
 
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+using Bifrost.Durable.Workflow.Supervisor;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -35,17 +35,24 @@ public sealed partial class WorkflowCoordinatorTests
             await using var fixture = await Fixture.StartAsync(listen: true, connectionString: settings.ConnectionString,
                 service: compiled, productionFastPath: true, pending: new() { Pool = 2000, PerTenant = 2000 },
                 allocationLimits: new() { Pool = 2000, PerTenant = 2000 },
+                supervisedLimits: NewSupervisorLimits(),
+                polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+                effects: true,
+                effectPlan: new FixtureRerunEffectPlan(),
+                inProcessWorker: static (input, _, _) => ValueTask.FromResult(input),
                 configureProducer: services =>
                 {
-                    services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = true });
                     services.AddSingleton<IDurableWorkflowStartPolicy>(new BurstPolicy());
                     services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "producer", ActorId = "operator" });
                     services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
-                },
-                configureHost: options =>
-                {
-                    if (!batch) options.Services.RemoveAll<DurableStartBatch>();
                 });
+            var kernel = fixture.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+            if (!kernel.TryGetPoolKernel(fixture.PhysicalPool, out var pool) || pool.NeedsCarrier || kernel.ManualDispatch)
+            {
+                throw new InvalidOperationException("The producer study requires the direct start lane.");
+            }
+
+            pool.SingleStartPerCall = !batch;
             await using var setup = fixture.Database.CreateCommand("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
             await setup.ExecuteNonQueryAsync(ct);
             async Task<WorkflowStartResult.Accepted> StartAsync(int id)

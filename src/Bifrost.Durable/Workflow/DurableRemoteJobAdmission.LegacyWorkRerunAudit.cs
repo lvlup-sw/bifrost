@@ -61,7 +61,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, cancellationToken);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, parent.Document.AllocatorIntent, physicalPool, workId, actionId, cancellationToken);
         if (audit is not { Outcome: AllocationOutcomeKind.Failed, DecisionReason: { } reason } ||
             audit.Receipt != parent.Receipt || audit.Actor != issued.Actor || reason != issued.Request.Reason ||
             audit.ExpectedRevision != issued.Request.ExpectedWorkRevision || audit.CommittedRevision != issued.Receipt.ParentRevision ||

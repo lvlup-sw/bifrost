@@ -15,6 +15,10 @@ using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
+internal sealed record WorkflowTerminalArrival(
+    KernelRunSnapshot Run, string End, WorkflowApprovalDocument? Approval, string? Grant,
+    OutcomeNotification? Dispatch, Guid? ChildCall);
+
 /// <summary>Committed JSON and provenance for one named End occurrence.</summary>
 public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completion, string Schema, int MessageVersion,
     string CodecDigest, string PayloadDigest, string Payload)
@@ -26,7 +30,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         ArgumentException.ThrowIfNullOrWhiteSpace(run.ActivationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(end);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
-        var identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
+        var identity = FormattableString.Invariant($"bifrost:end:v1:{DurableWorkflowRunReader.Key(run):N}:{run.ActivationId}:{revision}:{end}");
         using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
         Encoding.UTF8.GetBytes(identity, utf8.Span);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
@@ -139,26 +143,6 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         }
     }
 
-    internal async Task StageAsync(WorkflowTransactionContext context, WorkflowActivation activation, IContinuationBindings bindings, TerminalEmission emission,
-        WorkflowTerminalArrival arrival, CancellationToken cancellationToken)
-    {
-        var (codec, receipt) = this.ProjectEmission(activation, bindings, emission, arrival);
-        await SqlDeliveryAndEmissionStore.InsertEmissionAsync(context, receipt, cancellationToken);
-        if (context.RecordHistory)
-        {
-            var at = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
-            context.Record(arrival.Run.Run, "TerminalEmitted", arrival.End, at, receipt.Id, detail: codec.Schema);
-        }
-
-        await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
-        WorkflowTransactions.RegisterPostCommitFlushHandle(context, this.Relay.WakeHandle);
-    }
-
-    /// <summary>
-    /// Projects the terminal message of a kernel run before its transition is sent, and gives it as the side record that
-    /// commits with the terminal state. No transaction is open while the projection runs (DR-8).
-    /// </summary>
-    /// <returns>The side record, the emission id, the message schema, and the handle that wakes the relay after the commit.</returns>
     internal (Kernel.WorkflowKernel.KernelSideRecord Record, Guid EmissionId, string Schema, IOutboxFlushHandle Wake) ProjectKernelMessage(
         WorkflowActivation activation,
         IContinuationBindings bindings,

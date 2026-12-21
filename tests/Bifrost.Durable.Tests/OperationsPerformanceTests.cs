@@ -203,13 +203,11 @@ public sealed class OperationsPerformanceTests
                 CASE WHEN n%3=1 THEN 'Failure' ELSE 'Running' END AS status,
                 ARRAY['app:region='||(n%10)::text] AS tags
                 FROM generate_series(1,{{Scale / 7 * 1000}}) n;
-            INSERT INTO bifrost_allocation.coordinator_record(service_schema,record_kind,record_id,tenant,run_id,payload)
-                SELECT 'public','run',replace(id::text,'-',''),'bench',id,
-                    jsonb_build_object('Run',jsonb_build_object('Tenant','bench','Workflow',jsonb_build_object('Name',definition)),
-                    'Inputs',jsonb_build_object('CapturedAt',timestamptz '2026-01-01 UTC'+n*interval '1 second'),
-                    'TerminalOutcome',CASE WHEN status='Failure' THEN 6 END) FROM seed;
-            UPDATE bifrost_allocation.operations_run r SET tags=r.tags||s.tags FROM seed s
-                WHERE r.service_schema='public' AND s.id=r.run_id;
+            INSERT INTO bifrost_allocation.operations_run
+                (service_schema,tenant,run_id,definition,started_at,status,origin,tags,born)
+                SELECT 'public','bench',id,definition,timestamptz '2026-01-01 UTC'+n*interval '1 second',
+                       status,'Unknown',ARRAY['sys:definition='||definition]||tags,pg_current_xact_id()
+                FROM seed;
             ANALYZE bifrost_allocation.operations_run;
             """);
         seed.CommandTimeout = 180;

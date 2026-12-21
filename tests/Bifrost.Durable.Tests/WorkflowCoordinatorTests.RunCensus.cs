@@ -35,15 +35,15 @@ public sealed partial class WorkflowCoordinatorTests
         var parked = (await fixture.ReadRunAsync(finished))!;
         var ticket = (await ReadSleepAsync(fixture, parked.CursorId!.Value))!;
         ticket = ticket with { WakeAt = ticket.OpenedAt - TimeSpan.FromMinutes(1) };
-        await StoreDocumentAsync(fixture, ticket);
+        await SetDeadlineAsync(fixture, ticket);
         var woken = await fixture.Coordinator.CompleteSleepAsync(new DurableSleepWake(parked.Run, parked.CursorId!.Value, ticket.WakeToken));
         await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, woken.NextIntent!, succeeded: true, resultValue: 1));
         await Assert.That((await fixture.ReadRunAsync(finished))!.TerminalOutcome).IsNotNull();
 
         string orphan = Digest("orphan-activation");
         var copied = (await fixture.ReadRunAsync(sleeping))! with { Id = Guid.NewGuid() };
-        await StoreDocumentAsync(fixture, copied with { Run = copied.Run with { Scope = "orphan", ActivationId = orphan } });
-        await StoreDocumentAsync(fixture, copied with
+        await InsertCensusRunAsync(fixture, copied with { Run = copied.Run with { Scope = "orphan", ActivationId = orphan } });
+        await InsertCensusRunAsync(fixture, copied with
         {
             Id = Guid.NewGuid(),
             NextNode = "await-capture",

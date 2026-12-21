@@ -64,7 +64,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 customBindings: WaitProtocolBinding,
                 inProcessWorker: (value, _, _) =>
                 {

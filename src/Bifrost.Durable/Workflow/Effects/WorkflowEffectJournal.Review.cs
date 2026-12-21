@@ -33,11 +33,10 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Ineligible);
         }
 
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         var review = await Supervisor.SqlSupervisorAndBatchStore.LoadReconciliationCaseAsync(
             context, WorkflowReconciliationDocument.Key(address.InvocationId, 0), cancellationToken);
-        if (visit?.Visit.Intent.Address != address || visit.Visit.Phase != DispatchPhase.AwaitingReview ||
-            review?.Address != address || !await HasExpiredUnadmittedIntentAsync(context.Transaction, address, cancellationToken))
+        if (review?.Address != address || await EmbeddedWorkflowKernelStore.LockExpiredAdmissionAsync(
+            context, address, cancellationToken) is null)
         {
             return new(WorkflowEffectDisposition.Ineligible);
         }
@@ -287,19 +286,7 @@ public sealed partial class WorkflowEffectJournal
             return false;
         }
 
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        return visit?.Visit.Intent.Address == address && visit.Visit.WorkId is null &&
-            visit.Visit.Phase == DispatchPhase.AwaitingReview &&
-            await HasExpiredUnadmittedIntentAsync(context.Transaction, address, cancellationToken);
-    }
-
-    private static async Task<bool> HasExpiredUnadmittedIntentAsync(NpgsqlTransaction tx, DispatchAddress address, CancellationToken cancellationToken)
-    {
-        await using var expiry = Command(tx, """
-            SELECT deadline <= clock_timestamp() FROM bifrost_allocation.intent
-            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND work_id IS NULL
-            """, address.Tenant, address.Scope, address.Generation, address.InvocationId);
-        return await expiry.ExecuteScalarAsync(cancellationToken) is true;
+        return await EmbeddedWorkflowKernelStore.LockExpiredAdmissionAsync(context, address, cancellationToken) is not null;
     }
 
     private async Task<long?> CompleteAsync(

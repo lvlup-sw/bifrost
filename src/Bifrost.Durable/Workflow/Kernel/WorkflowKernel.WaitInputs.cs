@@ -1185,6 +1185,12 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>The run was cancelled.</summary>
         Cancelled,
+
+        /// <summary>A wait timed out without an authored continuation.</summary>
+        TimedOut,
+
+        /// <summary>An approval was rejected without an authored continuation.</summary>
+        Rejected,
     }
 
     /// <summary>The kind of the input whose decision failed. The values are those of <c>workflow_decision_failure.input_kind</c>.</summary>
@@ -1780,7 +1786,8 @@ internal abstract partial class WorkflowKernel
         /// command (<see cref="StartChildrenAsync"/>) from the next revision: the run then waits for its children in the
         /// same commit. The function writes no queue row for this successor.
         /// </summary>
-        internal static WaitSuccessor PassToComposition() => new("Running", null);
+        internal static WaitSuccessor PassToComposition(InvocationId? firstInvocation) =>
+            new("Running", null) { Invocation = firstInvocation };
 
         /// <summary>The run waits again at <paramref name="node"/>.</summary>
         internal static WaitSuccessor WaitAt(string node, WaitTarget wait, string? stagedJson = null)

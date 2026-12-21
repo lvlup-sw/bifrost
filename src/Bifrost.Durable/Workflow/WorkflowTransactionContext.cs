@@ -15,14 +15,11 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>The enlisted database operations and observation hooks within one workflow transaction.</summary>
 public sealed class WorkflowTransactionContext : IAsyncDisposable
 {
-    private List<(Guid RunId, WorkflowHistoryEntry Entry)>? history;
     private List<(Supervisor.SupervisorRefillSlot Slot, Supervisor.SupervisedClaim Claim)>? refills;
     private List<AdmissionResult>? stagedAdmissions;
     private HashSet<string>? stagedPoolWakes;
     private List<OutcomeNotification>? stagedOutcomeResumes;
     private List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
-    private List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
-    private List<CarrierRelease>? stagedCarrierReleases;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -36,7 +33,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         ExecutionTransaction step,
         Guid invocationId,
         ITransactionObserver? observer,
-        RecoveryRuntimeSession? recovery, bool recordHistory = false)
+        RecoveryRuntimeSession? recovery)
     {
         this.Transaction = transaction;
         this.Documents = documents;
@@ -45,7 +42,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.invocationId = invocationId.ToString("N");
         this.observer = observer;
         this.recovery = recovery;
-        this.RecordHistory = recordHistory;
     }
 
     /// <summary>Gets the recovery epoch of the permit that this transaction holds, or null without recovery protection.</summary>
@@ -53,8 +49,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     // The host grants its pools in batches: outcomes and recorded visits pulse the pool instead of granting a successor.
     internal bool BatchDispatch { get; init; }
-
-    internal List<PendingDirectSuccessor>? BatchDirectLeaseCollector { get; set; }
 
     // Pools this transaction already found without pending work, so a batch probes each pool once.
     internal HashSet<string>? PoolsWithoutPending { get; set; }
@@ -136,22 +130,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void StageEagerOutcomeResume(OutcomeNotification notice) =>
         (this.stagedOutcomeResumes ??= []).Add(notice);
 
-    // A settled run's carrier row, released by the start lane after this transaction commits so this one never writes pool counters.
-    internal void StageCarrierRelease(CarrierRelease release) =>
-        (this.stagedCarrierReleases ??= []).Add(release);
-
-    internal List<CarrierRelease>? TakeStagedCarrierReleases()
-    {
-        var items = this.stagedCarrierReleases;
-        this.stagedCarrierReleases = null;
-        return items;
-    }
-
     internal void StageDirectStepClaim(string pool, ClaimedStepVisit claim) =>
         (this.stagedDirectStepClaims ??= []).Add((pool, claim));
-
-    internal void StageActivationConfirmed(NpgsqlDataSource dataSource, string schema, string activationId) =>
-        (this.stagedActivations ??= []).Add((dataSource, schema, activationId));
 
     internal List<AdmissionResult>? TakeStagedAdmissions()
     {
@@ -181,13 +161,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         return items;
     }
 
-    internal List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? TakeStagedActivations()
-    {
-        var items = this.stagedActivations;
-        this.stagedActivations = null;
-        return items;
-    }
-
     internal async Task StageChildScopeReceiptsAsync(CancellationToken cancellationToken)
     {
         foreach (var permit in this.childScopes)
@@ -204,8 +177,6 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         }
     }
 
-    internal bool RecordHistory { get; }
-
     // Set by a typed start so an overloaded first visit refuses the start instead of opening a review case.
     internal bool RefuseOverloadedVisits { get; set; }
 
@@ -217,27 +188,12 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void DiscardStagedWork()
     {
         this.Documents.EjectAllPendingChanges();
-        this.history = null;
         this.refills = null;
         this.stagedAdmissions = null;
         this.stagedPoolWakes = null;
         this.stagedOutcomeResumes = null;
         this.stagedDirectStepClaims = null;
-        this.stagedActivations = null;
-        this.stagedCarrierReleases = null;
     }
-
-    internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,
-        int? attempt = null, string? detail = null)
-    {
-        if (this.RecordHistory)
-        {
-            (this.history ??= []).Add((WorkflowRunDocument.Key(run), new(0, kind, node, at, occurrenceId, attempt, detail)));
-        }
-    }
-
-    internal Task WriteHistoryAsync(CancellationToken cancellationToken) => this.history is null
-        ? Task.CompletedTask : WorkflowHistoryRecorder.WriteAsync(this, this.history, cancellationToken);
 
     internal ValueTask ObserveAsync(
         TransactionMoment moment, CancellationToken cancellationToken, string? write = null) =>

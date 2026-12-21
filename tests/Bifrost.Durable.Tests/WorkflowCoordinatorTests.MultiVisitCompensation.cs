@@ -105,11 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.ProveEffect(seedProof, "seed-effect");
         await fixture.Coordinator.ResumeAsync(seedProof);
 
-        WorkflowForkDocument frame;
-        using (var documents = fixture.Documents.QuerySession())
-        {
-            frame = await documents.Query<WorkflowForkDocument>().SingleAsync();
-        }
+        var frame = await fixture.ReadForkAsync(run);
 
         var leftArm = frame.Arms.Single(arm => arm.Label == "left-work");
         var rightArm = frame.Arms.Single(arm => arm.Label == "right-work");

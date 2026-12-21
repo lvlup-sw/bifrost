@@ -32,7 +32,7 @@ using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Tests;
 
-/// <summary>Verifies sticky activation caching, UTF-8 payload spines, <c>NpgsqlBatch</c> read pipelining, <see cref="PostgresWakeNotifier"/>, and co-located eager step fusion.</summary>
+/// <summary>Verifies sticky activation caching, UTF-8 payload spines, <c>NpgsqlBatch</c> read pipelining and <see cref="PostgresWakeNotifier"/>.</summary>
 public sealed class DurableFusionOptimizationTests
 {
     private const string SchemaName = "fusion.test.schema.v1";
@@ -76,8 +76,8 @@ public sealed class DurableFusionOptimizationTests
         };
         using var stateDoc = JsonDocument.Parse("""{"step":1}""");
         string detachedManifestCopy = new string(manifest.CanonicalJson.ToCharArray());
-        var savedRun = new WorkflowRunDocument(
-            WorkflowRunDocument.Key(runIdentity),
+        var savedRun = new KernelRunSnapshot(
+            DurableWorkflowRunReader.Key(runIdentity),
             runIdentity,
             inputs,
             detachedManifestCopy,
@@ -476,88 +476,6 @@ public sealed class DurableFusionOptimizationTests
             long completed = await fallbackRun;
             await Assert.That(completed).IsEqualTo(1L);
         }
-    }
-
-    /// <summary>Verifies co-located eager admission and eager outcome resume fuse a 2-step advance without queue polling, respect opt-out <see cref="DurableWorkflowOptions"/>, and bypass automatically when an <see cref="ITransactionObserver"/> is present.</summary>
-    /// <returns>The asynchronous test.</returns>
-    [Test]
-    public async Task EagerCoLocatedFastPathFusesTransactionsRespectsOptionsAndBypassesObserverAndRecovery()
-    {
-        using var eagerHarness = await CoLocatedTestHost.CreateAsync(
-            workflowOptions: new DurableWorkflowOptions
-            {
-                EnableEagerAdmission = true,
-                EnableEagerOutcomeResume = true,
-            },
-            observer: null);
-
-        var run1 = eagerHarness.NewRun("scope-eager-on");
-        var intent1 = (await eagerHarness.StartWorkflowAsync(run1))!;
-        var visit1 = eagerHarness.Documents.Get<WorkflowVisitDocument>(intent1.InvocationId);
-        await Assert.That(visit1.Visit.WorkId).IsNotNull();
-        await Assert.That(visit1.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingOutcome);
-
-        Guid work1 = visit1.Visit.WorkId!.Value;
-        Guid lease1 = eagerHarness.Server.AssignLease(work1);
-        var outcome1 = await eagerHarness.CompleteVisitAsync(intent1.Address, work1, lease1);
-        await Assert.That(outcome1.Status).IsEqualTo(OutcomeStatus.Applied);
-
-        var advancedRun = eagerHarness.Documents.Get<WorkflowRunDocument>(WorkflowRunDocument.Key(run1));
-        await Assert.That(advancedRun.NextNode).IsEqualTo("step-2");
-        await Assert.That(advancedRun.CurrentInvocation).IsNotNull();
-        await Assert.That(advancedRun.CurrentInvocation).IsNotEqualTo(intent1.InvocationId);
-
-        var visit2 = eagerHarness.Documents.Get<WorkflowVisitDocument>(advancedRun.CurrentInvocation!.Value);
-        await Assert.That(visit2.Visit.WorkId).IsNotNull();
-        await Assert.That(visit2.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingOutcome);
-
-        var duplicateDelivery = await eagerHarness.ResumeAsync(
-            new OutcomeNotification(intent1.Address, work1, outcome1.Receipt!.Revision));
-        await Assert.That(duplicateDelivery.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
-
-        using var optOutHarness = await CoLocatedTestHost.CreateAsync(
-            workflowOptions: new DurableWorkflowOptions
-            {
-                EnableEagerAdmission = false,
-                EnableEagerOutcomeResume = false,
-            },
-            observer: null);
-        var run2 = optOutHarness.NewRun("scope-eager-off");
-        var optOutIntent = (await optOutHarness.StartWorkflowAsync(run2))!;
-        var optOutVisit = optOutHarness.Documents.Get<WorkflowVisitDocument>(optOutIntent.InvocationId);
-        await Assert.That(optOutVisit.Visit.WorkId).IsNull();
-        await Assert.That(optOutVisit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
-
-        var admitted = await optOutHarness.AdmitAsync(optOutIntent.Address);
-        await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
-        Guid work2 = admitted.Receipt!.WorkId;
-        Guid lease2 = optOutHarness.Server.AssignLease(work2);
-        var outcome2 = await optOutHarness.CompleteVisitAsync(optOutIntent.Address, work2, lease2);
-        await Assert.That(outcome2.Status).IsEqualTo(OutcomeStatus.Applied);
-
-        var unresumedRun = optOutHarness.Documents.Get<WorkflowRunDocument>(WorkflowRunDocument.Key(run2));
-        await Assert.That(unresumedRun.NextNode).IsEqualTo("step-1");
-
-        var manualResume = await optOutHarness.ResumeAsync(
-            new OutcomeNotification(optOutIntent.Address, work2, outcome2.Receipt!.Revision));
-        await Assert.That(manualResume.Disposition).IsEqualTo(ContinuationDisposition.Selected);
-        await Assert.That(optOutHarness.Documents.Get<WorkflowRunDocument>(WorkflowRunDocument.Key(run2)).NextNode)
-            .IsEqualTo("step-2");
-
-        var noopObserver = new NoopTransactionObserver();
-        using var observedHarness = await CoLocatedTestHost.CreateAsync(
-            workflowOptions: new DurableWorkflowOptions
-            {
-                EnableEagerAdmission = true,
-                EnableEagerOutcomeResume = true,
-            },
-            observer: noopObserver);
-        var run3 = observedHarness.NewRun("scope-observed");
-        var observedIntent = (await observedHarness.StartWorkflowAsync(run3))!;
-        var observedVisit = observedHarness.Documents.Get<WorkflowVisitDocument>(observedIntent.InvocationId);
-        await Assert.That(observedVisit.Visit.WorkId).IsNull();
-        await Assert.That(observedVisit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
-        await Assert.That(noopObserver.CheckpointCount).IsGreaterThan(0);
     }
 
     /// <summary>Verifies <c>InferenceCompletion.ExtractInferenceJobs</c> skips non-<c>PortableIdentity</c> keys without throwing and rejects leading-zero version suffixes with 100% parity against <c>TryGetPin</c>.</summary>
@@ -1031,8 +949,7 @@ public sealed class DurableFusionOptimizationTests
     private static WorkflowTransactionContext CreateMockTransactionContext(DurableRecordSession session, Guid invocationId)
     {
         var outbox = new NoopOutboxSession();
-        var ctor = typeof(WorkflowTransactionContext).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)[0];
-        return (WorkflowTransactionContext)ctor.Invoke([null!, session, outbox, ExecutionTransaction.Resume, invocationId, null, null, false]);
+        return new WorkflowTransactionContext(null!, session, outbox, ExecutionTransaction.Resume, invocationId, null, null);
     }
 
     private sealed class NoopOutboxSession : IDurableOutboxSession
@@ -1098,19 +1015,6 @@ public sealed class DurableFusionOptimizationTests
             ValueTask.FromResult(true);
     }
 
-    private sealed class NoopTransactionObserver : ITransactionObserver
-    {
-        private int count;
-
-        public int CheckpointCount => Volatile.Read(ref this.count);
-
-        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
-        {
-            Interlocked.Increment(ref this.count);
-            return ValueTask.CompletedTask;
-        }
-    }
-
     private sealed class TestBindings(CoordinatorManifest coordinator) : IActivatedContinuationBindings, IDurableResultReader
     {
         private readonly string readerDigest = HashHex(SchemaName);
@@ -1134,262 +1038,6 @@ public sealed class DurableFusionOptimizationTests
 
         public bool Accepts(string schema, string expectedDigest, JsonElement result) =>
             schema == SchemaName && expectedDigest == this.readerDigest && result.ValueKind == JsonValueKind.Object;
-    }
-
-    public class CallbackProxy : DispatchProxy
-    {
-        internal Func<MethodInfo, object?[], object?>? Handler { get; set; }
-
-        internal static T Create<T>(Func<MethodInfo, object?[], object?> handler)
-            where T : class
-        {
-            var proxy = Create<T, CallbackProxy>();
-            ((CallbackProxy)(object)proxy).Handler = handler;
-            return proxy;
-        }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            this.Handler is not null && targetMethod is not null
-                ? this.Handler(targetMethod, args ?? [])
-                : null;
-    }
-
-    private sealed class InMemoryMartenStore : DurableRecordStore.ITestRecordOverride
-    {
-        private readonly ConcurrentDictionary<(Type DocType, string Key), object> docs = new();
-
-        public InMemoryMartenStore()
-        {
-            this.Store = new DurableRecordStore("fusion_docs", this);
-        }
-
-        public DurableRecordStore Store { get; }
-
-        public T Get<T>(object id)
-            where T : class
-        {
-            string normalizedKey = id switch
-            {
-                Guid g => g.ToString("N", CultureInfo.InvariantCulture),
-                string s => s,
-                _ => id.ToString() ?? string.Empty,
-            };
-            return this.docs.TryGetValue((typeof(T), normalizedKey), out object? found)
-                ? (T)found
-                : throw new KeyNotFoundException($"Missing {typeof(T).Name}({id}).");
-        }
-
-        public T? TryLoad<T>(string key, Guid guidId)
-            where T : class
-        {
-            string lookupKey = guidId != Guid.Empty && typeof(T) != typeof(WorkflowResultDocument) && typeof(T) != typeof(WorkflowActivationDocument)
-                ? guidId.ToString("N", CultureInfo.InvariantCulture)
-                : key;
-            return this.docs.TryGetValue((typeof(T), lookupKey), out object? found) ? found as T : null;
-        }
-
-        void DurableRecordStore.ITestRecordOverride.Store(string kind, string key, Guid guidId, object? entity, bool deleted)
-        {
-            Type? clrType = entity?.GetType() ?? kind switch
-            {
-                "run" => typeof(WorkflowRunDocument),
-                "run_seed" => typeof(WorkflowRunSeedDocument),
-                "activation" => typeof(WorkflowActivationDocument),
-                "visit" => typeof(WorkflowVisitDocument),
-                "result" => typeof(WorkflowResultDocument),
-                _ => null,
-            };
-            if (clrType is null)
-            {
-                return;
-            }
-
-            if (deleted || entity is null)
-            {
-                this.docs.TryRemove((clrType, key), out _);
-            }
-            else
-            {
-                this.docs[(clrType, key)] = entity;
-            }
-        }
-    }
-
-    private sealed class CoLocatedTestHost : IDisposable
-    {
-        private readonly IHost host;
-        private readonly NpgsqlDataSource dataSource;
-        private readonly JsonDocument stateDoc;
-        private readonly JsonDocument resultDoc;
-        private readonly WorkflowActivationInputs inputs;
-        private readonly VersionedKey workflowKey;
-        private readonly string graphDigest;
-        private readonly DurableTypedResult typedResult;
-
-        private CoLocatedTestHost(
-            TestWirePgServer server,
-            NpgsqlDataSource dataSource,
-            InMemoryMartenStore documents,
-            IHost host,
-            JsonDocument stateDoc,
-            JsonDocument resultDoc,
-            WorkflowActivationInputs inputs,
-            VersionedKey workflowKey,
-            string graphDigest,
-            DurableTypedResult typedResult)
-        {
-            this.Server = server;
-            this.dataSource = dataSource;
-            this.Documents = documents;
-            this.host = host;
-            this.stateDoc = stateDoc;
-            this.resultDoc = resultDoc;
-            this.inputs = inputs;
-            this.workflowKey = workflowKey;
-            this.graphDigest = graphDigest;
-            this.typedResult = typedResult;
-        }
-
-        public TestWirePgServer Server { get; }
-
-        public InMemoryMartenStore Documents { get; }
-
-        public static async Task<CoLocatedTestHost> CreateAsync(DurableWorkflowOptions workflowOptions, ITransactionObserver? observer)
-        {
-            var server = new TestWirePgServer(seedBatchSample: false);
-            var dataSource = NpgsqlDataSource.Create(server.ConnectionString);
-            var documents = new InMemoryMartenStore();
-            var compiled = CompileTwoStepService();
-            var bindings = new TestBindings(compiled.Coordinator);
-            var worker = compiled.Worker.Jobs.Single();
-            var manifest = ActivationManifest.Create(
-                compiled.Coordinator,
-                compiled.Worker,
-                bindings.ArtifactDigest,
-                bindings.Bindings,
-                bindings.Readers,
-                [new ActivatedJobExecutable(worker.Key, worker.Handler.Id, HashHex("w"), HashHex("h"), HashHex("i"), HashHex(SchemaName))],
-                JsonSerializer.SerializeToElement(new { }));
-            var catalog = new WorkflowActivationCatalog(new WorkflowActivation(manifest, compiled.Coordinator, bindings));
-            var routes = new DurableDispatchRoutes(
-                [compiled.Dispatcher],
-                [new DurableJobRoute(compiled.Digest, worker.Key, PoolName, new AllocationLimits { Pool = 32, PerTenant = 32 }) { Pending = new WorkflowPendingLimits { Pool = 128, PerTenant = 128 } }]);
-
-            static HostActivationCheck RoleCheck(RoleRequirements req, string digest) =>
-                new(
-                    req,
-                    new HostRegistration(HostExecutionMode.Durable, req.Bindings, req.SchemaIds, req.Header.RequiredCapabilities, req.Resources),
-                    req.Header.Role,
-                    digest,
-                    HostConfigurationSource.CSharp("DurableFusionTest", 1),
-                    req.Header.RoleSchemaVersion);
-
-            var host = Host.CreateDefaultBuilder()
-                .UseWolverine(opts =>
-                {
-                    opts.UseBifrostDurableWorkflow(
-                        server.ConnectionString,
-                        new DurableWorkflowSchemas { Documents = "fusion_docs", Messages = "fusion_msg", Queues = "fusion_queue" },
-                        configured =>
-                        {
-                            configured.EnableEagerAdmission = workflowOptions.EnableEagerAdmission;
-                            configured.EnableEagerOutcomeResume = workflowOptions.EnableEagerOutcomeResume;
-                            configured.EnableRemotePoolNotify = workflowOptions.EnableRemotePoolNotify;
-                            configured.BatchDispatch = workflowOptions.BatchDispatch;
-                        },
-                        RoleCheck(RoleArtifacts.Requirements(compiled.Coordinator), compiled.Digest),
-                        RoleCheck(RoleArtifacts.Requirements(compiled.Dispatcher), compiled.Digest),
-                        RoleCheck(RoleArtifacts.Requirements(compiled.Worker), compiled.Digest));
-                    opts.Durability.Mode = DurabilityMode.Solo;
-                    opts.Durability.DurabilityMetricsEnabled = false;
-                    opts.Durability.ScheduledJobPollingTime = TimeSpan.FromHours(1);
-                    opts.Durability.NodeReassignmentPollingTime = TimeSpan.FromHours(1);
-                    opts.DisableAllExternalListeners = true;
-                    opts.Services.RemoveAll<DurableRecordStore>();
-                    opts.Services.AddSingleton(documents.Store);
-                    opts.Services.AddSingleton(catalog);
-                    opts.Services.AddSingleton(routes);
-                    opts.Services.AddSingleton<IDurableResultReader>(bindings);
-                    if (observer is not null)
-                    {
-                        opts.Services.AddSingleton(observer);
-                    }
-
-                    var preflight = opts.Services
-                        .Where(d => d.ServiceType == typeof(IHostedService) &&
-                                    d.ImplementationType?.FullName?.Contains("Preflight", StringComparison.Ordinal) == true)
-                        .ToList();
-                    foreach (var descriptor in preflight)
-                    {
-                        opts.Services.Remove(descriptor);
-                    }
-                })
-                .Build();
-            await host.StartAsync();
-
-            var stateDoc = JsonDocument.Parse("""{"step":0}""");
-            var resultDoc = JsonDocument.Parse("""{"step":1,"ok":true}""");
-            using var deadlineDoc = JsonDocument.Parse(JsonSerializer.Serialize(DateTimeOffset.UtcNow.AddMinutes(10)));
-            var inputs = WorkflowActivationInputs.Capture(DateTimeOffset.UtcNow, deadlineDoc.RootElement);
-            var typedResult = new DurableTypedResult(SchemaName, resultDoc.RootElement);
-
-            return new CoLocatedTestHost(
-                server,
-                dataSource,
-                documents,
-                host,
-                stateDoc,
-                resultDoc,
-                inputs,
-                compiled.Coordinator.Workflows.Single().Key,
-                compiled.Digest,
-                typedResult);
-        }
-
-        public WorkflowRunIdentity NewRun(string scope) =>
-            new(TenantId, scope, 1, this.workflowKey, this.graphDigest);
-
-        public async Task<DispatchIntent?> StartWorkflowAsync(WorkflowRunIdentity run)
-        {
-            await using var scope = this.host.Services.CreateAsyncScope();
-            var coordinator = scope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            return await coordinator.StartAsync(run, this.stateDoc.RootElement, this.inputs);
-        }
-
-        public async Task<AdmissionResult> AdmitAsync(DispatchAddress address)
-        {
-            await using var scope = this.host.Services.CreateAsyncScope();
-            var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-            return await dispatcher.AdmitAsync(new DurableAdmissionMessage(address));
-        }
-
-        public async Task<OutcomeResult> CompleteVisitAsync(DispatchAddress address, Guid workId, Guid leaseId)
-        {
-            await using var scope = this.host.Services.CreateAsyncScope();
-            var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-            return await writer.CompleteAsync(
-                address,
-                workId,
-                leaseId,
-                new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                this.typedResult);
-        }
-
-        public async Task<ContinuationDecision> ResumeAsync(OutcomeNotification notice)
-        {
-            await using var scope = this.host.Services.CreateAsyncScope();
-            var coordinator = scope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            return await coordinator.ResumeAsync(notice);
-        }
-
-        public void Dispose()
-        {
-            this.host.Dispose();
-            this.dataSource.Dispose();
-            this.Server.Dispose();
-            this.stateDoc.Dispose();
-            this.resultDoc.Dispose();
-        }
     }
 
     private sealed class TestWirePgServer : IDisposable

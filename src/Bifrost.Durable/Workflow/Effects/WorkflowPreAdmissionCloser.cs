@@ -16,48 +16,36 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(closure);
 
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId is not null ||
-            visit.Visit.Phase != DispatchPhase.AwaitingReview || visit.Visit.LastOutcomeRevision != 0 ||
-            visit.Visit.Intent.CursorId != closure.CursorId || visit.Visit.Intent.Node != closure.Node)
+        var tx = context.Transaction;
+        var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
+        if (observed?.ActiveGeneration != address.Generation || observed.VisitGeneration != address.Generation ||
+            observed.WorkId is not null)
         {
             return null;
         }
 
-        var run = await WorkflowActivationStore.LoadRunWithCursorAsync(
-            context, WorkflowRunDocument.Key(visit.Visit.Intent.Run), cancellationToken);
-        if (run?.Run != visit.Visit.Intent.Run || run.Revision != closure.ExpectedWorkflowRevision ||
-            run.CurrentInvocation != address.InvocationId || run.CursorId != closure.CursorId || run.NextNode != closure.Node)
+        var run = await EmbeddedWorkflowKernelStore.LockExpiredAdmissionAsync(context, address, cancellationToken);
+        if (run is null || run.Revision != closure.ExpectedWorkflowRevision || run.CurrentInvocation != address.InvocationId ||
+            run.CursorId != closure.CursorId || run.NextNode != closure.Node)
         {
             return null;
         }
 
-        await allocator.CloseWorkflowPendingAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-            cancellationToken);
-        var next = run with
+        if (await EmbeddedWorkflowKernelStore.CheckManualAdmissionAsync(context, address, cancellationToken) != AdmissionStatus.Expired)
         {
-            Revision = checked(run.Revision + 1),
-            NextNode = null,
-            CurrentInvocation = null,
-            CursorId = null,
-            TerminalOutcome = EdgeKind.Cancelled,
-            LastTerminalInvocation = address.InvocationId,
-        };
-        context.Documents.Store(visit with
+            return null;
+        }
+
+        var store = context.Documents.DocumentStore;
+        var cancelled = await EmbeddedWorkflowKernelStore.CancelKernelRunAsync(
+            store.DataSource, tx, store.SchemaName, run.Run, address.Generation, address.InvocationId,
+            "admission-review", "Verified no admission before expiry.", cancellationToken);
+        if (cancelled?.Status != "Cancelled" || cancelled.Revision != checked(run.Revision + 1))
         {
-            Visit = visit.Visit with { Phase = DispatchPhase.Completed, CancellationRequested = true },
-            WakeAt = null,
-            WakeToken = null,
-            PendingReserved = false,
-        });
-        context.Documents.Store(next);
-        if (next.ParentCallId.HasValue)
-        {
-            var recordedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
-            await DurableCoordinator.StoreTerminalChildAsync(context, next, recordedAt, cancellationToken);
+            return null;
         }
 
         await context.ObserveWriteAsync("effect-pre-admission-close", cancellationToken);
-        return next.Revision;
+        return cancelled.Revision;
     }
 }

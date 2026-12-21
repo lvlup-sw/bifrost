@@ -43,9 +43,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var hostFixture = await Fixture.StartAsync(fork: true, allocationLimits: new() { Pool = 8, PerTenant = 8 });
         var workflow = hostFixture.NewRun("tenant");
         await hostFixture.Coordinator.StartAsync(workflow, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
-        using var docs = hostFixture.Documents.QuerySession();
-        var frame = await docs.Query<WorkflowForkDocument>().SingleAsync();
-        var run = WorkflowRunDocument.Key(workflow);
+        var frame = await hostFixture.ReadForkAsync(workflow);
+        var run = DurableWorkflowRunReader.Key(workflow);
         foreach (int attempt in new[] { 1, 2 })
         {
             var arm = frame.Arms[attempt - 1];
@@ -196,7 +195,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture, token: token);
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!;
-        var run = WorkflowRunDocument.Key(visit.Visit.Intent.Run);
+        var run = DurableWorkflowRunReader.Key(visit.Visit.Intent.Run);
         var launches = new List<string>();
         for (int attempt = 1; attempt <= 2; attempt++)
         {

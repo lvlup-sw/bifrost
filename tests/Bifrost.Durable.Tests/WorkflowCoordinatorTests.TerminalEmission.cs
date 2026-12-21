@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
         var digest = Digest("approved candidate bytes");
         var candidate = JsonSerializer.SerializeToElement(digest);
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
-        WorkflowRunDocument open;
+        KernelRunSnapshot open;
         await using (var producer = await StartEmissionFixtureAsync(schema, connection: connection))
         {
             var run = producer.NewRun() with { Workflow = new("repair-finding", 7) };
@@ -39,33 +39,46 @@ public sealed partial class WorkflowCoordinatorTests
             open = (await producer.ReadRunAsync(run))!;
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => producer.Coordinator.DecideApprovalAsync(
                 open.Run, open.CursorId!.Value, decision with { Grants = new HashSet<string>() }));
-            foreach (var write in new[] { "approval-decision", "terminal-receipt", "documents" })
+            producer.Fault.Cut(ExecutionTransaction.Resume);
+            await Assert.ThrowsAsync<FixtureFault>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
+            await Assert.That((await producer.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
+            foreach (var write in new[] { "approval-decision", "terminal-receipt", "checkpoint" })
             {
-                producer.Fault.Cut(ExecutionTransaction.Resume, write);
-                await Assert.ThrowsAsync<FixtureFault>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
-                await Assert.That((await producer.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
+                await using var source = NpgsqlDataSource.Create(connection);
+                await SetTerminalCutAsync(source, write, fail: true);
+                try
+                {
+                    var fault = await Assert.ThrowsAsync<PostgresException>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
+                    await Assert.That(fault!.MessageText).IsEqualTo(write);
+                    await Assert.That((await producer.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
+                    await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(0L);
+                }
+                finally
+                {
+                    await SetTerminalCutAsync(source, write, clear: true);
+                }
             }
         }
 
         var crash = new CrashRequest(schema, open.Run, open.CursorId!.Value, decision.Id,
             TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.PatchEnd), "");
-        foreach (var cut in new[] { "approval-decision", "terminal-receipt", "documents", "BeforeCommit", "AfterCommit" })
+        foreach (var cut in new[] { "approval-decision", "terminal-receipt", "checkpoint", "BeforeCommit", "AfterCommit" })
         {
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
             await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountEmissionReceiptsAsync("relay_state = 0 AND relay_attempts = 0")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountCoordinatorAsync("approval", "payload->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountCoordinatorAsync("run", "(payload->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountStoredAsync("approval", "decision_id IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountStoredAsync("run", "revision = 2")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
                 .IsEqualTo(0L);
         }
 
         await CrashAtAsync(crash with { Cut = "case-commit" }, connection);
         await Assert.That(await CountEmissionReceiptsAsync("relay_state = 1")).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbeCase).FullName)).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(0L);
+        await Assert.That(await CountStoredAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountStoredAsync("custom:" + typeof(ProbeCase).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountStoredAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(0L);
         await Assert.That(await OutgoingAsync(new ProbePublishPatch(crash.Emission))).IsEqualTo(1L);
 
         await using var restored = await database.CloneAsync();
@@ -88,14 +101,14 @@ public sealed partial class WorkflowCoordinatorTests
         var messageType = new Envelope(message).MessageType!;
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         while (await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) < 3 ||
-               await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName) == 0)
+               await CountStoredAsync("custom:" + typeof(ProbePublisherDelivery).FullName) == 0)
         {
             await Task.Delay(50, timeout.Token);
         }
 
         await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountStoredAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
+        await Assert.That(await CountStoredAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(1L);
         await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
         var relayed = (await documents.Query<ProbeCaseDelivery>().ToListAsync())
             .Where(delivery => delivery.DeduplicationId is not null).ToArray();
@@ -115,13 +128,22 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        async Task<long> CountCoordinatorAsync(string kind, string predicate = "TRUE")
+        async Task<long> CountStoredAsync(string kind, string predicate = "TRUE")
         {
             await using var inspect = NpgsqlDataSource.Create(connection);
-            await using var command = inspect.CreateCommand(
-                $"SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = $2 AND ({predicate})");
+            string sql = kind switch
+            {
+                "approval" => $"SELECT count(*) FROM bifrost_server.workflow_approval WHERE service_schema = $1 AND ({predicate})",
+                "run" => $"SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND ({predicate})",
+                _ => "SELECT count(*) FROM bifrost_allocation.application_record WHERE service_schema = $1 AND record_kind = $2",
+            };
+            await using var command = inspect.CreateCommand(sql);
             command.Parameters.AddWithValue(schema + "doc");
-            command.Parameters.AddWithValue(kind);
+            if (kind.StartsWith("custom:", StringComparison.Ordinal))
+            {
+                command.Parameters.AddWithValue(kind);
+            }
+
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
@@ -150,7 +172,7 @@ public sealed partial class WorkflowCoordinatorTests
         };
         var schema = "e" + Guid.NewGuid().ToString("N");
         WorkflowActivation retained;
-        WorkflowRunDocument parked;
+        KernelRunSnapshot parked;
         await using (var original = await Fixture.StartAsync(service: ServiceCompiler.Compile(plain).Service!, providerSchema: schema))
         {
             using var scope = original.OpenEffectScope();
@@ -212,6 +234,11 @@ public sealed partial class WorkflowCoordinatorTests
         }
         else
         {
+            if (request.Cut is "approval-decision" or "terminal-receipt" or "checkpoint")
+            {
+                await SetTerminalCutAsync(fixture.Database, request.Cut);
+            }
+
             await fixture.Coordinator.DecideApprovalAsync(request.Run, request.Cursor,
                 new(request.Decision, "maintainer", true, PatchGrants));
         }
@@ -295,6 +322,32 @@ public sealed partial class WorkflowCoordinatorTests
 
     private sealed record CrashRequest(string Schema, WorkflowRunIdentity Run, Guid Cursor, Guid Decision, Guid Emission, string Cut);
 
+    private static async Task SetTerminalCutAsync(NpgsqlDataSource source, string cut, bool fail = false, bool clear = false)
+    {
+        var (operation, table) = cut switch
+        {
+            "approval-decision" => ("UPDATE OF decision_id", "workflow_approval"),
+            "terminal-receipt" => ("INSERT", "workflow_emission_receipt"),
+            "checkpoint" => ("INSERT", "workflow_checkpoint"),
+            _ => throw new ArgumentOutOfRangeException(nameof(cut)),
+        };
+        string action = fail ? $"RAISE EXCEPTION '{cut}'" : "PERFORM pg_advisory_xact_lock(75611, 147)";
+        string sql = clear
+            ? $"DROP TRIGGER IF EXISTS terminal_cut ON bifrost_server.{table}; DROP FUNCTION IF EXISTS bifrost_server.stop_at_cut()"
+            : $"""
+              CREATE FUNCTION bifrost_server.stop_at_cut() RETURNS trigger LANGUAGE plpgsql AS $cut$
+              BEGIN
+                  {action};
+                  RETURN NULL;
+              END
+              $cut$;
+              CREATE TRIGGER terminal_cut AFTER {operation} ON bifrost_server.{table}
+                  FOR EACH ROW EXECUTE FUNCTION bifrost_server.stop_at_cut();
+              """;
+        await using var command = source.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync();
+    }
+
     private static async Task CrashAtAsync(CrashRequest request, string connection)
     {
         var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -303,12 +356,44 @@ public sealed partial class WorkflowCoordinatorTests
         start.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/TerminalEmissionCrashChild");
         start.Environment[ChildFixture] = JsonSerializer.Serialize(request);
         start.Environment[ConnectionVariable] = connection;
+        bool killed = false;
+        bool inside = request.Cut is "approval-decision" or "terminal-receipt" or "checkpoint";
+        await using var source = NpgsqlDataSource.Create(connection);
+        await using var blocker = await source.OpenConnectionAsync();
+        await using var tx = await blocker.BeginTransactionAsync();
+        if (inside)
+        {
+            await using var hold = new NpgsqlCommand("SELECT pg_advisory_xact_lock(75611, 147)", blocker, tx);
+            await hold.ExecuteNonQueryAsync();
+        }
+
         using var child = Process.Start(start)!;
         var output = child.StandardOutput.ReadToEndAsync();
         var errors = child.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(90)));
         try
         {
+            if (inside)
+            {
+                await using var probe = source.CreateCommand(
+                    "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))");
+                probe.Parameters.AddWithValue(blocker.ProcessID);
+                while (!child.HasExited)
+                {
+                    if (await probe.ExecuteScalarAsync(timeout.Token) is int pid)
+                    {
+                        child.Kill(entireProcessTree: true);
+                        killed = true;
+                        await using var terminate = source.CreateCommand("SELECT pg_terminate_backend($1, 5000)");
+                        terminate.Parameters.AddWithValue(pid);
+                        await Assert.That((bool)(await terminate.ExecuteScalarAsync(timeout.Token))!).IsTrue();
+                        break;
+                    }
+
+                    await Task.Delay(20, timeout.Token);
+                }
+            }
+
             await child.WaitForExitAsync(timeout.Token);
         }
         finally
@@ -318,10 +403,16 @@ public sealed partial class WorkflowCoordinatorTests
                 child.Kill(entireProcessTree: true);
                 await child.WaitForExitAsync();
             }
+
+            await tx.RollbackAsync();
+            if (inside)
+            {
+                await SetTerminalCutAsync(source, request.Cut, clear: true);
+            }
         }
 
         string log = await output + await errors;
-        if (child.ExitCode == 0 || !log.Contains($"BIFROST-KILL {request.Emission:N} {request.Cut}", StringComparison.Ordinal))
+        if (child.ExitCode == 0 || !(inside ? killed : log.Contains($"BIFROST-KILL {request.Emission:N} {request.Cut}", StringComparison.Ordinal)))
         {
             throw new InvalidOperationException($"Process did not die at {request.Cut} (exit {child.ExitCode}). {log}");
         }

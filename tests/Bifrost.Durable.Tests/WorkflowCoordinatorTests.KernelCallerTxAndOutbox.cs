@@ -88,7 +88,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
                 inProcessWorker: async (value, _, token) =>
                 {
@@ -165,7 +164,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await using (var query = fixture.Documents.QuerySession())
                 {
-                    await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
+                    await Assert.That(await query.Query<WorkflowResultDocument>().CountAsync()).IsEqualTo(0);
                     await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
                 }
 
@@ -191,7 +190,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10)))
             {
@@ -246,7 +244,6 @@ public sealed partial class WorkflowCoordinatorTests
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
                 productionFastPath: true,
-                useWorkflowKernel: true,
                 customBindings: static (binding, args, ctx) => binding.Id switch
                 {
                     "sig.apply" => JsonSerializer.SerializeToElement(ApplySignalDelta(args[0].GetInt32(), args[1].GetInt32())),
@@ -312,7 +309,7 @@ public sealed partial class WorkflowCoordinatorTests
             var finished = (await fixture.ReadRunOrKernelAsync(runIdentity))!;
             await Assert.That(finished.State.GetInt32()).IsEqualTo(24);
             await using var query = fixture.Documents.QuerySession();
-            await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
+            await Assert.That(await query.Query<WorkflowResultDocument>().CountAsync()).IsEqualTo(0);
         }
         finally
         {
@@ -353,7 +350,6 @@ public sealed partial class WorkflowCoordinatorTests
                 polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
                 effects: true,
                 effectPlan: new FixtureRerunEffectPlan(),
-                useWorkflowKernel: true,
                 customBindings: static (binding, args, ctx) => binding.Id switch
                 {
                     "kernel.emit.notice" => JsonSerializer.SerializeToElement(
@@ -425,7 +421,7 @@ public sealed partial class WorkflowCoordinatorTests
                 fixture.Documents.Options.DatabaseSchemaName))!;
             await Assert.That(relayed).IsEqualTo(2L);
             await using var query = fixture.Documents.QuerySession();
-            await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
+            await Assert.That(await query.Query<WorkflowResultDocument>().CountAsync()).IsEqualTo(0);
             await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
         }
         finally

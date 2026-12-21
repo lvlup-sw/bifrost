@@ -21,6 +21,8 @@ public sealed partial class WorkflowCoordinatorTests
 {
     private const string ImportProcess = "BIFROST_TEST_IMPORT_PROCESS";
 
+    // The flush tries the partition lock without waiting. Start workers after the flush so that BeginBatchAsync
+    // cannot contend with recovery for that same partition before all three groups have reached admission.
     [Test]
     public async Task WorkloadRecoveryCombinesBatchesMeteringFloorsAndChildRefill()
     {
@@ -68,6 +70,10 @@ public sealed partial class WorkflowCoordinatorTests
                 var timer = options.Services.Single(entry => entry.ServiceType == typeof(IHostedService) &&
                     entry.ImplementationType == typeof(DurableBatchDispatcher));
                 options.Services.Remove(timer);
+                var supervisor = options.Services.Single(entry => entry.ServiceType == typeof(IHostedService) &&
+                    entry.ImplementationType == typeof(SupervisorPollingService));
+                options.Services.Remove(supervisor);
+                options.Services.AddSingleton<SupervisorPollingService>();
             },
             remoteOperations: (workers, registered, _) => workers.WithCapabilities(new HashSet<string>
                 { OperationDependency.Capability, BatchPolicy.Capability }).AddBatchHandler(registered, RunBatchAsync, EffectFreeReentryPlan.Policy));
@@ -81,9 +87,11 @@ public sealed partial class WorkflowCoordinatorTests
             tickets.Add((hot, Guid.Parse(ticket.Receipt.WorkId), i));
         }
 
+        var polling = host.Services.GetRequiredService<SupervisorPollingService>();
         try
         {
             await Assert.That(await store.FlushBatchesAsync(8, ct)).IsEqualTo(3);
+            await polling.StartAsync(ct);
             await pair.Task.WaitAsync(ct);
             var restored = watch.Elapsed;
             await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
@@ -143,6 +151,10 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             release.TrySetResult();
+            if (polling.ExecuteTask is not null)
+            {
+                await polling.StopAsync(CancellationToken.None);
+            }
         }
 
         await using var graphs = await StartGraphAsync();

@@ -45,7 +45,7 @@ internal static partial class AssuranceVerification
         {
             var closed = await repair.StatusAsync(snapshot, reader, ct);
             Require(spent.Receipt!.Outcome == DurableApprovalOutcome.Rejected && spent.NextIntent is null &&
-                closed.NextNode is null && AssuranceJson.Read<RepairState>(closed.State).Candidate is null &&
+                closed.NextNode is null && closed.State.Candidate is null &&
                 runner.Starts == previousStarts, "Rejected spend launched work or produced a candidate.");
             await VerifyClosureAsync(closed.Run, spendId, spendCursor, RepairFinding.SpendGrant, "budget-owner");
             await viewer.VerifyTerminalAsync(AssuranceCaseHandler.Closed, hasWorker: false, ct);
@@ -63,13 +63,13 @@ internal static partial class AssuranceVerification
         await viewer.ObserveAsync("ApprovalOpened", "approve-patch", ct);
         await using (var session = host.Services.GetRequiredService<DurableRecordStore>().QuerySession())
         {
-            var key = WorkflowRunDocument.Key(patch.Run);
+            var key = DurableWorkflowRunReader.Key(patch.Run);
             var emissions = await session.ListAllAsync<WorkflowEmissionReceipt>(ct);
             Require(!emissions.Any(item => item.Completion.RunId == key),
                 "Spend approval must park at the apply gate before emitting a terminal message.");
         }
 
-        var state = AssuranceJson.Read<RepairState>(patch.State);
+        var state = patch.State;
         var artifact = state.Candidate?.Artifact ?? throw new InvalidOperationException("The reducer lost the worker result.");
         var candidate = await evidence.ReadAsync<PatchCandidate>(artifact, ct);
         Require(candidate.Snapshot == snapshot && candidate.Finding == "summary-tabs" && candidate.OriginalDigest == AssuranceIdentity.Digest(state.Summary) &&
@@ -86,7 +86,7 @@ internal static partial class AssuranceVerification
         var outcome = authorizePatch ? DurableApprovalOutcome.Approved : DurableApprovalOutcome.Rejected;
         Require(decided.Receipt is { Actor: "patch-owner" } && decided.Receipt.DecisionId == applyId && decided.Receipt.Outcome == outcome &&
             replay.Receipt == decided.Receipt && decided.NextIntent is null && terminal.NextNode is null &&
-            AssuranceJson.Read<RepairState>(terminal.State).Candidate == state.Candidate && runner.Starts == previousStarts + 1,
+            terminal.State.Candidate == state.Candidate && runner.Starts == previousStarts + 1,
             "The patch decision must close the same candidate exactly once.");
         if (authorizePatch)
         {
@@ -119,7 +119,7 @@ internal static partial class AssuranceVerification
         WorkflowRunIdentity run, string schema, CancellationToken ct) where T : class, IWorkflowTerminalMessage
     {
         var documents = host.Services.GetRequiredService<DurableRecordStore>();
-        var runId = WorkflowRunDocument.Key(run);
+        var runId = DurableWorkflowRunReader.Key(run);
         var update = await WaitForAsync(async () =>
         {
             await using var read = documents.QuerySession();

@@ -275,7 +275,7 @@ internal static class SqlDeliveryAndEmissionStore
                     WHEN to_regclass('bifrost_server.workflow_run') IS NULL THEN 0
                     ELSE (
                         SELECT count(*)::int
-                        FROM bifrost_server.workflow_run AS wr
+                        FROM bifrost_server.workflow_run_generations AS wr
                         WHERE wr.service_schema = $1
                           AND wr.run_origin->>'d' IS NOT NULL
                           AND NOT EXISTS (

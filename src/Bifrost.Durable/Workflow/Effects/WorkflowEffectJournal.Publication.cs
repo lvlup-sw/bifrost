@@ -6,7 +6,6 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
-using Bifrost.Services;
 
 namespace Bifrost.Durable.Workflow.Effects;
 
@@ -100,7 +99,7 @@ public sealed partial class WorkflowEffectJournal
                         (tenant, case_id, workflow_id, workflow_revision, workflow_name, workflow_version,
                          graph_digest, activation_id, work_id, outcome_revision)
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                    """, address.Tenant, caseId, WorkflowRunDocument.Key(anchor.Run), anchor.WorkflowRevision,
+                    """, address.Tenant, caseId, DurableWorkflowRunReader.Key(anchor.Run), anchor.WorkflowRevision,
                     anchor.Run.Workflow.Name, anchor.Run.Workflow.Version,
                     anchor.Run.GraphDigest, anchor.Run.ActivationId!, anchor.Outcome.WorkId, anchor.Outcome.Revision);
                 await insert.ExecuteNonQueryAsync(cancellationToken);
@@ -154,40 +153,13 @@ public sealed partial class WorkflowEffectJournal
     private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, DurableRecordSession session,
         WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
-        var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
-        if (document?.TerminalOutcome != EdgeKind.Success || document.LastTerminalInvocation is not Guid invocation ||
-            document.NextNode is not null || document.CursorId is not null || document.CurrentInvocation is not null ||
-            document.Run.ActivationId is null || document.Run != run)
+        if (await EmbeddedWorkflowKernelStore.ReadPublicationSourceAsync(tx, documents.SchemaName, run, cancellationToken) is not { } source)
         {
             return null;
         }
 
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
-        var address = new DispatchAddress(run.Tenant, run.Scope, run.Generation, invocation);
+        var address = new DispatchAddress(run.Tenant, run.Scope, run.Generation, source.Invocation);
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
-        if (visit is not null)
-        {
-            visit = WorkflowActivationStore.ReconcileVisit(visit, observed, document);
-            if (visit.Visit is not { Phase: DispatchPhase.Completed, WorkId: Guid visitedWorkId, LastOutcomeRevision: > 0 } completed ||
-                completed.Intent.Run != run || completed.Intent.Address != address)
-            {
-                return null;
-            }
-
-            var receipt = await allocator.FindOutcomeAsync(tx, address.Tenant, visitedWorkId, completed.LastOutcomeRevision, cancellationToken);
-            if (receipt?.Outcome is not { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } success)
-            {
-                return null;
-            }
-
-            var result = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(visitedWorkId, receipt.Revision), cancellationToken);
-            return result is not null && result.Address == address && result.ActivationId == run.ActivationId &&
-                result.Schema == completed.Intent.ResultSchema && result.Digest == success.ResultReference &&
-                result.HasAuthenticDigest()
-                ? new(run, document.Revision, new(address, visitedWorkId, receipt.Revision))
-                : null;
-        }
-
         if (observed is not { WorkId: Guid directWorkId, CurrentOutcome: { Revision: > 0, Outcome: { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } directSuccess } directReceipt } ||
             observed.VisitGeneration != run.Generation)
         {
@@ -197,7 +169,7 @@ public sealed partial class WorkflowEffectJournal
         var directResult = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(directWorkId, directReceipt.Revision), cancellationToken);
         return directResult is not null && directResult.Address == address && directResult.ActivationId == run.ActivationId &&
             directResult.Digest == directSuccess.ResultReference && directResult.HasAuthenticDigest()
-            ? new(run, document.Revision, new(address, directWorkId, directReceipt.Revision))
+            ? new(run, source.Revision, new(address, directWorkId, directReceipt.Revision))
             : null;
     }
 
@@ -238,7 +210,7 @@ public sealed partial class WorkflowEffectJournal
 
         var run = new WorkflowRunIdentity(address.Tenant, address.Scope, address.Generation,
             new(row.GetString(2), row.GetInt32(3)), row.GetString(4)) { ActivationId = row.GetString(5) };
-        return WorkflowRunDocument.Key(run) == row.GetGuid(0)
+        return DurableWorkflowRunReader.Key(run) == row.GetGuid(0)
             ? new(run, row.GetInt64(1), new(address, row.GetGuid(6), row.GetInt64(7)))
             : null;
     }

@@ -65,7 +65,7 @@ internal static class TerminalEmissionProbe
     }
 
     // The run key includes tenant, scope (also forked rerun scopes), generation and workflow version.
-    internal static Guid EmissionId(WorkflowRunDocument run, string end)
+    internal static Guid EmissionId(KernelRunSnapshot run, string end)
     {
         var identity = FormattableString.Invariant($"bifrost:end:v1:{run.Id:N}:{run.Run.ActivationId}:{run.Revision}:{end}");
         return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
@@ -84,26 +84,19 @@ internal static class TerminalEmissionProbe
         Guid cursor, CancellationToken token)
     {
         string serviceSchema = SqlDeliveryAndEmissionStore.SchemaOf(context);
-        var finished = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), token);
-        if (finished is null)
-        {
-            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                dataSource: null,
-                context.Transaction.Connection!,
-                context.Transaction,
-                run.Tenant,
-                run.Workflow.Name,
-                run.Workflow.Version,
-                run.Scope,
-                token);
-            if (kernelRow is not null)
-            {
-                finished = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-            }
-        }
-
-        var decision = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursor, token)
-            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentOnConnectionAsync(
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            dataSource: null,
+            context.Transaction.Connection!,
+            context.Transaction,
+            run.Tenant,
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.Scope,
+            token,
+            run.Generation);
+        var finished = kernelRow is not null && kernelRow.ServiceSchema == serviceSchema
+            ? EmbeddedWorkflowKernelStore.ToRunSnapshot(kernelRow) : null;
+        var decision = await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentOnConnectionAsync(
                 context.Transaction.Connection!,
                 context.Transaction,
                 serviceSchema,
@@ -170,7 +163,7 @@ public static class TerminalProbeCaseHandler
             }
 
             context.Documents.Insert(intent);
-            context.Documents.Insert(new ProbeCase(WorkflowRunDocument.Key(run), intent.Id));
+            context.Documents.Insert(new ProbeCase(DurableWorkflowRunReader.Key(run), intent.Id));
             await context.Outbox.SendAsync(new ProbePublishPatch(intent.Id));
             return true;
         }, ct);

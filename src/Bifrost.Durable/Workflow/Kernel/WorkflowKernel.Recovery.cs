@@ -605,7 +605,7 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     private const string ExpiredKernelCarriersSql = """
         SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.payload, COALESCE(i.admitted_at, clock_timestamp()),
-               i.supervisor_retry_at IS NOT NULL, i.fairness_key
+               i.supervisor_retry_at IS NOT NULL, i.fairness_key, i.lease_id
         FROM bifrost_allocation.open_work AS ow
         JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
         WHERE ow.pool = $1
@@ -626,6 +626,14 @@ internal abstract partial class WorkflowKernel
     /// the recovery fence, so a pool with nothing to do costs this statement and the rollback.
     /// </summary>
     private const string CarrierIntakeProbeSql = """
+        WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS sampled_at),
+        carrier_times AS (
+            SELECT greatest(i.lease_expires_at, i.supervisor_retry_at, i.external_recheck_at) AS ready_at
+            FROM bifrost_allocation.open_work AS ow
+            JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
+            WHERE ow.pool = $1 AND i.outcome_kind IS NULL
+              AND starts_with(i.payload, '{"bifrost.kernel.run":')
+        )
         SELECT ARRAY[
             (EXISTS (
                 SELECT 1
@@ -634,26 +642,10 @@ internal abstract partial class WorkflowKernel
                 WHERE p.pool = $1
                   AND i.work_id IS NULL
                   AND starts_with(i.payload, '{"bifrost.kernel.run":')))::int::bigint,
-            (EXISTS (
-                SELECT 1
-                FROM bifrost_allocation.open_work AS ow
-                JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
-                WHERE ow.pool = $1
-                  AND i.outcome_kind IS NULL
-                  AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())
-                  AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
-                  AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
-                  AND starts_with(i.payload, '{"bifrost.kernel.run":')))::int::bigint,
-            COALESCE((
-                SELECT floor(extract(epoch FROM min(CASE
-                    WHEN i.lease_expires_at > clock_timestamp() THEN i.lease_expires_at
-                    ELSE i.external_recheck_at END)) * 1000)::bigint
-                FROM bifrost_allocation.open_work AS ow
-                JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
-                WHERE ow.pool = $1
-                  AND i.outcome_kind IS NULL
-                  AND (i.lease_expires_at > clock_timestamp() OR (i.lease_id IS NULL AND i.external_recheck_at > clock_timestamp()))
-                  AND starts_with(i.payload, '{"bifrost.kernel.run":')), -1)]
+            COALESCE(bool_or(ready_at <= sampled_at OR ready_at IS NULL), false)::int::bigint,
+            COALESCE(ceil(extract(epoch FROM min(ready_at) FILTER (WHERE ready_at > sampled_at)) * 1000)::bigint, -1)]
+        FROM carrier_times
+        CROSS JOIN sample
         """;
 
     private const string KernelIntentPayloadSql =
@@ -676,7 +668,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Gets or sets a value indicating whether the intake takes the intent at the head of the pool whatever its payload.
     /// Only a test sets it: it is the broken control of the rule that a pool kernel takes only the intents of kernel runs,
-    /// so it takes the intent of a document run and the case sees it.
+    /// so it takes the intent of a standalone job and the case sees it.
     /// </summary>
     internal bool CarrierIntakeTakesAnyIntent { get; set; }
 
@@ -713,7 +705,7 @@ internal abstract partial class WorkflowKernel
     /// Takes the carried steps of kernel runs in <paramref name="pool"/>, a pool that needs a carrier (DR-8, U-12). It first
     /// claims again the granted intents of kernel runs whose carrier lease ended or was never taken. Then the allocator
     /// grants the waiting intents in the order of the pool, and the kernel takes only the intents of kernel runs: an intent
-    /// of a document run at the head of the pool stops the intake, so the order of the pool holds across both kinds and
+    /// of a standalone job at the head of the pool stops the intake, so the order of the pool holds across both kinds and
     /// only one host path grants each intent. The step is rebuilt from the run row, never from the intent. An intent whose
     /// run moved on is completed as superseded in the same transaction.
     /// </summary>
@@ -778,12 +770,15 @@ internal abstract partial class WorkflowKernel
         }
 
         DateTimeOffset? earliest = probe[2] < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(probe[2]);
-        return new CarrierIntake(taken, earliest, probe[0] == 1);
+        return new CarrierIntake(taken, earliest, probe[0] == 1 || probe[1] == 1);
     }
+
+    internal virtual AllocationLimits? ResolveGrantLimits(string pool, PinnedSelection selection, AllocationLimits limits) =>
+        selection.Route is null ? limits : null;
 
     /// <summary>
     /// Grants the next intent of the pool when it carries a kernel run, in one transaction. False when nothing of a kernel
-    /// run waits, or the head of the pool is the intent of a document run or cannot be granted now.
+    /// run waits, or the head of the pool is the intent of a standalone job or cannot be granted now.
     /// </summary>
     private async Task<bool> GrantOneCarriedStepAsync(
         NpgsqlConnection connection,
@@ -824,9 +819,11 @@ internal abstract partial class WorkflowKernel
 
                 if (CarrierIntent.TryReadKernelSelection(payload, out var pinned))
                 {
-                    return new WorkflowGrantAuthorization(
-                        limits,
-                        this.CarrierIntakeIgnoresPinnedSelection ? DateTimeOffset.MaxValue : pinned.LatestExternalAdmission);
+                    return this.ResolveGrantLimits(pool, pinned, limits) is { } authorized
+                        ? new WorkflowGrantAuthorization(
+                            authorized,
+                            this.CarrierIntakeIgnoresPinnedSelection ? DateTimeOffset.MaxValue : pinned.LatestExternalAdmission)
+                        : null;
                 }
 
                 return this.CarrierIntakeTakesAnyIntent ? new WorkflowGrantAuthorization(limits, DateTimeOffset.MaxValue) : null;
@@ -883,7 +880,8 @@ internal abstract partial class WorkflowKernel
         List<CarriedStep> taken,
         CancellationToken cancellationToken)
     {
-        var candidates = new List<(DispatchAddress Address, Guid WorkId, DateTimeOffset AdmittedAt, bool Retry, string? FairnessKey)>();
+        var candidates = new List<(DispatchAddress Address, Guid WorkId, DateTimeOffset AdmittedAt, bool Retry,
+            string? FairnessKey, string Name, int Version, string Scope, Guid? Lease)>();
         await using (var read = new NpgsqlCommand(ExpiredKernelCarriersSql, transaction.Connection, transaction))
         {
             read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pool });
@@ -891,20 +889,54 @@ internal abstract partial class WorkflowKernel
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (CarrierIntent.TryReadKernelPayload(reader.GetString(5), out _, out _, out _))
+                if (CarrierIntent.TryReadKernelPayload(reader.GetString(5), out var name, out int version, out var scope))
                 {
                     candidates.Add((
                         new DispatchAddress(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3)),
                         reader.GetGuid(4),
                         await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
                         reader.GetBoolean(7),
-                        await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8)));
+                        await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
+                        name, version, scope, await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9)));
                 }
             }
         }
 
-        foreach (var (address, workId, admittedAt, retry, fairnessKey) in candidates)
+        foreach (var (address, workId, admittedAt, retry, fairnessKey, name, version, scope, priorLease) in candidates)
         {
+            Guid? interrupted = null;
+            if (priorLease is { } owner && !retry)
+            {
+                await using var pin = new NpgsqlCommand(
+                    """
+                    WITH generation AS MATERIALIZED (
+                        SELECT g.generation FROM bifrost_allocation.generation AS g
+                        WHERE g.tenant=$1 AND g.scope=$2 AND g.generation=$3 FOR SHARE SKIP LOCKED
+                    ), target AS MATERIALIZED (
+                        SELECT r.run_id FROM generation AS g JOIN bifrost_server.workflow_run AS r ON r.generation=g.generation
+                        WHERE r.tenant=$1 AND r.workflow_name=$4 AND r.workflow_version=$5 AND r.scope=$6
+                        FOR NO KEY UPDATE OF r SKIP LOCKED
+                    )
+                    SELECT t.run_id FROM target AS t CROSS JOIN bifrost_allocation.intent AS i
+                    WHERE i.tenant=$1 AND i.work_id=$7 AND i.lease_id=$8 AND i.outcome_kind IS NULL
+                    FOR NO KEY UPDATE OF i SKIP LOCKED
+                    """, transaction.Connection, transaction);
+                pin.Parameters.AddWithValue(address.Tenant);
+                pin.Parameters.AddWithValue(address.Scope);
+                pin.Parameters.AddWithValue(address.Generation);
+                pin.Parameters.AddWithValue(name);
+                pin.Parameters.AddWithValue(version);
+                pin.Parameters.AddWithValue(scope);
+                pin.Parameters.AddWithValue(workId);
+                pin.Parameters.AddWithValue(owner);
+                if (await pin.ExecuteScalarAsync(cancellationToken) is not Guid runId)
+                {
+                    continue;
+                }
+
+                interrupted = runId;
+            }
+
             if (retry &&
                 !await PostgresAllocator.DueRetryHasPlaceAsync(transaction, pool, address.Tenant, workId, fairnessKey, limits, cancellationToken))
             {
@@ -915,6 +947,21 @@ internal abstract partial class WorkflowKernel
             if (lease is null)
             {
                 continue;
+            }
+
+            if (interrupted is { } run)
+            {
+                await using var advance = new NpgsqlCommand(
+                    """
+                    UPDATE bifrost_server.workflow_run AS r SET attempt = r.attempt + 1
+                    WHERE r.run_id=$1 AND r.status='Running' AND r.lease_id IS NULL
+                      AND (r.active_work_id IS NULL OR r.active_work_id=$2)
+                      AND (r.staged_dispatch->>'i')::uuid=$3
+                    """, transaction.Connection, transaction);
+                advance.Parameters.AddWithValue(run);
+                advance.Parameters.AddWithValue(workId);
+                advance.Parameters.AddWithValue(address.InvocationId);
+                await advance.ExecuteNonQueryAsync(cancellationToken);
             }
 
             if (retry)
@@ -1176,7 +1223,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Reads the pinned activation of the kernel run that the payload of an intent names, with no lock: its deployment and
     /// its graph digest. The grant of a supervised pool checks them against the roles of the host before it takes the
-    /// intent, as the document path checks the run of a visit.
+    /// intent, as a standalone job checks the origin of a visit.
     /// </summary>
     /// <param name="transaction">The transaction of the grant.</param>
     /// <param name="tenant">The tenant of the intent.</param>

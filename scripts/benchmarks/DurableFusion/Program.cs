@@ -14,16 +14,11 @@ using Bifrost.Contracts;
 
 using JasperFx.CodeGeneration;
 
-using Marten;
-
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Npgsql;
-
-using NSubstitute;
 
 using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
@@ -59,17 +54,13 @@ public static class Program
         private readonly NpgsqlDataSource dataSource;
         private readonly NpgsqlConnection sharedConnection;
         private readonly IHost eagerHost;
-        private readonly InMemoryDocumentStore documentStore;
         private readonly PostgresAllocator allocator;
         private readonly DurableDispatchRoutes dispatchRoutes;
         private readonly WorkflowActivationCatalog catalog;
-        private readonly DurableCoordinator standaloneCoordinator;
         private readonly DurableOutcomeWriter standaloneWriter;
         private readonly DurableTenantCounts tenantCounts;
-        private readonly Func<DurableCoordinator, WorkflowRunDocument, DateTimeOffset, int> restoreExecutionInvoker;
         private readonly Func<DurableOutcomeWriter, DispatchIntent, AllocationOutcome, DurableTypedResult?, string?> validateResultInvoker;
         private readonly Func<WorkflowTransactionContext, DispatchIntent, OutcomeNotification, AllocationOutcomeReceipt, CancellationToken, Task<CommittedDispatchOutcome?>> readOutcomeInvoker;
-        private readonly WorkflowRunDocument sampleRunDoc;
         private readonly WorkflowVisitDocument sampleVisit103B;
         private readonly WorkflowVisitDocument sampleVisit4KiB;
         private readonly PendingIntentFacts sampleFacts103B;
@@ -82,15 +73,13 @@ public static class Program
         private readonly DurableTypedResult typedResult4KiB;
         private readonly AllocationRequest deferredRequest103B;
         private readonly AllocationLimits poolLimits;
-        private readonly IDocumentSession resultSession103B;
-        private readonly IDocumentSession resultSession4KiB;
+        private readonly DurableRecordSession resultSession103B;
+        private readonly DurableRecordSession resultSession4KiB;
         private readonly OutcomeNotification sampleNotice;
         private readonly AllocationOutcomeReceipt sampleReceipt103B;
         private readonly AllocationOutcomeReceipt sampleReceipt4KiB;
         private readonly string manifestJsonWithInference;
         private readonly VersionedKey jobKey;
-        private readonly VersionedKey workflowKey;
-        private readonly string graphDigest;
         private readonly RemoteJobPrincipal samplePrincipal;
         private readonly JobKeyV1 wireJobKey;
         private readonly JsonDocument doc103B;
@@ -104,17 +93,13 @@ public static class Program
             NpgsqlDataSource dataSource,
             NpgsqlConnection sharedConnection,
             IHost eagerHost,
-            InMemoryDocumentStore documentStore,
             PostgresAllocator allocator,
             DurableDispatchRoutes dispatchRoutes,
             WorkflowActivationCatalog catalog,
-            DurableCoordinator standaloneCoordinator,
             DurableOutcomeWriter standaloneWriter,
             DurableTenantCounts tenantCounts,
-            Func<DurableCoordinator, WorkflowRunDocument, DateTimeOffset, int> restoreExecutionInvoker,
             Func<DurableOutcomeWriter, DispatchIntent, AllocationOutcome, DurableTypedResult?, string?> validateResultInvoker,
             Func<WorkflowTransactionContext, DispatchIntent, OutcomeNotification, AllocationOutcomeReceipt, CancellationToken, Task<CommittedDispatchOutcome?>> readOutcomeInvoker,
-            WorkflowRunDocument sampleRunDoc,
             WorkflowVisitDocument sampleVisit103B,
             WorkflowVisitDocument sampleVisit4KiB,
             PendingIntentFacts sampleFacts103B,
@@ -127,15 +112,13 @@ public static class Program
             DurableTypedResult typedResult4KiB,
             AllocationRequest deferredRequest103B,
             AllocationLimits poolLimits,
-            IDocumentSession resultSession103B,
-            IDocumentSession resultSession4KiB,
+            DurableRecordSession resultSession103B,
+            DurableRecordSession resultSession4KiB,
             OutcomeNotification sampleNotice,
             AllocationOutcomeReceipt sampleReceipt103B,
             AllocationOutcomeReceipt sampleReceipt4KiB,
             string manifestJsonWithInference,
             VersionedKey jobKey,
-            VersionedKey workflowKey,
-            string graphDigest,
             RemoteJobPrincipal samplePrincipal,
             JobKeyV1 wireJobKey,
             JsonDocument doc103B,
@@ -148,17 +131,13 @@ public static class Program
             this.dataSource = dataSource;
             this.sharedConnection = sharedConnection;
             this.eagerHost = eagerHost;
-            this.documentStore = documentStore;
             this.allocator = allocator;
             this.dispatchRoutes = dispatchRoutes;
             this.catalog = catalog;
-            this.standaloneCoordinator = standaloneCoordinator;
             this.standaloneWriter = standaloneWriter;
             this.tenantCounts = tenantCounts;
-            this.restoreExecutionInvoker = restoreExecutionInvoker;
             this.validateResultInvoker = validateResultInvoker;
             this.readOutcomeInvoker = readOutcomeInvoker;
-            this.sampleRunDoc = sampleRunDoc;
             this.sampleVisit103B = sampleVisit103B;
             this.sampleVisit4KiB = sampleVisit4KiB;
             this.sampleFacts103B = sampleFacts103B;
@@ -178,8 +157,6 @@ public static class Program
             this.sampleReceipt4KiB = sampleReceipt4KiB;
             this.manifestJsonWithInference = manifestJsonWithInference;
             this.jobKey = jobKey;
-            this.workflowKey = workflowKey;
-            this.graphDigest = graphDigest;
             this.samplePrincipal = samplePrincipal;
             this.wireJobKey = wireJobKey;
             this.doc103B = doc103B;
@@ -316,20 +293,6 @@ public static class Program
                 null,
                 PendingEligible: true);
 
-            var sampleRunDoc = new WorkflowRunDocument(
-                WorkflowRunDocument.Key(sampleRun),
-                sampleRun,
-                sampleInputs,
-                activationManifest.CanonicalJson,
-                initialStateDoc.RootElement.GetRawText(),
-                initialStateDoc.RootElement.Clone(),
-                1,
-                sampleInvocationId,
-                sampleInvocationId,
-                "step-1",
-                sampleCursorId,
-                ImmutableDictionary<string, int>.Empty);
-
             var deferredRequest103B = DurableDispatchRoutes.Request(sampleVisit103B);
             string socketDir = ResolveSocketDirectory();
             var server = new FusionPgWireServer(socketDir, sampleInvocationId, sampleWorkId, deadline);
@@ -352,7 +315,6 @@ public static class Program
             {
             }
 
-            var inMemoryDocs = new InMemoryDocumentStore();
             var coordRole = CheckRole(RoleArtifacts.Requirements(compiled.Coordinator), compiled.Digest);
             var dispRole = CheckRole(RoleArtifacts.Requirements(compiled.Dispatcher), compiled.Digest);
             var workRole = CheckRole(RoleArtifacts.Requirements(compiled.Worker), compiled.Digest);
@@ -377,24 +339,10 @@ public static class Program
                     opts.Durability.ScheduledJobPollingTime = TimeSpan.FromHours(1);
                     opts.Durability.NodeReassignmentPollingTime = TimeSpan.FromHours(1);
                     opts.DisableAllExternalListeners = true;
-                    for (int idx = opts.Services.Count - 1; idx >= 0; idx--)
-                    {
-                        var sd = opts.Services[idx];
-                        if (sd.ServiceType == typeof(IHostedService) &&
-                            (sd.ImplementationType == typeof(DurableSchemaPreflight) || sd.ImplementationType == typeof(TerminalMessagePreflight)))
-                        {
-                            opts.Services.RemoveAt(idx);
-                        }
-                    }
-
-                    opts.Services.RemoveAll<IDocumentStore>();
-                    opts.Services.AddSingleton<IDocumentStore>(inMemoryDocs.Store);
                 })
                 .Build();
-            await eagerHost.StartAsync();
 
             using var initScope = eagerHost.Services.CreateScope();
-            var standaloneCoordinator = initScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
             var standaloneWriter = initScope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
             var allocator = new PostgresAllocator();
             var tenantCounts = new DurableTenantCounts(
@@ -402,16 +350,6 @@ public static class Program
                 allocator,
                 catalog,
                 new AllowAllTenantCountAccess());
-
-            var restoreMethod = typeof(DurableCoordinator).GetMethod("RestoreExecution", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var coordParam = Expression.Parameter(typeof(DurableCoordinator), "c");
-            var runParam = Expression.Parameter(typeof(WorkflowRunDocument), "r");
-            var timeParam = Expression.Parameter(typeof(DateTimeOffset), "t");
-            var restoreExecutionInvoker = Expression.Lambda<Func<DurableCoordinator, WorkflowRunDocument, DateTimeOffset, int>>(
-                Expression.Block(Expression.Call(coordParam, restoreMethod, runParam, timeParam), Expression.Constant(1)),
-                coordParam,
-                runParam,
-                timeParam).Compile();
 
             var validateMethod = typeof(DurableOutcomeWriter).GetMethod("ValidateResult", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var writerParam = Expression.Parameter(typeof(DurableOutcomeWriter), "w");
@@ -437,13 +375,8 @@ public static class Program
             var resultDoc103B = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest103B, rawJson103B);
             var resultDoc4KiB = new WorkflowResultDocument(resultKey, sampleAddress, activationManifest.Identity, SchemaName, digest4KiB, rawJson4KiB);
 
-            var resultSession103B = Substitute.For<IDocumentSession>();
-            resultSession103B.LoadAsync<WorkflowResultDocument>(resultKey, Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult<WorkflowResultDocument?>(resultDoc103B));
-
-            var resultSession4KiB = Substitute.For<IDocumentSession>();
-            resultSession4KiB.LoadAsync<WorkflowResultDocument>(resultKey, Arg.Any<CancellationToken>())
-                .Returns(Task.FromResult<WorkflowResultDocument?>(resultDoc4KiB));
+            var resultSession103B = new DurableRecordStore("fusion_single", new ResultStore(resultKey, resultDoc103B)).LightweightSession();
+            var resultSession4KiB = new DurableRecordStore("fusion_single", new ResultStore(resultKey, resultDoc4KiB)).LightweightSession();
 
             var samplePrincipal = new RemoteJobPrincipal { TenantId = Tenant, ActorId = "actor-fusion" };
             var wireJobKey = new JobKeyV1(activationManifest.Service, worker.Key.Name, worker.Key.Version);
@@ -453,17 +386,13 @@ public static class Program
                 dataSource,
                 sharedConnection,
                 eagerHost,
-                inMemoryDocs,
                 allocator,
                 routes,
                 catalog,
-                standaloneCoordinator,
                 standaloneWriter,
                 tenantCounts,
-                restoreExecutionInvoker,
                 validateResultInvoker,
                 readOutcomeInvoker,
-                sampleRunDoc,
                 sampleVisit103B,
                 sampleVisit4KiB,
                 sampleFacts103B,
@@ -483,8 +412,6 @@ public static class Program
                 sampleReceipt4KiB,
                 inferenceManifest.CanonicalJson,
                 worker.Key,
-                workflowKey,
-                compiled.Digest,
                 samplePrincipal,
                 wireJobKey,
                 doc103B,
@@ -501,8 +428,22 @@ public static class Program
             await output.WriteLineAsync("| Benchmark | Mean (ns) | P95 (ns) | Ops/sec | Allocated (B/op) |");
             await output.WriteLineAsync("|---|---:|---:|---:|---:|");
 
-            await MeasureSyncAsync(output, "DurableCoordinator.RestoreExecution (warm, with FactsJson)", 10_000, () =>
-                this.restoreExecutionInvoker(this.standaloneCoordinator, this.sampleRunDoc, this.baseUtc));
+            await MeasureSyncAsync(output, "Resolve active kernel plan (warm, with FactsJson)", 10_000, () =>
+                DurableActivationExecutionCache.ResolveCurrent(
+                    this.catalog, this.catalog.Current, this.sampleIntent103B.Run, this.sampleInputs, this.baseUtc, null));
+
+            var payload = new EmbeddedKernelStepPayload(
+                this.sampleIntent103B.Run, this.sampleInputs, null, null, 1, this.initialStateDoc.RootElement,
+                ImmutableDictionary<string, int>.Empty, this.sampleIntent103B, this.sampleIntent103B.InvocationId,
+                this.sampleIntent103B.InvocationId.ToString("N"), 0);
+            await MeasureSyncAsync(output, "Resident step 1 outcome to step 2 dispatch", 400, () =>
+            {
+                var planned = DurableCoordinator.PlanEmbeddedKernelContinuation(this.catalog, this.dispatchRoutes, payload,
+                    this.sampleNotice.WorkId, this.expectedOutcome103B, this.typedResult103B, this.baseUtc);
+                return planned?.NextIntent is { Node: "step-2" } next
+                    ? next.InvocationId
+                    : throw new InvalidOperationException("Expected a step-2 dispatch.");
+            });
 
             await MeasureSyncAsync(output, "InferenceCompletion.RequiresEvidence (manifest JSON)", 10_000, () =>
                 InferenceCompletion.RequiresEvidence(this.manifestJsonWithInference, this.jobKey));
@@ -538,7 +479,7 @@ public static class Program
             });
 
             await output.WriteLineAsync();
-            await output.WriteLineAsync("### 2. NpgsqlBatch Pipelining, Eager Step Fusion & LISTEN/NOTIFY Wakeup (0-ms Unix-Socket Wire Server)");
+            await output.WriteLineAsync("### 2. NpgsqlBatch Pipelining & LISTEN/NOTIFY Wakeup (0-ms Unix-Socket Wire Server)");
             await output.WriteLineAsync();
             await output.WriteLineAsync("| Benchmark | Mean (us) | P95 (us) | Ops/sec | Allocated (B/op) | SQL RTs/op |");
             await output.WriteLineAsync("|---|---:|---:|---:|---:|---:|");
@@ -546,7 +487,7 @@ public static class Program
             await this.MeasureDbAsync(output, "PostgresAllocator.ObserveVisitAsync", 2_000, txOverheadRts: 2, async () =>
             {
                 await using var tx = await this.sharedConnection.BeginTransactionAsync();
-                var snap = await this.allocator.ObserveVisitAsync(tx, Tenant, this.sampleRunDoc.Run.Scope, this.sampleIntent103B.InvocationId);
+                var snap = await this.allocator.ObserveVisitAsync(tx, Tenant, this.sampleIntent103B.Run.Scope, this.sampleIntent103B.InvocationId);
                 if (snap is null)
                 {
                     throw new InvalidOperationException("Expected visit snapshot.");
@@ -572,13 +513,6 @@ public static class Program
                 }
             });
 
-            int stepCounter = 0;
-            await this.MeasureDbAsync(output, "Co-Located 2-Step Advance (Start->Step1->Resume->Step2)", 400, txOverheadRts: 0, async () =>
-            {
-                int seq = Interlocked.Increment(ref stepCounter);
-                await this.ExecuteTwoStepTransitionAsync(seq);
-            });
-
             await this.MeasureWakeLatencyAsync(output, "PostgresWorkDispatcher Idle Wake Latency (PollDelay=50ms)", 40);
             await this.MeasureCoalescedNotifyAsync(output, "PostgresWakeNotifier.NotifyAsync (64 concurrent coalesced)", 120);
         }
@@ -587,6 +521,8 @@ public static class Program
         {
             this.sharedConnection.Dispose();
             this.eagerHost.Dispose();
+            this.resultSession103B.Dispose();
+            this.resultSession4KiB.Dispose();
             this.dataSource.Dispose();
             this.server.Dispose();
             this.doc103B.Dispose();
@@ -664,72 +600,6 @@ public static class Program
             double opsPerSec = 1_000_000_000.0 / meanNs;
             await output.WriteLineAsync(
                 FormattableString.Invariant($"| {name} | {meanNs:F1} | {p95Ns:F1} | {opsPerSec:F0} | {allocPerOp} |"));
-        }
-
-        private async Task ExecuteTwoStepTransitionAsync(int sequence)
-        {
-            this.documentStore.Clear();
-            this.server.ResetWorkflowState();
-            var run = new WorkflowRunIdentity(Tenant, $"scope-step-{sequence}", 1, this.workflowKey, this.graphDigest);
-            Guid runDocId = WorkflowRunDocument.Key(run);
-
-            await using var scope = this.eagerHost.Services.CreateAsyncScope();
-            var coordinator = scope.ServiceProvider.GetRequiredService<DurableCoordinator>();
-            var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
-            var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
-
-            var intent1 = (await coordinator.StartAsync(run, this.initialStateDoc.RootElement, this.sampleInputs))!;
-            var visit1 = this.documentStore.Get<WorkflowVisitDocument>(intent1.InvocationId);
-            if (visit1.Visit.WorkId is null)
-            {
-                await dispatcher.AdmitAsync(new DurableAdmissionMessage(intent1.Address));
-                visit1 = this.documentStore.Get<WorkflowVisitDocument>(intent1.InvocationId);
-            }
-
-            Guid work1 = visit1.Visit.WorkId!.Value;
-            Guid lease1 = this.server.AssignLease(work1);
-            var outcome1 = await writer.CompleteAsync(
-                intent1.Address,
-                work1,
-                lease1,
-                new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                this.typedResult103B);
-            if (outcome1.Status != OutcomeStatus.Applied)
-            {
-                throw new InvalidOperationException($"Expected Applied outcome, got {outcome1.Status}.");
-            }
-
-            var updatedRun = this.documentStore.Get<WorkflowRunDocument>(runDocId);
-            if (updatedRun.CurrentInvocation == intent1.InvocationId)
-            {
-                var decision = await coordinator.ResumeAsync(
-                    new OutcomeNotification(intent1.Address, work1, outcome1.Receipt!.Revision));
-                if (decision.Disposition != ContinuationDisposition.Selected)
-                {
-                    throw new InvalidOperationException($"Expected Selected continuation, got {decision.Disposition}: {decision.Reason}");
-                }
-
-                updatedRun = this.documentStore.Get<WorkflowRunDocument>(runDocId);
-            }
-
-            Guid step2Invocation = updatedRun.CurrentInvocation
-                ?? throw new InvalidOperationException("Expected step-2 invocation.");
-            var visit2 = this.documentStore.Get<WorkflowVisitDocument>(step2Invocation);
-            if (visit2.Visit.WorkId is null)
-            {
-                var admit2 = await dispatcher.AdmitAsync(new DurableAdmissionMessage(visit2.Visit.Intent.Address));
-                if (admit2.Status != AdmissionStatus.Accepted)
-                {
-                    throw new InvalidOperationException($"Expected step-2 Accepted, got {admit2.Status}.");
-                }
-
-                visit2 = this.documentStore.Get<WorkflowVisitDocument>(step2Invocation);
-            }
-
-            if (visit2.Visit.WorkId is null || updatedRun.NextNode != "step-2")
-            {
-                throw new InvalidOperationException("Step-2 failed to reach admitted state.");
-            }
         }
 
         private async Task MeasureDbAsync(TextWriter output, string name, int iterations, int txOverheadRts, Func<Task> action)
@@ -940,132 +810,13 @@ public static class Program
             schema == SchemaName && readerDigest == this.expectedSchemaDigest && result.ValueKind == JsonValueKind.Object;
     }
 
-    private sealed class InMemoryDocumentStore
+    private sealed class ResultStore(string expectedKey, WorkflowResultDocument result) : DurableRecordStore.ITestRecordOverride
     {
-        private readonly ConcurrentDictionary<(Type DocType, object Id), object> storage = new();
+        public T? TryLoad<T>(string key, Guid guidId) where T : class =>
+            typeof(T) == typeof(WorkflowResultDocument) && key == expectedKey ? result as T : null;
 
-        public InMemoryDocumentStore()
-        {
-            this.Store = Substitute.For<IDocumentStore>();
-            this.Store.LightweightSession(Arg.Any<Marten.Services.SessionOptions>()).Returns(_ => this.CreateSession());
-            this.Store.LightweightSession().Returns(_ => this.CreateSession());
-            this.Store.QuerySession().Returns(_ => this.CreateSession());
-        }
-
-        public IDocumentStore Store { get; }
-
-        public void Clear() => this.storage.Clear();
-
-        public T Get<T>(object id)
-            where T : class =>
-            this.storage.TryGetValue((typeof(T), id), out object? found)
-                ? (T)found
-                : throw new KeyNotFoundException($"Document {typeof(T).Name}({id}) not found.");
-
-        private IDocumentSession CreateSession()
-        {
-            var staged = new List<(Type DocType, object Id, object Entity)>(4);
-            var session = Substitute.For<IDocumentSession>();
-            session.LoadAsync<WorkflowRunDocument>(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowRunDocument>(staged, call.ArgAt<Guid>(0))));
-            session.LoadAsync<WorkflowVisitDocument>(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowVisitDocument>(staged, call.ArgAt<Guid>(0))));
-            session.LoadAsync<WorkflowResultDocument>(Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowResultDocument>(staged, call.ArgAt<string>(0))));
-            session.LoadAsync<WorkflowReconciliationDocument>(Arg.Any<string>(), Arg.Any<CancellationToken>())
-                .Returns(call => Task.FromResult(this.TryResolve<WorkflowReconciliationDocument>(staged, call.ArgAt<string>(0))));
-
-            session.When(s => s.Insert(Arg.Any<WorkflowRunDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowRunDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Insert(Arg.Any<WorkflowVisitDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowVisitDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Insert(Arg.Any<WorkflowResultDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowResultDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Insert(Arg.Any<WorkflowReconciliationDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowReconciliationDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Store(Arg.Any<WorkflowRunDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowRunDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.When(s => s.Store(Arg.Any<WorkflowVisitDocument[]>())).Do(call =>
-            {
-                foreach (var entity in call.ArgAt<WorkflowVisitDocument[]>(0))
-                {
-                    StageEntity(staged, entity);
-                }
-            });
-            session.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(_ =>
-            {
-                foreach (var item in staged)
-                {
-                    this.storage[(item.DocType, item.Id)] = item.Entity;
-                }
-
-                staged.Clear();
-                return Task.CompletedTask;
-            });
-            return session;
-        }
-
-        private static void StageEntity<T>(List<(Type DocType, object Id, object Entity)> staged, T entity)
-            where T : class
-        {
-            object id = entity switch
-            {
-                WorkflowRunDocument run => run.Id,
-                WorkflowVisitDocument visit => visit.Id,
-                WorkflowResultDocument res => res.Id,
-                WorkflowReconciliationDocument rec => rec.Id,
-                _ => throw new NotSupportedException($"Unsupported entity {entity.GetType().Name}"),
-            };
-            for (int i = 0; i < staged.Count; i++)
-            {
-                if (staged[i].DocType == typeof(T) && Equals(staged[i].Id, id))
-                {
-                    staged[i] = (typeof(T), id, entity);
-                    return;
-                }
-            }
-
-            staged.Add((typeof(T), id, entity));
-        }
-
-        private T? TryResolve<T>(List<(Type DocType, object Id, object Entity)> staged, object id)
-            where T : class
-        {
-            for (int i = staged.Count - 1; i >= 0; i--)
-            {
-                if (staged[i].DocType == typeof(T) && Equals(staged[i].Id, id))
-                {
-                    return (T)staged[i].Entity;
-                }
-            }
-
-            return this.storage.TryGetValue((typeof(T), id), out object? found) ? (T)found : null;
-        }
+        void DurableRecordStore.ITestRecordOverride.Store(string kind, string key, Guid guidId, object? entity, bool deleted) =>
+            throw new NotSupportedException();
     }
 
     private sealed class FusionPgWireServer : IDisposable

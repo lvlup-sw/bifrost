@@ -86,7 +86,6 @@ public sealed class DurableDefaultAlignmentTests
             new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
             workflow =>
             {
-                workflow.UseWorkflowKernel = false;
                 if (overrideBatch)
                 {
                     workflow.BatchDispatch = true;
@@ -98,9 +97,7 @@ public sealed class DurableDefaultAlignmentTests
         var configured = provider.GetRequiredService<DurableWorkflowOptions>();
         await Assert.That(configured.BatchDispatch).IsEqualTo(overrideBatch);
         await Assert.That(configured.EnableEagerAdmission).IsFalse();
-        await Assert.That(configured.UseWorkflowKernel).IsFalse();
         await Assert.That(defaults.BatchDispatch).IsFalse();
-        await Assert.That(defaults.UseWorkflowKernel).IsTrue();
     }
 
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>

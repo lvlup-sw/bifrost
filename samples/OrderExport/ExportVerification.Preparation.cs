@@ -10,7 +10,7 @@ namespace Bifrost.Samples.OrderExport;
 internal static partial class ExportVerification
 {
     private static async Task VerifyPreparationPathsAsync(CompiledService graph, string suffix, DurableCoordinator coordinator,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableWorkflowRunReader runs,
         string sourcePath, string candidates, string destination, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "warehouse/ready",
@@ -25,24 +25,21 @@ internal static partial class ExportVerification
                 "Intake must reject caller-supplied preparation results.");
             var start = await publisher.StartAsync(run, initial, ct);
             Require(start is WorkflowStartResult.Accepted, "Warehouse intake must start the preparation workflow.");
-            var first = await WaitForCursorAsync(documents, run, preview ? "preview" : "write", ct);
-            var state = first.State.Deserialize(ExportJson.Default.PrepareExportState)!;
+            var first = await WaitForCursorAsync(runs, run, preview ? "preview" : "write", ct);
+            var state = first.State;
             Require(state is { RowCount: 4, TotalQuantity: 10, GroupCount: 3, CheckedRows: 4 },
                 "The join, grouping child and paging loop must finish before the first dispatch.");
-            await using (var read = documents.QuerySession())
-            {
-                var call = (await read.ListAllAsync<WorkflowChildCallDocument>(ct)).Single(x => x.Parent.Scope == run.Scope);
-                var terminal = await read.LoadAsync<WorkflowChildTerminalDocument>(call.Id, ct);
-                Require(call.Parent == first.Run && call.Child.Workflow.Name == "group-orders" && terminal?.Child == call.Child &&
-                    terminal.State.Deserialize(ExportJson.Default.GroupingState)?.Count == 3, "Grouping must return its persisted child result.");
-            }
+            var child = (await runs.ReadChildrenAsync(first.Run, ct)).Single();
+            var terminal = await runs.ReadAsync(child, ExportJson.Default.GroupingState, ct);
+            Require(child.Workflow.Name == "group-orders" && terminal?.Run == child && terminal.NextNode is null &&
+                terminal.State.Count == 3, "Grouping must return its persisted child result.");
 
             var write = first;
             if (preview)
             {
                 await CompleteJobAsync(first, "orders.export.preview");
-                var gate = await WaitForCursorAsync(documents, run, "preview-approval", ct);
-                var report = gate.State.Deserialize(ExportJson.Default.PrepareExportState)!.Preview!;
+                var gate = await WaitForCursorAsync(runs, run, "preview-approval", ct);
+                var report = gate.State.Preview!;
                 var json = await File.ReadAllBytesAsync(LocalExportWorker.FilePath(candidates, report.Artifact.Location), ct);
                 var contents = JsonSerializer.Deserialize(json, ExportJson.Default.PreviewReport);
                 Require(contents?.Batch == mode && contents.RowCount == 4 && contents.Sample.SequenceEqual(source.Rows.Take(3)) &&
@@ -71,25 +68,24 @@ internal static partial class ExportVerification
                     "Decision replay must recover the recorded outcome and the original successor.");
                 if (!approve)
                 {
-                    var closed = await WaitForCursorAsync(documents, run, null, ct);
-                    await using var read = documents.QuerySession();
-                    var allVisits = await read.ListAllAsync<WorkflowVisitDocument>(ct);
-                    Require(decided.NextIntent is null && closed.State.Deserialize(ExportJson.Default.PrepareExportState)!.Export.Result is null &&
-                        !allVisits.Any(x => x.Visit.Intent.Run.Scope == run.Scope && x.Visit.Intent.Node == "write") &&
+                    var closed = await WaitForCursorAsync(runs, run, null, ct);
+                    var history = await runs.ReadHistoryAsync(run, ct);
+                    Require(decided.NextIntent is null && closed.State.Export.Result is null &&
+                        !history.Any(x => x.Kind == "StepDispatched" && x.Node == "write") &&
                         (await publisher.PublishAsync(run, false, false, ct)).Disposition == PublicationDisposition.Waiting &&
                         !Directory.Exists(publishedDirectory) && runner.Starts == before + 1, "Rejection must close without a write visit or publication.");
                     Console.WriteLine("Preview rejected. One preview handler ran. No write job or published CSV.");
                     continue;
                 }
 
-                write = await WaitForCursorAsync(documents, run, "write", ct);
+                write = await WaitForCursorAsync(runs, run, "write", ct);
                 Require(decided.NextIntent is not null && decided.NextIntent.InvocationId == write.CurrentInvocation,
                     "Approval must issue the write visit.");
             }
 
             await CompleteJobAsync(write, "orders.export.write");
-            var final = await WaitForCursorAsync(documents, run, null, ct);
-            var saved = final.State.Deserialize(ExportJson.Default.PrepareExportState)!;
+            var final = await WaitForCursorAsync(runs, run, null, ct);
+            var saved = final.State;
             var file = await publisher.PublishAsync(run, false, false, ct);
             var again = await publisher.PublishAsync(run, false, false, ct);
             Require(saved.Export.Result?.Source == source.Identity && (saved.Preview is not null) == preview &&
@@ -100,12 +96,11 @@ internal static partial class ExportVerification
             Console.WriteLine($"Export {mode}. Preview launches={(preview ? 1 : 0)}. Write launches=1. CSV bytes and replay verified.");
         }
 
-        async Task CompleteJobAsync(WorkflowRunDocument cursor, string handler)
+        async Task CompleteJobAsync(DurableRunState<PrepareExportState> cursor, string handler)
         {
-            await using var read = documents.QuerySession();
-            var intent = (await read.LoadAsync<WorkflowVisitDocument>(cursor.CurrentInvocation!.Value, ct))!.Visit.Intent;
+            var intent = (await runs.ReadDispatchAsync(cursor.Run.Tenant, cursor.CurrentInvocation!.Value, ct))!.Intent;
             Require(intent.Executable?.Handler == handler, "The dispatcher selected the wrong worker binding.");
-            var work = await WaitForWorkAsync(documents, intent.InvocationId, ct);
+            var work = await WaitForWorkAsync(runs, intent.InvocationId, ct);
             var claim = await supervisor.ClaimAsync(intent.Address, work, ct) ?? throw new InvalidOperationException("Expected a worker claim.");
             var launch = await supervisor.AdvanceAsync(claim, ct);
             Require(launch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }, "Expected the selected handler to run.");
@@ -114,13 +109,12 @@ internal static partial class ExportVerification
         }
     }
 
-    private static async Task<WorkflowRunDocument> WaitForCursorAsync(DurableRecordStore documents, WorkflowRunIdentity run,
+    private static async Task<DurableRunState<PrepareExportState>> WaitForCursorAsync(DurableWorkflowRunReader runs, WorkflowRunIdentity run,
         string? node, CancellationToken ct)
     {
         while (true)
         {
-            await using var read = documents.QuerySession();
-            var saved = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var saved = await runs.ReadAsync(run, ExportJson.Default.PrepareExportState, ct);
             if (saved is not null && saved.NextNode == node)
             {
                 return saved;

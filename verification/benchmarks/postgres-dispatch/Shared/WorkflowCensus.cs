@@ -10,10 +10,12 @@ internal static class WorkflowCensus
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         const string embeddedRuns = """
-            SELECT count(*), count(*) FILTER (WHERE payload->>'TerminalOutcome' IS NOT NULL
-                AND coalesce(payload#>>'{State,value}', payload#>>'{State,Value}')::int = $1), 0::bigint
-            FROM bifrost_allocation.coordinator_record
-            WHERE service_schema = 'bench_docs' AND record_kind = 'run'
+            SELECT count(*), count(*) FILTER (WHERE r.status = 'Succeeded' AND r.revision = $1 + 1 AND r.lease_id IS NULL
+                AND coalesce(c.state_envelope->>'value', c.state_envelope->>'Value')::int = $1),
+                (SELECT count(*) FROM bifrost_server.workflow_slot)
+            FROM bifrost_server.workflow_run r
+            LEFT JOIN bifrost_server.workflow_checkpoint c ON c.run_id = r.run_id AND c.revision = r.revision
+            WHERE r.service_schema = 'bench_docs'
             """;
         const string serverRuns = """
             SELECT count(*), count(*) FILTER (WHERE status = 'Succeeded' AND revision = $1 + 1

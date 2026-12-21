@@ -163,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             var fenceFlushRun = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(fenceFlushRun, Json(1000), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            var fenceFlushSettled = await WaitForSettledRunAsync(host, fenceFlushRun, useWorkflowKernel: true, ct);
+            var fenceFlushSettled = await WaitForSettledRunAsync(host, fenceFlushRun, ct);
             await Assert.That(fenceFlushSettled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
 
             await Assert.That(Volatile.Read(ref step3Count)).IsEqualTo(0)
@@ -211,16 +211,15 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     observedEffects.Enqueue(context.EffectId);
                     return ValueTask.FromResult(input + 10);
-                },
-                useWorkflowKernel: true);
+                });
 
             var run = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
 
             var historyReader = new WorkflowHistoryReader(host.Documents);
-            var runId = WorkflowRunDocument.Key(run);
+            var runId = DurableWorkflowRunReader.Key(run);
             var page1 = await historyReader.ReadAsync(run.Tenant, run.Scope, runId, after: 0, limit: 2, ct);
             await Assert.That(page1).IsNotNull();
             await Assert.That(page1!.HasMore).IsTrue();
@@ -262,14 +261,13 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             await using var host = await StartCarrierHostAsync(
-                CompileThreeStepWorkflow(), schema, (input, _, _) => ValueTask.FromResult(input + 10),
-                useWorkflowKernel: true);
+                CompileThreeStepWorkflow(), schema, (input, _, _) => ValueTask.FromResult(input + 10));
             var run = host.NewRun();
             var cutoff = DateTimeOffset.UtcNow.AddMinutes(2);
             var inputs = Inputs(cutoff.AddMinutes(1)) with { ExecutionDeadline = cutoff };
             var first = await host.Coordinator.StartAsync(run, Json(5), inputs, ct);
             await Assert.That(first?.ExecutionDeadline).IsEqualTo(cutoff);
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
         }
@@ -317,19 +315,19 @@ public sealed partial class WorkflowCoordinatorTests
 
                     return input + 10;
                 },
-                limits: new AllocationLimits { Pool = 2, PerTenant = 2 },
-                useWorkflowKernel: true);
+                limits: new AllocationLimits { Pool = 2, PerTenant = 2 });
 
             var gen1Run = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(gen1Run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
             await enteredGen1Step2.Task.WaitAsync(ct);
 
             var gen2Run = gen1Run with { Generation = 2 };
-            var gen2FirstIntent = await host.Coordinator.StartAsync(gen2Run, Json(100), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+            var gen2Inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+            var gen2FirstIntent = await host.Coordinator.StartAsync(gen2Run, Json(100), gen2Inputs, ct);
             await Assert.That(gen2FirstIntent).IsNotNull();
 
             string? gen1KernelStatus = (string?)await host.ExecuteEffectFixtureSqlAsync(
-                "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+                "SELECT status FROM bifrost_server.workflow_run_generations WHERE tenant = $1 AND scope = $2 AND generation = 1",
                 gen1Run.Tenant,
                 gen1Run.Scope);
             await Assert.That(gen1KernelStatus).IsEqualTo("Superseded")
@@ -341,13 +339,29 @@ public sealed partial class WorkflowCoordinatorTests
                 "superseded gen1 open kernel slots drained",
                 async () => await OpenKernelSlotCountAsync(baseConn, gen1Run) == 0 ? Guid.NewGuid() : (Guid?)null);
 
-            var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, useWorkflowKernel: false, ct);
+            var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, ct);
             await Assert.That(gen2Settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(gen2Settled.State.GetInt32()).IsEqualTo(130);
 
+            var history = new WorkflowHistoryReader(host.Documents);
+            var oldPage = await history.ReadAsync(gen1Run.Tenant, gen1Run.Scope, DurableWorkflowRunReader.Key(gen1Run), cancellationToken: ct);
+            var newPage = await history.ReadAsync(gen2Run.Tenant, gen2Run.Scope, DurableWorkflowRunReader.Key(gen2Run), cancellationToken: ct);
+            await Assert.That(oldPage!.Entries.Count(entry => entry.Kind == "StepDispatched")).IsEqualTo(2);
+            await Assert.That(oldPage.Entries[^1].Kind).IsEqualTo("WorkflowSuperseded");
+            await Assert.That(oldPage.Entries[^1].Detail).IsEqualTo("2");
+            await Assert.That(newPage!.Entries.Count(entry => entry.Kind == "StepDispatched")).IsEqualTo(3);
+            var replay = await host.Coordinator.StartAsync(gen2Run, Json(100), gen2Inputs, ct);
+            await Assert.That(replay?.InvocationId).IsEqualTo(gen2FirstIntent!.InvocationId);
+            await Assert.ThrowsAsync<WorkflowStartConflictException>(() => host.Coordinator.StartAsync(gen2Run, Json(99), gen2Inputs, ct));
+            await Assert.That(await host.Coordinator.StartAsync(gen1Run, Json(99), gen2Inputs, ct)).IsNull();
+            var generations = (long)(await host.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_run_generations WHERE tenant = $1 AND scope = $2",
+                gen1Run.Tenant, gen1Run.Scope))!;
+            await Assert.That(generations).IsEqualTo(2L);
+
             var fenceFlushRun = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(fenceFlushRun, Json(1000), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            var fenceFlushSettled = await WaitForSettledRunAsync(host, fenceFlushRun, useWorkflowKernel: true, ct);
+            var fenceFlushSettled = await WaitForSettledRunAsync(host, fenceFlushRun, ct);
             await Assert.That(fenceFlushSettled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
 
             await Assert.That(gen1Step3Ran.IsEmpty).IsTrue()
@@ -414,8 +428,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             await alphaHost.Coordinator.StartAsync(alphaSettledRun, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await betaHost.Coordinator.StartAsync(betaSettledRun, Json(15), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
-            _ = await WaitForSettledRunAsync(alphaHost, alphaSettledRun, useWorkflowKernel: true, ct);
-            _ = await WaitForSettledRunAsync(betaHost, betaSettledRun, useWorkflowKernel: true, ct);
+            _ = await WaitForSettledRunAsync(alphaHost, alphaSettledRun, ct);
+            _ = await WaitForSettledRunAsync(betaHost, betaSettledRun, ct);
 
             await alphaHost.Coordinator.StartAsync(alphaOpenRun, Json(105), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await betaHost.Coordinator.StartAsync(betaOpenRun, Json(205), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
@@ -447,8 +461,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             releaseAlpha.TrySetResult(true);
             releaseBeta.TrySetResult(true);
-            _ = await WaitForSettledRunAsync(alphaHost, alphaOpenRun, useWorkflowKernel: true, ct);
-            _ = await WaitForSettledRunAsync(betaHost, betaOpenRun, useWorkflowKernel: true, ct);
+            _ = await WaitForSettledRunAsync(alphaHost, alphaOpenRun, ct);
+            _ = await WaitForSettledRunAsync(betaHost, betaOpenRun, ct);
         }
         finally
         {
@@ -565,9 +579,11 @@ public sealed partial class WorkflowCoordinatorTests
                 "operator-1",
                 ct);
             await Assert.That(sigRes.Status).IsEqualTo(DurableSignalDeliveryStatus.Ignored);
-            await using (var query = host.Documents.QuerySession())
+            await using (var query = host.Documents.DataSource.CreateCommand(
+                "SELECT count(*)::int FROM bifrost_server.workflow_signal WHERE service_schema = $1"))
             {
-                await Assert.That(await query.Query<WorkflowBufferedSignalDocument>().CountAsync(ct)).IsEqualTo(0);
+                query.Parameters.AddWithValue(host.Documents.SchemaName);
+                await Assert.That((int)(await query.ExecuteScalarAsync(ct))!).IsEqualTo(0);
             }
 
             int overdueUpdated = await ExecuteAsync(
@@ -644,7 +660,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             releaseStep2.TrySetResult(true);
-            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            var settled = await WaitForSettledRunAsync(host, run, ct);
             await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
         }
@@ -672,7 +688,6 @@ public sealed partial class WorkflowCoordinatorTests
             searchAccess: new AllowAllKernelSearchAccess(),
             poolSearchAccess: new AllowAllKernelPoolSearchAccess(),
             rerunAccess: new AllowAllKernelRerunAccess(),
-            useWorkflowKernel: true,
             configureHost: options =>
             {
                 options.Services.AddBifrostWorkflowRunCensus<AllowAllKernelCensusAccess>();

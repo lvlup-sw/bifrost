@@ -207,7 +207,7 @@ public sealed class AttemptSupervisor
         var (disposition, launch, beforeLaunchOutcome) = begun;
         if (beforeLaunchOutcome is not null)
         {
-            if (begun.KernelRun)
+            if (begun.KernelRun && this.transactions.EmbeddedKernel is not { AcceptsManualAdmission: true })
             {
                 return await this.SettleKernelAsync(claim, beforeLaunchOutcome, null, null, cancellationToken);
             }
@@ -496,7 +496,7 @@ public sealed class AttemptSupervisor
         }
 
         var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "External wait deadline elapsed without confirmed settlement.");
-        if (launch.KernelRun)
+        if (launch.KernelRun && this.transactions.EmbeddedKernel is not { AcceptsManualAdmission: true })
         {
             return await this.SettleKernelAsync(claim, review, null, launch.Id, cancellationToken);
         }
@@ -585,7 +585,7 @@ public sealed class AttemptSupervisor
                 launch.Request.ResultSchema,
                 JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.JsonElement))
             : null;
-        if (launch.KernelRun)
+        if (launch.KernelRun && this.transactions.EmbeddedKernel is not { AcceptsManualAdmission: true })
         {
             return await this.FinishKernelAsync(claim, launch, outcome, result, cancellationToken);
         }

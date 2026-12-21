@@ -80,6 +80,7 @@ internal sealed class CarrierIntent
     /// <param name="admissionWindow">The time from the clock sample of the commit to the admission deadline.</param>
     /// <param name="firstGrantDelay">The time from the clock sample of the commit to the first grant, or null for none.</param>
     /// <param name="priority">The priority within a turn when the pool has no virtual rank.</param>
+    /// <param name="holdOnOverload">Keep the exact request available for authorized recovery if the pending limit is full.</param>
     /// <returns>The intent.</returns>
     internal static CarrierIntent For(
         AllocationRequest request,
@@ -87,7 +88,8 @@ internal sealed class CarrierIntent
         AllocationLimits limits,
         TimeSpan admissionWindow,
         TimeSpan? firstGrantDelay = null,
-        int priority = 0)
+        int priority = 0,
+        bool holdOnOverload = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         if ((request.FairnessKey is null) != (limits.FairnessKey is null))
@@ -117,6 +119,11 @@ internal sealed class CarrierIntent
         using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
+            if (holdOnOverload)
+            {
+                writer.WriteString("hold", request.Deadline);
+            }
+
             writer.WriteString("s", request.Scope);
             writer.WriteString("o", request.OperationKey);
             writer.WriteString("f", Convert.ToHexStringLower(fingerprint));
@@ -160,8 +167,8 @@ internal sealed class CarrierIntent
     }
 
     /// <summary>
-    /// The first characters of the payload of an intent that carries a step of a kernel run. A document run never stores
-    /// this form, so a pool kernel takes only these intents and the document path leaves them alone.
+    /// The first characters of the payload of an intent that carries a step of a kernel run. A standalone job never stores
+    /// this form, so a pool kernel takes only these intents and the standalone dispatcher leaves them alone.
     /// </summary>
     internal const string KernelPayloadPrefix = "{\"bifrost.kernel.run\":";
 
@@ -239,7 +246,7 @@ internal sealed class CarrierIntent
 
     /// <summary>
     /// Reads the run key from the payload of an intent. It is false for a payload that is not in the form of
-    /// <see cref="KernelPayload"/>, such as the request of a document run.
+    /// <see cref="KernelPayload"/>, such as the request of a standalone job.
     /// </summary>
     /// <param name="payload">The payload of the intent row.</param>
     /// <param name="workflowName">The workflow name of the run.</param>
@@ -283,7 +290,7 @@ internal sealed class CarrierIntent
 
 /// <summary>
 /// The choices that the visit of a step pins at its admission, kept with a carried step of a kernel run (task 4.1 step
-/// (v-b), DR-8). The document path keeps them on the visit document. A kernel run has no visit, so the kernel payload of
+/// (v-b), DR-8). Standalone jobs keep them on the stored visit. A kernel run has no visit, so the kernel payload of
 /// the carrier intent holds them, and each later reader takes them from the intent and never selects again: the selected
 /// dependency resource, the resource of each named operation, the external-work choice, the submission policy, the
 /// fairness key and the inherited effect id.
@@ -301,6 +308,9 @@ internal sealed record PinnedSelection
 
     /// <summary>Gets the selection with no pinned choice.</summary>
     internal static PinnedSelection None { get; } = new();
+
+    /// <summary>Identifies the route whose limits govern this grant when the pool serves different caps.</summary>
+    internal (string Graph, Bifrost.Services.VersionedKey Job)? Route { get; init; }
 
     /// <summary>Gets the dependency resource that the trusted resource selector chose, or null for none.</summary>
     internal string? DependencyKey { get; init; }
@@ -322,12 +332,12 @@ internal sealed record PinnedSelection
 
     /// <summary>Gets a value indicating whether no choice is pinned.</summary>
     internal bool IsEmpty =>
-        this.DependencyKey is null && this.Operations.Count == 0 && this.ExternalWork is null && this.Submission is null &&
+        this.Route is null && this.DependencyKey is null && this.Operations.Count == 0 && this.ExternalWork is null && this.Submission is null &&
         this.FairnessKey is null && this.InheritedEffectId is null;
 
     /// <summary>
     /// Gets the latest instant at which the allocator may still admit the step: the largest instant from which the
-    /// external lifetime does not overflow, as the document path computes it from a visit.
+    /// external lifetime does not overflow, as a standalone job computes it from a visit.
     /// </summary>
     internal DateTimeOffset LatestExternalAdmission => this.ExternalWork is { } external
         ? new DateTimeOffset(Math.Max(0, DateTimeOffset.MaxValue.UtcTicks - external.Lifetime.Ticks), TimeSpan.Zero)
@@ -366,6 +376,13 @@ internal sealed record PinnedSelection
     internal void Write(System.Text.Json.Utf8JsonWriter writer)
     {
         writer.WriteStartObject();
+        if (this.Route is { } route)
+        {
+            writer.WriteString("graph", route.Graph);
+            writer.WriteString("job", route.Job.Name);
+            writer.WriteNumber("version", route.Job.Version);
+        }
+
         if (this.DependencyKey is { } dependency)
         {
             writer.WriteString("dk", dependency);
@@ -460,6 +477,9 @@ internal sealed record PinnedSelection
 
             return new PinnedSelection
             {
+                Route = element.TryGetProperty("graph", out var graph)
+                    ? (graph.GetString()!, new Bifrost.Services.VersionedKey(element.GetProperty("job").GetString()!, element.GetProperty("version").GetInt32()))
+                    : null,
                 DependencyKey = element.TryGetProperty("dk", out var dk) ? dk.GetString() : null,
                 Operations = operations,
                 ExternalWork = element.TryGetProperty("xt", out var xt)

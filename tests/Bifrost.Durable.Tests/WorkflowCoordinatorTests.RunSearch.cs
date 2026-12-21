@@ -47,7 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
         var page = await client.SearchRunsAsync(query);
         var observed = page.ObservedAt;
         await SeedRunsAsync(fixture, source, store, seed, 3);
-        await StoreDocumentAsync(fixture, seed with { TerminalOutcome = EdgeKind.Failure });
+        await FailSearchRunAsync(fixture, seed.Id);
         var actual = new List<RunObservationV1>();
         while (true)
         {
@@ -188,7 +188,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(accepted.Replayed).IsEqualTo(attempt == 1);
                 if (!accepted.Replayed)
                 {
-                    await index.DescribeStartAsync(transaction, tenant, WorkflowRunDocument.Key(run), kind, sourceName, [], ct);
+                    await index.DescribeStartAsync(transaction, tenant, DurableWorkflowRunReader.Key(run), kind, sourceName, [], ct);
                 }
 
                 await transaction.CommitAsync(ct);
@@ -237,34 +237,85 @@ public sealed partial class WorkflowCoordinatorTests
         return host;
     }
 
-    private static async Task<WorkflowRunDocument> SearchSeedAsync(Fixture fixture)
+    private static async Task<KernelRunSnapshot> SearchSeedAsync(Fixture fixture)
     {
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         return (await fixture.ReadRunAsync(run))!;
     }
 
-    private static async Task<List<WorkflowRunDocument>> SeedRunsAsync(Fixture fixture, NpgsqlDataSource database,
-        OperationsStore store, WorkflowRunDocument seed, int count)
+    private static async Task FailSearchRunAsync(Fixture fixture, Guid runId)
     {
-        var list = new List<WorkflowRunDocument>();
+        await using var command = fixture.Database.CreateCommand(
+            """
+            UPDATE bifrost_server.workflow_run SET status = 'Failed', current_node = NULL, updated_at = clock_timestamp()
+            WHERE run_id = $1 AND service_schema = $2
+            """);
+        command.Parameters.AddWithValue(runId);
+        command.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
+    }
+
+    private static async Task InsertCensusRunAsync(Fixture fixture, KernelRunSnapshot snapshot)
+    {
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await InsertSearchRunAsync(fixture, transaction, snapshot);
+        await transaction.CommitAsync();
+    }
+
+    private static async Task InsertSearchRunAsync(Fixture fixture, NpgsqlTransaction transaction, KernelRunSnapshot snapshot)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            WITH saved AS (
+                INSERT INTO bifrost_server.workflow_run
+                    (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision,
+                     status, current_node, service_schema, started_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, NULLIF($10, ''), $11, $12, $12)
+                RETURNING run_id, generation, current_node, started_at
+            )
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (run_id, revision, generation, node_key, state_envelope, loop_iterations, recorded_at)
+            SELECT run_id, 1, generation, current_node, $13::jsonb, '{}'::jsonb, started_at FROM saved
+            """,
+            transaction.Connection, transaction);
+        var run = snapshot.Run;
+        command.Parameters.AddWithValue(run.Tenant);
+        command.Parameters.AddWithValue(run.Workflow.Name);
+        command.Parameters.AddWithValue(run.Workflow.Version);
+        command.Parameters.AddWithValue(run.Scope);
+        command.Parameters.AddWithValue(snapshot.Id);
+        command.Parameters.AddWithValue(run.ActivationId!);
+        command.Parameters.AddWithValue(run.GraphDigest);
+        command.Parameters.AddWithValue(run.Generation);
+        command.Parameters.AddWithValue(snapshot.TerminalOutcome is null ? "Running" : "Failed");
+        command.Parameters.AddWithValue(snapshot.TerminalOutcome is null ? snapshot.NextNode ?? string.Empty : string.Empty);
+        command.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        command.Parameters.AddWithValue(snapshot.Inputs.CapturedAt);
+        command.Parameters.AddWithValue(snapshot.State.GetRawText());
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<List<KernelRunSnapshot>> SeedRunsAsync(Fixture fixture, NpgsqlDataSource database,
+        OperationsStore store, KernelRunSnapshot seed, int count)
+    {
+        var list = new List<KernelRunSnapshot>();
         await using var connection = await database.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        await using var session = fixture.Documents.LightweightSession(transaction);
         string[] names = ["import", "poll", "heartbeat"];
         for (int i = 0; i < count; i++)
         {
-            var run = fixture.NewRun(seed.Run.Tenant) with { Workflow = new(names[i % 3], 1) };
+            var run = fixture.NewRun(seed.Run.Tenant) with { Workflow = new(names[i % 3], 1), ActivationId = seed.Run.ActivationId };
             var doc = seed with
             {
-                Run = run, Id = WorkflowRunDocument.Key(run), TerminalOutcome = i % 4 == 1 ? null : EdgeKind.Failure,
+                Run = run, Id = DurableWorkflowRunReader.Key(run), TerminalOutcome = i % 4 == 1 ? null : EdgeKind.Failure,
                 Inputs = seed.Inputs with { CapturedAt = seed.Inputs.CapturedAt.AddMinutes(-i / 3) },
             };
-            session.Insert(doc);
+            await InsertSearchRunAsync(fixture, transaction, doc);
             list.Add(doc);
         }
 
-        await session.SaveChangesAsync();
         for (int i = 0; i < count; i++)
         {
             await store.DescribeStartAsync(transaction, seed.Run.Tenant, list[i].Id, "Manual", "test",

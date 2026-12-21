@@ -49,10 +49,9 @@ public sealed partial class WorkflowCoordinatorTests
         var parent = fixture.NewRun() with { Workflow = new("parent", 1) };
         await fixture.Coordinator.StartAsync(parent, Json(1), inputs);
         var waiting = (await fixture.ReadRunAsync(parent))!;
-        using var query = fixture.Documents.QuerySession();
-        var call = (await query.LoadAsync<WorkflowChildCallDocument>(waiting.CursorId!.Value))!;
+        var call = await fixture.ReadChildAsync(waiting.Run, waiting.CursorId!.Value);
         await Assert.That((await TraceAsync(call.Child))!.ChildCallId).IsEqualTo(call.Id);
-        await Assert.That(await query.LoadAsync<WorkflowChildTerminalDocument>(call.Id)).IsNotNull();
+        await Assert.That(call.Outcome).IsNotNull();
         await Assert.That(await TraceAsync(parent)).IsNull();
         await fixture.Coordinator.ResumeChildAsync(new(waiting.Run, call.Id));
         await Assert.That((await TraceAsync(parent))!.End).IsEqualTo("parent-end");
@@ -96,7 +95,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<CompletionReceipt?> TraceAsync(WorkflowRunIdentity run)
         {
-            var key = WorkflowRunDocument.Key(run);
+            var key = DurableWorkflowRunReader.Key(run);
             var all = await SqlDeliveryAndEmissionStore.ListEmissionsAsync(fixture.Documents);
             return all.SingleOrDefault(item => item.Completion.RunId == key)?.Completion;
         }
@@ -109,7 +108,7 @@ public sealed partial class WorkflowCoordinatorTests
         var candidate = JsonSerializer.SerializeToElement(Digest("candidate"));
         var inputs = Inputs(DateTimeOffset.UtcNow);
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
-        WorkflowRunDocument original;
+        KernelRunSnapshot original;
         int expectedDeliveries;
         await using (var fixture = await StartEmissionFixtureAsync(schema))
         {

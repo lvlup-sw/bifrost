@@ -89,7 +89,7 @@ internal sealed partial class DurableRemoteJobAdmission
     {
         var tx = context.Transaction;
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        var visit = await this.LoadVisitAsync(address.Tenant, address.InvocationId, cancellationToken, tx);
         if (observed?.VisitGeneration != address.Generation || observed.WorkId != workId ||
             visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
             !await this.AllowsVisitAsync(principal, visit.Visit.Intent, submit: false, cancellationToken) ||
@@ -99,14 +99,14 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var intent = visit.Visit.Intent;
-        var receipt = await allocator.FindReceiptAsync(tx, address.Tenant, address.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken);
+        var receipt = await allocator.FindReceiptAsync(tx, address.Tenant, address.Scope, visit.Route.Pool, visit.AllocatorIntent.OperationKey, cancellationToken);
         if (receipt?.WorkId != workId || receipt.InvocationId != address.InvocationId)
         {
             return new(RemoteJobWorkReviewResolutionStatus.NotFound);
         }
 
         var recorded = outcome == RemoteJobReviewOutcome.Failed ? AllocationOutcomeKind.Failed : AllocationOutcomeKind.Cancelled;
-        if (await PostgresAllocator.FindActionAuditAsync(tx, intent, visit.Route.Pool, workId, decisionId, cancellationToken) is { } prior)
+        if (await PostgresAllocator.FindActionAuditAsync(tx, visit.AllocatorIntent, visit.Route.Pool, workId, decisionId, cancellationToken) is { } prior)
         {
             return prior.Actor == principal.ActorId && prior.DecisionReason == reason && prior.ExpectedRevision == expectedRevision &&
                 prior.Outcome == recorded

@@ -200,7 +200,7 @@ public sealed partial class WorkflowCoordinatorTests
                 prefix,
                 tenant,
                 pool,
-                useWorkflowKernel: true,
+                plainPool: true,
                 InvokeCompositionProtocolBindings,
                 [
                     ("work", async (_, input, _, _) =>
@@ -266,7 +266,7 @@ public sealed partial class WorkflowCoordinatorTests
                 prefix,
                 tenant,
                 pool,
-                useWorkflowKernel: true,
+                plainPool: true,
                 InvokeCompositionProtocolBindings,
                 [
                     ("work", static (_, input, _, _) => ValueTask.FromResult(input + 100)),

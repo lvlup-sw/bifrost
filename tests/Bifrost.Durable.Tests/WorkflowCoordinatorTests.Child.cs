@@ -26,8 +26,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2), inputs));
         using (var documents = fixture.Documents.QuerySession())
         {
-            await Assert.That(await documents.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
-            await Assert.That(await documents.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(0);
+            await Assert.That((await fixture.ReadRunsAsync()).Count).IsEqualTo(0);
+            await Assert.That((await EmbeddedWorkflowKernelStore.ReadChildIdentitiesAsync(fixture.Documents, run, CancellationToken.None)).Count).IsEqualTo(0);
         }
 
         var childIntent = (await fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2), inputs))!;
@@ -47,14 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(child.Run.ActivationId).IsEqualTo(parent.Run.ActivationId);
         await Assert.That(child.ActivationManifest).IsEqualTo(parent.ActivationManifest);
         await Assert.That(child.Inputs).IsEqualTo(inputs);
-        await Assert.That(child.InitialState).IsEqualTo(string.Empty);
-        using (var checkDocs = fixture.Documents.QuerySession())
-        {
-            var childSeed = await checkDocs.LoadAsync<WorkflowRunSeedDocument>(child.Id);
-            await Assert.That(childSeed).IsNotNull();
-            await Assert.That(childSeed!.InitialState.GetRawText()).IsEqualTo("12");
-        }
-
+        await Assert.That(child.InitialState).IsEqualTo("12");
         await Assert.That(child.ParentCallId).IsEqualTo(parent.CursorId);
         var wake = new DurableChildOutcomeMessage(parent.Run, parent.CursorId!.Value);
         var forged = wake with { Parent = parent.Run with { Tenant = "other-tenant" } };
@@ -97,12 +90,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.Coordinator.StartAsync(run, Json(4), inputs)).IsNull();
         var parent = (await fixture.ReadRunAsync(run))!;
         using var documents = fixture.Documents.QuerySession();
-        var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
-        var child = (await fixture.ReadRunAsync(call.Child))!;
+        var childRun = (await EmbeddedWorkflowKernelStore.ReadChildIdentitiesAsync(fixture.Documents, parent.Run, CancellationToken.None)).Single();
+        var child = (await fixture.ReadRunAsync(childRun))!;
         using var noGrants = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(childRun, child.CursorId!.Value,
             new(Guid.NewGuid(), "operator", true, new HashSet<string>()), noGrants.Token));
-        var approved = await fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
+        var approved = await fixture.Coordinator.DecideApprovalAsync(childRun, child.CursorId!.Value,
             new(Guid.NewGuid(), "operator", true, new HashSet<string> { "review.accept" }));
         await Assert.That(approved.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
         var next = await fixture.WaitForAsync("child terminal continuation delivery", async () => (await fixture.ReadRunAsync(run))?.CurrentInvocation);
@@ -113,7 +106,7 @@ public sealed partial class WorkflowCoordinatorTests
         var retried = await fixture.Coordinator.StartAsync(run, Json(4), inputs);
         await Assert.That(retried?.InvocationId).IsEqualTo(next);
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
-        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, call.Id))).IsEqualTo(ContinuationDisposition.Ignored);
+        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, parent.CursorId!.Value))).IsEqualTo(ContinuationDisposition.Ignored);
     }
 
     [Test]
@@ -125,16 +118,16 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Coordinator.StartAsync(run, Json(1), inputs);
         var parent = (await fixture.ReadRunAsync(run))!;
         using var documents = fixture.Documents.QuerySession();
-        var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
-        var child = (await fixture.ReadRunAsync(call.Child))!;
+        var childRun = (await EmbeddedWorkflowKernelStore.ReadChildIdentitiesAsync(fixture.Documents, parent.Run, CancellationToken.None)).Single();
+        var child = (await fixture.ReadRunAsync(childRun))!;
         await fixture.Coordinator.StartAsync(run with { Generation = run.Generation + 1 }, Json(9), inputs);
 
-        var decided = await fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
+        var decided = await fixture.Coordinator.DecideApprovalAsync(childRun, child.CursorId!.Value,
             new(Guid.NewGuid(), "operator", true, new HashSet<string> { "review.accept" }));
         await Assert.That(decided.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
-        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, call.Id))).IsEqualTo(ContinuationDisposition.Superseded);
-        var old = (await documents.LoadAsync<WorkflowRunDocument>(parent.Id))!;
-        var replacement = (await documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run with { Generation = run.Generation + 1 })))!;
+        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, parent.CursorId!.Value))).IsEqualTo(ContinuationDisposition.Superseded);
+        var old = (await fixture.ReadRunAsync(parent.Run))!;
+        var replacement = (await fixture.ReadRunAsync(run with { Generation = run.Generation + 1 }))!;
         await Assert.That(old.Revision).IsEqualTo(1L);
         await Assert.That(replacement.Revision).IsEqualTo(1L);
         await Assert.That(replacement.CursorId).IsNotEqualTo(old.CursorId);
@@ -188,19 +181,19 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         var parent = (await fixture.ReadRunAsync(run))!;
         using var documents = fixture.Documents.QuerySession();
-        var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
-        var child = (await fixture.ReadRunAsync(call.Child))!;
-        var decided = await fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
+        var childRun = (await EmbeddedWorkflowKernelStore.ReadChildIdentitiesAsync(fixture.Documents, parent.Run, CancellationToken.None)).Single();
+        var child = (await fixture.ReadRunAsync(childRun))!;
+        var decided = await fixture.Coordinator.DecideApprovalAsync(childRun, child.CursorId!.Value,
             new(Guid.NewGuid(), "operator", true, new HashSet<string> { "review.accept" }));
         await Assert.That(decided.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
 
         var foreign = parent.Run with { Tenant = "unrelated-tenant", Scope = "unrelated-parent" };
-        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(foreign, call.Id)))
+        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(foreign, parent.CursorId!.Value)))
             .IsEqualTo(ContinuationDisposition.Reconcile);
         await Assert.That(await CountPermitsAsync(foreign, false)).IsEqualTo(0L);
         await Assert.That(await CountPermitsAsync(parent.Run, false)).IsEqualTo(0L);
 
-        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, call.Id)))
+        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, parent.CursorId!.Value)))
             .IsEqualTo(ContinuationDisposition.Selected);
         await Assert.That(await CountPermitsAsync(parent.Run, true)).IsEqualTo(1L);
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
@@ -215,7 +208,7 @@ public sealed partial class WorkflowCoordinatorTests
             query.Parameters.AddWithValue(epoch.Installation);
             query.Parameters.AddWithValue(target.Tenant);
             query.Parameters.AddWithValue(target.Scope);
-            query.Parameters.AddWithValue(call.Id);
+            query.Parameters.AddWithValue(parent.CursorId!.Value);
             query.Parameters.AddWithValue(committedOnly);
             return (long)(await query.ExecuteScalarAsync())!;
         }

@@ -106,19 +106,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
         await using var services = this.Scopes.CreateAsyncScope();
         var documents = services.ServiceProvider.GetRequiredService<DurableRecordStore>();
-        await using var session = documents.LightweightSession(tx);
         var identity = new Bifrost.Execution.Continuation.WorkflowRunIdentity(
             owner.Scope.Tenant, $"schedule-{owner.Scope.Key}-{owner.Id}", 1, owner.Job, owner.GraphDigest);
-        if (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(identity), token) is { } run)
-        {
-            return run.TerminalOutcome is not null;
-        }
-
         var kernel = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
             this.dataSource, tx.Connection!, tx, identity.Tenant, identity.Workflow.Name, identity.Workflow.Version, identity.Scope, token);
         return kernel is not null &&
             string.Equals(kernel.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal) &&
-            EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernel).TerminalOutcome is not null;
+            EmbeddedWorkflowKernelStore.ToRunSnapshot(kernel).TerminalOutcome is not null;
     }
 
     // Poll between ticks too. An interval may be hours longer than the run. Rotate the

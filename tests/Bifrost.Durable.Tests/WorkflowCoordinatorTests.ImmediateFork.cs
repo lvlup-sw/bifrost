@@ -30,8 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
         var initial = (await fixture.ReadRunAsync(run))!;
         if (mixed)
         {
-            using var documents = fixture.Documents.QuerySession();
-            var frame = (await documents.LoadAsync<WorkflowForkDocument>(initial.CursorId!.Value))!;
+            var frame = await fixture.ReadForkAsync(initial.Run, initial.CursorId!.Value);
             await Assert.That(frame.Joined).IsFalse();
             await Assert.That(frame.Arms.Select(arm => arm.Label).SequenceEqual(["z-arm", "a-arm"])).IsTrue();
             await Assert.That(frame.Arms[0].Terminal).IsEqualTo("succeeded");
@@ -52,8 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
             await fixture.WaitForAsync("mixed fork merge from the normal outcome listener",
                 async () => await fixture.ReadRunAsync(run) is { NextNode: null } closed ? closed.Id : null);
-            using var committed = fixture.Documents.QuerySession();
-            await Assert.That((await committed.LoadAsync<WorkflowForkDocument>(frame.Id))!.Joined).IsTrue();
+            await Assert.That((await fixture.ReadForkAsync(initial.Run, frame.Id)).Joined).IsTrue();
             var replay = await fixture.Coordinator.ResumeAsync(new(first.Address, workId, result.Receipt!.Revision));
             await Assert.That(replay.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
         }
@@ -61,7 +59,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await Assert.That(first).IsNull();
             using var documents = fixture.Documents.QuerySession();
-            await Assert.That(await documents.Query<WorkflowForkDocument>().CountAsync()).IsEqualTo(0);
+            await Assert.That(await fixture.CountBarriersAsync(initial.Run)).IsEqualTo(0);
             await Assert.That(await documents.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
         }
 

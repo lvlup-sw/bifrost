@@ -25,13 +25,14 @@ public static class DurableWorkHistoryRegistration
 
 internal sealed class DurableDependencyHistory(NpgsqlDataSource database, DurableRecordStore documents, PostgresAllocator allocator,
     WorkflowActivationCatalog activations, IJobStartPolicy? starts, IRemoteWorkflowVisitAccess? workflows,
-    IRemoteWorkflowActionAuditAccess? audits) : IRemoteJobDependencyHistory, IRemoteJobWorkHistory
+    IRemoteWorkflowActionAuditAccess? audits, DurableDispatchRoutes? routes) : IRemoteJobDependencyHistory, IRemoteJobWorkHistory
 {
     internal static void Register(IServiceCollection services)
     {
         services.TryAddScoped(sp => new DurableDependencyHistory(DurableWorkflowRegistration.DataSource(sp),
             sp.GetRequiredService<DurableRecordStore>(), sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
-            sp.GetService<IJobStartPolicy>(), sp.GetService<IRemoteWorkflowVisitAccess>(), sp.GetService<IRemoteWorkflowActionAuditAccess>()));
+            sp.GetService<IJobStartPolicy>(), sp.GetService<IRemoteWorkflowVisitAccess>(), sp.GetService<IRemoteWorkflowActionAuditAccess>(),
+            sp.GetService<DurableDispatchRoutes>()));
         services.TryAddScoped<IRemoteJobDependencyHistory>(sp => sp.GetRequiredService<DurableDependencyHistory>());
         services.TryAddScoped<IRemoteJobWorkHistory>(sp => sp.GetRequiredService<DurableDependencyHistory>());
     }
@@ -68,7 +69,8 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, Durabl
         if (string.IsNullOrWhiteSpace(principal?.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId) ||
             job.Service != activations.Current.Manifest.Service || workId == Guid.Empty) return null;
         var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
-        var visit = id is { } invocation ? await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken) : null;
+        var visit = id is { } invocation ? await DurableRemoteJobAdmission.ReadRetainedVisitAsync(
+            documents, activations, routes, session, principal.TenantId, invocation, tx, cancellationToken) : null;
         if (visit is null || visit.Visit.WorkId != workId) return null;
         var intent = visit.Visit.Intent;
         if (intent.InvocationId != id || intent.Run.Tenant != principal.TenantId || intent.Job.Name != job.Job || intent.Job.Version != job.Version) return null;
@@ -82,7 +84,7 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, Durabl
             return null;
         }
 
-        var receipt = await allocator.FindReceiptAsync(tx, principal.TenantId, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken);
+        var receipt = await allocator.FindReceiptAsync(tx, principal.TenantId, intent.Run.Scope, visit.Route.Pool, visit.AllocatorIntent.OperationKey, cancellationToken);
         if (receipt is null || receipt.WorkId != workId || receipt.InvocationId != id) return null;
         var wire = DurableRemoteJobAdmission.Receipt(job, intent, receipt);
         if (visit.Origin is { } producer) wire = wire with { OperationKey = producer.Key.DeliveryKey };

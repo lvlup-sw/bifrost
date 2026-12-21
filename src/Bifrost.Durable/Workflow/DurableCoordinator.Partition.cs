@@ -16,8 +16,6 @@ public sealed class WorkflowPartitionBusyException : InvalidOperationException
     }
 }
 
-internal sealed record WorkflowPartitionOwner(string Id, Guid RunId);
-
 public sealed partial class DurableCoordinator
 {
     /// <summary>Starts a single owner per authenticated tenant and logical partition in this workflow store.</summary>
@@ -37,25 +35,6 @@ public sealed partial class DurableCoordinator
         if (partition.Contains('\0') || Encoding.UTF8.GetByteCount(partition) > 512 || run.Generation != 1)
             throw new ArgumentException("Partition starts require a bounded key and a fresh workflow scope.", nameof(partition));
         return this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken,
-            allowKernel: false, partition: partition);
-    }
-
-    private static async Task AcquirePartitionAsync(WorkflowTransactionContext context, string tenant,
-        string partition, Guid runId, CancellationToken ct)
-    {
-        var key = FormattableString.Invariant($"{tenant.Length}:{tenant}{partition}");
-        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 581004))",
-            context.Transaction.Connection, context.Transaction);
-        gate.Parameters.AddWithValue(key);
-        await gate.ExecuteNonQueryAsync(ct);
-        var owner = await context.Documents.LoadAsync<WorkflowPartitionOwner>(key, ct);
-        if (owner is not null)
-        {
-            var prior = await WorkflowActivationStore.LoadRunWithCursorAsync(context, owner.RunId, ct);
-            if (prior is null || prior.Run.Tenant != tenant || prior.Partition != partition || prior.TerminalOutcome is null)
-                throw new WorkflowPartitionBusyException();
-        }
-
-        context.Documents.Store(new WorkflowPartitionOwner(key, runId));
+            partition: partition);
     }
 }

@@ -21,7 +21,7 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
-    public async Task WorkflowActivationDocumentIsWrittenOnceAndRunDocumentOffloadsStaticPayloads()
+    public async Task KernelRunsPinOneActivationAndPreserveDistinctInitialStates()
     {
         await using var fixture = await Fixture.StartAsync();
         var run1 = fixture.NewRun();
@@ -37,23 +37,15 @@ public sealed partial class WorkflowCoordinatorTests
 
         var doc1 = (await fixture.ReadRunAsync(run1))!;
         var doc2 = (await fixture.ReadRunAsync(run2))!;
-        await Assert.That(doc1.ActivationManifest).IsEqualTo(string.Empty);
-        await Assert.That(doc1.InitialState).IsEqualTo(string.Empty);
+        await Assert.That(doc1.InitialState).IsEqualTo("42");
+        await Assert.That(doc2.InitialState).IsEqualTo("99");
         await Assert.That(doc2.ActivationManifest).IsEqualTo(string.Empty);
-        await Assert.That(doc2.InitialState).IsEqualTo(string.Empty);
-
-        using var query = fixture.Documents.QuerySession();
-        var activations = await query.Query<WorkflowActivationDocument>().ToListAsync();
-        await Assert.That(activations.Count).IsEqualTo(1);
-        await Assert.That(activations[0].Id).IsEqualTo(doc1.Run.ActivationId);
-        await Assert.That(activations[0].CanonicalJson.Length).IsGreaterThan(50);
-
-        var seed1 = await query.LoadAsync<WorkflowRunSeedDocument>(doc1.Id);
-        var seed2 = await query.LoadAsync<WorkflowRunSeedDocument>(doc2.Id);
-        await Assert.That(seed1).IsNotNull();
-        await Assert.That(seed2).IsNotNull();
-        await Assert.That(seed1!.InitialState.GetInt32()).IsEqualTo(42);
-        await Assert.That(seed2!.InitialState.GetInt32()).IsEqualTo(99);
+        var catalog = fixture.Services.GetRequiredService<WorkflowActivationCatalog>();
+        await Assert.That(catalog.Activations.Count()).IsEqualTo(1);
+        await Assert.That(catalog.Current.Manifest.Identity).IsEqualTo(doc1.Run.ActivationId);
+        await Assert.That(catalog.Current.Manifest.CanonicalJson.Length).IsGreaterThan(50);
+        await Assert.That(doc2.Run.ActivationId).IsEqualTo(doc1.Run.ActivationId);
+        await Assert.That((await fixture.ReadRunsAsync()).Count).IsEqualTo(2);
     }
 
     [Test]
@@ -92,7 +84,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    public async Task DirectFusedWorkflowWritesVisitDocumentOncePerTransitionAndPassesInspection()
+    public async Task DirectFusedWorkflowCheckpointsEachDispatchOnceAndPassesInspection()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
@@ -125,19 +117,15 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             var run = fixture.NewRun();
-            Guid runDocId = WorkflowRunDocument.Key(run);
             var started = await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await Assert.That(started).IsNotNull();
 
             await step2Entered.Task.WaitAsync(ct);
 
-            await using (var midRunQuery = fixture.Documents.QuerySession())
-            {
-                var rawOpenDoc = await midRunQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
-                await Assert.That(rawOpenDoc).IsNotNull();
-                await Assert.That(rawOpenDoc!.NextNode).IsEqualTo("second");
-                await Assert.That(rawOpenDoc.TerminalOutcome).IsNull();
-            }
+            var openRun = await fixture.ReadRunAsync(run);
+            await Assert.That(openRun).IsNotNull();
+            await Assert.That(openRun!.NextNode).IsEqualTo("second");
+            await Assert.That(openRun.TerminalOutcome).IsNull();
 
             var inspection = fixture.Services.GetRequiredService<IWorkflowInspectionSource>();
             var inFlightRuns = await inspection.ReadWorkflowRunsAsync(run.Workflow, 10, ct);
@@ -149,8 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await fixture.WaitForAsync("two-step direct workflow completion", async () =>
             {
-                await using var query = fixture.Documents.QuerySession();
-                var doc = await query.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                var doc = await fixture.ReadRunAsync(run);
                 return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
             });
 
@@ -162,10 +149,11 @@ public sealed partial class WorkflowCoordinatorTests
                 "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1 AND xmax <> 0",
                 docSchema);
             var cursorCount = await fixture.ExecuteEffectFixtureSqlAsync(
-                "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'run'",
+                "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
                 docSchema);
 
-            await Assert.That((long)visitCount!).IsLessThanOrEqualTo(2L);
+            await Assert.That((long)visitCount!).IsEqualTo(0L);
+            await Assert.That(await fixture.CountDispatchedStepsAsync()).IsEqualTo(2L);
             await Assert.That(updatedVisitCount).IsEqualTo(0L);
             await Assert.That(cursorCount).IsEqualTo(1L);
 
@@ -182,7 +170,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [NotInParallel]
-    public async Task ThreeStepInProcessWorkflowExecutesZeroIntermediateVisitOrRunSelectsAndMaterializesTerminalDocuments()
+    public async Task ThreeStepInProcessWorkflowCommitsOnlyCheckpointsAndTerminalState()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
@@ -218,21 +206,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(started).IsNotNull();
 
         await step1Entered.Task.WaitAsync(ct);
-        long visitSelectsBefore = WorkflowActivationStore.LoadVisitsSelectCount;
-        long runSelectsBefore = WorkflowActivationStore.LoadRunsWithCursorSelectCount;
         releaseStep1.TrySetResult(true);
 
         await fixture.WaitForAsync("three-step direct workflow completion", async () =>
         {
-            await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
-        long visitSelectsDelta = WorkflowActivationStore.LoadVisitsSelectCount - visitSelectsBefore;
-        long runSelectsDelta = WorkflowActivationStore.LoadRunsWithCursorSelectCount - runSelectsBefore;
-        await Assert.That(visitSelectsDelta).IsEqualTo(0L);
-        await Assert.That(runSelectsDelta).IsEqualTo(0L);
+        await Assert.That(await fixture.CountDispatchedStepsAsync()).IsEqualTo(3L);
 
         string docSchema = fixture.Documents.Options.DatabaseSchemaName;
         var visitCount = await fixture.ExecuteEffectFixtureSqlAsync(
@@ -245,12 +227,10 @@ public sealed partial class WorkflowCoordinatorTests
             "SELECT count(*) FROM bifrost_allocation.work_result WHERE service_schema = $1",
             docSchema);
 
-        await Assert.That((long)visitCount!).IsEqualTo(3L);
+        await Assert.That((long)visitCount!).IsEqualTo(0L);
         await Assert.That(updatedVisitCount).IsEqualTo(0L);
-        await Assert.That((long)resultCount!).IsEqualTo(3L);
-
-        await using var verifyQuery = fixture.Documents.QuerySession();
-        var settledRun = await verifyQuery.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+        await Assert.That((long)resultCount!).IsEqualTo(0L);
+        var settledRun = await fixture.ReadRunAsync(run);
         await Assert.That(settledRun).IsNotNull();
         await Assert.That(settledRun!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
         await Assert.That(settledRun.Revision).IsEqualTo(4L);
@@ -259,7 +239,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [NotInParallel]
-    public async Task ConcurrentCursorRevisionAdvanceMidStepInvalidatesResidentSnapshotViaCasAndFallsBackToAuthoritativeReload()
+    public async Task ConcurrentCancellationAdvancesTheRevisionAndFencesTheResidentSnapshot()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
@@ -293,46 +273,25 @@ public sealed partial class WorkflowCoordinatorTests
             productionFastPath: true);
 
         var run = fixture.NewRun();
-        Guid runDocId = WorkflowRunDocument.Key(run);
         var started = await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
         await Assert.That(started).IsNotNull();
 
         await step1Entered.Task.WaitAsync(ct);
-        long casMissBefore = WorkflowActivationStore.CursorCasMissFallbackCount;
-        long runSelectsBefore = WorkflowActivationStore.LoadRunsWithCursorSelectCount;
-
-        string docSchema = fixture.Documents.Options.DatabaseSchemaName;
-        var updatedRows = await fixture.ExecuteEffectFixtureSqlAsync(
-            """
-            UPDATE bifrost_allocation.coordinator_record
-            SET sequence = sequence + 1,
-                payload = jsonb_set(payload, '{Revision}', to_jsonb(sequence + 1))
-            WHERE service_schema = $1 AND record_kind = 'run' AND run_id = $2
-            RETURNING sequence
-            """,
-            docSchema,
-            runDocId);
-        await Assert.That((long)updatedRows!).IsEqualTo(2L);
-
+        var active = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(active.Revision).IsEqualTo(1L);
+        await fixture.Coordinator.CancelRunAsync(active.Run, "owner", false, ct);
         releaseStep1.TrySetResult(true);
-
-        await fixture.WaitForAsync("three-step workflow completion after CAS fallback", async () =>
-        {
-            await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(runDocId, ct);
-            return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
-        });
-
-        await Assert.That(WorkflowActivationStore.CursorCasMissFallbackCount).IsGreaterThan(casMissBefore);
-        await Assert.That(WorkflowActivationStore.LoadRunsWithCursorSelectCount).IsGreaterThan(runSelectsBefore);
+        var replacement = run with { Generation = run.Generation + 1 };
+        await fixture.Coordinator.StartAsync(replacement, Json(6), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        var settled = await WaitForSettledRunAsync(fixture, replacement, ct);
+        var fenced = (await fixture.ReadRunAsync(run))!;
         await Assert.That(Volatile.Read(ref step1Executions)).IsEqualTo(1);
-
-        await using var verifyQuery = fixture.Documents.QuerySession();
-        var settledRun = await verifyQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
-        await Assert.That(settledRun).IsNotNull();
-        await Assert.That(settledRun!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(settledRun.Revision).IsEqualTo(5L);
-        await Assert.That(settledRun.State.GetInt32()).IsEqualTo(35);
+        await Assert.That(fenced.Revision).IsEqualTo(2L);
+        await Assert.That(fenced.TerminalOutcome).IsEqualTo(EdgeKind.Cancelled);
+        await Assert.That(fenced.State.GetInt32()).IsEqualTo(5);
+        await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(settled.Revision).IsEqualTo(4L);
+        await Assert.That(settled.State.GetInt32()).IsEqualTo(36);
     }
 
     [Test]
@@ -353,7 +312,6 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             WorkflowRunIdentity run;
-            Guid runDocId;
             await using (var host1 = await Fixture.StartAsync(
                 service: compiled,
                 providerSchema: sharedSchema,
@@ -382,17 +340,13 @@ public sealed partial class WorkflowCoordinatorTests
                 productionFastPath: true))
             {
                 run = host1.NewRun();
-                runDocId = WorkflowRunDocument.Key(run);
                 var started = await host1.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
                 await Assert.That(started).IsNotNull();
 
                 await step2EnteredOnHost1.Task.WaitAsync(ct);
 
-                string docSchema = host1.Documents.Options.DatabaseSchemaName;
-                var midRunVisitCount = await host1.ExecuteEffectFixtureSqlAsync(
-                    "SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $1",
-                    docSchema);
-                await Assert.That((long)midRunVisitCount!).IsEqualTo(1L);
+                await Assert.That(await host1.CountDispatchedStepsAsync()).IsEqualTo(2L);
+                await Assert.That((await host1.ReadRunAsync(run))!.NextNode).IsEqualTo("second");
             }
 
             await using (var host2 = await Fixture.StartAsync(
@@ -422,8 +376,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await host2.WaitForAsync("recovered three-step workflow completion on host2", async () =>
                 {
-                    await using var query = host2.Documents.QuerySession();
-                    var doc = await query.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                    var doc = await host2.ReadRunAsync(run);
                     return doc?.TerminalOutcome == EdgeKind.Success ? doc.LastTerminalInvocation : null;
                 });
 
@@ -441,12 +394,11 @@ public sealed partial class WorkflowCoordinatorTests
                     "SELECT count(*) FROM bifrost_allocation.work_result WHERE service_schema = $1",
                     docSchema);
 
-                await Assert.That((long)finalVisitCount!).IsEqualTo(3L);
+                await Assert.That(await host2.CountDispatchedStepsAsync()).IsEqualTo(3L);
+                await Assert.That((long)finalVisitCount!).IsEqualTo(0L);
                 await Assert.That(updatedVisitCount).IsEqualTo(0L);
-                await Assert.That((long)finalResultCount!).IsEqualTo(3L);
-
-                await using var verifyQuery = host2.Documents.QuerySession();
-                var settledRun = await verifyQuery.LoadAsync<WorkflowRunDocument>(runDocId, ct);
+                await Assert.That((long)finalResultCount!).IsEqualTo(0L);
+                var settledRun = await host2.ReadRunAsync(run);
                 await Assert.That(settledRun).IsNotNull();
                 await Assert.That(settledRun!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
                 await Assert.That(settledRun.Revision).IsEqualTo(4L);
@@ -464,11 +416,16 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private static CompiledService CompileThreeStepWorkflow()
+    private static CompiledService CompileThreeStepWorkflow(bool fifo = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
         var pool = definition.Pool("logical");
+        if (fifo)
+        {
+            pool.OrderBy(PoolOrdering.FirstInFirstOut);
+        }
+
         var job = definition.Job("execute", 1, number, number).In(pool);
         job.Handler("durable.execute");
         definition.Workflow("flow", 1, number)

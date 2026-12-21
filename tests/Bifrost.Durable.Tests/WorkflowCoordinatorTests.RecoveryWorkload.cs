@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
@@ -8,6 +9,45 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    public async Task ManualKernelOverloadRecoversOnlyTheOriginalAdmissionAndRejectsExpiry()
+    {
+        await using var fixture = await Fixture.StartAsync(
+            pending: new WorkflowPendingLimits { Pool = 2, PerTenant = 1 });
+        var reader = fixture.Services.GetRequiredService<DurableWorkflowRunReader>();
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var parked = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs))!;
+        var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(3), inputs))!;
+        var grants = new HashSet<string> { DurableCoordinator.RecoverPendingGrant };
+        await Assert.That(await fixture.CountIntentsAsync(parked.Run)).IsEqualTo(0L);
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(parked.Address))).Status)
+            .IsEqualTo(AdmissionStatus.PendingOverloaded);
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(parked.Run, parked.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.Full);
+        await Assert.That(await fixture.CountIntentsAsync(parked.Run)).IsEqualTo(0L);
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(first.Address))).Status).IsEqualTo(AdmissionStatus.Accepted);
+        await fixture.ExecuteEffectFixtureSqlAsync(
+            """
+            UPDATE bifrost_server.workflow_admission_hold
+            SET parked_at = clock_timestamp() - interval '1 day'
+            WHERE tenant = $1 AND invocation_id = $2
+            """, expired.Run.Tenant, expired.InvocationId);
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(expired.Run, expired.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.Expired);
+        await Assert.That(await fixture.CountIntentsAsync(expired.Run)).IsEqualTo(0L);
+
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(parked.Run, parked.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.Queued);
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(parked.Run, parked.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.AlreadyQueued);
+        await Assert.That(await fixture.CountIntentsAsync(parked.Run)).IsEqualTo(1L);
+        var retained = (await reader.ReadDispatchAsync(parked.Run.Tenant, parked.InvocationId))!.Intent;
+        await Assert.That(retained.Address).IsEqualTo(parked.Address);
+        await Assert.That(retained.OperationKey).IsEqualTo(parked.OperationKey);
+        await Assert.That(retained.AdmissionDeadline).IsEqualTo(parked.AdmissionDeadline);
+    }
+
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task RequeuedPendingAdmissionRecordsItsOriginalScopeAsAWorkflowWrite()

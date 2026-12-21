@@ -6,7 +6,9 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -21,6 +23,337 @@ namespace Bifrost.Durable.Workflow;
 /// </summary>
 internal static partial class EmbeddedWorkflowKernelStore
 {
+    internal static Task<bool> ReplaceWakeAsync(
+        WorkflowTransactions transactions, WorkflowRunIdentity run, Guid cursor, Guid token, string kind, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, token, null, new RecoveryScope(run.Tenant, run.Scope),
+            async (context, ct) =>
+            {
+                await using var command = new NpgsqlCommand(
+                    "SELECT bifrost_server.replace_wake_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    context.Transaction.Connection, context.Transaction);
+                command.Parameters.AddWithValue(transactions.DocumentStore.Options.DatabaseSchemaName);
+                command.Parameters.AddWithValue(run.Tenant);
+                command.Parameters.AddWithValue(run.Workflow.Name);
+                command.Parameters.AddWithValue(run.Workflow.Version);
+                command.Parameters.AddWithValue(run.Scope);
+                command.Parameters.AddWithValue(run.Generation);
+                command.Parameters.AddWithValue(run.GraphDigest);
+                command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)run.ActivationId ?? DBNull.Value);
+                command.Parameters.AddWithValue(kind);
+                command.Parameters.AddWithValue(cursor);
+                command.Parameters.AddWithValue(token);
+                return await command.ExecuteScalarAsync(ct) is true;
+            }, cancellationToken);
+
+    private static Task StageChildNotificationAsync(
+        WorkflowTransactionContext context, WorkflowRunIdentity child, Guid call, CancellationToken token) =>
+        StageChildNotificationAsync(context, child.Tenant, child.Scope, child.Generation, call, token);
+
+    private static async Task StageChildNotificationAsync(
+        WorkflowTransactionContext context, string tenant, string scope, long generation, Guid call, CancellationToken token)
+    {
+        WorkflowRunIdentity parent;
+        await using (var command = new NpgsqlCommand(
+            """
+            SELECT r.scope, r.generation, r.workflow_name, r.workflow_version, r.graph_digest, r.deployment_id
+            FROM bifrost_server.workflow_child_link AS l
+            JOIN bifrost_server.workflow_run AS r ON r.run_id=l.parent_run_id AND r.generation=l.parent_generation
+                AND r.service_schema=l.service_schema
+            WHERE l.call_id=$1 AND l.parent_tenant=$2 AND l.child_scope=$3 AND l.child_generation=$4
+                AND l.service_schema=$5 AND l.terminal_outcome IS NOT NULL AND l.consumed_by_wait_id IS NULL
+            """, context.Transaction.Connection, context.Transaction))
+        {
+            command.Parameters.AddWithValue(call);
+            command.Parameters.AddWithValue(tenant);
+            command.Parameters.AddWithValue(scope);
+            command.Parameters.AddWithValue(generation);
+            command.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token))
+            {
+                return;
+            }
+
+            parent = new WorkflowRunIdentity(tenant, reader.GetString(0), reader.GetInt64(1),
+                new VersionedKey(reader.GetString(2), reader.GetInt32(3)), reader.GetString(4)) { ActivationId = reader.GetString(5) };
+        }
+
+        await context.SendTracedAsync(new DurableChildOutcomeMessage(parent, call));
+    }
+
+    internal static async Task<ContinuationDisposition> ResumeChildAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+        DurableChildOutcomeMessage message, CancellationToken cancellationToken)
+    {
+        var parent = message.Parent;
+        var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(KeyOf(parent), null, cancellationToken);
+        if (view is null || view.GraphDigest != parent.GraphDigest ||
+            (parent.ActivationId is not null && view.DeploymentId != parent.ActivationId))
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        if (view.Generation.Value > parent.Generation)
+        {
+            return ContinuationDisposition.Superseded;
+        }
+
+        if (view.Status == "Waiting" && view.VisitKind == WorkflowKernel.WaitKindChildren && view.Visit == message.CallId &&
+            !view.Children.Any(child => child.Call.Value == message.CallId && child.Outcome is not null))
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        if (view.Generation.Value != parent.Generation || view.Status != "Waiting" ||
+            view.VisitKind != WorkflowKernel.WaitKindChildren ||
+            !view.Children.Any(child => child.Call.Value == message.CallId && child.Outcome is not null))
+        {
+            return ContinuationDisposition.Ignored;
+        }
+
+        var identity = parent with { ActivationId = view.DeploymentId };
+        var host = KernelWaitHost.For(transactions, activations, routes, identity);
+        var run = new WorkflowKernel.Run(parent.Workflow.Name, parent.Workflow.Version, parent.Scope,
+            view.DeploymentId, view.GraphDigest, parent.Generation);
+        if (host.Service is { ManualDispatch: true } && PlanKernelParentWakeOrReview(host, identity, view) is
+            KernelParentWake.Input or KernelParentWake.Refill)
+        {
+            return await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, message.CallId, null,
+                new RecoveryScope(parent.Tenant, parent.Scope), async (context, ct) =>
+                {
+                    var bound = KernelWaitHost.For(transactions, activations, routes, identity, context.Transaction);
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        var snapshot = attempt == 0 ? view : await bound.Kernel.ReadRunSnapshotAsync(KeyOf(parent), context.Transaction, ct);
+                        if (snapshot is not { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindChildren } ||
+                            snapshot.Generation.Value != identity.Generation || snapshot.DeploymentId != identity.ActivationId ||
+                            !snapshot.Children.Any(child => child.Call.Value == message.CallId && child.Outcome is not null))
+                        {
+                            break;
+                        }
+
+                        KernelAppliedTransitionOutcome applied;
+                        KernelCompositionPlan.Start? children = null;
+                        switch (PlanKernelParentWakeOrReview(bound, identity, snapshot))
+                        {
+                            case KernelParentWake.Input input:
+                                if (transactions.RecoveryEnabled && input.Transition.TargetPool is { } pool &&
+                                    bound.Service!.TryGetPoolKernel(pool, out var target))
+                                {
+                                    await new PostgresAllocator().ConfigureWorkflowPoolAsync(context.Transaction, pool,
+                                        target.ConfiguredPendingLimits, target.ConfiguredAllocationLimits, ct);
+                                }
+
+                                var result = await ApplyKernelInputAsync(bound, parent.Tenant, run, input.Wake, snapshot.Revision,
+                                    snapshot.OriginJson, input.Transition, ct);
+                                if (result.Commit is not { } commit)
+                                {
+                                    continue;
+                                }
+
+                                applied = commit.Applied;
+                                children = commit.Children;
+                                if (commit.Wake is not null)
+                                {
+                                    WorkflowTransactions.RegisterPostCommitFlushHandle(context, commit.Wake);
+                                }
+
+                                break;
+                            case KernelParentWake.Refill refill:
+                                children = refill.Start;
+                                applied = await StartKernelChildrenAsync(bound.Kernel, bound.DataSource, bound.ServiceSchema, bound.Pool,
+                                    parent.Tenant, run, snapshot.Revision, null, children, context.Transaction, ct, carriers: bound.Service);
+                                if (!applied.Applied)
+                                {
+                                    continue;
+                                }
+
+                                break;
+                            default:
+                                return ContinuationDisposition.Ignored;
+                        }
+
+                        await context.ObserveWriteAsync("workflow-child-continuation", ct);
+                        await StageManualAdmissionsAsync(context, transactions, applied, children, ct);
+                        WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedKernelWake(transactions, applied));
+                        return ContinuationDisposition.Selected;
+                    }
+
+                    return ContinuationDisposition.Ignored;
+                }, cancellationToken);
+        }
+
+        return await ApplyKernelParentWakeAsync(host, parent.Tenant, run, identity, view, cancellationToken)
+            ? ContinuationDisposition.Selected
+            : ContinuationDisposition.Ignored;
+    }
+
+    private static async Task<KernelAppliedTransitionOutcome?> TryJoinManualForkAsync(
+        WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowActivationCatalog activations,
+        DurableDispatchRoutes routes, WorkflowRunIdentity arm, OutcomeNotification notice, CancellationToken token)
+    {
+        if (!TryParseForkArmScope(arm.Scope, out var scope, out var barrier, out _))
+        {
+            return null;
+        }
+
+        var parent = arm with { Scope = scope };
+        var host = KernelWaitHost.For(transactions, activations, routes, parent, context.Transaction);
+        var view = await host.Kernel.ReadRunSnapshotAsync(KeyOf(parent), context.Transaction, token);
+        if (view is not { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindFork } ||
+            view.Visit != barrier || view.Generation.Value != arm.Generation || view.DeploymentId != arm.ActivationId ||
+            view.GraphDigest != arm.GraphDigest || PlanKernelParentWakeOrReview(host, parent, view) is not KernelParentWake.Input input)
+        {
+            return null;
+        }
+
+        await context.EnlistChildScopeAsync(new RecoveryScope(parent.Tenant, parent.Scope), barrier, token);
+        var run = new WorkflowKernel.Run(parent.Workflow.Name, parent.Workflow.Version, parent.Scope,
+            view.DeploymentId, view.GraphDigest, parent.Generation);
+        var arrival = input.Transition.IsSettled ? input.Transition.WithTerminalDispatch(notice) : input.Transition;
+        var result = await ApplyKernelInputAsync(host, parent.Tenant, run, input.Wake, view.Revision, view.OriginJson,
+            arrival, token, waitForLock: false);
+        if (result.Commit is not { } commit)
+        {
+            return null;
+        }
+
+        await StageManualAdmissionsAsync(context, transactions, commit.Applied, commit.Children, token);
+        if (commit.Wake is not null)
+        {
+            WorkflowTransactions.RegisterPostCommitFlushHandle(context, commit.Wake);
+        }
+
+        WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedKernelWake(transactions, commit.Applied));
+        return commit.Applied;
+    }
+
+    private static Task<KernelInputOutcome> ApplyManualWaitAsync(
+        WorkflowTransactions transactions, KernelWaitHost host, WorkflowRunIdentity identity, WorkflowKernel.Run run,
+        WorkflowKernel.RunSnapshot view, WorkflowKernel.WaitInput input, DurableCoordinator.EmbeddedKernelTransition transition,
+        string write, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, view.Visit!.Value, null,
+            new RecoveryScope(identity.Tenant, identity.Scope),
+            (context, token) => ApplyManualWaitInScopeAsync(context, transactions, host, identity, run, view, input, transition, write, token),
+            cancellationToken);
+
+    private static async Task<KernelInputOutcome> ApplyManualWaitInScopeAsync(
+        WorkflowTransactionContext context, WorkflowTransactions transactions, KernelWaitHost host,
+        WorkflowRunIdentity identity, WorkflowKernel.Run run, WorkflowKernel.RunSnapshot view,
+        WorkflowKernel.WaitInput input, DurableCoordinator.EmbeddedKernelTransition transition,
+        string write, CancellationToken token)
+    {
+        var bound = KernelWaitHost.For(transactions, host.Activations, host.Routes, identity, context.Transaction);
+        var result = await ApplyKernelInputAsync(bound, identity.Tenant, run, input,
+            view.Revision, view.OriginJson, transition, token);
+        if (result.Commit is { } commit)
+        {
+            await context.ObserveWriteAsync(write, token);
+            if (transition.IsSettled && TryExtractChildCallId(identity.Scope) is { } call)
+            {
+                await StageChildNotificationAsync(context, identity, call, token);
+            }
+
+            await StageManualAdmissionsAsync(context, transactions, commit.Applied, commit.Children, token);
+            if (commit.Children is { } children)
+            {
+                foreach (var wake in children.Wakes)
+                {
+                    WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    internal static async Task<DurableSleepResult> WakeSleepAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+        DurableSleepWake message, CancellationToken cancellationToken)
+    {
+        var run = message.Run;
+        var key = KeyOf(run);
+        var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(key, null, cancellationToken);
+        if (view is null || view.Generation.Value != run.Generation || view.GraphDigest != run.GraphDigest ||
+            (run.ActivationId is not null && run.ActivationId != view.DeploymentId))
+        {
+            return new(null);
+        }
+
+        var pinned = run with { ActivationId = view.DeploymentId };
+        var host = KernelWaitHost.For(transactions, activations, routes, pinned);
+        var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, view.DeploymentId, view.GraphDigest, run.Generation);
+        if (view.VisitKind == WorkflowKernel.WaitKindSleep && view.Visit == message.CursorId &&
+            view.VisitWakeToken == message.WakeToken && view.VisitDeadline > view.Now)
+        {
+            if (await ReplaceWakeAsync(transactions, pinned, message.CursorId, message.WakeToken, "early-sleep", cancellationToken))
+            {
+                return new(null);
+            }
+        }
+
+        if (view is { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindSleep, Node: not null, StateJson: not null } &&
+            view.Visit == message.CursorId && view.VisitWakeToken == message.WakeToken && view.VisitDeadline <= view.Now)
+        {
+            var due = new WorkflowKernel.DueSleepCursor(
+                run.Tenant, kernelRun, message.CursorId, view.Revision, view.Node, null, view.StateJson, view.LoopsJson ?? "{}",
+                view.StagedJson, view.OriginJson, WorkflowKernel.QueueKindSleepWake);
+            var transition = DurableCoordinator.PlanEmbeddedKernelSleepWake(activations, routes, due, view.Now);
+            if (transition is not null)
+            {
+                var input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.Sleep,
+                    WorkflowKernel.VisitId.From(message.CursorId), WorkflowKernel.WakeToken.From(message.WakeToken));
+                var outcome = host.Service is { ManualDispatch: true }
+                    ? await ApplyManualWaitAsync(transactions, host, pinned, kernelRun, view, input, transition, "sleep-completed", cancellationToken)
+                    : await ApplyKernelInputAsync(host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken);
+                if (outcome.Applied)
+                {
+                    await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, outcome, cancellationToken);
+                }
+            }
+        }
+
+        WorkflowSleepDocument receipt;
+        await using (var command = host.DataSource.CreateCommand(
+            """
+            SELECT node_key, opened_at, due_at, resolved_at, successor_invocation
+            FROM bifrost_server.workflow_timer
+            WHERE service_schema = $1 AND tenant = $2 AND workflow_name = $3 AND workflow_version = $4
+                AND scope = $5 AND generation = $6 AND timer_id = $7 AND wake_token = $8 AND status = 'Fired'
+            """))
+        {
+            command.Parameters.AddWithValue(host.ServiceSchema);
+            command.Parameters.AddWithValue(run.Tenant);
+            command.Parameters.AddWithValue(run.Workflow.Name);
+            command.Parameters.AddWithValue(run.Workflow.Version);
+            command.Parameters.AddWithValue(run.Scope);
+            command.Parameters.AddWithValue(run.Generation);
+            command.Parameters.AddWithValue(message.CursorId);
+            command.Parameters.AddWithValue(message.WakeToken);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return new(null);
+            }
+
+            var opened = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            var dueAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken);
+            var completed = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+            var origin = view.OriginJson is { } json
+                ? JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin)
+                : null;
+            receipt = new WorkflowSleepDocument(message.CursorId, pinned, reader.GetString(0), opened, dueAt - opened, dueAt,
+                message.WakeToken, completed >= origin?.ExecutionDeadline ? DurableSleepOutcome.Expired : DurableSleepOutcome.Completed, completed)
+            {
+                SuccessorInvocation = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetGuid(4),
+            };
+        }
+
+        return new(receipt, receipt.SuccessorInvocation is { } successor
+            ? await ReconstructKernelIntentAsync(host, run.Tenant, successor, cancellationToken)
+            : null);
+    }
+
     /// <summary>Delivers a signal in the transaction of a caller. The caller owns the commit.</summary>
     /// <returns>Null when the PostgreSQL kernel does not own the run. If not, the result and the work after the commit of the caller.</returns>
     /// <remarks>
@@ -162,7 +495,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             actor,
             adapterDigest: null);
         WorkflowKernel.RunSnapshot? view;
-        if (callbackCursor is null
+        if (callbackCursor is null && transactions.EmbeddedKernel is not { ManualDispatch: true }
             && DurableCoordinator.TryValidateKernelSignalContract(activations, run, signal.Name, signal.PayloadSchema, payload))
         {
             var early = await SendEarlyKernelSignalAsync(transactions, activations, routes, callerTransaction, run, signal, input, actor, cancellationToken);
@@ -210,8 +543,13 @@ internal static partial class EmbeddedWorkflowKernelStore
             JsonElement state = live ? ParseState(view.StateJson) : default;
             if (live && !validated)
             {
-                DurableCoordinator.ValidateKernelSignalDelivery(
-                    host.Activations, pinnedRun, view.OriginJson, state, signal.Name, signal.PayloadSchema, payload, view.Now);
+                if (host.Service is not { ManualDispatch: true } ||
+                    !await HasBufferedDeliveryAsync(host, pinnedRun, signal, payload, cancellationToken))
+                {
+                    DurableCoordinator.ValidateKernelSignalDelivery(
+                        host.Activations, pinnedRun, view.OriginJson, state, signal.Name, signal.PayloadSchema, payload, view.Now);
+                }
+
                 validated = true;
             }
 
@@ -240,7 +578,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                     return ignored;
                 }
 
-                outcome = await ApplyKernelInputAsync(host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken);
+                outcome = callerTransaction is null && host.Service is { ManualDispatch: true }
+                    ? await ApplyManualWaitAsync(transactions, host, pinnedRun, kernelRun, view, input, transition, "signal-delivery", cancellationToken)
+                    : await ApplyKernelInputAsync(host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken);
             }
             else
             {
@@ -464,6 +804,31 @@ internal static partial class EmbeddedWorkflowKernelStore
             fresh.Now,
             fresh.VisitOpenedAt ?? updatedAt);
 
+    /// <summary>Checks for an identical buffered delivery before invoking the state-dependent validation binding.</summary>
+    private static async ValueTask<bool> HasBufferedDeliveryAsync(
+        KernelWaitHost host, WorkflowRunIdentity run, WorkflowSignal signal, JsonElement payload, CancellationToken token)
+    {
+        await using var owned = host.CallerTransaction is null ? await host.DataSource.OpenConnectionAsync(token) : null;
+        await using var query = new NpgsqlCommand(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM bifrost_server.workflow_signal
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                  AND deduplication_id = $5 AND signal_name = $6 AND payload_schema = $7 AND payload_sha256 = $8
+                  AND NOT consumed AND (awakeable_generation IS NULL OR awakeable_generation = $9))
+            """, host.CallerTransaction?.Connection ?? owned, host.CallerTransaction);
+        query.Parameters.AddWithValue(run.Tenant);
+        query.Parameters.AddWithValue(run.Workflow.Name);
+        query.Parameters.AddWithValue(run.Workflow.Version);
+        query.Parameters.AddWithValue(run.Scope);
+        query.Parameters.AddWithValue(signal.DeliveryKey);
+        query.Parameters.AddWithValue(signal.Name);
+        query.Parameters.AddWithValue(signal.PayloadSchema);
+        query.Parameters.AddWithValue(CanonicalJsonDigest.ComputeHex(payload));
+        query.Parameters.AddWithValue(run.Generation);
+        return await query.ExecuteScalarAsync(token) is true;
+    }
+
     /// <summary>
     /// Answers a callback that does not name the open wait. A redelivery of the callback that resolved the cursor is a
     /// duplicate. Any other callback is ignored and stores nothing.
@@ -498,7 +863,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         return await TryLoadKernelSignalCursorDocumentAsync(conn, null, cursorId, cancellationToken);
     }
 
-    private static async Task<DispatchIntent?> ReconstructKernelIntentAsync(KernelWaitHost host, string tenant, Guid invocationId, CancellationToken cancellationToken)
+    internal static async Task<DispatchIntent?> ReconstructKernelIntentAsync(KernelWaitHost host, string tenant, Guid invocationId, CancellationToken cancellationToken)
     {
         if (host.CallerTransaction is { Connection: { } callerConnection } caller)
         {
@@ -519,7 +884,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// The run-ready row of the run stays as the wake until the signal is consumed. When this method stops early, for a
     /// lost race or a failed decision, the next sweep of the pool reads the run and decides again.
     /// </remarks>
-    internal static async Task ConsumeBufferedKernelSignalsAsync(
+    internal static async Task<DispatchIntent?> ConsumeBufferedKernelSignalsAsync(
         KernelWaitHost host,
         string tenant,
         WorkflowKernel.Run run,
@@ -541,7 +906,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 host.Activations, host.Routes, runIdentity, revision, node, state, loops, runOriginJson, payload, now, buffered.Delivery.Value);
             if (transition is null)
             {
-                return;
+                return null;
             }
 
             var input = WorkflowKernel.WaitInput.Signal(
@@ -556,7 +921,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             var outcome = await ApplyKernelInputAsync(host, tenant, run, input, revision, runOriginJson, transition, cancellationToken);
             if (!outcome.Applied)
             {
-                return;
+                return null;
             }
 
             await CompleteKernelWaitCommitAsync(host, tenant, run, outcome, cancellationToken);
@@ -564,7 +929,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             buffered = applied?.BufferedSignal;
             if (buffered is null || transition.NextNode is null || applied is null)
             {
-                return;
+                return outcome.Commit?.Applied.FirstIntent;
             }
 
             revision = applied.Revision.Value;
@@ -573,6 +938,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             loops = transition.LoopIterations;
             now = applied.Now;
         }
+
+        return null;
     }
 
     private static WorkflowKernel.WaitApplied? AppliedOf(WorkflowKernel.WaitInputResult? result) =>
@@ -711,18 +1078,35 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid? wakeToken,
         CancellationToken cancellationToken)
     {
+        if (decision is not null && transactions.EmbeddedKernel is { IsReady: true, ManualDispatch: true } && cursorId != Guid.Empty)
+        {
+            return await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, cursorId, null,
+                new RecoveryScope(run.Tenant, run.Scope),
+                (context, token) => ResolveApprovalInScopeAsync(
+                    transactions, activations, routes, run, cursorId, outcome, decision, wakeToken, context, token), cancellationToken);
+        }
+
         if (!await IsWorkflowSchemaPresentAsync(transactions.DataSource, cancellationToken))
         {
             return null;
         }
 
+        return await ResolveApprovalInScopeAsync(
+            transactions, activations, routes, run, cursorId, outcome, decision, wakeToken, null, cancellationToken);
+    }
+
+    private static async Task<DurableApprovalResult?> ResolveApprovalInScopeAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes? routes,
+        WorkflowRunIdentity run, Guid cursorId, DurableApprovalOutcome outcome, WorkflowApprovalDecision? decision,
+        Guid? wakeToken, WorkflowTransactionContext? context, CancellationToken cancellationToken)
+    {
         var key = KeyOf(run);
         string invocationHex = cursorId.ToString("N");
         var none = new DurableApprovalResult(null);
         bool announced = false;
         for (int attempt = 0; attempt < WaitInputAttemptLimit; attempt++)
         {
-            var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(key, null, cancellationToken);
+            var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(key, context?.Transaction, cancellationToken);
             if (view is null)
             {
                 return null;
@@ -730,7 +1114,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, view.DeploymentId, view.GraphDigest, run.Generation);
             var pinnedRun = run with { ActivationId = view.DeploymentId };
-            var host = KernelWaitHost.For(transactions, activations, routes, pinnedRun);
+            var host = KernelWaitHost.For(transactions, activations, routes, pinnedRun, context?.Transaction);
             bool atVisit = view.Generation.Value == run.Generation
                 && view.Status == "Waiting"
                 && view.VisitKind == WorkflowKernel.WaitKindApproval
@@ -761,9 +1145,10 @@ internal static partial class EmbeddedWorkflowKernelStore
                     [.. decision.Grants]);
             KernelInputOutcome applied;
             WorkflowApprovalDocument? staged = null;
+            bool manual = host.Service is { ManualDispatch: true };
             if (atVisit)
             {
-                if (!announced && host.Observer is { } begin)
+                if (!manual && !announced && host.Observer is { } begin)
                 {
                     announced = true;
                     await begin.ReachAsync(
@@ -784,9 +1169,18 @@ internal static partial class EmbeddedWorkflowKernelStore
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    applied = await ApplyKernelInputAsync(
-                        host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken,
-                        _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
+                    if (manual)
+                    {
+                        applied = context is not null
+                            ? await ApplyManualWaitInScopeAsync(context, transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken)
+                            : await ApplyManualWaitAsync(transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken);
+                    }
+                    else
+                    {
+                        applied = await ApplyKernelInputAsync(
+                            host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken,
+                            _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
+                    }
                 }
                 catch (NpgsqlException exception) when (exception is not PostgresException server
                     || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
@@ -805,34 +1199,55 @@ internal static partial class EmbeddedWorkflowKernelStore
                 case WorkflowKernel.WaitInputCode.Applied:
                 {
                     DateTimeOffset at = applied.AppliedAt ?? view.Now;
-                    if (host.Observer is { } committed)
+                    if (!manual && host.Observer is { } committed)
                     {
                         await committed.ReachAsync(
                             new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocationHex), cancellationToken);
                     }
 
-                    await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
+                    if (context is not null)
+                    {
+                        var committedHost = KernelWaitHost.For(transactions, activations, routes, pinnedRun);
+                        WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedManualStart(
+                            new CallerTransactionCommit(() => CompleteKernelWaitCommitAsync(
+                                committedHost, run.Tenant, kernelRun, applied, CancellationToken.None))));
+                    }
+                    else
+                    {
+                        await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
+                    }
+
                     var receipt = staged! with
                     {
                         DecidedAt = at,
-                        SuccessorInvocation = applied.Transition?.NextIntent?.InvocationId,
+                        SuccessorInvocation = applied.Commit?.Applied.FirstIntent?.InvocationId,
                     };
-                    return new DurableApprovalResult(receipt, applied.Transition?.NextIntent);
+                    return new DurableApprovalResult(receipt, applied.Commit?.Applied.FirstIntent);
                 }
 
                 case WorkflowKernel.WaitInputCode.Forbidden:
                     throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
 
                 case WorkflowKernel.WaitInputCode.Conflict:
+                {
+                    var winner = await FindKernelApprovalAsync(host, cursorId, cancellationToken);
+                    if (winner is { Outcome: not null } && winner.Run == pinnedRun && winner.DecisionId != decision?.Id)
+                    {
+                        return new DurableApprovalResult(winner, null);
+                    }
+
                     throw new InvalidOperationException("The approval decision identity already has different evidence.");
+                }
 
                 case WorkflowKernel.WaitInputCode.NotFound:
                     return null;
 
                 case WorkflowKernel.WaitInputCode.Duplicate:
+                case WorkflowKernel.WaitInputCode.Expired:
                 {
                     var saved = await FindKernelApprovalAsync(host, cursorId, cancellationToken);
-                    if (saved is null)
+                    if (saved is null || saved.Run.Generation != run.Generation ||
+                        (applied.Code == WorkflowKernel.WaitInputCode.Expired && saved.Outcome != DurableApprovalOutcome.TimedOut))
                     {
                         return none;
                     }
@@ -853,7 +1268,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 case WorkflowKernel.WaitInputCode.Busy:
                 case WorkflowKernel.WaitInputCode.Superseded:
                 case WorkflowKernel.WaitInputCode.Terminal:
-                case WorkflowKernel.WaitInputCode.Expired:
                 case WorkflowKernel.WaitInputCode.NotDue:
                 case WorkflowKernel.WaitInputCode.Invalid:
                     return none;
@@ -972,7 +1386,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 _ = await ApplySavedKernelApprovalAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
             }
-            else if (view.VisitKind is WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork)
+            else if (view.VisitKind == WorkflowKernel.WaitKindFork ||
+                     (view.VisitKind == WorkflowKernel.WaitKindChildren && host.Service is not { ManualDispatch: true }))
             {
                 await ApplyKernelParentWakeAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
             }
@@ -993,10 +1408,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
                 host.Activations, host.Routes, runIdentity, due.Revision, due.CurrentNode, ParseState(due.StateJson), ParseLoops(due.LoopsJson),
                 due.RunOriginJson, DurableApprovalOutcome.TimedOut, now);
-            transition = transition?.WithTerminalApproval(
-                BuildApprovalDocument(due.CursorId, runIdentity, due.CurrentNode, now, now, null, "TimedOut", due.CursorId, null, now, null),
-                transition.TerminalApprovalGrant);
-            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wakeToken: null);
+            WorkflowKernel.WakeToken? expected = null;
+            if (transition?.TerminalEndNode is not null &&
+                host.Activations.FindPinned(runIdentity.ActivationId, runIdentity.GraphDigest)?.FindWorkflow(runIdentity.Workflow) is { } table &&
+                table.Nodes.TryGetValue(transition.TerminalEndNode, out var end) && end.Emit is not null)
+            {
+                if (await FindKernelApprovalAsync(host, due.CursorId, cancellationToken) is not { WakeToken: { } token } saved ||
+                    saved.Run != runIdentity)
+                {
+                    return;
+                }
+
+                expected = WorkflowKernel.WakeToken.From(token);
+                transition = transition.WithTerminalApproval(
+                    saved with { Outcome = DurableApprovalOutcome.TimedOut, DecisionId = token, DecidedAt = now },
+                    transition.TerminalApprovalGrant);
+            }
+
+            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, expected);
         }
         else
         {

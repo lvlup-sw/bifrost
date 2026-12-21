@@ -148,7 +148,7 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
 
             var scope = ReviewSnapshot.ScopeFor(tenant, installation, this.repository, pull);
             var identity = new WorkflowRunIdentity(tenant, scope, generation, new VersionedKey(workflow, 1), service.Digest);
-            return await reader.ReadAsync(tenant, scope, WorkflowRunDocument.Key(identity), after, 100, ct);
+            return await reader.ReadAsync(tenant, scope, DurableWorkflowRunReader.Key(identity), after, 100, ct);
         }
     }
 

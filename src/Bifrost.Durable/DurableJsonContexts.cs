@@ -47,26 +47,12 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowBatchItem))]
 [JsonSerializable(typeof(WorkflowInferenceEvidenceDocument))]
 [JsonSerializable(typeof(WorkflowDeliveryDocument))]
-[JsonSerializable(typeof(WorkflowRunDocument))]
-[JsonSerializable(typeof(WorkflowActivationDocument))]
-[JsonSerializable(typeof(WorkflowRunSeedDocument))]
-[JsonSerializable(typeof(WorkflowHistoryDocument))]
 [JsonSerializable(typeof(WorkflowVisitDocument))]
 [JsonSerializable(typeof(WorkflowResultDocument))]
-[JsonSerializable(typeof(WorkflowForkDocument))]
-[JsonSerializable(typeof(WorkflowChildCallDocument))]
-[JsonSerializable(typeof(WorkflowChildTerminalDocument))]
-[JsonSerializable(typeof(WorkflowChildWait))]
-[JsonSerializable(typeof(WorkflowChildConsumption))]
-[JsonSerializable(typeof(WorkflowChildSequence))]
 [JsonSerializable(typeof(WorkflowApprovalDocument))]
 [JsonSerializable(typeof(WorkflowSleepDocument))]
 [JsonSerializable(typeof(WorkflowSignalCursorDocument))]
-[JsonSerializable(typeof(WorkflowBufferedSignalDocument))]
-[JsonSerializable(typeof(WorkflowSignalMailboxDocument))]
 [JsonSerializable(typeof(WorkflowCompensationDocument))]
-[JsonSerializable(typeof(WorkflowCompensationDecisionDocument))]
-[JsonSerializable(typeof(WorkflowPartitionOwner))]
 [JsonSerializable(typeof(DurableAdmissionMessage))]
 [JsonSerializable(typeof(DurableOutcomeMessage))]
 [JsonSerializable(typeof(DurableChildOutcomeMessage))]
@@ -81,7 +67,6 @@ internal sealed partial class DurableWebJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(WorkflowDependencyBucket))]
 [JsonSerializable(typeof(WorkflowDependencyTransition))]
 [JsonSerializable(typeof(WorkflowEmissionReceipt))]
-[JsonSerializable(typeof(CarrierCursorRecord))]
 internal sealed partial class DurableDefaultJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = true)]
@@ -131,9 +116,16 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("rr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RollbackReason = null,
     [property: JsonPropertyName("rq"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? QuiescingForkId = null,
     [property: JsonPropertyName("rc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RollbackCompleted = false,
+    [property: JsonPropertyName("rp"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? RerunParentWorkId = null,
+    [property: JsonPropertyName("ed"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? InheritedDeadline = null,
     [property: JsonPropertyName("ie"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? InheritedEffectId = null,
     [property: JsonPropertyName("et"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowEffectTransfer? EffectTransfer = null,
     [property: JsonPropertyName("po"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? PreviousStepOutcome = null,
+    [property: JsonPropertyName("aw"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? AdmissionWake = null,
+    [property: JsonPropertyName("at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? AdmissionToken = null,
+    [property: JsonPropertyName("ac"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CapacityRetry = false,
+    [property: JsonPropertyName("wi"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WorkerIndex = null,
+    [property: JsonPropertyName("mr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ManualRequest = null,
     [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null)
 {
     /// <summary>
@@ -169,7 +161,8 @@ internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredFirstKey = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null,
     [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null,
-    [property: JsonPropertyName("cutoff"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExecutionDeadline = null)
+    [property: JsonPropertyName("cutoff"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExecutionDeadline = null,
+    [property: JsonPropertyName("partition"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Partition = null)
 {
     internal WorkflowActivationInputs ToInputs() => new(this.CapturedAt, this.FactsJson) { ExecutionDeadline = this.ExecutionDeadline };
 

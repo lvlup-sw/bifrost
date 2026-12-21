@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -22,19 +23,19 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var run = first.NewRun();
             await Assert.That(await first.Coordinator.StartAsync(run, Json(2), inputs)).IsNull();
-            var parent = (await first.ReadRunAsync(run))!;
-            sleep = (await ReadSleepAsync(first, parent.CursorId!.Value))!;
+            var runs = first.Services.GetRequiredService<DurableWorkflowRunReader>();
+            var parent = (await runs.ReadAsync(run, FixtureFairnessJson.Default.Int32))!;
+            sleep = await ReadTimerAsync(first, parent.Run, parent.CursorId!.Value);
             wake = new(parent.Run, sleep.Id, sleep.WakeToken);
             await Assert.That((await first.Coordinator.CompleteSleepAsync(wake)).Receipt).IsNull();
-            await using var read = first.Documents.QuerySession();
-            await Assert.That(await read.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(0);
+            await Assert.That(await runs.ReadChildrenAsync(parent.Run)).IsEmpty();
         }
 
         await using var owner = await HostAsync();
         await using var peer = await HostAsync();
         var wait = sleep.WakeAt - DateTimeOffset.UtcNow;
         if (wait > TimeSpan.Zero) await Task.Delay(wait + TimeSpan.FromMilliseconds(10));
-        var rearmed = (await ReadSleepAsync(owner, sleep.Id))!;
+        var rearmed = await ReadTimerAsync(owner, wake.Run, sleep.Id);
         await Assert.That(rearmed.WakeToken).IsNotEqualTo(wake.WakeToken);
         await Assert.That((await owner.Coordinator.CompleteSleepAsync(wake)).Receipt).IsNull();
         wake = wake with { WakeToken = rearmed.WakeToken };
@@ -42,10 +43,12 @@ public sealed partial class WorkflowCoordinatorTests
         var intent = race[0].NextIntent!;
         await Assert.That(race[1].NextIntent!.InvocationId).IsEqualTo(intent.InvocationId);
         await Assert.That(race[0].Receipt!.CompletedAt!.Value).IsGreaterThanOrEqualTo(sleep.WakeAt);
-        await using var check = owner.Documents.QuerySession();
-        var call = await check.Query<WorkflowChildCallDocument>().SingleAsync();
-        await Assert.That(call.Child).IsEqualTo(intent.Run);
-        await Assert.That((await owner.ReadRunAsync(call.Child))!.Inputs.ExecutionDeadline).IsEqualTo(cutoff);
+        var reader = owner.Services.GetRequiredService<DurableWorkflowRunReader>();
+        var child = (await reader.ReadChildrenAsync(wake.Run)).Single();
+        await Assert.That(child).IsEqualTo(intent.Run);
+        var childRun = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            owner.Database, child.Tenant, child.Workflow.Name, child.Workflow.Version, child.Scope, CancellationToken.None);
+        await Assert.That(childRun!.Origin!.ToInputs().ExecutionDeadline).IsEqualTo(cutoff);
         await Assert.That(intent.AdmissionDeadline).IsEqualTo(cutoff);
         var receipt = (await owner.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
         var supervisor = owner.Supervisor;
@@ -55,8 +58,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.RequestFor(launch).ExecutionDeadline).IsEqualTo(cutoff);
         await Assert.That(runner.StartCount).IsEqualTo(1);
 
+        static async Task<WorkflowSleepDocument> ReadTimerAsync(Fixture fixture, WorkflowRunIdentity identity, Guid cursor)
+        {
+            await using var query = fixture.Database.CreateCommand(
+                "SELECT node_key, opened_at, due_at, wake_token FROM bifrost_server.workflow_timer WHERE timer_id = $1");
+            query.Parameters.AddWithValue(cursor);
+            await using var row = await query.ExecuteReaderAsync();
+            await Assert.That(await row.ReadAsync()).IsTrue();
+            var opened = await row.GetFieldValueAsync<DateTimeOffset>(1);
+            var due = await row.GetFieldValueAsync<DateTimeOffset>(2);
+            return new(cursor, identity, row.GetString(0), opened, due - opened, due, row.GetGuid(3));
+        }
+
         Task<Fixture> HostAsync() => Fixture.StartAsync(service: compiled, providerSchema: schema,
-            supervisedRunner: runner, supervisedLimits: limits, productionFastPath: true, useWorkflowKernel: true,
+            supervisedRunner: runner, supervisedLimits: limits, productionFastPath: true,
             configureHost: options =>
             {
                 options.DisableAllExternalListeners = true;
@@ -91,7 +106,6 @@ public sealed partial class WorkflowCoordinatorTests
         var expired = await fixture.Coordinator.CompleteSleepAsync(new(delayed.Run, overdue.Id, overdue.WakeToken));
         await Assert.That(expired.Receipt!.Outcome).IsEqualTo(DurableSleepOutcome.Expired);
         await Assert.That((await fixture.ReadRunAsync(late))!.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
-        await using var read = fixture.Documents.QuerySession();
-        await Assert.That(await read.Query<WorkflowChildCallDocument>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await fixture.CountChildrenAsync()).IsEqualTo(0);
     }
 }

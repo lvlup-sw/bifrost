@@ -281,7 +281,7 @@ public sealed partial class WorkflowCoordinatorTests
             connection, null, transactions.DocumentStore.Options.DatabaseSchemaName, tenant, scope, runId, ct);
         var coordinator = services.GetRequiredService<DurableCoordinator>();
         var expiration = await coordinator.ExpireSignalAsync(
-            new(EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(header!).Run, cursorId, wakeToken), cancellationToken: ct);
+            new(EmbeddedWorkflowKernelStore.ToRunSnapshot(header!).Run, cursorId, wakeToken), cancellationToken: ct);
         await Assert.That(expiration.Receipt!.Outcome).IsEqualTo(DurableSignalOutcome.TimedOut);
     }
 }

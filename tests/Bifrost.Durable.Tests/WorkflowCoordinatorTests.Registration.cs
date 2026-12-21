@@ -12,7 +12,6 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     // Keep the reader transaction open. Another replica must not request an exclusive lock.
-    // The pure-SQL store has no per-service cursor table to upgrade, so registration only writes activation records.
     [Test]
     public async Task RegistrationSkipsDdlOnCurrentStores()
     {
@@ -26,13 +25,20 @@ public sealed partial class WorkflowCoordinatorTests
         await using var reader = await host.Database.OpenConnectionAsync(ct);
         await using var tx = await reader.BeginTransactionAsync(ct);
         await using var read = new NpgsqlCommand(
-            "SELECT record_id FROM bifrost_allocation.coordinator_record WHERE record_kind = 'activation' LIMIT 1", reader, tx);
+            "SELECT count(*) FROM bifrost_server.workflow_activation", reader, tx);
         await Assert.That(await read.ExecuteScalarAsync(ct)).IsNotNull();
         await using var replica = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             Options = "-c lock_timeout=1000",
         }.ConnectionString);
-        await WorkflowActivationStore.PreseedCatalogAsync(replica, host.Documents, catalog, ct);
+        await using var connection = await replica.OpenConnectionAsync(ct);
+        await EmbeddedWorkflowKernelStore.EnsureKernelActivationRecordedAsync(
+            replica, connection, null, host.Documents.SchemaName, catalog.Current.Manifest, ct);
+        await using var count = replica.CreateCommand(
+            "SELECT count(*) FROM bifrost_server.workflow_activation WHERE service_schema = $1 AND activation_id = $2");
+        count.Parameters.AddWithValue(host.Documents.SchemaName);
+        count.Parameters.AddWithValue(catalog.Current.Manifest.Identity);
+        await Assert.That(await count.ExecuteScalarAsync(ct)).IsEqualTo(1L);
         await tx.RollbackAsync(ct);
     }
 
@@ -89,7 +95,9 @@ public sealed partial class WorkflowCoordinatorTests
             while (register && (!left.IsCompleted || !right.IsCompleted) && inserted.Count < deployments.Length)
             {
                 var next = deployments[inserted.Count];
-                await WorkflowActivationStore.PreseedCatalogAsync(registry, first.Documents, next, ct);
+                await using var connection = await registry.OpenConnectionAsync(ct);
+                await EmbeddedWorkflowKernelStore.EnsureKernelActivationRecordedAsync(
+                    registry, connection, null, first.Documents.SchemaName, next.Current.Manifest, ct);
                 inserted.Add(next.Current.Manifest.Identity);
                 await Task.Delay(50, ct);
             }
@@ -98,9 +106,16 @@ public sealed partial class WorkflowCoordinatorTests
             var seconds = Stopwatch.GetElapsedTime(tick).TotalSeconds;
             var cost = (await PairedStudy.SnapshotAsync(registry, ct)).Since(before);
             if (register) await Assert.That(inserted.Count).IsGreaterThan(3);
-            using var session = first.Documents.QuerySession();
-            foreach (var id in inserted)
-                await Assert.That(await session.LoadAsync<WorkflowActivationDocument>(id, ct)).IsNotNull();
+            foreach (var next in deployments.Take(inserted.Count))
+            {
+                var manifest = next.Current.Manifest;
+                await using var read = registry.CreateCommand(
+                    "SELECT canonical_json FROM bifrost_server.workflow_activation WHERE service_schema = $1 AND activation_id = $2");
+                read.Parameters.AddWithValue(first.Documents.SchemaName);
+                read.Parameters.AddWithValue(manifest.Identity);
+                await Assert.That(await read.ExecuteScalarAsync(ct)).IsEqualTo(manifest.CanonicalJson);
+            }
+
             var seen = new HashSet<Guid>();
             for (int i = 0; i < hosts.Length; i++)
             {

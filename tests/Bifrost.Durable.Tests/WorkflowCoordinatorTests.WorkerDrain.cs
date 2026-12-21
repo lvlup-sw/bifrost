@@ -48,7 +48,7 @@ public sealed partial class WorkflowCoordinatorTests
                 completed.Enqueue(input);
                 return ValueTask.FromResult(input + 10);
             }, kernel);
-            var result = await WaitForSettledRunAsync(peer, run, kernel, ct);
+            var result = await WaitForSettledRunAsync(peer, run, ct);
             await Assert.That(result.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(result.State.GetInt32()).IsEqualTo(35);
             await Assert.That(started.ToArray().SequenceEqual([5])).IsTrue();

@@ -64,49 +64,21 @@ public sealed class WorkflowRecoveryControl(WorkflowTransactions transactions, I
             {
                 var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct);
                 if (generation != address.Generation) return null;
-                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
-                if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != change.WorkId ||
-                    visit.Origin is not null || visit.ForkArm is not null ||
-                    !await access.AllowsAsync(principal, visit.Visit.Intent, change, ct)) return null;
-
-                var history = visit.RecoveryDecisions;
-                if (!history.IsDefaultOrEmpty)
+                if (transactions.EmbeddedKernel is not { IsReady: true } kernel ||
+                    await kernel.ReadSupervisedStepAsync(context.Transaction, address, change.WorkId, lockRun: true, ct) is not { } step ||
+                    step.Payload.Intent.Address != address ||
+                    !await access.AllowsAsync(principal, step.Payload.Intent, change, ct))
                 {
-                    var prior = history.FirstOrDefault(item => item.Change.DecisionId == change.DecisionId);
-                    if (prior is not null) return prior.Actor == principal.ActorId && prior.Change == change ? prior : null;
+                    return null;
                 }
 
-                bool paused = !history.IsDefaultOrEmpty && history[^1].Change.Pause;
-                if (paused == change.Pause) return null;
-                var run = visit.Visit.Intent.Run;
-                var state = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(run), ct);
-                if (state?.Run != run || state.Revision != change.ExpectedRunRevision || state.TerminalOutcome is not null ||
-                    state.CurrentInvocation != address.InvocationId || visit.Visit.Phase != DispatchPhase.AwaitingOutcome) return null;
+                var decision = await EmbeddedWorkflowKernelStore.ChangeRecoveryAsync(
+                    context, step.Payload.Intent.Run, change, principal.ActorId, deadLetter, ct);
+                if (decision is not null)
+                {
+                    await context.ObserveWriteAsync("workflow-recovery-control", ct);
+                }
 
-                await using var update = new NpgsqlCommand("""
-                    UPDATE bifrost_allocation.intent
-                       SET external_recheck_at = CASE WHEN $6 THEN 'infinity'::timestamptz ELSE NULL END
-                     WHERE tenant=$1 AND scope=$2 AND generation=$3 AND invocation_id=$4 AND work_id=$5
-                       AND outcome_kind IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
-                       AND CASE WHEN $6 THEN external_recheck_at IS NULL OR external_recheck_at <= clock_timestamp()
-                                ELSE external_recheck_at = 'infinity'::timestamptz END
-                    RETURNING clock_timestamp()
-                    """, context.Transaction.Connection, context.Transaction);
-                update.Parameters.AddWithValue(address.Tenant);
-                update.Parameters.AddWithValue(address.Scope);
-                update.Parameters.AddWithValue(address.Generation);
-                update.Parameters.AddWithValue(address.InvocationId);
-                update.Parameters.AddWithValue(change.WorkId);
-                update.Parameters.AddWithValue(change.Pause);
-                if (await update.ExecuteScalarAsync(ct) is not DateTime now) return null;
-                var decision = new WorkflowRecoveryDecision(change, principal.ActorId, checked(state.Revision + 1), now);
-                context.Documents.Store(visit with { RecoveryDecisions = history.IsDefault ? [decision] : history.Add(decision) });
-                context.Documents.Store(state with { Revision = decision.Revision });
-                string eventName = change.Pause
-                    ? deadLetter ? "DispatchDeadLettered" : "RecoveryPaused"
-                    : "RecoveryReleased";
-                context.Record(run, eventName, visit.Visit.Intent.Node, now, change.DecisionId);
-                await context.ObserveWriteAsync("workflow-recovery-control", ct);
                 return decision;
             }, cancellationToken);
     }

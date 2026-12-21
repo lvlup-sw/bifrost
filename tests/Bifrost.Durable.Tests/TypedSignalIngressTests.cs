@@ -113,8 +113,8 @@ public sealed partial class WorkflowCoordinatorTests
                 swapped.SendAsync(identity, next, 4, "payment", default).AsTask());
             var adapter = new DurableWorkflowSignalAdapter(fresh.Coordinator, principal, map);
             await Assert.That(await adapter.SendAsync(identity, next, 4, "payment", default)).IsEqualTo(WorkflowSignalDisposition.Conflict);
-            var delivery = WorkflowBufferedSignalDocument.Key(identity, next.Name, "payment");
-            await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fresh, delivery)).IsNull();
+            var delivery = (identity, next.Name, "payment");
+            await Assert.That(await ReadSignalAsync(fresh, delivery)).IsNull();
             await Assert.That(await adapter.SendAsync(identity, CapturedPayment, 4, "payment", default))
                 .IsEqualTo(WorkflowSignalDisposition.Consumed);
             await Assert.That((await fresh.ReadRunAsync(identity))!.State.GetInt32()).IsEqualTo(15);
@@ -309,7 +309,7 @@ public sealed partial class WorkflowCoordinatorTests
         var accepted = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 10, "key");
         var run = accepted.Run;
         var intent = (await fixture.ReadVisitAsync(accepted.Receipt.FirstInvocation!.Value))!.Visit.Intent;
-        var delivery = WorkflowBufferedSignalDocument.Key(intent.Run, CapturedPayment.Name, "payment-1");
+        var delivery = (intent.Run, CapturedPayment.Name, "payment-1");
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => run.SignalAsync(CapturedPayment, 25, "payment-1").AsTask());
         await Assert.That(await SignalClient(scope.ServiceProvider, service, "outside").GetRunAsync(handle, run.Id)).IsNull();
         allowed = true;
@@ -319,10 +319,10 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(WorkflowSignalDisposition.Conflict);
         await Assert.That(await run.SignalAsync(new WorkflowSignal<string>(CapturedPayment.Name, new(Schema, 1)), "25", "payment-1"))
             .IsEqualTo(WorkflowSignalDisposition.Conflict);
-        await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, delivery)).IsNull();
+        await Assert.That(await ReadSignalAsync(fixture, delivery)).IsNull();
 
         await Assert.That(await run.SignalAsync(CapturedPayment, 25, "payment-1")).IsEqualTo(WorkflowSignalDisposition.Buffered);
-        var entry = await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, delivery);
+        var entry = await ReadSignalAsync(fixture, delivery);
         await Assert.That(entry!.Actor).IsEqualTo("payment-gateway");
         allowed = false;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => run.SignalAsync(CapturedPayment, 25, "payment-1").AsTask());
@@ -368,13 +368,13 @@ public sealed partial class WorkflowCoordinatorTests
         }
         else
         {
-            await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
+            await SetDeadlineAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
             var expired = await fixture.Coordinator.ExpireSignalAsync(wake);
             await Assert.That(expired.Receipt!.Outcome).IsEqualTo(DurableSignalOutcome.TimedOut);
             await Assert.That(await run.SignalAsync(CapturedPayment, 50, "live")).IsEqualTo(WorkflowSignalDisposition.Ignored);
             await Assert.That((await run.GetSnapshotAsync()).State).IsEqualTo(-10);
-            var delivery = WorkflowBufferedSignalDocument.Key(intent.Run, CapturedPayment.Name, "live");
-            await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, delivery)).IsNull();
+            var delivery = (intent.Run, CapturedPayment.Name, "live");
+            await Assert.That(await ReadSignalAsync(fixture, delivery)).IsNull();
         }
     }
 
@@ -401,8 +401,8 @@ public sealed partial class WorkflowCoordinatorTests
             adapter.SendAsync(identity with { ActivationId = "unregistered" }, CapturedPayment, 1, "payment", default).AsTask());
         await Assert.ThrowsAsync<NotSupportedException>(() =>
             adapter.SendAsync(identity with { GraphDigest = "mismatch" }, CapturedPayment, 1, "payment", default).AsTask());
-        var delivery = WorkflowBufferedSignalDocument.Key(identity, CapturedPayment.Name, "payment");
-        await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, delivery)).IsNull();
+        var delivery = (identity, CapturedPayment.Name, "payment");
+        await Assert.That(await ReadSignalAsync(fixture, delivery)).IsNull();
     }
 
     [Test]
@@ -419,8 +419,8 @@ public sealed partial class WorkflowCoordinatorTests
         var stale = await client.GetRunAsync(handle, original.Run.Id);
         await Assert.That(await stale!.SignalAsync(CapturedPayment, 50, "live")).IsEqualTo(WorkflowSignalDisposition.Ignored);
         var intent = (await fixture.ReadVisitAsync(original.Receipt.FirstInvocation!.Value))!.Visit.Intent;
-        var delivery = WorkflowBufferedSignalDocument.Key(intent.Run, CapturedPayment.Name, "live");
-        await Assert.That(await LoadDocumentAsync<WorkflowBufferedSignalDocument>(fixture, delivery)).IsNull();
+        var delivery = (intent.Run, CapturedPayment.Name, "live");
+        await Assert.That(await ReadSignalAsync(fixture, delivery)).IsNull();
         await Assert.That(await successor.Run.SignalAsync(CapturedPayment, 50, "live")).IsEqualTo(WorkflowSignalDisposition.Buffered);
         await Assert.That((await successor.Run.GetSnapshotAsync()).State).IsEqualTo(2);
     }

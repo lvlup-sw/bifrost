@@ -294,9 +294,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
                 var input = JsonSerializer.Deserialize(
                     intent.InputBytes.AsSpan(), DurableDefaultJsonContext.Default.JsonElement);
-                var run = kernelStep is not null ? null : await context.Documents.LoadAsync<WorkflowRunDocument>(
-                    WorkflowRunDocument.Key(intent.Run), cancellationToken);
-                if (kernelStep is null && visit.Origin is null && run?.Run != intent.Run)
+                if (kernelStep is null && visit.Origin is null)
                 {
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
@@ -349,7 +347,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
                     RecoveryEpoch = this.RecoveryEpoch,
-                    IngressActor = visit.Origin?.Actor ?? run?.IngressActor ?? kernelStep?.Payload.IngressActor,
+                    IngressActor = visit.Origin?.Actor ?? kernelStep?.Payload.IngressActor,
                     WorkId = claim.WorkId,
                     OperationKey = intent.OperationKey,
                 };
@@ -378,7 +376,6 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
                 bool requiresInferenceEvidence = kernelStep?.RequiresInferenceEvidence ?? InferenceCompletion.RequiresEvidence(
                     visit.Origin?.ActivationManifest
-                        ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
                         ?? throw new InvalidOperationException("The workflow activation manifest is missing."),
                     intent.Job);
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
@@ -534,6 +531,13 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     internal Task<bool> SettleRetiredAsync(WorkflowSupervisorLaunch known, long actualSpend, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), async (context, cancellationToken) =>
         {
+            if (known.KernelRun)
+            {
+                var address = known.Request.Address;
+                await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, cancellationToken);
+                await EmbeddedWorkflowKernelStore.LockWorkerRunAsync(context.Transaction, address, cancellationToken);
+            }
+
             var launch = await this.LoadLaunchForUpdateAsync(context, known.Id, cancellationToken);
             if (launch is null || launch.Request.Address != known.Request.Address ||
                 !await this.IsRetiredAsync(context, launch, cancellationToken))
@@ -804,7 +808,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             Scope(claim.Address), async (context, cancellationToken) =>
         {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
+            var now = await this.LockAndCheckLaunchAsync(context, claim, cancellationToken);
             var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget)
             {
@@ -906,7 +910,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             Scope(claim.Address), async (context, cancellationToken) =>
         {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
+            var now = await this.LockAndCheckLaunchAsync(context, claim, cancellationToken);
             var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget ||
                 launch.Phase != SupervisorLaunchPhase.Reserved)
@@ -1007,12 +1011,21 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             _ when launch.RetryAt.HasValue => "retry-pending",
             _ => "launch-closed",
         };
+        var kind = launch.Phase switch
+        {
+            SupervisorLaunchPhase.Reserved => "WorkerReserved",
+            SupervisorLaunchPhase.ExternalWait => "WorkerWaiting",
+            SupervisorLaunchPhase.Closed => "WorkerClosed",
+            _ => throw new InvalidOperationException("Unknown supervisor launch phase."),
+        };
+        string? detail = launch.Outcome?.ToString() ?? (launch.Phase != SupervisorLaunchPhase.Closed ? null : launch.Deferred ? "Deferred" : "Retired");
+        string stamp = launch.KernelRun ? EmbeddedWorkflowKernelStore.WorkerHistoryStampSql : string.Empty;
         await using var command = new NpgsqlCommand("""
             SELECT bifrost_allocation.record_work_history($1, $2, $3, $4, jsonb_build_object(
                 'state', $3::text, 'waits', $5::bigint, 'waitReason', $6::text, 'eligible', $7::timestamptz,
                 'deadline', $8::timestamptz, 'permit', $9::boolean, 'launch', $10::integer,
-                'failureCode', CASE WHEN $11 THEN 'ExecutionFailed' END), $11)
-            """, context.Transaction.Connection, context.Transaction);
+                'failureCode', CASE WHEN $11 THEN 'ExecutionFailed' END)
+            """ + stamp + ", $11)", context.Transaction.Connection, context.Transaction);
         command.Parameters.AddWithValue(launch.Request.Address.Tenant);
         command.Parameters.AddWithValue(launch.WorkId);
         command.Parameters.AddWithValue(state);
@@ -1025,26 +1038,16 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         command.Parameters.AddWithValue(transition.PermitHeld);
         command.Parameters.AddWithValue(launch.Number);
         command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed);
-        await command.ExecuteNonQueryAsync(cancellationToken);
-        if (context.RecordHistory && launch.Request.SubmittedWork is null && !launch.KernelRun)
+        if (launch.KernelRun)
         {
-            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(launch.Request.Address.InvocationId, cancellationToken);
-            if (visit is null || visit.Visit.Intent.Address != launch.Request.Address || visit.Visit.WorkId != launch.WorkId)
-            {
-                throw new InvalidOperationException("The launch history must belong to its durable visit.");
-            }
-
-            var kind = launch.Phase switch
-            {
-                SupervisorLaunchPhase.Reserved => "WorkerReserved",
-                SupervisorLaunchPhase.ExternalWait => "WorkerWaiting",
-                SupervisorLaunchPhase.Closed => "WorkerClosed",
-                _ => throw new InvalidOperationException("Unknown supervisor launch phase."),
-            };
-            context.Record(visit.Visit.Intent.Run, kind, visit.Visit.Intent.Node, at, launch.Id, launch.Number,
-                launch.Outcome?.ToString() ?? (launch.Phase != SupervisorLaunchPhase.Closed ? null : launch.Deferred ? "Deferred" : "Retired"));
+            command.Parameters.AddWithValue(launch.Request.Address.Scope);
+            command.Parameters.AddWithValue(launch.Request.Address.Generation);
+            command.Parameters.AddWithValue(launch.Id);
+            command.Parameters.AddWithValue(kind);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)detail ?? DBNull.Value);
         }
 
+        await command.ExecuteNonQueryAsync(cancellationToken);
         await SqlSupervisorAndBatchStore.InsertDependencyTransitionAsync(context, transition, cancellationToken);
         return launch with { DependencyRevision = revision };
     }
@@ -1187,6 +1190,23 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
     }
 
     internal static RecoveryScope Scope(DispatchAddress address) => new(address.Tenant, address.Scope);
+
+    private async Task<DateTimeOffset?> LockAndCheckLaunchAsync(
+        WorkflowTransactionContext context, SupervisedClaim claim, CancellationToken cancellationToken)
+    {
+        var address = claim.Address;
+        if (await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, cancellationToken) != address.Generation)
+        {
+            return null;
+        }
+
+        if (transactions.KernelPathEnabled)
+        {
+            await EmbeddedWorkflowKernelStore.LockWorkerRunAsync(context.Transaction, address, cancellationToken);
+        }
+
+        return await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address, claim.WorkId, claim.LeaseId, null, cancellationToken);
+    }
 
     private static Task<DateTimeOffset?> RenewAsync(
         WorkflowTransactionContext context, SupervisedClaim claim, TimeSpan? duration, CancellationToken cancellationToken) =>

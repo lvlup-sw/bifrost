@@ -41,7 +41,10 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>What the host does after the commit of a wait transition. It only wakes pools and the relay: the rows are the durable state.</summary>
     /// <param name="Applied">The outcome for the pool hints.</param>
     /// <param name="Wake">The relay wake of a terminal message, or null.</param>
-    internal sealed record KernelWaitCommit(KernelAppliedTransitionOutcome Applied, IOutboxFlushHandle? Wake);
+    internal sealed record KernelWaitCommit(KernelAppliedTransitionOutcome Applied, IOutboxFlushHandle? Wake)
+    {
+        internal KernelCompositionPlan.Start? Children { get; init; }
+    }
 
     /// <summary>The result of one input for a waiting kernel run.</summary>
     /// <param name="Code">The result code of the kernel function.</param>
@@ -345,7 +348,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             var composition = PlanKernelComposition(
                 host.Activations, host.Routes, host.TerminalMessages, host.Pool, expectedRevision, runOriginJson, transition,
-                host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow(), composesFromRevision: expectedRevision + 1);
+                host.Service?.DatabaseNow ?? throw new InvalidOperationException("Missing workflow kernel clock."), composesFromRevision: expectedRevision + 1,
+                enterChildFork: host.CallerTransaction is not null && host.Service is { ManualDispatch: true });
             if (composition is KernelCompositionPlan.Folded folded)
             {
                 transition = folded.Transition;
@@ -368,7 +372,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
         else if (composes)
         {
-            successor = WorkflowKernel.WaitSuccessor.PassToComposition();
+            successor = WorkflowKernel.WaitSuccessor.PassToComposition(
+                children?.FirstIntent is { } first ? WorkflowKernel.InvocationId.From(first.InvocationId) : null);
         }
         else if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
         {
@@ -423,6 +428,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 "Succeeded" => WorkflowKernel.RunEnd.Completed,
                 "Cancelled" => WorkflowKernel.RunEnd.Cancelled,
+                "TimedOut" => WorkflowKernel.RunEnd.TimedOut,
+                "Rejected" => WorkflowKernel.RunEnd.Rejected,
                 _ => WorkflowKernel.RunEnd.Failed,
             });
             if (transition.TerminalEndNode is { } end
@@ -579,7 +586,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             await FlushRelayWakesAsync(children.Wakes, host.ReportWakeFailure);
         }
 
-        return new KernelInputOutcome(result.Code, result, transition, result.Facts.Now, new KernelWaitCommit(composed, null));
+        return new KernelInputOutcome(result.Code, result, transition, result.Facts.Now, new KernelWaitCommit(composed, null) { Children = children });
     }
 
     /// <summary>Wakes the relay for terminal messages that a commit wrote. A failure is reported and the relay sends the message later.</summary>

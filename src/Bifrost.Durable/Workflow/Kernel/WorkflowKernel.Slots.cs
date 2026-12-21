@@ -176,6 +176,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
+    /// <summary>When set by a paired probe, commits at most one start per lane call.</summary>
+    internal bool SingleStartPerCall { get; set; }
+
     private static bool NeedsDirectPoolSlot(Transition continuation) =>
         continuation.NextNode is { Length: > 0 } && continuation.CanDirect;
 
@@ -522,7 +525,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     : Math.Min(MaxGroupCommitBatchSize, freeSlots + transferableSlots);
 
                 int directChosen = 0;
-                while (startBatch.Count < MaxGroupCommitBatchSize && this.workflowStartQueue.TryPeek(out var candidateStart))
+                while (startBatch.Count < (this.SingleStartPerCall ? 1 : MaxGroupCommitBatchSize) &&
+                    this.workflowStartQueue.TryPeek(out var candidateStart))
                 {
                     if (candidateStart.CancellationToken.IsCancellationRequested)
                     {

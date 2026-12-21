@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ticket = (await ReadApprovalAsync(fixture, open.CursorId!.Value))!;
         if (timeoutFirst)
         {
-            await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt });
+            await SetDeadlineAsync(fixture, ticket with { Deadline = ticket.OpenedAt });
         }
 
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" });
@@ -245,16 +245,16 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private static async Task<WorkflowApprovalDocument?> ReadApprovalAsync(Fixture fixture, Guid id)
-    {
-        using var documents = fixture.Documents.QuerySession();
-        return await documents.LoadAsync<WorkflowApprovalDocument>(id);
-    }
+    private static Task<WorkflowApprovalDocument?> ReadApprovalAsync(Fixture fixture, Guid id) =>
+        EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
+            fixture.Documents.DataSource, fixture.Documents.SchemaName, id, CancellationToken.None);
 
     private static async Task RemoveApprovalFixtureRowAsync(Fixture fixture, Guid id)
     {
-        await using var documents = fixture.Documents.LightweightSession();
-        documents.Delete<WorkflowApprovalDocument>(id);
-        await documents.SaveChangesAsync();
+        await using var command = fixture.Documents.DataSource.CreateCommand(
+            "DELETE FROM bifrost_server.workflow_approval WHERE approval_id = $1 AND service_schema = $2");
+        command.Parameters.AddWithValue(id);
+        command.Parameters.AddWithValue(fixture.Documents.SchemaName);
+        await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
     }
 }

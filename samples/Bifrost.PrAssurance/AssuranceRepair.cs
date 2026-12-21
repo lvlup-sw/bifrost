@@ -35,7 +35,7 @@ internal sealed class AssuranceRepair(AssuranceHost host)
             throw new InvalidOperationException($"Repair start was rejected: {result}.");
     }
 
-    internal Task<WorkflowRunDocument> StatusAsync(ReviewSnapshot snapshot, AssuranceAuthority authority, CancellationToken ct)
+    internal Task<DurableRunState<RepairState>> StatusAsync(ReviewSnapshot snapshot, AssuranceAuthority authority, CancellationToken ct)
     {
         RequireScope(snapshot, authority, AssuranceIngress.Grant);
         return this.LoadAsync(snapshot, ct);
@@ -55,7 +55,7 @@ internal sealed class AssuranceRepair(AssuranceHost host)
             new WorkflowApprovalDecision(decisionId, actor, approve, new HashSet<string> { grant }), ct);
     }
 
-    private async Task<WorkflowRunDocument> LoadAsync(ReviewSnapshot snapshot, CancellationToken ct) =>
+    private async Task<DurableRunState<RepairState>> LoadAsync(ReviewSnapshot snapshot, CancellationToken ct) =>
         await host.StateReader().ReadRepairAsync(snapshot, ct) ??
             throw new InvalidOperationException("No repair exists for this review snapshot.");
 

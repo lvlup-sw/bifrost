@@ -10,16 +10,8 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
-/// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
-internal readonly record struct AllocatorCarrier(Guid InvocationId, Guid WorkId);
-
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document, AllocatorCarrier? Carrier = null)
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
 {
-    /// <summary>Gets the claim as the allocator knows it: the carrier row when the step is carried, else the step's own row.</summary>
-    internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
-        ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
-        : this.Claim;
-
     /// <summary>Gets the database lease expiry confirmed when the step was claimed, when known.</summary>
     internal DateTimeOffset? LeaseExpiresAt { get; init; }
 
@@ -103,6 +95,81 @@ public sealed class DurableDispatcher(
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
             cancellationToken);
         var document = staged ?? await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        if (document is null && transactions.EmbeddedKernel is { AcceptsManualAdmission: true } kernel)
+        {
+            if (observed is null || observed.VisitGeneration != address.Generation)
+            {
+                return new(await EmbeddedWorkflowKernelStore.ReadAdmissionHoldAsync(context.Transaction, address, cancellationToken) is not null
+                    ? AdmissionStatus.PendingOverloaded
+                    : AdmissionStatus.UnknownInvocation);
+            }
+
+            if (observed.ActiveGeneration != address.Generation)
+            {
+                return new(AdmissionStatus.Superseded);
+            }
+
+            var intent = await EmbeddedWorkflowKernelStore.ReadManualIntentAsync(context.Transaction, address, cancellationToken);
+            if (intent is not { } pending)
+            {
+                return new(AdmissionStatus.UnknownInvocation);
+            }
+
+            if (message.ReleasedWorkId is { } release)
+            {
+                if (!grantNext || observed.WorkId != release || observed.CurrentOutcome is null)
+                {
+                    return new(AdmissionStatus.UnknownInvocation);
+                }
+
+                return (await kernel.GrantManualWinnerAsync(context, pending.Pool, address, cancellationToken)).Result;
+            }
+
+            if (pending.Receipt is { } saved)
+            {
+                return new(AdmissionStatus.Duplicate, saved);
+            }
+
+            var stagedDispatch = await EmbeddedWorkflowKernelStore.LockCarriedDispatchAsync(context, address, cancellationToken);
+            if (stagedDispatch is null)
+            {
+                return new(AdmissionStatus.UnknownInvocation);
+            }
+
+            if (message.WakeToken != stagedDispatch.AdmissionToken || message.WakeAt != stagedDispatch.AdmissionWake)
+            {
+                return new(AdmissionStatus.Full);
+            }
+
+            if (await EmbeddedWorkflowKernelStore.CheckManualAdmissionAsync(context, address, cancellationToken) is { } status)
+            {
+                return new(status);
+            }
+
+            AdmissionResult admission;
+            if (grantNext)
+            {
+                var winner = await kernel.GrantManualWinnerAsync(context, pending.Pool, address, cancellationToken);
+                admission = winner.Address == address ? winner.Result : new(AdmissionStatus.Full);
+            }
+            else
+            {
+                admission = await kernel.AdmitManualStepAsync(context.Transaction, address, pausedRetry.HasValue, false, cancellationToken);
+                if (admission.Status == AdmissionStatus.Accepted)
+                {
+                    await context.ObserveWriteAsync("workflow-link", cancellationToken);
+                }
+            }
+
+            if (admission.Status == AdmissionStatus.Full)
+            {
+                await EmbeddedWorkflowKernelStore.ScheduleAdmissionAsync(
+                    context, message, pausedRetry ?? Deferral, grantNext, cancellationToken);
+            }
+
+            return admission;
+        }
+
         if (document?.Visit.Intent.Address != address)
         {
             return new(AdmissionStatus.UnknownInvocation);
@@ -266,7 +333,7 @@ public sealed class DurableDispatcher(
                         }
 
                         var settledDoc = owner.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false };
-                        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Document(settledDoc), lease.ExpiresAt);
+                        return new SupervisedGrant(new(address, receipt.WorkId, lease.LeaseId), SupervisedVisit.Standalone(settledDoc), lease.ExpiresAt);
                     }, cancellationToken);
                 if (claim is not null)
                 {
@@ -301,7 +368,36 @@ public sealed class DurableDispatcher(
     {
         if (transactions.EmbeddedKernel?.IsSupervisedKernelPool(pool) == true)
         {
-            return null;
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(wanted);
+            if (transactions.Drain is { IsAccepting: false }) return [];
+            if (!transactions.BatchDispatchAvailable || transactions.DispatchRoutes?.GetBatchLimits(pool) is not { } limits)
+            {
+                return null;
+            }
+
+            try
+            {
+                return await transactions.ExecuteScopedAsync<IReadOnlyList<SupervisedClaim>>(
+                    ExecutionTransaction.Admit, Guid.NewGuid(), null, null, async (context, token) =>
+                    {
+                        await MarkSupervisedClaimsAsync(context.Transaction, true, token);
+                        var batch = await allocator.GrantBatchAsync(context.Transaction, pool, wanted, limits, duration, token);
+                        await MarkSupervisedClaimsAsync(context.Transaction, false, token);
+                        if (batch.Count == 0)
+                        {
+                            return [];
+                        }
+
+                        var accepted = await EmbeddedWorkflowKernelStore.ReadGrantedCarriersAsync(context, batch, roles, token)
+                            ?? throw new BatchGrantRejectedException();
+                        await context.ObserveWriteAsync("workflow-batch-link", token);
+                        return accepted;
+                    }, cancellationToken);
+            }
+            catch (BatchGrantRejectedException)
+            {
+                return null;
+            }
         }
 
         var visits = await this.GrantBatchAndClaimVisitsAsync(pool, roles, duration, wanted, cancellationToken, supervised: true);
@@ -528,6 +624,16 @@ public sealed class DurableDispatcher(
         CancellationToken cancellationToken, Func<WorkflowVisitDocument, bool>? accepts = null, bool settleSource = false)
     {
         var address = source.Visit.Intent.Address;
+        if (source.Origin is null && transactions.EmbeddedKernel is { AcceptsManualAdmission: true } kernel)
+        {
+            if (kernel.ExplicitWaitDelivery && transactions.RefillSlot is null && accepts is not null && !settleSource)
+            {
+                return (null, new(AdmissionStatus.Full));
+            }
+
+            return await kernel.GrantManualWinnerAsync(context, source.Route.Pool, address, cancellationToken);
+        }
+
         WorkflowVisitDocument? owner = null;
         IRecoveryMutationPermit? ownerPermit = null;
         int poolCeiling = Math.Max(source.Route.Limits.Pool, transactions.DispatchRoutes?.GetPoolCeiling(source.Route.Pool) ?? source.Route.Limits.Pool);

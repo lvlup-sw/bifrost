@@ -139,7 +139,7 @@ public sealed class ScopeFileTests
 
     /// <summary>
     /// Task 3.13: BFI001, BFI004 and BFI009 are active for <c>Bifrost.Durable</c>, whose <c>Workflow/</c> directory is
-    /// the workflow path. The owners of BFI001 include the six owners of the workflow tables, and each owner has its
+    /// the workflow path. The owners of BFI001 include the owners of the workflow tables, and each owner has its
     /// tables.
     /// </summary>
     [Test]
@@ -163,8 +163,7 @@ public sealed class ScopeFileTests
 
     /// <summary>
     /// Inside <c>Bifrost.Durable</c> each recorded exception names one file and one type, for BFI001 only. The type is
-    /// not an owner, and no file of an owner is exempt. A document-path file that task 4.4 deletes expires at 4.2.0; a
-    /// file of a type that the second stack moves behind an owner expires at 4.3.0, with its compensating check. The
+    /// not an owner, and no file of an owner is exempt. A file of a type that the second stack moves behind an owner expires at 4.3.0, with its compensating check. The
     /// exception list therefore counts each type that runs SQL outside the owners.
     /// </summary>
     [Test]
@@ -186,14 +185,14 @@ public sealed class ScopeFileTests
             await Assert.That(WorkflowOwners).DoesNotContain(module).Because(boundary + " names a type that is not an owner");
             await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
             await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
-            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo(DocumentPathModules.Contains(module) ? "4.2.0" : "4.3.0");
+            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo("4.3.0");
             await Assert.That(entry.GetProperty("compensatingCheck").GetString()).IsNotEmpty();
         }
     }
 
     /// <summary>
     /// No type that is not an owner writes a kernel table: <c>workflow_run</c>, <c>workflow_queue</c> or
-    /// <c>workflow_slot</c>. Only the allocator, the dispatcher drain, the supervisor and the recovery control write
+    /// <c>workflow_slot</c>. Only the dispatcher drain and the supervisor write
     /// <c>bifrost_allocation.intent</c> outside the owners, each in a file that the exception list names. A write from
     /// any other file of <c>Bifrost.Durable</c> fails.
     /// </summary>
@@ -215,8 +214,12 @@ public sealed class ScopeFileTests
         string inspection = sources.Keys.Single(file => file.EndsWith(Path.Combine("Workflow", "PostgresWorkflowInspectionSource.cs"), StringComparison.Ordinal));
         sources[inspection] += "\n// INSERT INTO bifrost_allocation.intent (tenant) VALUES ('t')";
 
+        string allocator = sources.Keys.Single(file => file.EndsWith(Path.Combine("Allocation", "PostgresAllocator.cs"), StringComparison.Ordinal));
+        sources[allocator] += "\n// DELETE FROM bifrost_server.workflow_slot";
+
         var problems = KernelTableWriteProblems(sources);
 
+        await Assert.That(problems).Contains("src/Bifrost.Durable/Allocation/PostgresAllocator.cs writes bifrost_server.workflow_slot and declares no owner");
         await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/Probe.cs writes bifrost_server.workflow_run and declares no owner");
         await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/PostgresWorkflowInspectionSource.cs writes bifrost_allocation.intent and declares no owner");
     }
@@ -257,8 +260,13 @@ public sealed class ScopeFileTests
     /// <param name="path">The repo-relative path of the fixture source.</param>
     [Test]
     [Arguments("src/Bifrost.Durable/Workflow/Probe.cs")]
+    [Arguments("src/Bifrost.Durable/Workflow/DurableCoordinator.Kernel.cs")]
+    [Arguments("src/Bifrost.Durable/Workflow/WorkflowAdmission.cs")]
+    [Arguments("src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs")]
     [Arguments("src/Bifrost.Durable/Workflow/Kernel/Probe.cs")]
     [Arguments("src/Bifrost.Durable/Allocation/Probe.cs")]
+    [Arguments("src/Bifrost.Durable/Allocation/PostgresAllocator.Outcomes.cs")]
+    [Arguments("src/Bifrost.Durable/Workflow/Memoization/PostgresAttemptStepMemoizer.cs")]
     public async Task ARawCommandOutsideTheOwnersFailsAgainstTheRealDeclarations(string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn("Bifrost.Durable.Workflow.Probe", "Planner"), path);
@@ -268,15 +276,14 @@ public sealed class ScopeFileTests
         await Assert.That(result.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("Npgsql.NpgsqlCommand");
     }
 
-    /// <summary>The same command is valid in a named owner, and in a document-path file that the exception list names.</summary>
+    /// <summary>The same command is valid in a named owner.</summary>
     /// <param name="space">The namespace of the fixture type.</param>
     /// <param name="type">The fixture type.</param>
     /// <param name="path">The repo-relative path of the fixture source.</param>
     [Test]
     [Arguments("Bifrost.Durable.Workflow", "SqlDeliveryAndEmissionStore", "src/Bifrost.Durable/Workflow/Probe.cs")]
     [Arguments("Bifrost.Durable.Workflow.Registry", "ProgramRegistry", "src/Bifrost.Durable/Workflow/Probe.cs")]
-    [Arguments("Bifrost.Durable.Workflow.Probe", "Planner", "src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs")]
-    public async Task ARawCommandInAnOwnerOrADocumentPathFileIsValid(string space, string type, string path)
+    public async Task ARawCommandInAnOwnerIsValid(string space, string type, string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path);
 
@@ -616,6 +623,9 @@ public sealed class ScopeFileTests
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
         "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore",
+        "Bifrost.Durable.Allocation.PostgresAllocator",
+        "Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer",
+        "Bifrost.Durable.Workflow.DurableRecordSession",
         "Bifrost.Durable.Workflow.Registry.ProgramRegistry",
         "Bifrost.Durable.Workflow.SqlDeliveryAndEmissionStore",
         "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper",
@@ -623,35 +633,19 @@ public sealed class ScopeFileTests
     ];
 
     /// <summary>
-    /// The files of types that are not owners and that write <c>bifrost_allocation.intent</c>: the allocator, the dispatcher
-    /// drain, the supervisor and the recovery control of the second stack. Each is a recorded exception of BFI001.
+    /// The files of types that are not owners and that write <c>bifrost_allocation.intent</c>: the dispatcher
+    /// drain and the supervisor of the second stack. Each is a recorded exception of BFI001.
     /// </summary>
     private static readonly string[] IntentWriterFiles =
     [
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.FusedWorkflow.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Outcomes.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Supervision.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkStop.cs",
         "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.Drain.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Operations.cs",
-        "src/Bifrost.Durable/Workflow/WorkflowRecoveryControl.cs",
     ];
 
     private static readonly Regex KernelTableWrite = new(
         @"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(bifrost_server\.workflow_(?:run|queue|slot)|bifrost_allocation\.intent)\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    /// <summary>The types of the document path that task 4.4 deletes.</summary>
-    private static readonly string[] DocumentPathModules =
-    [
-        "Bifrost.Durable.Workflow.DurableCoordinator",
-        "Bifrost.Durable.Workflow.DurableRecordStore",
-        "Bifrost.Durable.Workflow.WorkflowActivationStore",
-    ];
 
     private static string RawCommandIn(string space, string type) => $$"""
         namespace {{space}}
@@ -727,19 +721,18 @@ public sealed class ScopeFileTests
     /// </summary>
     private static List<string> KernelTableWriteProblems(IReadOnlyDictionary<string, string> sources)
     {
-        var owners = OwnerFiles(sources);
+        var writers = WorkflowOwners
+            .SelectMany(owner => FilesDeclaring(owner, sources).Select(file => (File: Relative(file), Owner: owner)))
+            .ToLookup(pair => pair.File, pair => pair.Owner, StringComparer.Ordinal);
+        var tables = RepositoryTables();
         var problems = new List<string>();
         foreach (var (file, text) in sources.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             string relative = Relative(file);
-            if (owners.Contains(relative))
-            {
-                continue;
-            }
-
             foreach (string table in KernelTableWrite.Matches(text).Select(match => match.Groups[1].Value.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
             {
-                if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
+                if (writers[relative].Any(owner => tables[owner].Contains(table, StringComparer.Ordinal)) ||
+                    (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal)))
                 {
                     continue;
                 }

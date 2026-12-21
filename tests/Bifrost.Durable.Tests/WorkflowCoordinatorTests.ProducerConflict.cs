@@ -115,9 +115,9 @@ public sealed partial class WorkflowCoordinatorTests
         var receipt = await responses[winner].Content.ReadFromJsonAsync<WorkflowStartReceipt>();
         await Assert.That(receipt!.FirstInvocation).IsNotNull();
         await using var runs = fixture.Documents.QuerySession();
-        var single = await runs.Query<WorkflowRunDocument>().SingleAsync();
+        var single = (await fixture.ReadRunsAsync()).Single();
         await Assert.That(single.FirstInvocation).IsEqualTo(receipt.FirstInvocation);
-        var visit = await runs.Query<WorkflowVisitDocument>().SingleAsync();
+        var visit = (await fixture.ReadVisitAsync(single.FirstInvocation!.Value))!;
         await Assert.That(visit.Visit.Intent.InvocationId).IsEqualTo(receipt.FirstInvocation!.Value);
         await using var verify = fixture.Database.CreateCommand(
             "SELECT array_agg(revision ORDER BY version) FROM application_stream WHERE stream = $1");
