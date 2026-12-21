@@ -44,7 +44,12 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var selection = new RetainedWorkSelection(query.Job, query.Scope, query.Generation, query.AdmittedFrom,
-            query.AdmittedBefore, query.Limit, query.State) { AllVersions = query.AllVersions };
+            query.AdmittedBefore, query.Limit, query.State)
+        {
+            AllVersions = query.AllVersions,
+            ForkScopes = await EmbeddedWorkflowKernelStore.ReadForkScopesAsync(
+                database, documents.Options.DatabaseSchemaName, principal.TenantId, query.Scope, query.Generation, cancellationToken),
+        };
         return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId,
             job => searchAccess!.AllowsAsync(principal, job, query.Scope, query.Generation, cancellationToken), cancellationToken);
     }
@@ -167,7 +172,7 @@ internal sealed partial class DurableRemoteJobAdmission
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return selection.Generation is { } generation
-            ? await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, selection.Key, generation,
+            ? await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, selection.Key, generation, selection.ForkScopes,
                 selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, cancellationToken)
             : await PostgresAllocator.FindRetainedPoolPageAsync(transaction, tenant, selection.Key,
                 selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, cancellationToken);
@@ -191,8 +196,14 @@ internal sealed partial class DurableRemoteJobAdmission
     {
         internal bool AllVersions { get; init; }
 
-        internal bool Contains(WorkflowVisitDocument visit) => this.Generation is { } generation
-            ? visit.Visit.Intent.Run.Scope == this.Key && visit.Visit.Intent.Run.Generation == generation
+        internal string[] ForkScopes { get; init; } = [];
+
+        internal bool ContainsScope(string scope, long generation) =>
+            (scope == this.Key && generation == this.Generation) ||
+            (generation == 1 && Array.IndexOf(this.ForkScopes, scope) >= 0);
+
+        internal bool Contains(WorkflowVisitDocument visit) => this.Generation is not null
+            ? this.ContainsScope(visit.Visit.Intent.Run.Scope, visit.Visit.Intent.Run.Generation)
             : visit.Route.Pool == this.Key && (this.WorkClass is null || visit.Route.WorkClass == this.WorkClass);
     }
 }
