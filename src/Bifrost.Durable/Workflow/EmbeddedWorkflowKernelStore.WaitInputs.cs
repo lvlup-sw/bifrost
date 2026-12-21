@@ -6,6 +6,7 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
@@ -44,8 +45,12 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return await command.ExecuteScalarAsync(ct) is true;
             }, cancellationToken);
 
+    private static Task StageChildNotificationAsync(
+        WorkflowTransactionContext context, WorkflowRunIdentity child, Guid call, CancellationToken token) =>
+        StageChildNotificationAsync(context, child.Tenant, child.Scope, child.Generation, call, token);
+
     private static async Task StageChildNotificationAsync(
-        WorkflowTransactionContext context, WorkflowRunIdentity child, Guid call, CancellationToken token)
+        WorkflowTransactionContext context, string tenant, string scope, long generation, Guid call, CancellationToken token)
     {
         WorkflowRunIdentity parent;
         await using (var command = new NpgsqlCommand(
@@ -59,9 +64,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             """, context.Transaction.Connection, context.Transaction))
         {
             command.Parameters.AddWithValue(call);
-            command.Parameters.AddWithValue(child.Tenant);
-            command.Parameters.AddWithValue(child.Scope);
-            command.Parameters.AddWithValue(child.Generation);
+            command.Parameters.AddWithValue(tenant);
+            command.Parameters.AddWithValue(scope);
+            command.Parameters.AddWithValue(generation);
             command.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
             await using var reader = await command.ExecuteReaderAsync(token);
             if (!await reader.ReadAsync(token))
@@ -69,7 +74,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return;
             }
 
-            parent = new WorkflowRunIdentity(child.Tenant, reader.GetString(0), reader.GetInt64(1),
+            parent = new WorkflowRunIdentity(tenant, reader.GetString(0), reader.GetInt64(1),
                 new VersionedKey(reader.GetString(2), reader.GetInt32(3)), reader.GetString(4)) { ActivationId = reader.GetString(5) };
         }
 
@@ -91,6 +96,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (view.Generation.Value > parent.Generation)
         {
             return ContinuationDisposition.Superseded;
+        }
+
+        if (view.Status == "Waiting" && view.VisitKind == WorkflowKernel.WaitKindChildren && view.Visit == message.CallId &&
+            !view.Children.Any(child => child.Call.Value == message.CallId && child.Outcome is not null))
+        {
+            return ContinuationDisposition.Reconcile;
         }
 
         if (view.Generation.Value != parent.Generation || view.Status != "Waiting" ||
@@ -126,6 +137,13 @@ internal static partial class EmbeddedWorkflowKernelStore
                         switch (PlanKernelParentWakeOrReview(bound, identity, snapshot))
                         {
                             case KernelParentWake.Input input:
+                                if (transactions.RecoveryEnabled && input.Transition.TargetPool is { } pool &&
+                                    bound.Service!.TryGetPoolKernel(pool, out var target))
+                                {
+                                    await new PostgresAllocator().ConfigureWorkflowPoolAsync(context.Transaction, pool,
+                                        target.ConfiguredPendingLimits, target.ConfiguredAllocationLimits, ct);
+                                }
+
                                 var result = await ApplyKernelInputAsync(bound, parent.Tenant, run, input.Wake, snapshot.Revision,
                                     snapshot.OriginJson, input.Transition, ct);
                                 if (result.Commit is not { } commit)
@@ -1137,7 +1155,15 @@ internal static partial class EmbeddedWorkflowKernelStore
                     throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
 
                 case WorkflowKernel.WaitInputCode.Conflict:
+                {
+                    var winner = await FindKernelApprovalAsync(host, cursorId, cancellationToken);
+                    if (winner is { Outcome: not null } && winner.Run == pinnedRun && winner.DecisionId != decision?.Id)
+                    {
+                        return new DurableApprovalResult(winner, null);
+                    }
+
                     throw new InvalidOperationException("The approval decision identity already has different evidence.");
+                }
 
                 case WorkflowKernel.WaitInputCode.NotFound:
                     return null;

@@ -40,7 +40,8 @@ internal sealed record EmbeddedKernelStepPayload(
     string EffectScope,
     int Attempt,
     EmbeddedKernelStagedDispatch? CompensationStaged = null,
-    WorkflowEffectTransfer? EffectTransfer = null);
+    WorkflowEffectTransfer? EffectTransfer = null,
+    DateTimeOffset? InheritedDeadline = null);
 
 internal sealed record EmbeddedKernelStartOutcome(
     bool Inserted,
@@ -1816,7 +1817,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             effectId,
             step.EffectScope,
             Math.Max(1, step.Attempt + 1),
-            EffectTransfer: staged?.EffectTransfer);
+            EffectTransfer: staged?.EffectTransfer,
+            InheritedDeadline: staged?.InheritedDeadline);
         return PayloadReconstructionStatus.Success;
     }
 
@@ -3243,11 +3245,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return null;
         }
 
-        var view = this.routes.ProjectKernelVisit(
-            payload.Intent,
-            carrier.Selection,
-            payload.WorkClass,
-            new AllocationReceipt(address.InvocationId, workId, carrier.AdmittedAt)) with
+        var view = this.routes.ProjectKernelVisit(payload.Intent, carrier.Selection, payload.WorkClass, null)
+            .LinkReceipt(new AllocationReceipt(address.InvocationId, workId, carrier.AdmittedAt), payload.InheritedDeadline) with
         {
             InheritedEffectId = carrier.Selection.InheritedEffectId ?? payload.EffectId,
             EffectTransfer = payload.EffectTransfer,
