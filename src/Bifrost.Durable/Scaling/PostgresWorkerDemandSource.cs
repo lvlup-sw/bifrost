@@ -1,5 +1,6 @@
 using Npgsql;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Supervisor;
 
 namespace Bifrost.Durable;
@@ -19,6 +20,19 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
         var keyedWaiting = new List<(string Tenant, string Key, long KeySlots, long Due)>();
 
         await using var conn = await source.OpenConnectionAsync(cancellationToken);
+        await using var checkKernel = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_slot') IS NOT NULL", conn);
+        bool hasKernel = await checkKernel.ExecuteScalarAsync(cancellationToken) is true;
+        const string carrierRoute = """
+            UNION ALL
+            SELECT pin.payload->'bifrost.kernel.pin'->>'dk', NULL::jsonb
+            FROM (SELECT CASE WHEN starts_with(i.payload, $5) THEN i.payload::jsonb END AS payload) AS pin
+            JOIN bifrost_server.workflow_run AS run
+              ON run.tenant = i.tenant AND run.service_schema = $4
+             AND run.workflow_name = pin.payload->'bifrost.kernel.run'->>'w'
+             AND run.workflow_version = (pin.payload->'bifrost.kernel.run'->>'v')::integer
+             AND run.scope = pin.payload->'bifrost.kernel.run'->>'s'
+             AND run.generation = i.generation AND run.status = 'Running'
+            """;
         await using (var command = new NpgsqlCommand(
             $"""
             WITH launched AS MATERIALIZED (
@@ -52,11 +66,16 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 SELECT i.tenant, i.fairness_key, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
                     CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
                         (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
-                        ELSE v.payload->'Route'->>'Dependency' END AS key, v.payload->'Route'->'DependencyQuota' AS declared
+                        ELSE route.dependency END AS key, route.declared
                 FROM candidates AS cand
                 JOIN bifrost_allocation.intent i ON i.tenant = cand.tenant AND i.invocation_id = cand.invocation_id
                 JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-                JOIN bifrost_allocation.visit_record v ON v.service_schema = $4 AND v.invocation_id = i.invocation_id
+                CROSS JOIN LATERAL (
+                    SELECT v.payload->'Route'->>'Dependency', v.payload->'Route'->'DependencyQuota'
+                    FROM bifrost_allocation.visit_record v
+                    WHERE v.service_schema = $4 AND v.invocation_id = i.invocation_id
+                    {(hasKernel ? carrierRoute : string.Empty)}
+                ) AS route(dependency, declared)
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL
                     AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= statement_timestamp())
@@ -108,6 +127,11 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
             command.Parameters.AddWithValue((long)limits.ProviderPermits);
             command.Parameters.AddWithValue(lanes is not null);
             command.Parameters.AddWithValue(documentSchema);
+            if (hasKernel)
+            {
+                command.Parameters.AddWithValue(CarrierIntent.KernelPayloadPrefix);
+            }
+
             await using var rows = await command.ExecuteReaderAsync(cancellationToken);
             while (await rows.ReadAsync(cancellationToken))
             {
@@ -130,61 +154,58 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
 
         if (lanes is not null) return new DependencyDemand().Measure(allocationLimits, tenantConcurrency, lanes, cancellationToken);
 
-        await using (var checkKernel = new NpgsqlCommand("SELECT to_regclass('bifrost_server.workflow_slot') IS NOT NULL", conn))
+        if (hasKernel)
         {
-            if (await checkKernel.ExecuteScalarAsync(cancellationToken) is true)
+            await using var kernelCmd = new NpgsqlCommand(
+                """
+                WITH kernel_eligible AS (
+                    SELECT s.tenant,
+                           (wr.lease_id IS NOT NULL AND wr.lease_expires_at > statement_timestamp()) AS active
+                    FROM bifrost_server.workflow_slot AS s
+                    JOIN bifrost_server.workflow_run AS wr
+                      ON wr.tenant = s.tenant
+                     AND wr.workflow_name = s.workflow_name
+                     AND wr.workflow_version = s.workflow_version
+                     AND wr.scope = s.scope
+                    WHERE s.pool = $1
+                      AND wr.service_schema = $2
+                      AND wr.active_work_id = s.work_id
+                      AND wr.status = 'Running'
+                    UNION ALL
+                    SELECT wq.tenant,
+                           false AS active
+                    FROM bifrost_server.workflow_queue AS wq
+                    JOIN bifrost_server.workflow_run AS wr
+                      ON wr.tenant = wq.tenant
+                     AND wr.workflow_name = wq.workflow_name
+                     AND wr.workflow_version = wq.workflow_version
+                     AND wr.scope = wq.scope
+                    WHERE wq.pool = $1
+                      AND wr.service_schema = $2
+                      AND wr.status = 'Running'
+                      AND wr.active_work_id IS NULL
+                      AND wr.lease_id IS NULL
+                )
+                SELECT tenant,
+                       count(*) FILTER (WHERE active),
+                       count(*) FILTER (WHERE NOT active)
+                FROM kernel_eligible
+                GROUP BY tenant
+                """,
+                conn);
+            kernelCmd.Parameters.AddWithValue(pool);
+            kernelCmd.Parameters.AddWithValue(documentSchema);
+            await using var kReader = await kernelCmd.ExecuteReaderAsync(cancellationToken);
+            while (await kReader.ReadAsync(cancellationToken))
             {
-                await using var kernelCmd = new NpgsqlCommand(
-                    """
-                    WITH kernel_eligible AS (
-                        SELECT s.tenant,
-                               (wr.lease_id IS NOT NULL AND wr.lease_expires_at > statement_timestamp()) AS active
-                        FROM bifrost_server.workflow_slot AS s
-                        JOIN bifrost_server.workflow_run AS wr
-                          ON wr.tenant = s.tenant
-                         AND wr.workflow_name = s.workflow_name
-                         AND wr.workflow_version = s.workflow_version
-                         AND wr.scope = s.scope
-                        WHERE s.pool = $1
-                          AND wr.service_schema = $2
-                          AND wr.active_work_id = s.work_id
-                          AND wr.status = 'Running'
-                        UNION ALL
-                        SELECT wq.tenant,
-                               false AS active
-                        FROM bifrost_server.workflow_queue AS wq
-                        JOIN bifrost_server.workflow_run AS wr
-                          ON wr.tenant = wq.tenant
-                         AND wr.workflow_name = wq.workflow_name
-                         AND wr.workflow_version = wq.workflow_version
-                         AND wr.scope = wq.scope
-                        WHERE wq.pool = $1
-                          AND wr.service_schema = $2
-                          AND wr.status = 'Running'
-                          AND wr.active_work_id IS NULL
-                          AND wr.lease_id IS NULL
-                    )
-                    SELECT tenant,
-                           count(*) FILTER (WHERE active),
-                           count(*) FILTER (WHERE NOT active)
-                    FROM kernel_eligible
-                    GROUP BY tenant
-                    """,
-                    conn);
-                kernelCmd.Parameters.AddWithValue(pool);
-                kernelCmd.Parameters.AddWithValue(documentSchema);
-                await using var kReader = await kernelCmd.ExecuteReaderAsync(cancellationToken);
-                while (await kReader.ReadAsync(cancellationToken))
-                {
-                    string kTenant = kReader.GetString(0);
-                    long kActive = kReader.GetInt64(1);
-                    long kWaiting = kReader.GetInt64(2);
-                    tenantCounts.TryGetValue(kTenant, out var existing);
-                    tenantCounts[kTenant] = (
-                        existing.Active + kActive,
-                        existing.Due + kWaiting,
-                        existing.Unkeyed + kWaiting);
-                }
+                string kTenant = kReader.GetString(0);
+                long kActive = kReader.GetInt64(1);
+                long kWaiting = kReader.GetInt64(2);
+                tenantCounts.TryGetValue(kTenant, out var existing);
+                tenantCounts[kTenant] = (
+                    existing.Active + kActive,
+                    existing.Due + kWaiting,
+                    existing.Unkeyed + kWaiting);
             }
         }
 
