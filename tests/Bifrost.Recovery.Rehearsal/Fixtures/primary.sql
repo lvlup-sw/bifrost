@@ -2,6 +2,17 @@ CREATE SCHEMA fixture_documents;
 CREATE SCHEMA fixture_bus;
 CREATE SCHEMA bifrost_allocation;
 CREATE SCHEMA bifrost_server;
+CREATE SCHEMA bifrost_workflow_history;
+CREATE TABLE bifrost_workflow_history.history ("MigrationId" varchar(150) PRIMARY KEY, "ProductVersion" varchar(32) NOT NULL);
+INSERT INTO bifrost_workflow_history.history VALUES
+    ('20261204000001_WorkflowKernel', '10.0.4'),
+    ('20261204000002_CompactKernelRows', '10.0.4'),
+    ('20261204000003_IndexPinnedWorkflowRunPlans', '10.0.4'),
+    ('20261204000004_KernelTimedWaits', '10.0.4'),
+    ('20261204000005_KernelSignalsAndApprovals', '10.0.4'),
+    ('20261204000006_KernelCompositionAndCompensation', '10.0.4'),
+    ('20261204000007_KernelEmissionAndDeliveryReceipts', '10.0.4'),
+    ('20261217000008_PortableWorkflows', '10.0.4');
 CREATE TABLE bifrost_server.workflow_activation (service_schema text NOT NULL, activation_id text NOT NULL, canonical_json text NOT NULL);
 CREATE TABLE bifrost_server.workflow_run (service_schema text NOT NULL, tenant text NOT NULL, deployment_id text NOT NULL, graph_digest text NOT NULL);
 CREATE VIEW bifrost_server.workflow_run_generations AS SELECT * FROM bifrost_server.workflow_run;
