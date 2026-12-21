@@ -156,7 +156,7 @@ public static class BifrostServerRegistration
         var startup = endpoints.ServiceProvider.GetKeyedService<DeferredPoolStartup>(cachedServerOptions.DefaultPool);
         var initializer = endpoints.ServiceProvider.GetRequiredService<ServerSchemaInitializerHostedService>();
         var drain = endpoints.ServiceProvider.GetService<DurableWorkerDrain>();
-        bool Ready() => initializer.Adopted.IsCompletedSuccessfully && startup is not { Ready: false } && drain is not { IsAccepting: false };
+        bool Ready() => initializer.Ready && startup is not { Ready: false } && drain is not { IsAccepting: false };
         bool CanRegister() => Ready() || (initializer.Adopting && drain is not { IsAccepting: false });
         root.MapGet("/health/live", () => Results.Ok());
         root.MapGet("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
@@ -2403,6 +2403,11 @@ public static class BifrostServerRegistration
 
         internal bool Adopting => this.adopting;
 
+        private readonly Task initialScans = Task.WhenAll(options.AdditionalPools.Keys.Append(options.DefaultPool)
+            .Select(name => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(name).FirstGrantScan));
+
+        internal bool Ready => this.Adopted.IsCompletedSuccessfully && this.initialScans.IsCompletedSuccessfully;
+
         private static readonly Action<ILogger, int, int, int, Exception?> AdoptedRuns = LoggerMessage.Define<int, int, int>(
             LogLevel.Information,
             new EventId(5410, "ReleasedRunsAdopted"),
@@ -2473,6 +2478,10 @@ public static class BifrostServerRegistration
 
                 await runtime.OfferSignalsOfUnnamedWaitsAsync(cancellationToken);
                 this.adopted.TrySetResult();
+                if (options.DeferredStartupSystemIdentifier is null)
+                {
+                    await this.initialScans.WaitAsync(cancellationToken);
+                }
             }
             finally
             {

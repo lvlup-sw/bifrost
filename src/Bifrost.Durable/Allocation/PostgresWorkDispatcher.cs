@@ -98,11 +98,20 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     private long lowDepthExpansions;
     private int analyzedFirstOverflow;
     private WarmSessions? warmSessions;
+    private readonly TaskCompletionSource firstGrantScan = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ActiveBatchRun? activeBatchRun;
     private TaskCompletionSource<bool>? directSlotReleasedSignal;
 
     /// <summary>Gets the wake notifier this dispatcher waits through, if any.</summary>
     internal IPoolWakeNotifier? ActiveWakeNotifier => this.wakeNotifier;
+
+    /// <summary>
+    /// On a committed FIFO pool the first grant scan temporarily reserves the whole direct window.
+    /// A host accepting direct admissions waits until that scan has returned its unused slots.
+    /// </summary>
+    internal Task FirstGrantScan => this.topology is null && this.options.RequireCommittedLease
+        ? this.firstGrantScan.Task
+        : Task.CompletedTask;
 
     internal int AvailableDirectSlots
     {
@@ -1795,6 +1804,11 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                                 {
                                     RefundCompletionBudget(state, wanted - grantedCount);
                                     Interlocked.Add(ref state.OutstandingLeases, grantedCount - wanted);
+                                }
+
+                                if (activeRun is not null && !this.firstGrantScan.Task.IsCompleted)
+                                {
+                                    this.firstGrantScan.TrySetResult();
                                 }
 
                                 if (!stopWhenDrained && this.wakeNotifier is not null)

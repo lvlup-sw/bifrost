@@ -815,6 +815,9 @@ public sealed partial class BifrostServerTests
         await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, poolCapacity: 128);
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
+        var dispatcher = serverApp.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
+        await Assert.That(dispatcher.FirstGrantScan.IsCompletedSuccessfully).IsTrue();
+
         const int burstSize = 16;
         var admitTasks = Enumerable.Range(0, burstSize).Select(i =>
             runtime.StartJobDeferredDispatchAsync(
