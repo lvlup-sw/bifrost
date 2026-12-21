@@ -3053,7 +3053,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     }
 
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantManualWinnerAsync(
-        WorkflowTransactionContext context, string pool, DispatchAddress source, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, string pool, DispatchAddress source, CancellationToken cancellationToken,
+        bool preserveScheduledWake = false)
     {
         if (!this.TryGetPoolKernel(pool, out var kernel))
         {
@@ -3069,7 +3070,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return true;
                 }
 
-                if (!await EmbeddedWorkflowKernelStore.AllowsCapacityWakeAsync(context, selected, ct))
+                if (!await EmbeddedWorkflowKernelStore.AllowsCapacityWakeAsync(context, selected, preserveScheduledWake, ct))
                 {
                     return false;
                 }

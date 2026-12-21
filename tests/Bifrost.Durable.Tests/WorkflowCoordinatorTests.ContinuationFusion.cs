@@ -20,6 +20,56 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <summary>A coalesced commit leaves scheduled admissions for the explicit capacity wake, just like a single commit.</summary>
+    [Test]
+    public async Task CoalescedReleasesPreserveExplicitCapacityWakeDelivery()
+    {
+        var barrier = new CompletionBarrier(null);
+        var service = Compile();
+        var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
+        await using var fixture = await Fixture.StartAsync(service: service, allocationLimits: new() { Pool = 2, PerTenant = 2 }, pending: new() { Pool = 8, PerTenant = 8 },
+            transactionObserver: barrier, configureProducer: services =>
+            {
+                services.AddSingleton(role);
+                services.AddSingleton<DurableCompletionBatch>();
+                services.AddSingleton<DurableCapacityWakes>();
+            });
+
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var releases = new List<DurableAdmissionMessage>();
+        var finish = new List<Func<Task<OutcomeResult>>>();
+        for (int i = 0; i < 2; i++)
+        {
+            var visit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!;
+            var receipt = (await fixture.Dispatcher.DispatchNextAsync(new(visit.Address), null, default)).Receipt!;
+            var lease = (await fixture.ClaimAsync(visit.Run.Tenant, receipt.WorkId))!;
+            releases.Add(new(visit.Address) { ReleasedWorkId = receipt.WorkId });
+            finish.Add(() => fixture.Writer.CompleteAsync(visit.Address, receipt.WorkId, lease.LeaseId,
+                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
+        }
+
+        var waiting = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(3), inputs))!;
+        var deferred = await fixture.Dispatcher.DispatchNextAsync(new(waiting.Address), null, default);
+        await Assert.That(deferred.Status).IsEqualTo(AdmissionStatus.Full);
+        var first = finish[0]();
+        await barrier.Started.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
+        var second = finish[1]();
+        barrier.Continue.TrySetResult();
+        foreach (var result in await Task.WhenAll(first, second))
+        {
+            await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
+        }
+
+        var singleCommit = await fixture.ExecuteEffectFixtureSqlAsync("""
+            SELECT count(*)=2 AND count(DISTINCT xmin::text)=1 FROM bifrost_allocation.intent
+            WHERE work_id=ANY($1) AND outcome_kind IS NOT NULL
+            """, releases.Select(message => message.ReleasedWorkId!.Value).ToArray());
+        await Assert.That(singleCommit is true).IsTrue();
+        await Assert.That(await fixture.FindReceiptAsync(waiting)).IsNull();
+        var resumed = await fixture.Dispatcher.DispatchNextAsync(releases[0], null, default);
+        await Assert.That(resumed.Receipt?.InvocationId).IsEqualTo(waiting.InvocationId);
+    }
+
     /// <summary>
     /// Verifies that co-located workflow execution fuses each step outcome with its continuation and direct-leased
     /// successor, emitting zero <see cref="DurableOutcomeMessage"/> or <see cref="DurableAdmissionMessage"/> queue envelopes.

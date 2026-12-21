@@ -397,11 +397,11 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     internal static async Task<bool> AllowsCapacityWakeAsync(
-        WorkflowTransactionContext context, DispatchAddress address, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DispatchAddress address, bool preserveScheduledWake, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
             """
-            SELECT NOT (staged_dispatch ? 'at') OR (staged_dispatch->>'ac')::boolean
+            SELECT NOT (staged_dispatch ? 'at') OR (NOT $6 AND (staged_dispatch->>'ac')::boolean)
             FROM bifrost_server.workflow_run
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND service_schema = $4
                 AND status = 'Running' AND (staged_dispatch->>'i')::uuid = $5
@@ -411,6 +411,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         command.Parameters.AddWithValue(address.Generation);
         command.Parameters.AddWithValue(context.Documents.DocumentStore.SchemaName);
         command.Parameters.AddWithValue(address.InvocationId);
+        command.Parameters.AddWithValue(preserveScheduledWake);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
