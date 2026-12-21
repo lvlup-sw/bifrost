@@ -2892,8 +2892,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
             bool samePool = string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal);
-            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached))
+            bool separateAttempts = payload.Intent.AuthoredRetry is not null || transition.NextIntent?.AuthoredRetry is not null ||
+                finalOutcome.Kind != AllocationOutcomeKind.Succeeded;
+            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached || separateAttempts))
             {
+                if (finalOutcome.Kind != AllocationOutcomeKind.Succeeded)
+                {
+                    transition.Carry([WorkflowKernel.KernelSideRecord.CarrierOutcome(WorkflowKernel.CarrierWorkId.From(workId), finalOutcome)]);
+                }
+
                 holder?.Tracked.InTransition = true;
                 var (crossApplied, crossNext, crossCarried) = await this.TryTransferStepHandoffAsync(
                     poolKernel,
