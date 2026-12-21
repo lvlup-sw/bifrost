@@ -407,30 +407,18 @@ public sealed partial class WorkflowCoordinatorTests
                 WHERE tenant = $1 AND invocation_id = $2
                 RETURNING deadline
             )
-            SELECT (SELECT dispatch_deadline FROM updated_pending)
+            UPDATE bifrost_server.workflow_run
+            SET staged_dispatch = staged_dispatch || jsonb_build_object('u', overdue.deadline, 'aw', overdue.deadline)
+            FROM overdue
+            WHERE tenant = $1 AND scope = $3 AND generation = $4 AND (staged_dispatch->>'i')::uuid = $2
+              AND (SELECT dispatch_deadline FROM updated_pending) = (SELECT deadline FROM updated_intent)
+            RETURNING overdue.deadline
             """,
             intent.Run.Tenant,
-            intent.InvocationId);
+            intent.InvocationId,
+            intent.Run.Scope,
+            intent.Run.Generation);
         await Assert.That(expiredRaw).IsNotNull();
-        DateTimeOffset expiredDeadline = expiredRaw switch
-        {
-            DateTimeOffset dto => dto,
-            DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
-            _ => throw new InvalidOperationException("Unexpected timestamp representation."),
-        };
-        await using (var session = fixture.Documents.LightweightSession())
-        {
-            var pendingVisit = (await session.LoadAsync<WorkflowVisitDocument>(intent.InvocationId))!;
-            session.Store(pendingVisit with
-            {
-                Visit = pendingVisit.Visit with
-                {
-                    Intent = pendingVisit.Visit.Intent with { AdmissionDeadline = expiredDeadline },
-                },
-                WakeAt = expiredDeadline,
-            });
-            await session.SaveChangesAsync();
-        }
 
         int settled = await sweeper.SweepOverdueAsync(fixture.Database, fixture.Documents, CancellationToken.None);
         await Assert.That(settled).IsGreaterThanOrEqualTo(1);

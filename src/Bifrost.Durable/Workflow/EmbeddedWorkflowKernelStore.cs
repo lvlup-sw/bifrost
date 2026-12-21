@@ -369,7 +369,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             WITH sample AS MATERIALIZED (SELECT clock_timestamp() AS at)
             UPDATE bifrost_server.workflow_run AS r
             SET staged_dispatch = r.staged_dispatch || jsonb_build_object(
-                'aw', CASE WHEN (r.staged_dispatch->>'u')::timestamptz <= least(i.deadline, sample.at + $7::interval)
+                'aw', CASE WHEN $7::interval IS NULL THEN to_jsonb(i.deadline)
+                           WHEN (r.staged_dispatch->>'u')::timestamptz <= least(i.deadline, sample.at + $7::interval)
                            THEN r.staged_dispatch->'u' ELSE to_jsonb(least(i.deadline, sample.at + $7::interval)) END,
                 'at', $6::uuid, 'ac', $8::boolean)
             FROM bifrost_allocation.intent AS i CROSS JOIN sample
@@ -1192,7 +1193,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 phase = DispatchPhase.Superseded;
             }
 
-            return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0, reader.GetBoolean(5));
+            return new DispatchVisit(intent, phase, id, resumed ? reader.GetInt64(1) : 0,
+                reader.GetBoolean(5) || (resumed && !reader.IsDBNull(2) && reader.GetInt32(2) == (int)AllocationOutcomeKind.Cancelled));
         }
 
         var state = work.TerminalOutcome switch
@@ -1322,7 +1324,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>After generation, lock the current run and its carrier before deciding whether cancellation can win.</summary>
     internal static async Task<StoredKernelRunRow?> ApplyCancellationAsync(
         WorkflowTransactionContext context, WorkflowTransactions transactions, WorkflowRunIdentity run,
-        long active, Guid decision, string actor, string reason, CancellationPlan? plan, CancellationToken token)
+        long active, Guid decision, string actor, string reason, CancellationPlan? plan, CancellationToken token,
+        Action<KernelAppliedTransitionOutcome>? onRollback = null)
     {
         var tx = context.Transaction;
         string schema = transactions.DocumentStore.SchemaName;
@@ -1422,6 +1425,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             await StageManualAdmissionsAsync(context, transactions, applied, null, token);
+            onRollback?.Invoke(applied);
         }
         else if (await CancelKernelRunAsync(transactions.DataSource, tx, schema, run, active, decision, actor, reason, token) is not { Status: "Cancelled" })
         {

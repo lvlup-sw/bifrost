@@ -1669,6 +1669,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string status;
         string? currentNode;
         bool leaseLive;
+        DateTimeOffset nowUtc;
         string depId;
         string graphDigest;
         string? originJson;
@@ -1680,7 +1681,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             SELECT wr.run_id, wr.revision, wr.status, wr.current_node,
                    (wr.active_work_id IS NOT NULL AND wr.lease_id IS NOT NULL AND wr.lease_expires_at > clock_timestamp()),
                    wr.deployment_id, wr.graph_digest, wr.run_origin::text, wr.staged_dispatch::text,
-                   COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}')
+                   COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'), clock_timestamp()
             FROM bifrost_server.workflow_run AS wr
             LEFT JOIN LATERAL (
                 SELECT wc.state_envelope, wc.loop_iterations
@@ -1721,6 +1722,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             stagedJson = await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8);
             stateJson = reader.GetString(9);
             loopsJson = reader.GetString(10);
+            nowUtc = reader.GetFieldValue<DateTimeOffset>(11);
         }
 
         if (run.Scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) &&
@@ -1754,8 +1756,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new DurableRollbackResult(false, Reason: "The active forward visit is claimed and has not yet reached a terminal boundary.");
         }
 
-        DateTimeOffset rawNow = transactions.Clock.GetUtcNow();
-        DateTimeOffset nowUtc = new(rawNow.UtcTicks - (rawNow.UtcTicks % TimeSpan.TicksPerMicrosecond), TimeSpan.Zero);
         var pinnedRun = run with { ActivationId = depId };
         var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, pinnedRun, originJson, nowUtc);
         if (execution is null)
@@ -1777,6 +1777,33 @@ internal static partial class EmbeddedWorkflowKernelStore
         var step = PlanKernelRollbackStep(
             execution, routes, defaultPool, pinnedRun, currentRev, ParseState(stateJson), ParseLoopsJson(loopsJson), pending,
             new KernelRollbackIdentity(request.DecisionId, request.Actor, request.Reason, "Cancelled"), nowUtc);
+        if (status == "Running" && transactions.EmbeddedKernel is { AcceptsManualAdmission: true })
+        {
+            var plan = new CancellationPlan(currentRev, defaultPool, step, false);
+            var committed = await transactions.ExecuteScopedAsync<KernelAppliedTransitionOutcome?>(
+                ExecutionTransaction.Resume, request.DecisionId, null, new RecoveryScope(run.Tenant, run.Scope), async (context, token) =>
+                {
+                    var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, token);
+                    if (active != run.Generation)
+                    {
+                        return null;
+                    }
+
+                    KernelAppliedTransitionOutcome? applied = null;
+                    await ApplyCancellationAsync(context, transactions, pinnedRun, active.Value, request.DecisionId,
+                        request.Actor, request.Reason, plan, token, outcome => applied = outcome);
+                    return applied;
+                }, cancellationToken);
+            if (committed is null)
+            {
+                return new DurableRollbackResult(false, Reason: "The forward visit changed or was claimed before rollback.");
+            }
+
+            NotifyKernelAfterTransitionCommit(transactions, committed);
+            var rollback = await TryReadKernelRollbackStateInTxAsync(conn, null, runId, cancellationToken);
+            return new DurableRollbackResult(true, rollback, committed.FirstIntent);
+        }
+
         var unwound = await CommitKernelTransitionAsync(
             ControlKernelFor(dataSource, serviceSchema, defaultPool),
             defaultPool,

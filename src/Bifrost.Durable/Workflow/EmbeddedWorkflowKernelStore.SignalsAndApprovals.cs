@@ -8,6 +8,7 @@ using System.Collections.Immutable;
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
@@ -264,6 +265,23 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken,
         WorkflowKernel.InvocationId? lapsedCarrier = null)
     {
+        if (lapsedCarrier is { } carrier && transactions?.EmbeddedKernel is { AcceptsManualAdmission: true })
+        {
+            var address = new DispatchAddress(tenant, run.Scope, run.Generation, carrier.Value);
+            bool expired = await transactions.ExecuteScopedAsync<bool>(ExecutionTransaction.Admit, carrier.Value, null,
+                new RecoveryScope(tenant, run.Scope), async (context, token) =>
+                {
+                    if (await PostgresAllocator.LockGenerationAsync(context.Transaction, tenant, run.Scope, token) != run.Generation ||
+                        await LockCarriedDispatchAsync(context, address, token) is null)
+                    {
+                        return false;
+                    }
+
+                    return await CheckManualAdmissionAsync(context, address, token) == AdmissionStatus.Expired;
+                }, cancellationToken);
+            return new(expired, null, null, null, false);
+        }
+
         var composition = EntersComposition(transition)
             ? PlanKernelComposition(activations, routes, transactions?.TerminalMessages, pool, expectedRevision, runOriginJson, transition, nowUtc)
             : null;
