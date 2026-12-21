@@ -222,7 +222,7 @@ public sealed partial class DurableCoordinator(
             });
     }
 
-    private async Task<ContinuationDecision> ResumeCoreAsync(
+    internal async Task<ContinuationDecision> ResumeCoreAsync(
         WorkflowTransactionContext context, OutcomeNotification notice, Action<DispatchIntent> onDispatch, CancellationToken cancellationToken)
     {
         var address = notice.Address;

@@ -348,6 +348,13 @@ public sealed partial class DurableOutcomeWriter(
             ? await kernel.ReadSupervisedStepAsync(context.Transaction, address, workId, lockRun: true, cancellationToken)
             : null;
         var document = storedDocument ?? manual?.View;
+        if (document is null && observed.CurrentOutcome is not null && activations is not null)
+        {
+            document = await DurableRemoteJobAdmission.ReadRetainedVisitAsync(
+                transactions.DocumentStore, activations, transactions.DispatchRoutes, context.Documents,
+                address.Tenant, address.InvocationId, context.Transaction, cancellationToken);
+        }
+
         if (document is not null)
         {
             document = DurableRecordSession.ReconcileVisit(document, observed);
@@ -473,6 +480,18 @@ public sealed partial class DurableOutcomeWriter(
         }
 
         var notice = new OutcomeNotification(address, workId, receipt.Revision);
+        if (manual is not null && activations is not null && transactions.DispatchRoutes is { } routes &&
+            transactions.CanFuseWithObserver && transactions.EagerBridge?.CanFuseContinuation(intent.Run) == true)
+        {
+            var coordinator = new DurableCoordinator(transactions, allocator, activations, routes);
+            var decision = await coordinator.ResumeCoreAsync(context, notice, static _ => { }, cancellationToken);
+            if (decision.Disposition == ContinuationDisposition.Selected)
+            {
+                await context.ObserveWriteAsync("workflow-continuation", cancellationToken);
+                return committed;
+            }
+        }
+
         await context.SendTracedAsync(new DurableOutcomeMessage(notice));
         await context.ObserveWriteAsync("outcome-notice", cancellationToken);
         if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)

@@ -626,6 +626,11 @@ public sealed class DurableDispatcher(
         var address = source.Visit.Intent.Address;
         if (source.Origin is null && transactions.EmbeddedKernel is { AcceptsManualAdmission: true } kernel)
         {
+            if (kernel.ExplicitWaitDelivery && transactions.RefillSlot is null && accepts is not null && !settleSource)
+            {
+                return (null, new(AdmissionStatus.Full));
+            }
+
             return await kernel.GrantManualWinnerAsync(context, source.Route.Pool, address, cancellationToken);
         }
 
