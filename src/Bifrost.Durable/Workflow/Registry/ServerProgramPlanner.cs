@@ -212,6 +212,9 @@ internal sealed class ServerProgram
     /// <summary>Gets the catalog that holds only <see cref="Activation"/>, which the shared planning functions read.</summary>
     internal WorkflowActivationCatalog Catalog { get; }
 
+    internal static string RetryOperation(string original, int attempt) =>
+        Bifrost.Execution.LocalWorkflowJobs.DeriveOperation(new OperationKey(original), attempt, 0).Value;
+
     /// <summary>Gives the transition table of a workflow of the program.</summary>
     /// <param name="workflowName">The workflow name.</param>
     /// <param name="workflowVersion">The workflow version.</param>

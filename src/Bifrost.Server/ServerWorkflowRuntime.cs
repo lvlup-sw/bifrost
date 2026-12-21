@@ -1389,6 +1389,10 @@ public sealed partial class ServerWorkflowRuntime
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableProgramUnavailable");
                 }
 
+                var retry = program is not null && currentPayload.ContinuationContext is { CurrentNode: { } node } &&
+                    program.Table(currentPayload.WorkflowName!, currentPayload.EffectiveWorkflowVersion) is { } table &&
+                    table.Nodes.TryGetValue(node, out var definition)
+                    ? definition.Retry : null;
                 string? effectiveDeploymentId;
                 bool runDeploymentServes = true;
                 string? routeRefusal = null;
@@ -1458,7 +1462,8 @@ public sealed partial class ServerWorkflowRuntime
                     ActivationId = effectiveDeploymentId ?? "server-v1",
                     GraphDigest = effectiveGraphDigest,
                     Executable = cachedExecutable,
-                    OperationKey = currentPayload.OperationKey,
+                    OperationKey = retry is not null && attemptNumber > 1
+                        ? ServerProgram.RetryOperation(currentPayload.OperationKey, attemptNumber) : currentPayload.OperationKey,
                     InputSchema = currentPayload.RequestSchemaId ?? "bifrost.json",
                     InputUtf8 = ReadOnlyMemory<byte>.Empty,
                     ResultSchema = "bifrost.json",
@@ -1576,7 +1581,7 @@ public sealed partial class ServerWorkflowRuntime
 
                 if (attempt.Retryable &&
                     stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
-                    attemptNumber < 4)
+                    attemptNumber < (program is null ? 4 : retry?.MaxAttempts ?? 1))
                 {
                     if (openSession is not null)
                     {
@@ -1584,19 +1589,30 @@ public sealed partial class ServerWorkflowRuntime
                         openSession = null;
                     }
 
-                    AllocationLease? rotatedLease = null;
-                    if (currentGrant.KernelLease)
+                    if (currentGrant.KernelLease && retry is { } policy && policy.Delay > TimeSpan.Zero)
                     {
-                        rotatedLease = await lane.Kernel.TryRotateKernelLeaseForRetryAsync(currentGrant, currentLease, DescribeRun(currentPayload), cancellationToken);
+                        bool parked = await lane.Kernel.TryParkRetryBackoffAsync(currentGrant, currentLease,
+                            DescribeRun(currentPayload), currentPayload.ContinuationContext!.ExpectedRunRevision,
+                            lane.Name, policy.Delay, cancellationToken);
+                        if (parked)
+                        {
+                            this.workReleasedByWaitRegistration[currentGrant.WorkId] = 0;
+                            await this.LeaveLanesAsync(lane, grant, currentGrant, currentLease, fromDispatcherWorker);
+                        }
+
+                        return new AllocationOutcome(AllocationOutcomeKind.None, Reason: parked ? "RetryScheduled" : "LeaseLost");
                     }
 
-                    rotatedLease ??= await this.TryRotateStepLeaseForRetryAsync(
-                        currentGrant.Tenant,
-                        currentGrant.WorkId,
-                        currentLease.LeaseId,
-                        currentLease.Payload,
-                        workflowStep ? currentPayload : null,
-                        cancellationToken);
+                    var rotatedLease = currentGrant.KernelLease
+                        ? await lane.Kernel.TryRotateKernelLeaseForRetryAsync(
+                            currentGrant, currentLease, DescribeRun(currentPayload), cancellationToken)
+                        : await this.TryRotateStepLeaseForRetryAsync(
+                            currentGrant.Tenant,
+                            currentGrant.WorkId,
+                            currentLease.LeaseId,
+                            currentLease.Payload,
+                            workflowStep ? currentPayload : null,
+                            cancellationToken);
                     if (rotatedLease is not null)
                     {
                         grant.ActiveLeaseOverride = (currentGrant.WorkId, rotatedLease.LeaseId);
@@ -1611,9 +1627,15 @@ public sealed partial class ServerWorkflowRuntime
                             carrierAttemptNumber = attemptNumber + 1;
                         }
 
-                        await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
+                        if (program is null)
+                        {
+                            await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
+                        }
+
                         continue;
                     }
+
+                    return new AllocationOutcome(AllocationOutcomeKind.None, Reason: "LeaseLost");
                 }
 
                 if (stepOutcome.YieldRecheckAt is { } recheckAt)

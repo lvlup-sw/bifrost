@@ -110,7 +110,7 @@ public sealed class LocalWorkflowJobs
     /// Derives the operation key of a retry or a deferred attempt. A key that would pass the 128-character identifier limit
     /// keeps a prefix of the original key, a digest of the whole original key and the attempt suffix, so it stays unique.
     /// </summary>
-    private static OperationKey DeriveOperation(OperationKey operation, int attempt, int deferrals)
+    internal static OperationKey DeriveOperation(OperationKey operation, int attempt, int deferrals)
     {
         string suffix = deferrals == 0
             ? string.Create(CultureInfo.InvariantCulture, $":attempt-{attempt}")

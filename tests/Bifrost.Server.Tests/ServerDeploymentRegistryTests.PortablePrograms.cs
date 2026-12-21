@@ -319,6 +319,9 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     [Test]
+    [Arguments("dispatch-retry-exhausted")]
+    [Arguments("dispatch-retry-keys")]
+    [Arguments("dispatch-retry-long-key")]
     [Arguments("fork-join-sum")]
     [Arguments("subworkflow-call")]
     [Arguments("subworkflow-child-failure")]
@@ -334,6 +337,7 @@ public sealed partial class ServerDeploymentRegistryTests
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var operations = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var worker = legacy.Jobs.Length == 0 ? null : await StartSdkWorkerAsync("trace-worker", builder =>
         {
@@ -349,14 +353,26 @@ public sealed partial class ServerDeploymentRegistryTests
                     ResultSchemaId = TraceProgramBuilder.NumberSchema,
                     ResultSchemaDigest = digest,
                 });
-                builder.AddRawJobHandler(job.Key.Name, job.Key.Version, async (_, input, token) =>
+                int cursor = -1;
+                builder.AddRawJobHandler(job.Key.Name, job.Key.Version, async (context, input, token) =>
                 {
+                    if (job.Compensation)
+                    {
+                        return input;
+                    }
+
+                    if (definition.Operation is not null)
+                    {
+                        operations.Enqueue(job.NodeKey + "=" + context.OperationKey);
+                    }
+
+
                     if (trace.Name == "first-child-selection" && input.GetInt64() == 1)
                     {
                         await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
                     }
 
-                    if (trace.Script[job.NodeKey][0] != "ok")
+                    if (trace.Script[job.NodeKey][Interlocked.Increment(ref cursor)] != "ok")
                     {
                         throw new InvalidOperationException("Scripted failure of " + job.NodeKey);
                     }
@@ -410,6 +426,7 @@ public sealed partial class ServerDeploymentRegistryTests
                 var other => other.ToString(),
             },
             State = ((JsonElement)finished.State.Payload!).GetInt64(),
+            Operations = [.. operations],
             Calls = trace.Unordered ? [.. calls.Order(StringComparer.Ordinal)] : [.. calls],
         };
         await TraceChecks.AssertEqualAsync(trace.Golden["local"], observed, trace.Name);

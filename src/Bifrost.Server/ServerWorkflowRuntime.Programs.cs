@@ -445,6 +445,7 @@ public sealed partial class ServerWorkflowRuntime
             "Running" => ServerWorkflowRunStatus.Running,
             "Waiting" => ServerWorkflowRunStatus.Waiting,
             "Succeeded" => ServerWorkflowRunStatus.Succeeded,
+            "Failed" when planned.TerminalEndNode is not null => ServerWorkflowRunStatus.Succeeded,
             "Failed" => ServerWorkflowRunStatus.Failed,
             "ReviewRequired" => ServerWorkflowRunStatus.ReviewRequired,
             _ => ServerWorkflowRunStatus.Cancelled,
