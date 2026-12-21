@@ -2689,11 +2689,17 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         await using var locked = new NpgsqlCommand(
             """
-            SELECT staged_dispatch::text FROM bifrost_server.workflow_run
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-              AND generation = $5 AND service_schema = $6 AND status = 'Running'
-              AND (staged_dispatch->>'i')::uuid = $7
-            FOR NO KEY UPDATE
+            SELECT CASE WHEN h.wake_token IS NOT NULL AND NOT (r.staged_dispatch ? 'at')
+                        THEN (r.staged_dispatch || jsonb_build_object('at', h.wake_token))::text
+                        ELSE r.staged_dispatch::text END
+            FROM bifrost_server.workflow_run AS r
+            LEFT JOIN bifrost_server.workflow_admission_hold AS h
+              ON h.tenant = $1 AND h.invocation_id = $7 AND h.run_id = r.run_id
+             AND h.generation = r.generation AND h.revision = r.revision AND h.recovered_at IS NOT NULL
+            WHERE r.tenant = $1 AND r.workflow_name = $2 AND r.workflow_version = $3 AND r.scope = $4
+              AND r.generation = $5 AND r.service_schema = $6 AND r.status = 'Running'
+              AND (r.staged_dispatch->>'i')::uuid = $7
+            FOR NO KEY UPDATE OF r
             """, tx.Connection, tx);
         locked.Parameters.AddWithValue(address.Tenant);
         locked.Parameters.AddWithValue(name);

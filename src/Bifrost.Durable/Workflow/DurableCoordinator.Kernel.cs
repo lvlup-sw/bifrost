@@ -208,6 +208,12 @@ public sealed partial class DurableCoordinator
         CheckIngestedInput(execution.Bindings, execution.Table.StateSchema, initialState);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
         var now = kernelService.DatabaseNow;
+        if (inputs.ExecutionDeadline is not null && cursor.Node is { } entry && execution.Table.Nodes[entry].Kind == NodeKind.Sleep)
+        {
+            await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            now = await EmbeddedWorkflowKernelStore.ReadDatabaseTimeAsync(connection, cancellationToken);
+        }
+
         if (inputs.ExecutionDeadline is { } cutoff && (cutoff.Offset != TimeSpan.Zero || cutoff <= now))
         {
             throw new ArgumentException("The execution cutoff must be a future UTC instant.", nameof(inputs));

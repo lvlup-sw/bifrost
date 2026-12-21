@@ -233,31 +233,39 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.RunSnapshot view, WorkflowKernel.WaitInput input, DurableCoordinator.EmbeddedKernelTransition transition,
         string write, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, view.Visit!.Value, null,
-            new RecoveryScope(identity.Tenant, identity.Scope), async (context, token) =>
+            new RecoveryScope(identity.Tenant, identity.Scope),
+            (context, token) => ApplyManualWaitInScopeAsync(context, transactions, host, identity, run, view, input, transition, write, token),
+            cancellationToken);
+
+    private static async Task<KernelInputOutcome> ApplyManualWaitInScopeAsync(
+        WorkflowTransactionContext context, WorkflowTransactions transactions, KernelWaitHost host,
+        WorkflowRunIdentity identity, WorkflowKernel.Run run, WorkflowKernel.RunSnapshot view,
+        WorkflowKernel.WaitInput input, DurableCoordinator.EmbeddedKernelTransition transition,
+        string write, CancellationToken token)
+    {
+        var bound = KernelWaitHost.For(transactions, host.Activations, host.Routes, identity, context.Transaction);
+        var result = await ApplyKernelInputAsync(bound, identity.Tenant, run, input,
+            view.Revision, view.OriginJson, transition, token);
+        if (result.Commit is { } commit)
+        {
+            await context.ObserveWriteAsync(write, token);
+            if (transition.IsSettled && TryExtractChildCallId(identity.Scope) is { } call)
             {
-                var bound = KernelWaitHost.For(transactions, host.Activations, host.Routes, identity, context.Transaction);
-                var result = await ApplyKernelInputAsync(bound, identity.Tenant, run, input,
-                    view.Revision, view.OriginJson, transition, token);
-                if (result.Commit is { } commit)
+                await StageChildNotificationAsync(context, identity, call, token);
+            }
+
+            await StageManualAdmissionsAsync(context, transactions, commit.Applied, commit.Children, token);
+            if (commit.Children is { } children)
+            {
+                foreach (var wake in children.Wakes)
                 {
-                    await context.ObserveWriteAsync(write, token);
-                    if (transition.IsSettled && TryExtractChildCallId(identity.Scope) is { } call)
-                    {
-                        await StageChildNotificationAsync(context, identity, call, token);
-                    }
-
-                    await StageManualAdmissionsAsync(context, transactions, commit.Applied, commit.Children, token);
-                    if (commit.Children is { } children)
-                    {
-                        foreach (var wake in children.Wakes)
-                        {
-                            WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);
-                        }
-                    }
+                    WorkflowTransactions.RegisterPostCommitFlushHandle(context, wake);
                 }
+            }
+        }
 
-                return result;
-            }, cancellationToken);
+        return result;
+    }
 
     internal static async Task<DurableSleepResult> WakeSleepAsync(
         WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
@@ -1040,18 +1048,35 @@ internal static partial class EmbeddedWorkflowKernelStore
         Guid? wakeToken,
         CancellationToken cancellationToken)
     {
+        if (transactions.EmbeddedKernel is { IsReady: true, ManualDispatch: true } && cursorId != Guid.Empty)
+        {
+            return await transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, cursorId, null,
+                new RecoveryScope(run.Tenant, run.Scope),
+                (context, token) => ResolveApprovalInScopeAsync(
+                    transactions, activations, routes, run, cursorId, outcome, decision, wakeToken, context, token), cancellationToken);
+        }
+
         if (!await IsWorkflowSchemaPresentAsync(transactions.DataSource, cancellationToken))
         {
             return null;
         }
 
+        return await ResolveApprovalInScopeAsync(
+            transactions, activations, routes, run, cursorId, outcome, decision, wakeToken, null, cancellationToken);
+    }
+
+    private static async Task<DurableApprovalResult?> ResolveApprovalInScopeAsync(
+        WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes? routes,
+        WorkflowRunIdentity run, Guid cursorId, DurableApprovalOutcome outcome, WorkflowApprovalDecision? decision,
+        Guid? wakeToken, WorkflowTransactionContext? context, CancellationToken cancellationToken)
+    {
         var key = KeyOf(run);
         string invocationHex = cursorId.ToString("N");
         var none = new DurableApprovalResult(null);
         bool announced = false;
         for (int attempt = 0; attempt < WaitInputAttemptLimit; attempt++)
         {
-            var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(key, null, cancellationToken);
+            var view = await ReaderKernelFor(transactions).ReadRunSnapshotAsync(key, context?.Transaction, cancellationToken);
             if (view is null)
             {
                 return null;
@@ -1059,7 +1084,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             var kernelRun = new WorkflowKernel.Run(run.Workflow.Name, run.Workflow.Version, run.Scope, view.DeploymentId, view.GraphDigest, run.Generation);
             var pinnedRun = run with { ActivationId = view.DeploymentId };
-            var host = KernelWaitHost.For(transactions, activations, routes, pinnedRun);
+            var host = KernelWaitHost.For(transactions, activations, routes, pinnedRun, context?.Transaction);
             bool atVisit = view.Generation.Value == run.Generation
                 && view.Status == "Waiting"
                 && view.VisitKind == WorkflowKernel.WaitKindApproval
@@ -1114,8 +1139,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    applied = manual
-                        ? await ApplyManualWaitAsync(transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken)
+                    applied = context is not null
+                        ? await ApplyManualWaitInScopeAsync(context, transactions, host, pinnedRun, kernelRun, view, input, transition, "approval-decision", cancellationToken)
                         : await ApplyKernelInputAsync(
                             host, run.Tenant, kernelRun, input, view.Revision, view.OriginJson, transition, cancellationToken,
                             _ => ObserveFlushAsync(host, invocationHex, cancellationToken));
@@ -1143,7 +1168,17 @@ internal static partial class EmbeddedWorkflowKernelStore
                             new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocationHex), cancellationToken);
                     }
 
-                    await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
+                    if (context is not null)
+                    {
+                        var committedHost = KernelWaitHost.For(transactions, activations, routes, pinnedRun);
+                        WorkflowTransactions.RegisterPostCommitFlushHandle(context, new CommittedManualStart(
+                            new CallerTransactionCommit(() => CompleteKernelWaitCommitAsync(
+                                committedHost, run.Tenant, kernelRun, applied, CancellationToken.None))));
+                    }
+                    else
+                    {
+                        await CompleteKernelWaitCommitAsync(host, run.Tenant, kernelRun, applied, cancellationToken);
+                    }
                     var receipt = staged! with
                     {
                         DecidedAt = at,
