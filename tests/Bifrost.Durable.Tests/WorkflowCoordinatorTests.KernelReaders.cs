@@ -32,6 +32,39 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    public async Task ManualSupervisorRetriesTheSelectedGenerationAfterItsLockIsReleased()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner,
+            supervisedLimits: NewSupervisorLimits(), useWorkflowKernel: true);
+        var kernel = fixture.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        var run = fixture.NewRun();
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        DispatchIntent intent;
+        using (await kernel.HoldPoolSweepsAsync(CancellationToken.None))
+        {
+            intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+            await using var command = new NpgsqlCommand(
+                "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE",
+                connection, transaction);
+            command.Parameters.AddWithValue(run.Tenant);
+            command.Parameters.AddWithValue(run.Scope);
+            await Assert.That(await command.ExecuteScalarAsync()).IsEqualTo((object)run.Generation);
+        }
+
+        async Task<Guid?> ReadWorkAsync() => await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
+            run.Tenant, intent.InvocationId) as Guid?;
+
+        await kernel.SweepPoolAsync(fixture.PhysicalPool, false, CancellationToken.None);
+        await Assert.That(await ReadWorkAsync()).IsNull();
+        await transaction.CommitAsync();
+        var work = await fixture.WaitForAsync("admission after releasing the generation lock", ReadWorkAsync);
+        await Assert.That(await fixture.Supervisor.ClaimAsync(intent.Address, work)).IsNotNull();
+    }
+
+    [Test]
     public async Task SiblingWorkflowsShareGenerationUntilReplacementFencesBothApprovals()
     {
         var service = Service.Create("sibling-review");

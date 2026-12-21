@@ -1094,9 +1094,9 @@ public sealed partial class PostgresAllocator
     internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize, CancellationToken cancellationToken,
-        int? poolCeiling = null, Func<NpgsqlCommand, CancellationToken, ValueTask<object?>>? fencedRead = null) =>
+        int? poolCeiling = null, Func<NpgsqlCommand, CancellationToken, ValueTask<object?>>? fencedRead = null, Action? onBusyWinner = null) =>
         this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, (address, _, ct) => authorize(address, ct),
-            cancellationToken, poolCeiling, fencedRead: fencedRead);
+            cancellationToken, poolCeiling, fencedRead: fencedRead, onBusyWinner: onBusyWinner);
 
     internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
@@ -1116,7 +1116,7 @@ public sealed partial class PostgresAllocator
         Func<DispatchAddress, PendingIntentFacts, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize,
         CancellationToken cancellationToken,
         int? poolCeiling, Action<long>? captureRank = null, bool skipBusyPool = false,
-        Func<NpgsqlCommand, CancellationToken, ValueTask<object?>>? fencedRead = null)
+        Func<NpgsqlCommand, CancellationToken, ValueTask<object?>>? fencedRead = null, Action? onBusyWinner = null)
     {
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
@@ -1152,6 +1152,7 @@ public sealed partial class PostgresAllocator
         {
             if (!await row.ReadAsync(cancellationToken))
             {
+                onBusyWinner?.Invoke();
                 return (null, new(AdmissionStatus.Full));
             }
 
