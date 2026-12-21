@@ -94,6 +94,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 (service_schema, activation_id, service_name, graph_digest, canonical_json, recorded_at)
             VALUES ($1, $2, $3, $4, $5, clock_timestamp())
             ON CONFLICT (service_schema, activation_id) DO NOTHING
+            RETURNING activation_id
             """,
             conn,
             tx);

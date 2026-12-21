@@ -206,6 +206,25 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         this.carriedAddresses.TryGetValue(workId, out var carried) && carried == address &&
         this.activeLeases.TryGetValue(workId, out var lease) && lease.LeaseId == leaseId && !lease.InTransition;
 
+    internal Guid? EffectFreeCarrierLease(DispatchAddress address, Guid workId)
+    {
+        if (this.effectPlan is null || !this.activeLeases.TryGetValue(workId, out var lease) ||
+            lease.Executing is not { } request || !this.OwnsActiveCarrier(address, workId, request.LeaseId))
+        {
+            return null;
+        }
+
+        var worker = new IsolatedWorkerRequest(request.AttemptId, address, request.EffectId, request.ActivationId,
+            request.Executable, request.InputSchema, request.ResultSchema,
+            JsonSerializer.Deserialize(request.InputUtf8.Span, DurableDefaultJsonContext.Default.JsonElement),
+            request.ExecutionDeadline, SpendLimit: 1)
+        {
+            WorkId = workId,
+            OperationKey = request.OperationKey,
+        };
+        return this.effectPlan.Describe(worker) is { Count: 0 } ? request.LeaseId : null;
+    }
+
     internal void CancelActiveLease(Guid workId)
     {
         if (this.activeLeases.TryGetValue(workId, out var lease))
@@ -2032,7 +2051,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             return;
                         }
 
-                        stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
+                        trackedLease.Executing = request;
+                        try
+                        {
+                            stepOutcome = await this.stepExecutor!.ExecuteAsync(request, leaseCts.Token);
+                        }
+                        finally
+                        {
+                            trackedLease.Executing = null;
+                        }
+
                         executedAttempts = maxAttempts > 1 ? payload.Attempt : Math.Max(1, payload.Attempt);
                         if (stepOutcome.YieldRecheckAt is not null)
                         {
@@ -2986,7 +3014,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private static Task<(DispatchAddress? Address, AdmissionResult Result)> GrantSupervisedIntentAsync(
         NpgsqlTransaction transaction, EmbeddedPoolKernel poolKernel, IReadOnlyCollection<HostActivationCheck> roles,
         CancellationToken cancellationToken, DispatchAddress? expected = null,
-        Func<DispatchAddress, CancellationToken, ValueTask<bool>>? authorize = null)
+        Func<DispatchAddress, CancellationToken, ValueTask<bool>>? authorize = null,
+        WorkflowKernel.FencedCall? fence = null)
     {
         var limits = poolKernel.ConfiguredAllocationLimits;
         return SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
@@ -3019,7 +3048,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     : null;
             },
             cancellationToken,
-            poolKernel.CarrierPoolCeiling);
+            poolKernel.CarrierPoolCeiling,
+            fence is null ? null : fence.ScalarInTransactionAsync);
     }
 
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantManualWinnerAsync(
@@ -3100,7 +3130,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await using var fence = await WorkflowKernel.EnterFenceAsync(this.recoveryFence, cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             await fence.StageAsync(transaction, cancellationToken);
-            var (_, result) = await GrantSupervisedIntentAsync(transaction, poolKernel, this.dispatcherRoles, cancellationToken);
+            var (_, result) = await GrantSupervisedIntentAsync(
+                transaction, poolKernel, this.dispatcherRoles, cancellationToken, fence: this.recoveryFence is null ? null : fence);
             if (result.Receipt is null)
             {
                 await transaction.RollbackAsync(cancellationToken);
@@ -4031,6 +4062,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         public Guid LeaseId { get; set; } = leaseId;
 
+        public volatile StepExecutionRequest? Executing;
+
         public volatile bool InTransition;
 
         public void Cancel()
@@ -4155,8 +4188,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         /// </summary>
         internal void WakeCarrierIntake()
         {
-            if (this.Supervised && !this.host.manualSupervision)
+            if (this.Supervised)
             {
+                if (this.host.manualSupervision)
+                {
+                    this.host.TriggerTimedPoolSweep(this.pool, this.generation);
+                }
+
                 return;
             }
 
