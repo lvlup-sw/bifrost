@@ -45,7 +45,7 @@ if (args is ["--viewer"])
     var viewer = new AssuranceViewer(Required("BIFROST_ASSURANCE_TENANT"),
         long.Parse(Required("BIFROST_ASSURANCE_INSTALLATION"), CultureInfo.InvariantCulture),
         Required("BIFROST_ASSURANCE_REPOSITORY"), Required("BIFROST_ASSURANCE_VIEWER_PASSWORD"));
-    await viewer.RunAsync(Required("BIFROST_ASSURANCE_POSTGRES"), AssuranceDefinition.CheckDefinition(),
+    await viewer.RunAsync(Required("BIFROST_ASSURANCE_POSTGRES"), AssuranceDefinition.ProgramDefinition,
         int.Parse(Environment.GetEnvironmentVariable("BIFROST_ASSURANCE_VIEWER_PORT") ?? "5088", CultureInfo.InvariantCulture));
     return 0;
 }
