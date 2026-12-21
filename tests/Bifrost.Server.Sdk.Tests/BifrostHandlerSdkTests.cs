@@ -305,6 +305,8 @@ public sealed class BifrostHandlerSdkTests
         workerApp.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = serverApp.BaseUri;
 
         var runtime = serverApp.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        serverApp.App.Services.GetRequiredService<ServerHandlerEndpointRegistry>()
+            .RegisterDeployment("tenant-effects", "payments-worker", workerApp.BaseUri);
         runtime.RegisterWorkflowRoute("payments-worker", new string('e', 64), "payment-flow", 1);
 
         using var client = CreateHttp2Client(serverApp.BaseUri, "tenant-effects");
