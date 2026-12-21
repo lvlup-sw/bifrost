@@ -502,7 +502,7 @@ internal sealed class ServerProgram
     }
 
     /// <summary>Resolves a join whose arms finish at entry through the same kernel planner as the embedded host.</summary>
-    private DurableCoordinator.EmbeddedKernelTransition FoldComposition(
+    internal DurableCoordinator.EmbeddedKernelTransition FoldComposition(
         DurableCoordinator.EmbeddedKernelTransition transition, int revision, DateTimeOffset now)
     {
         if (!EntersComposition(transition))
@@ -512,13 +512,18 @@ internal sealed class ServerProgram
 
         var plan = EmbeddedWorkflowKernelStore.PlanKernelComposition(
             this.Catalog, routes: null, terminalMessages: null, defaultPool: "default", revision, runOriginJson: null, transition, now);
+        if (plan is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
+        {
+            transition.Composition = children;
+        }
+
         return plan is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded { Wakes.Count: 0 } folded
             ? folded.Transition
             : transition;
     }
 
     private static bool EntersComposition(DurableCoordinator.EmbeddedKernelTransition transition) =>
-        transition.WaitKind is KernelWaitKind.Subworkflow or KernelWaitKind.Fork;
+        transition.Composition is null && transition.WaitKind is KernelWaitKind.Subworkflow or KernelWaitKind.Fork;
 
     private static string Derived(string digest, string part, VersionedKey job) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"bifrost.published/{digest}/{part}/{job.Name}@{job.Version}")));

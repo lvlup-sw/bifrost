@@ -317,7 +317,8 @@ internal abstract partial class WorkflowKernel
         WaitInput signal,
         WaitDecision decide,
         WaitInputBatchOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<WaitInput, CancellationToken, ValueTask<WaitInputResult>>? applyProposal = null)
     {
         ArgumentNullException.ThrowIfNull(signal);
         ArgumentNullException.ThrowIfNull(decide);
@@ -333,7 +334,9 @@ internal abstract partial class WorkflowKernel
         TimeSpan pause = TimeSpan.FromMilliseconds(1);
         while (true)
         {
-            WaitInputResult result = (await this.ApplyWaitInputsAsync([current], options, cancellationToken))[0];
+            WaitInputResult result = current.Proposal is not null && applyProposal is not null
+                ? await applyProposal(current, cancellationToken)
+                : (await this.ApplyWaitInputsAsync([current], options, cancellationToken))[0];
             (SignalStep step, WaitSnapshot? snapshot) = result.Match<(SignalStep, WaitSnapshot?)>(
                 applied: static _ => (SignalStep.Done, null),
                 duplicate: static _ => (SignalStep.Done, null),

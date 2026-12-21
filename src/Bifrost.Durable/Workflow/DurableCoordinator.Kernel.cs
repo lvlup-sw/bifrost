@@ -2320,6 +2320,8 @@ public sealed partial class DurableCoordinator
 
         internal WorkflowRunIdentity RunIdentity => this.runIdentity;
 
+        internal EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? Composition { get; set; }
+
         /// <summary>
         /// Gets the evidence of a decision that failed (DR-5), or null. A transition with evidence moves the run to
         /// <c>ReviewRequired</c> and keeps its input, or, with a failed outcome, records why the result of a job did not fit.

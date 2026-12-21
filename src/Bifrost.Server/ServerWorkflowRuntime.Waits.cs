@@ -408,7 +408,12 @@ public sealed partial class ServerWorkflowRuntime
         var continuation = transition.Continuation;
         var decided = new DecidedSuccessor(tenant, run, expectedRevision, continuation, transition, this.LaneOf(transition.Pool));
         WorkflowKernel.WaitSuccessor successor;
-        if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
+        if (transition.Composition is { } children)
+        {
+            successor = WorkflowKernel.WaitSuccessor.PassToComposition(
+                children.FirstIntent is { } first ? WorkflowKernel.InvocationId.From(first.InvocationId) : null);
+        }
+        else if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
         {
             var lane = decided.Lane;
             bool kernelQueueCompatible = lane.AllocationLimits.RelaxedPriority is null && lane.AllocationLimits.FairnessKey is null;
@@ -450,6 +455,7 @@ public sealed partial class ServerWorkflowRuntime
         decided.Proposal = new WorkflowKernel.WaitProposal(WorkflowKernel.RunRevision.From(expectedRevision), successor, transition.StateJson)
         {
             LoopsJson = transition.LoopsJson,
+            SideRecords = transition.Failure is null ? transition.SideRecords ?? [] : [],
         };
         return decided;
     }
@@ -585,7 +591,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             for (int attempt = 0; attempt < WaitRaceLimit; attempt++)
             {
-                result = (await this.kernel.ApplyWaitInputsAsync([input.WithProposal(decided.Proposal)], decided.Lane.WaitInputOptions(), cancellationToken))[0];
+                result = await this.ApplySuccessorAsync(decided, input.WithProposal(decided.Proposal), cancellationToken);
                 if (result.Code != WorkflowKernel.WaitInputCode.Busy)
                 {
                     break;
@@ -600,6 +606,33 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         return (result!, nextWaitsForSignal);
+    }
+
+    private async ValueTask<WorkflowKernel.WaitInputResult> ApplySuccessorAsync(
+        DecidedSuccessor decided, WorkflowKernel.WaitInput proposed, CancellationToken token)
+    {
+        var options = decided.Lane.WaitInputOptions();
+        if (decided.Transition.Composition is not { } children)
+        {
+            return (await this.kernel.ApplyWaitInputsAsync([proposed], options, token))[0];
+        }
+
+        await using var connection = await this.dataSource.OpenConnectionAsync(token);
+        await using var tx = await connection.BeginTransactionAsync(token);
+        var result = (await this.kernel.ApplyWaitInputsAsync([proposed], options with { CallerTransaction = tx }, token))[0];
+        if (result.Code == WorkflowKernel.WaitInputCode.Applied &&
+            !await this.StartProgramChildrenAsync(decided.Tenant, decided.Run, decided.ExpectedRevision + 1, null, children, tx, token))
+        {
+            throw new InvalidOperationException("The wait and its child runs must advance together.");
+        }
+
+        await tx.CommitAsync(token);
+        if (result.Code == WorkflowKernel.WaitInputCode.Applied)
+        {
+            this.NotifyProgramChildren(children);
+        }
+
+        return result;
     }
 
     private static WorkflowKernel.WaitApplied? AppliedOrNull(WorkflowKernel.WaitInputResult result) =>
@@ -687,7 +720,8 @@ public sealed partial class ServerWorkflowRuntime
                     return last.Proposal;
                 },
                 this.WaitInputOptions(),
-                cancellationToken);
+                cancellationToken,
+                (proposed, token) => this.ApplySuccessorAsync(last!, proposed, token));
         }
         catch (InvalidOperationException) when (notTaken)
         {
@@ -1209,6 +1243,12 @@ public sealed partial class ServerWorkflowRuntime
     {
         if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
         {
+            if (ServerProgramPlanner.IsProgramDeployment(due.Run.DeploymentId) &&
+                await this.ResumeProgramParentAsync(due, cancellationToken))
+            {
+                return;
+            }
+
             await this.ContinueSavedDecisionAsync(due, cancellationToken);
             await this.OfferStoredSignalsAsync(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope, cancellationToken);
             return;

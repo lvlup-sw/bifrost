@@ -12,6 +12,9 @@ using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts.Generated;
 using Bifrost.Server.Sdk;
+using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Services.Tests.Traces;
+using Bifrost.Tests.Traces;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Authentication;
@@ -313,6 +316,103 @@ public sealed partial class ServerDeploymentRegistryTests
     private sealed class FrozenMonotonicClock : TimeProvider
     {
         public override long GetTimestamp() => 1;
+    }
+
+    [Test]
+    [Arguments("fork-join-sum")]
+    [Arguments("subworkflow-call")]
+    [Arguments("subworkflow-child-failure")]
+    [Arguments("first-child-selection")]
+    public async Task ServerComposesThePublishedGoldenProgram(string name)
+    {
+        var trace = TraceFiles.LoadAll(typeof(ServerDeploymentRegistryTests).Assembly).Single(item => item.Name == name);
+        var legacy = TraceProgramBuilder.Build(trace);
+        var lowered = TracePortableProgram.Lower(trace, legacy.Service, TraceMutation.None);
+        string digest = lowered.Service.Graph.Schemas.Single().Digest;
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString, legacy.PoolName);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var worker = legacy.Jobs.Length == 0 ? null : await StartSdkWorkerAsync("trace-worker", builder =>
+        {
+            foreach (var job in legacy.Jobs)
+            {
+                var definition = trace.Workflows.Single(w => w.Name == job.Workflow).Nodes.Single(node => node.Key == job.NodeKey);
+                builder.AddJobContract(new HandlerJobContractV1
+                {
+                    JobName = job.Key.Name,
+                    JobVersion = job.Key.Version,
+                    RequestSchemaId = TraceProgramBuilder.NumberSchema,
+                    RequestSchemaDigest = digest,
+                    ResultSchemaId = TraceProgramBuilder.NumberSchema,
+                    ResultSchemaDigest = digest,
+                });
+                builder.AddRawJobHandler(job.Key.Name, job.Key.Version, async (_, input, token) =>
+                {
+                    if (trace.Name == "first-child-selection" && input.GetInt64() == 1)
+                    {
+                        await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(20), token);
+                    }
+
+                    if (trace.Script[job.NodeKey][0] != "ok")
+                    {
+                        throw new InvalidOperationException("Scripted failure of " + job.NodeKey);
+                    }
+
+                    long value = (input.GetInt64() + definition.Add) % TraceEval.Modulus;
+                    return JsonSerializer.SerializeToElement(value);
+                }, TraceProgramBuilder.NumberSchema, TraceProgramBuilder.NumberSchema);
+            }
+        });
+        if (worker is not null)
+        {
+            await registry.RegisterDeploymentAsync(PortableTenant,
+                new ServerRegisterDeploymentRequest { DeploymentId = "trace-worker", BaseUri = worker.BaseUri });
+        }
+
+        await PublishAndActivateAsync(server.BaseUri, lowered.Service);
+        var programs = runtime.Programs!;
+        var resolution = await programs.ResolveStartAsync(PortableTenant, trace.Workflow, CancellationToken.None);
+        var published = resolution.Match<ResolvedProgram.Published?>(
+            static (program, _) => program.Match<ResolvedProgram.Published?>(static _ => null, static found => found),
+            static () => null,
+            static () => null);
+        var held = programs.Program(published!);
+        var functions = WorkflowProgramResolver.For(held.Catalog).FunctionsOf(held.Activation)!;
+        functions.Observer = function =>
+        {
+            string binding = lowered.LegacyIds[function.Id];
+            calls.Enqueue(binding);
+            if (binding == "t.main.collect.select" && calls.Count(call => call == binding) == 4)
+            {
+                releaseFirst.TrySetResult();
+            }
+        };
+        long before = runtime.RemoteBindingBatchCount;
+        await runtime.StartWorkflowAsync(PortableTenant, new ServerWorkflowStartRequest
+        {
+            WorkflowName = trace.Workflow,
+            WorkflowVersion = 1,
+            Scope = trace.Name,
+            InitialState = MakeEnvelope(TraceProgramBuilder.NumberSchema, 1, JsonSerializer.SerializeToElement(trace.Initial)),
+        });
+        var finished = await WaitForRunAsync(runtime, trace.Workflow, trace.Name, static run =>
+            run.Status is ServerWorkflowRunStatus.Succeeded or ServerWorkflowRunStatus.Failed or ServerWorkflowRunStatus.ReviewRequired);
+        await Assert.That(runtime.RemoteBindingBatchCount - before).IsEqualTo(0L);
+        var observed = new TraceObservation
+        {
+            Terminal = finished.Status switch
+            {
+                ServerWorkflowRunStatus.Succeeded => "Success",
+                ServerWorkflowRunStatus.Failed => "Failure",
+                var other => other.ToString(),
+            },
+            State = ((JsonElement)finished.State.Payload!).GetInt64(),
+            Calls = trace.Unordered ? [.. calls.Order(StringComparer.Ordinal)] : [.. calls],
+        };
+        await TraceChecks.AssertEqualAsync(trace.Golden["local"], observed, trace.Name);
     }
 
     private static HandlerJobContractV1 PortableContract() => new()

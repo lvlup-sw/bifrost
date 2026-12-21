@@ -15,6 +15,9 @@
     <Compile Include="../Shared/LockWaitScratchTable.cs" Link="LockWaitScratchTable.cs" />
     <Compile Include="../Shared/LockWaitHarnessTests.cs" Link="LockWaitHarnessTests.cs" />
     <Compile Include="../Shared/PortableDeclarationFixtures.cs" Link="PortableDeclarationFixtures.cs" />
+    <Compile Include="../Bifrost.Services.Tests/Traces/Shared/*.cs" Link="Traces/Shared/%(Filename)%(Extension)" />
+    <Compile Include="../Bifrost.Services.Tests/Traces/TraceChecks.cs" Link="Traces/TraceChecks.cs" />
+    <EmbeddedResource Include="../Bifrost.Services.Tests/Traces/golden-traces.json" LogicalName="trace-corpus" />
     <Using Include="Bifrost.Tests.Shared" />
   </ItemGroup>
 

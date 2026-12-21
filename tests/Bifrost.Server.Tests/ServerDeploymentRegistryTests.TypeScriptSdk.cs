@@ -680,7 +680,7 @@ public sealed partial class ServerDeploymentRegistryTests
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
-    private static async Task<RunningApp> StartClientHostAsync(string connectionString)
+    private static async Task<RunningApp> StartClientHostAsync(string connectionString, string? pool = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -690,11 +690,16 @@ public sealed partial class ServerDeploymentRegistryTests
             .AddScheme<AuthenticationSchemeOptions, SdkBearerAuthHandler>(ClientAuthScheme, static _ => { });
         builder.Services.AddAuthorization(static authorization =>
             authorization.AddPolicy(ProgramPolicy, static policy => policy.RequireClaim("grant", "programs.publish")));
-        builder.Services.AddBifrostServer(connectionString, static opts =>
+        builder.Services.AddBifrostServer(connectionString, opts =>
         {
             opts.UseInsecureDevelopmentDefaults();
             opts.TenantClaimType = "bifrost:tenant";
             opts.ProgramAuthorizationPolicy = ProgramPolicy;
+            if (pool is not null)
+            {
+                opts.DefaultPool = pool;
+            }
+
             opts.DefaultPoolCapacity = 16;
             opts.AttachPollInterval = TimeSpan.FromMilliseconds(15);
         });

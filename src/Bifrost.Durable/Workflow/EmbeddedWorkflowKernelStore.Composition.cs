@@ -10,6 +10,7 @@ using System.Text.Json;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Npgsql;
@@ -265,7 +266,10 @@ internal static partial class EmbeddedWorkflowKernelStore
                         firstIntent,
                         Consumed: null,
                         MembersJson: null,
-                        parent.Activation.Manifest),
+                        parent.Activation.Manifest)
+                    {
+                        EntryArms = states.Count == 0 ? null : [.. states],
+                    },
                     carried,
                     wakes);
             }
@@ -336,7 +340,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 : child)];
         }
 
-        if (callerTransaction is { Connection: { } callerConnection })
+        if (serviceSchema.Length > 0 && callerTransaction is { Connection: { } callerConnection })
         {
             await EnsureKernelActivationRecordedAsync(null, callerConnection, callerTransaction, serviceSchema, plan.Activation, cancellationToken);
         }
@@ -358,7 +362,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 StateJson = plan.StateJson,
                 LoopsJson = plan.LoopsJson,
                 StagedJson = JsonSerializer.Serialize(
-                    new EmbeddedKernelStagedDispatch(plan.Composition.Visit.Value), DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch),
+                    new EmbeddedKernelStagedDispatch(plan.Composition.Visit.Value, EntryArms: serviceSchema.Length == 0 ? plan.EntryArms : null), DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch),
                 Pool = pool,
                 Children = runs,
                 Consumed = plan.Consumed,
@@ -459,6 +463,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
 
             var arms = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
+            var staged = view.StagedJson is { } json && host.ServiceSchema.Length == 0
+                ? JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch)
+                : null;
             bool failed = false;
             for (int index = 0; index < fork.Arms.Length; index++)
             {
@@ -474,6 +481,12 @@ internal static partial class EmbeddedWorkflowKernelStore
 
                 if (!deriveEntryArms)
                 {
+                    continue;
+                }
+
+                if (staged?.CursorId == visitId && staged.EntryArms?.FirstOrDefault(arm => arm.Label == fork.Arms[index].Label) is { } entry)
+                {
+                    arms.Add(entry);
                     continue;
                 }
 
@@ -539,7 +552,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return new KernelParentWake.Nothing();
             }
 
-            JsonElement folded = ChildSelectionRules.Fold(execution.Bindings, link, state, new(winnerKey, winner.Call.Value, outcome, childState)).Clone();
+            JsonElement folded = execution.Walker.IsPortable
+                ? execution.Bindings.Invoke(link.Completion, [state, PortableInputs.Child(winnerKey, winner.Call.Value, outcome, childState)]).Clone()
+                : ChildSelectionRules.Fold(execution.Bindings, link, state, new(winnerKey, winner.Call.Value, outcome, childState)).Clone();
             KernelChildMemberRecord[] retained =
             [
                 .. view.Children
@@ -560,7 +575,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableCoordinator.EmbeddedKernelTransition? next;
         if (outcome == EdgeKind.Success)
         {
-            JsonElement folded = execution.Bindings.Invoke(link.Completion, [state, childState]).Clone();
+            JsonElement folded = execution.Walker.FoldChild(link, state, winner.Call.Value, outcome, childState).Clone();
             var resolved = DurableCoordinator.ResolveKernelCursorStatic(
                 execution, execution.Table.FindEdge(node, EdgeKind.Next)?.Target, folded, loops, stateAlreadyCloned: true);
             next = DurableCoordinator.PlanResolvedKernelCursorStatic(
@@ -1065,6 +1080,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             string? MembersJson,
             ActivationManifest Activation) : KernelCompositionPlan
         {
+            internal WorkflowForkArmState[]? EntryArms { get; init; }
+
             internal Start? EntryFork { get; init; }
 
             internal Dictionary<Guid, DurableCoordinator.EmbeddedKernelTransition>? EntryEnds { get; init; }

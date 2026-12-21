@@ -219,6 +219,21 @@ public sealed partial class ServerWorkflowRuntime
         var outcome = new AllocationOutcome(stepOutcome.Outcome.Kind, ResultReference: resultText, Reason: stepOutcome.Outcome.Reason);
         var run = DescribeRun(currentPayload);
         planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
+        if (planned.Composition is { } children)
+        {
+            var claim = new WorkflowKernel.StepLeaseClaim(
+                WorkflowKernel.WorkId.From(currentGrant.WorkId), WorkflowKernel.LeaseId.From(currentLease.LeaseId));
+            var applied = await this.StartProgramChildrenAsync(currentGrant.Tenant, run, planned.ExpectedRunRevision,
+                claim, children, null, cancellationToken);
+            await this.LeaveLanesAsync(lane, grant, currentGrant, currentLease, fromDispatcherWorker);
+            if (applied)
+            {
+                this.NotifyProgramChildren(children);
+            }
+
+            return (applied ? outcome : new AllocationOutcome(AllocationOutcomeKind.None), null);
+        }
+
         if (planned.Continuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
             string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
             !IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow()))
@@ -242,6 +257,7 @@ public sealed partial class ServerWorkflowRuntime
             await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, resultText ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
         {
             grant.CompletedInline = true;
+            this.NotifyProgramParent(run.Scope);
             return (outcome, null);
         }
 
@@ -463,6 +479,7 @@ public sealed partial class ServerWorkflowRuntime
         return new ServerTransition(this, continuation, this.ValidateAndPrepareStateEnvelope(next), status, planned.Failure, planned.SideRecords)
         {
             Pool = planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
+            Composition = planned.Composition is { } children ? this.EncodeComposition(program, children, next) : null,
         };
     }
 
@@ -491,4 +508,212 @@ public sealed partial class ServerWorkflowRuntime
 
     private static ImmutableDictionary<string, int> LoopsOf(IReadOnlyDictionary<string, int>? loops) =>
         loops is not { Count: > 0 } ? ImmutableDictionary<string, int>.Empty : loops.ToImmutableDictionary(StringComparer.Ordinal);
+
+    private EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start EncodeComposition(
+        ServerProgram program, EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start plan, StateEnvelopeV1 envelope)
+    {
+        var children = new List<WorkflowKernel.ChildRunStart>(plan.Runs.Count);
+        foreach (var child in plan.Runs)
+        {
+            string pool = this.options.DefaultPool;
+            string? staged = null;
+            if (child.FirstDispatch is { } dispatch)
+            {
+                pool = this.ServedPoolOf(program, dispatch.Job) ?? pool;
+                using var request = JsonDocument.Parse(dispatch.InputBytes.AsMemory());
+                staged = SerializeStoredStagedDispatch(new StagedDispatchIntentV1
+                {
+                    JobName = dispatch.Job.Name,
+                    JobVersion = dispatch.Job.Version,
+                    Request = request.RootElement.Clone(),
+                    RequestSchemaId = dispatch.InputSchema,
+                    OperationKey = dispatch.OperationKey,
+                    DeadlineUtc = dispatch.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+                });
+            }
+            else if (child.FirstWait is null && (child.Call is not { } call || plan.EntryEnds?.ContainsKey(call.Value) != true))
+            {
+                throw new InvalidOperationException("The entry of a program child has no executable position.");
+            }
+
+            using var state = JsonDocument.Parse(child.StateJson);
+            var next = envelope with
+            {
+                SchemaId = string.IsNullOrEmpty(child.StateSchema) ? envelope.SchemaId : child.StateSchema,
+                Payload = state.RootElement.Clone(),
+                Digest = ComputeFastPrefixedSha256(state.RootElement),
+            };
+            children.Add(child with { StateJson = SerializeStoredStateEnvelope(next), StagedJson = staged, Pool = pool });
+        }
+
+        using var parent = JsonDocument.Parse(plan.StateJson);
+        var updated = envelope with { Payload = parent.RootElement.Clone(), Digest = ComputeFastPrefixedSha256(parent.RootElement) };
+        return plan with { Runs = children, StateJson = SerializeStoredStateEnvelope(updated) };
+    }
+
+    private async ValueTask<bool> StartProgramChildrenAsync(
+        string tenant, WorkflowKernel.Run run, int revision, WorkflowKernel.StepLeaseClaim? claim,
+        EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start plan, Npgsql.NpgsqlTransaction? caller, CancellationToken token)
+    {
+        bool requiresTransaction = plan.EntryEnds is not null || plan.Runs.Any(static child => child.FirstWait is not null);
+        await using var connection = requiresTransaction && caller is null ? await this.dataSource.OpenConnectionAsync(token) : null;
+        await using var owned = connection is null ? null : await connection.BeginTransactionAsync(token);
+        var tx = caller ?? owned;
+        var encoded = plan with
+        {
+            Runs = [.. plan.Runs.Select(child => child with { DeploymentId = run.DeploymentId })],
+        };
+        var result = await EmbeddedWorkflowKernelStore.StartKernelChildrenAsync(this.kernel, null, string.Empty,
+            this.options.DefaultPool, tenant, run, revision, claim, encoded, tx, token);
+        if (!result.Applied)
+        {
+            return false;
+        }
+
+        if (encoded.EntryEnds is { } ends)
+        {
+            foreach (var child in encoded.Runs)
+            {
+                if (child.Call is not { } call || !ends.TryGetValue(call.Value, out var end))
+                {
+                    continue;
+                }
+
+                var envelope = DeserializeStoredStateEnvelope(child.StateJson)
+                    ?? throw new InvalidOperationException("The program child has no state envelope.");
+                var settled = await this.kernel.CommitTransitionAsync(new WorkflowKernel.TransitionCommit
+                {
+                    Run = child.Run,
+                    Generation = WorkflowKernel.RunGeneration.From(1),
+                    Revision = WorkflowKernel.RunRevision.From(1),
+                    Status = end.Status,
+                    StateJson = SerializeStoredStateEnvelope(envelope with
+                    {
+                        Payload = end.StateElement,
+                        Digest = ComputeFastPrefixedSha256(end.StateElement),
+                    }),
+                    LoopsJson = end.LoopsJson,
+                    SideRecords = end.SideRecords ?? [],
+                    CallerTransaction = tx,
+                }, token);
+                if (settled.Code != WorkflowKernel.WaitInputCode.Applied)
+                {
+                    throw new InvalidOperationException("The entry end of a program child could not settle.");
+                }
+            }
+        }
+
+        if (owned is not null)
+        {
+            await owned.CommitAsync(token);
+        }
+
+        return true;
+    }
+
+    private void NotifyProgramChildren(EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
+    {
+        foreach (var pool in children.Runs.Where(static child => child.FirstDispatch is not null)
+                     .Select(static child => child.Pool).Distinct(StringComparer.Ordinal))
+        {
+            var lane = this.LaneOf(pool);
+            lane.Kernel.RecordQueuedWaiterAdded();
+            this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, lane.Name);
+        }
+
+        if (children.EntryEnds is not null || children.Consumed is not null || children.Runs.Any(static child => child.FirstWait is not null))
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true);
+        }
+    }
+
+    private void NotifyProgramParent(string scope)
+    {
+        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(scope))
+        {
+            this.kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true);
+        }
+    }
+
+    private async ValueTask<bool> ResumeProgramParentAsync(WorkflowKernel.DueSleepCursor due, CancellationToken token)
+    {
+        var run = due.Run;
+        var snapshot = await this.kernel.ReadRunSnapshotAsync(KeyOf(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope), null, token);
+        if (snapshot is not { Status: "Waiting", VisitKind: WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork, StateJson: { } state })
+        {
+            return false;
+        }
+
+        if (snapshot.DeploymentId != run.DeploymentId || snapshot.Generation.Value != run.Generation ||
+            snapshot.GraphDigest != run.GraphDigest || snapshot.Revision != due.Revision ||
+            await this.ResolveProgramAsync(due.Tenant, run.DeploymentId, run.GraphDigest, token) is not { } program)
+        {
+            return true;
+        }
+
+        var envelope = DeserializeStoredStateEnvelope(state)
+            ?? throw new InvalidOperationException("A waiting program must have a state envelope.");
+        var view = snapshot with
+        {
+            StateJson = UnwrapOrSerializeJsonElement(envelope.Payload).GetRawText(),
+            Arms = [.. snapshot.Arms.Select(arm => arm with { StateJson = UnwrapState(arm.StateJson) })],
+            Children = [.. snapshot.Children.Select(child => child with { StateJson = UnwrapState(child.StateJson) })],
+        };
+        var host = new EmbeddedWorkflowKernelStore.KernelWaitHost
+        {
+            Kernel = this.kernel,
+            DataSource = this.dataSource,
+            Pool = this.options.DefaultPool,
+            ServiceSchema = string.Empty,
+            Activations = program.Catalog,
+        };
+        var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+        var parentWake = EmbeddedWorkflowKernelStore.PlanKernelParentWakeOrReview(host, identity, view);
+        switch (parentWake)
+        {
+            case EmbeddedWorkflowKernelStore.KernelParentWake.Input input:
+                var planned = program.FoldComposition(input.Transition, view.Revision, view.Now);
+                var transition = this.ToServerTransition(program, planned, envelope, view.Revision);
+                var (result, offer) = await this.ApplyDecidedInputAsync(due.Tenant, run, view.Revision, input.Wake, transition, token);
+                if (offer)
+                {
+                    await this.OfferStoredSignalsAsync(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, token);
+                }
+
+                if (transition.IsSettled && result.Code == WorkflowKernel.WaitInputCode.Applied)
+                {
+                    this.NotifyProgramParent(run.Scope);
+                }
+
+                break;
+            case EmbeddedWorkflowKernelStore.KernelParentWake.Review review:
+                var proposal = review.Wake.Proposal! with { StateJson = state };
+                var reviewed = await this.kernel.ApplyWaitInputsAsync([review.Wake.WithProposal(proposal)], this.WaitInputOptions(), token);
+                if (reviewed[0].Code == WorkflowKernel.WaitInputCode.Applied)
+                {
+                    this.PulseAttachWaiters(due.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope);
+                }
+
+                break;
+            case EmbeddedWorkflowKernelStore.KernelParentWake.Probe probe:
+                await this.kernel.ApplyWaitInputsAsync([probe.Wake], this.WaitInputOptions(), token);
+                break;
+            case EmbeddedWorkflowKernelStore.KernelParentWake.Refill refill:
+                var next = this.EncodeComposition(program, refill.Start, envelope);
+                if (await this.StartProgramChildrenAsync(due.Tenant, run, view.Revision, null, next, null, token))
+                {
+                    this.NotifyProgramChildren(next);
+                }
+
+                break;
+        }
+
+        return true;
+
+        static string? UnwrapState(string? json) => json is null ? null :
+            UnwrapOrSerializeJsonElement((DeserializeStoredStateEnvelope(json)
+                ?? throw new InvalidOperationException("A settled program member has no envelope.")).Payload).GetRawText();
+    }
 }

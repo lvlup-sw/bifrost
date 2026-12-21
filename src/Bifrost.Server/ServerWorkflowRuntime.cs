@@ -2298,7 +2298,15 @@ public sealed partial class ServerWorkflowRuntime
                 }
             }
 
-            if (inserted && startsInWait)
+            if (inserted && planned?.Composition is { } children)
+            {
+                var run = new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1);
+                if (!await this.StartProgramChildrenAsync(tenant, run, 1, null, children, tx, cancellationToken))
+                {
+                    throw new InvalidOperationException("The initial composition did not match its seeded run.");
+                }
+            }
+            else if (inserted && startsInWait)
             {
                 initialWaitDue = await this.RegisterWaitInTransactionAsync(
                     tx,
@@ -2316,6 +2324,11 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             await tx.CommitAsync(cancellationToken);
+        }
+
+        if (inserted && planned?.Composition is { } startedChildren)
+        {
+            this.NotifyProgramChildren(startedChildren);
         }
 
         if (initialWaitDue is { } waitDue)

@@ -126,7 +126,8 @@ internal sealed record EmbeddedKernelStagedDispatch(
     [property: JsonPropertyName("ac"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CapacityRetry = false,
     [property: JsonPropertyName("wi"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WorkerIndex = null,
     [property: JsonPropertyName("mr"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ManualRequest = null,
-    [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null)
+    [property: JsonPropertyName("ts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TerminalStatus = null,
+    [property: JsonPropertyName("fa"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowForkArmState[]? EntryArms = null)
 {
     /// <summary>
     /// Gets the operation key of the staged dispatch. The record stores no key when the key is the invocation id in its

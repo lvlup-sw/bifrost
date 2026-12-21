@@ -262,6 +262,8 @@ public sealed partial class ServerWorkflowRuntime
         /// <summary>Gets the checked state of the transition.</summary>
         internal ValidatedStateEnvelope ValidatedState => this.validatedState;
 
+        internal Durable.Workflow.EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start? Composition { get; init; }
+
         /// <summary>
         /// Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program
         /// sets it from the pool that the program states for the job (DR-12).
