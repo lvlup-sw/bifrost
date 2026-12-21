@@ -617,7 +617,7 @@ public sealed partial class DurableCoordinator
                 true);
         }
 
-        if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+        if (await EmbeddedWorkflowKernelStore.HasNewerKernelRunInScopeAsync(
             transactions.DataSource,
             connection,
             transaction,
@@ -719,7 +719,7 @@ public sealed partial class DurableCoordinator
             return (true, reconstructed);
         }
 
-        if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+        if (await EmbeddedWorkflowKernelStore.HasNewerKernelRunInScopeAsync(
             transactions.DataSource,
             context.Transaction.Connection!,
             context.Transaction,

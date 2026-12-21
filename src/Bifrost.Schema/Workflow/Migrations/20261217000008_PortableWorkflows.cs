@@ -7512,7 +7512,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             SELECT generation INTO STRICT v_prior FROM bifrost_allocation.generation
             WHERE tenant = p_tenant AND scope = p_scope FOR UPDATE;
-            IF v_prior >= p_generation THEN
+            IF v_prior > p_generation THEN
                 RETURN NULL;
             END IF;
 
@@ -7520,8 +7520,17 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             WHERE tenant = p_tenant AND scope = p_scope
             ORDER BY workflow_name, workflow_version FOR UPDATE;
             IF EXISTS (SELECT FROM bifrost_server.workflow_run WHERE tenant = p_tenant AND scope = p_scope
-                       AND (service_schema IS DISTINCT FROM p_schema OR generation >= p_generation)) THEN
+                       AND (service_schema IS DISTINCT FROM p_schema OR generation > v_prior)) THEN
                 RETURN NULL;
+            END IF;
+
+            IF v_prior = p_generation THEN
+                IF NOT EXISTS (SELECT FROM bifrost_server.workflow_run
+                               WHERE tenant = p_tenant AND scope = p_scope AND generation = p_generation
+                                 AND service_schema = p_schema) THEN
+                    RETURN NULL;
+                END IF;
+                RETURN clock_timestamp();
             END IF;
 
             FOR v_run IN SELECT * FROM bifrost_server.workflow_run

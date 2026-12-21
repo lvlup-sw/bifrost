@@ -66,7 +66,7 @@ internal static class AssuranceHostParity
         foreach (var (type, queue, listener) in RoutedMessages)
         {
             var destinations = runtime.ExplainRoutingFor(type).FinalRoutes.Select(route => route.Endpoint).OrderBy(uri => uri.AbsoluteUri, StringComparer.Ordinal).ToArray();
-            var expectsPublication = queue != "assurance_case" || role == AssuranceRole.Coordinator;
+            var expectsPublication = queue != "assurance_case" || role is AssuranceRole.Coordinator or AssuranceRole.Dispatcher;
             if (expectsPublication)
             {
                 var endpoint = runtime.Options.Transports.AllEndpoints().Single(item => item.Uri.Scheme == "postgresql" && item.Uri.Host == queue);
@@ -104,11 +104,15 @@ internal static class AssuranceHostParity
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
 
-        if (role.HasFlag(AssuranceRole.Coordinator))
+        if ((role & (AssuranceRole.Coordinator | AssuranceRole.Dispatcher)) != 0)
         {
             Register<ReviewAssessed>(AssuranceCaseHandler.Assessed);
             Register<RepairClosed>(AssuranceCaseHandler.Closed);
             Register<PatchAuthorized>(AssuranceCaseHandler.Authorized);
+        }
+
+        if (role.HasFlag(AssuranceRole.Coordinator))
+        {
             options.ListenToPostgresqlQueue("assurance_case").UseDurableInbox();
             options.Discovery.IncludeType(typeof(AssuranceCaseHandler));
             options.Discovery.IncludeType(typeof(DurableOutcomeHandler));

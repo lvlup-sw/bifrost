@@ -82,7 +82,7 @@ internal static partial class AssuranceVerification
 
         var reads = host.StateReader();
         await using var reviewViewer = await ViewerProof.OpenAsync(database, first.Snapshot, ct, AssuranceDefinition.Flow);
-        var olderClaim = await ClaimAsync(first.Receipt!.FirstInvocation!.Value, "first admission");
+        var olderClaim = await ClaimAsync(submitter.Tenant, first.Receipt!.FirstInvocation!.Value, "first admission");
         var ambiguous = await supervisor.AdvanceAsync(olderClaim, ct);
         Require(ambiguous.Disposition == SupervisorDisposition.Waiting && ambiguous.LaunchId.HasValue,
             "Response loss from the worker launch did not preserve its identity.");
@@ -95,7 +95,7 @@ internal static partial class AssuranceVerification
 
         var other = new AssuranceAuthority("other-team", Installation, [Repository], [AssuranceIngress.Grant]);
         var blocker = await ingress.AcceptAsync(other, firstEvent with { Pull = 43 }, ct);
-        var blockerClaim = await ClaimAsync(blocker.Receipt!.FirstInvocation!.Value, "saturation fixture admission");
+        var blockerClaim = await ClaimAsync(other.Tenant, blocker.Receipt!.FirstInvocation!.Value, "saturation fixture admission");
         var newestEvent = firstEvent with
         {
             Generation = 2,
@@ -133,12 +133,14 @@ internal static partial class AssuranceVerification
         var latestEvidence = await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct);
         Require(latestEvidence.Location == "sha256:" + latestEvidence.Sha256 && runner.Starts == 3, "The eligible result had no immutable artifact.");
 
-        async Task<SupervisedClaim> ClaimAsync(Guid invocation, string subject)
+        async Task<SupervisedClaim> ClaimAsync(string tenant, Guid invocation, string subject)
         {
-            var intent = (await reads.ReadVisitAsync(Tenant, invocation, ct))!.Intent;
-            await WaitForAsync(() => ReadWorkAsync(reads, intent.InvocationId, ct), subject, ct);
-            var work = (await ReadWorkAsync(reads, intent.InvocationId, ct))!.Value;
-            return await supervisor.ClaimAsync(intent.Address, work, ct) ??
+            var visit = await WaitForAsync(async () =>
+            {
+                var admitted = await reads.ReadVisitAsync(tenant, invocation, ct);
+                return admitted is { WorkId: not null } ? admitted : null;
+            }, subject, ct);
+            return await supervisor.ClaimAsync(visit.Intent.Address, visit.WorkId!.Value, ct) ??
                 throw new InvalidOperationException("The fixture expected to own the linked allocation.");
         }
 
@@ -229,9 +231,6 @@ internal static partial class AssuranceVerification
         Require(endpoint.Writes == 2, "The repair workflow made an external publication.");
     }
 
-    private static async Task<Guid?> ReadWorkAsync(AssuranceStateReader reader, Guid invocation, CancellationToken ct) =>
-        (await reader.ReadVisitAsync(Tenant, invocation, ct))?.WorkId;
-
     private static async Task<Bifrost.Contracts.ArtifactRefV1?> EvidenceAsync(AssuranceStateReader reader, ReviewSnapshot review, CancellationToken ct) =>
         (await reader.ReadAsync(review, ct))?.Evidence;
 
@@ -243,21 +242,6 @@ internal static partial class AssuranceVerification
             if (await read() is { } found)
             {
                 return found;
-            }
-
-            await Task.Delay(150, ct);
-        }
-
-        throw new InvalidOperationException($"No {subject} was observed.");
-    }
-
-    private static async Task WaitForAsync(Func<Task<Guid?>> read, string subject, CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            if (await read() is not null)
-            {
-                return;
             }
 
             await Task.Delay(150, ct);

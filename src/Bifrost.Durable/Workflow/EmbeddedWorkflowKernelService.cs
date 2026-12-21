@@ -3015,7 +3015,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         NpgsqlTransaction transaction, EmbeddedPoolKernel poolKernel, IReadOnlyCollection<HostActivationCheck> roles,
         CancellationToken cancellationToken, DispatchAddress? expected = null,
         Func<DispatchAddress, CancellationToken, ValueTask<bool>>? authorize = null,
-        WorkflowKernel.FencedCall? fence = null)
+        WorkflowKernel.FencedCall? fence = null, Action? onBusyWinner = null)
     {
         var limits = poolKernel.ConfiguredAllocationLimits;
         return SupervisedGrantAllocator.GrantAuthorizedWorkflowAsync(
@@ -3049,7 +3049,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             },
             cancellationToken,
             poolKernel.CarrierPoolCeiling,
-            fence is null ? null : fence.ScalarInTransactionAsync);
+            fence is null ? null : fence.ScalarInTransactionAsync, onBusyWinner);
     }
 
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantManualWinnerAsync(
@@ -3130,12 +3130,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             await using var fence = await WorkflowKernel.EnterFenceAsync(this.recoveryFence, cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             await fence.StageAsync(transaction, cancellationToken);
+            bool busy = false;
             var (_, result) = await GrantSupervisedIntentAsync(
-                transaction, poolKernel, this.dispatcherRoles, cancellationToken, fence: this.recoveryFence is null ? null : fence);
+                transaction, poolKernel, this.dispatcherRoles, cancellationToken,
+                fence: this.recoveryFence is null ? null : fence, onBusyWinner: () => busy = true);
             if (result.Receipt is null)
             {
                 await transaction.RollbackAsync(cancellationToken);
                 await fence.NoMutationAsync();
+                if (busy)
+                {
+                    poolKernel.ArmLocalWakeTimer(this.Clock.GetUtcNow().AddMilliseconds(50), notifyPeers: false);
+                }
+
                 break;
             }
 
