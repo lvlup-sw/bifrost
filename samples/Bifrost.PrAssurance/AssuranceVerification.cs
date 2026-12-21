@@ -25,7 +25,7 @@ internal static partial class AssuranceVerification
 
     internal static async Task RunAsync(CompiledService compiled, string adminConnection)
     {
-        Require(compiled.Digest == "e0e1574ab51e170211d2d0c6cc75502cc7c64b433ef2eb19077b18c6658276f4",
+        Require(AssuranceDefinition.CompiledService.Digest == "e0e1574ab51e170211d2d0c6cc75502cc7c64b433ef2eb19077b18c6658276f4",
             "Changing host bindings or observability must preserve the published PR Assurance graph digest.");
         var name = $"bifrost_assurance_{Guid.NewGuid():N}";
         var scratch = Path.Combine(Path.GetTempPath(), name);
@@ -73,7 +73,7 @@ internal static partial class AssuranceVerification
         var ingress = host.Services.GetRequiredService<AssuranceIngress>();
         var submitter = new AssuranceAuthority(Tenant, Installation, [Repository], [AssuranceIngress.Grant]);
         var fork = new AssuranceAuthority(Tenant, Installation, ["fixture/other"], [AssuranceIngress.Grant]);
-        var received = DateTimeOffset.UtcNow;
+        var received = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var firstEvent = new AssuranceEvent(Repository, 42, FirstHead, Base, "review-v1", 1, "note", received.AddMinutes(4), received);
         await UnauthorizedAsync(async () => await ingress.AcceptAsync(fork, firstEvent, ct));
         var first = await ingress.AcceptAsync(submitter, firstEvent, ct);

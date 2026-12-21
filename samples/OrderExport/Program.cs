@@ -2,7 +2,7 @@ using Bifrost.Samples.OrderExport;
 
 if (args is ["--print-definition"])
 {
-    Console.WriteLine(OrderExportDefinition.CompiledService.PortableJson);
+    Console.WriteLine(OrderExportDefinitionPortableExpressions.Document);
     return 0;
 }
 

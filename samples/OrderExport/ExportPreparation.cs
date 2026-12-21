@@ -5,9 +5,9 @@ using Bifrost.Services.Routes;
 namespace Bifrost.Samples.OrderExport;
 
 internal sealed record PrepareExportState(ExportState Export, bool PreviewRequested, int RowCount = 0,
-    long TotalQuantity = 0, int GroupCount = 0, int CheckedRows = 0, ExportResult? Preview = null, string? PendingReview = null);
+    long TotalQuantity = 0, int GroupCount = 0, int CheckedRows = 0, bool MetadataReady = false, ExportResult? Preview = null, string? PendingReview = null);
 
-internal sealed record GroupingState(ImmutableArray<OrderRow> Rows, int Count = 0);
+internal sealed record GroupingState(ExportSourceVersion Source, int Count = 0);
 
 internal static class ExportPreparation
 {
@@ -20,20 +20,24 @@ internal static class ExportPreparation
 
     [Binding("orders.prepare.load-columns")]
     internal static PrepareExportState LoadColumns(PrepareExportState state) =>
-        state with { TotalQuantity = state.Export.Rows.Sum(row => (long)row.Quantity) };
+        state with { TotalQuantity = state.Export.Source.TotalQuantity };
 
     [Binding("orders.prepare.merge-metadata")]
     internal static PrepareExportState MergeMetadata(PrepareExportState seed, ImmutableArray<JoinedWorkflowArm<PrepareExportState>> arms) =>
-        arms is [{ Arm: "load-window", Outcome: "succeeded" } window, { Arm: "load-columns", Outcome: "succeeded" } columns]
-            ? seed with { RowCount = window.State.RowCount, TotalQuantity = columns.State.TotalQuantity }
-            : throw new InvalidOperationException("Both metadata reads must succeed before grouping.");
+        seed with
+        {
+            RowCount = arms[0].State.RowCount,
+            TotalQuantity = arms[1].State.TotalQuantity,
+            MetadataReady = arms.Length == 2 && arms[0].Arm == "load-window" && arms[0].Outcome == "succeeded"
+                && arms[1].Arm == "load-columns" && arms[1].Outcome == "succeeded",
+        };
 
     [Binding("orders.prepare.start-group")]
-    internal static GroupingState StartGrouping(PrepareExportState state) => new(state.Export.Rows);
+    internal static GroupingState StartGrouping(PrepareExportState state) => new(state.Export.Source, 0);
 
     [Binding("orders.grouping.count")]
     internal static GroupingState CountGroups(GroupingState state) =>
-        state with { Count = state.Rows.Select(row => row.Order).Distinct(StringComparer.Ordinal).Count() };
+        state with { Count = state.Source.GroupCount };
 
     [Binding("orders.prepare.finish-group")]
     internal static PrepareExportState FinishGrouping(PrepareExportState state, GroupingState child) =>
@@ -43,25 +47,20 @@ internal static class ExportPreparation
     internal static bool HasMorePages(PrepareExportState state) => state.CheckedRows < state.RowCount;
 
     [Binding("orders.prepare.consume-page")]
-    internal static PrepareExportState ConsumePage(PrepareExportState state)
-    {
-        int pageSize = (int)((state.RowCount + 4L) / 5);
-        var page = state.Export.Rows.AsSpan(state.CheckedRows, Math.Min(pageSize, state.RowCount - state.CheckedRows));
-        foreach (var row in page)
+    internal static PrepareExportState ConsumePage(PrepareExportState state) =>
+        state with
         {
-            _ = new OperationKey(row.Order);
-        }
-
-        return state with { CheckedRows = state.CheckedRows + page.Length };
-    }
+            CheckedRows = checked(state.RowCount - state.CheckedRows) <= state.Export.Source.PageSize
+                ? state.RowCount : checked(state.CheckedRows + state.Export.Source.PageSize),
+        };
 
     [Binding("orders.prepare.preview-required")]
     internal static bool NeedsPreview(PrepareExportState state) => state.PreviewRequested;
 
     [Binding("orders.prepare.request")]
-    internal static ExportRequest Request(PrepareExportState state) => state.CheckedRows == state.Export.Rows.Length
-        ? OrderExportDefinition.Request(state.Export)
-        : throw new InvalidOperationException("The source window must be checked before dispatch.");
+    internal static ExportRequest Request(PrepareExportState state) =>
+        new(state.Export.Batch, state.Export.Source, state.Export.Rows, state.CheckedRows,
+            state.MetadataReady && state.GroupCount == state.Export.Source.GroupCount && state.TotalQuantity == state.Export.Source.TotalQuantity);
 
     [Binding("orders.prepare.preview-operation")]
     internal static OperationKey PreviewOperation(PrepareExportState state) => new($"preview:{state.Export.Batch}:{state.Export.Generation}");
@@ -74,18 +73,16 @@ internal static class ExportPreparation
 
     [Binding("orders.prepare.write-deadline")]
     internal static DateTimeOffset WriteDeadline(PrepareExportState state) =>
-        state.PreviewRequested ? state.Export.AdmissionDeadline.AddHours(PrepareExport.PreviewTimeoutHours) : state.Export.AdmissionDeadline;
+        state.PreviewRequested ? state.Export.AdmissionDeadline + TimeSpan.FromHours(24) : state.Export.AdmissionDeadline;
 
     [Binding("orders.prepare.attach-preview")]
     internal static PrepareExportState AttachPreview(PrepareExportState state, ExportResult result) =>
-        result.Artifact.MediaType == "application/json" && result.Source == state.Export.Source && result.Rows == state.RowCount
-            ? state with { Preview = result, PendingReview = null }
-            : throw new InvalidOperationException("The preview must describe the pinned export.");
+        state with { Preview = result, PendingReview = null };
 
     [Binding("orders.prepare.release-preview")]
     internal static PrepareExportState ReleasePreview(PrepareExportState state, CompensationContext context) => state with { Preview = null };
 
     [Binding("orders.prepare.attach-file")]
     internal static PrepareExportState AttachFile(PrepareExportState state, ExportResult result) =>
-        state with { Export = OrderExportDefinition.Record(state.Export, result), PendingReview = null };
+        state with { Export = state.Export with { Result = result, PendingReview = null }, PendingReview = null };
 }

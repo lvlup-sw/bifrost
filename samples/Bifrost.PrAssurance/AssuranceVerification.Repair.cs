@@ -92,7 +92,7 @@ internal static partial class AssuranceVerification
         {
             var authorized = await ReadDeliveryAsync<PatchAuthorized>(host, terminal.Run, AssuranceCaseHandler.Authorized, ct);
             Require(authorized.Message is { Decision: { Grant: RepairFinding.ApplyGrant, Outcome: "Approved", Actor: "patch-owner" } } &&
-                authorized.Message.Decision.DecisionId == applyId && authorized.Message.Decision.CursorId == applyCursor &&
+                authorized.Message.Decision?.DecisionId == applyId && authorized.Message.Decision.CursorId == applyCursor &&
                 authorized.Message.Candidate == artifact && authorized.Message.Snapshot == snapshot &&
                 authorized.Receipt.Completion is { End: "publication-authorized" } completion && completion.Approval == authorized.Message.Decision,
                 "PatchAuthorized must carry the candidate approved by the apply authority.");
@@ -130,14 +130,14 @@ internal static partial class AssuranceVerification
         var message = JsonSerializer.Deserialize<T>(receipt.Payload, AssuranceJson.Options)!;
         Require(message.EmissionId == update.Id && receipt.Id == update.Id && update.Schema == schema &&
             receipt is { MessageVersion: 1 } && receipt.Schema == schema && receipt.PayloadDigest == update.PayloadDigest &&
-            receipt.CodecDigest == AssuranceDefinition.ComponentDigest(schema) && receipt.Completion.Tenant == run.Tenant &&
+            receipt.CodecDigest == AssuranceDefinition.MessageDigest(schema) && receipt.Completion.Tenant == run.Tenant &&
             receipt.Completion.Scope == run.Scope && receipt.Completion.Generation == run.Generation &&
             receipt.Completion.Workflow == run.Workflow && receipt.Completion.GraphDigest == host.Service.Digest &&
             receipt.Completion.ActivationId == host.Services.GetRequiredService<WorkflowActivationCatalog>().Current.Manifest.Identity,
             "The case handler and emitting coordinator must agree on the immutable terminal occurrence.");
         var intent = await session.LoadAsync<PatchPublicationIntent>(receipt.Id, ct);
         Require(message is PatchAuthorized patch
-            ? intent == new PatchPublicationIntent(receipt.Id, patch.Snapshot, patch.Candidate, patch.Decision)
+            ? patch is { Candidate: not null, Decision: not null } && intent == new PatchPublicationIntent(receipt.Id, patch.Snapshot, patch.Candidate, patch.Decision)
             : intent is null, "Only an authorized candidate may create a patch publication intent.");
         Console.WriteLine($"Delivered {typeof(T).Name} for PR {run.Scope}, generation {run.Generation}, End {receipt.Completion.End}.");
         return (message, receipt);

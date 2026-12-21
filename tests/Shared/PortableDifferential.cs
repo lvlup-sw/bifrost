@@ -201,7 +201,7 @@ internal static class PortableDifferential
                 {
                     var result = was.OutputSchema == PlatformSchemas.Instant ? PortableShape.InstantText
                         : was.OutputSchema == PlatformSchemas.Duration ? PortableShape.DurationText : null;
-                    actual = Decoded(result, functions.Invoke(now!, arguments), portable: true);
+                    actual = Decoded(result, functions.Invoke(now!, Inputs(portable.Graph, now!, arguments)), portable: true);
                     if (actual != Decoded(result, expected, portable: false))
                     {
                         differences.Add($"{label}:{was.Id} variant {variant}: {actual} against {Decoded(result, expected, portable: false)}");
@@ -237,7 +237,8 @@ internal static class PortableDifferential
         {
             try
             {
-                functions.Invoke(position, [.. position.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], 1)))]);
+                var arguments = position.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], 1))).ToImmutableArray();
+                functions.Invoke(position, Inputs(portable.Graph, position, arguments));
             }
             catch (PortableEvaluationException error)
             {
@@ -247,4 +248,11 @@ internal static class PortableDifferential
 
         return faults;
     }
+
+    /// <summary>A single child returns its state to C# and a completion record to a format 4 expression.</summary>
+    private static ImmutableArray<JsonElement> Inputs(ServiceDefinition graph, BindingReference function, ImmutableArray<JsonElement> arguments) =>
+        arguments.Length == 2 && graph.Workflows.SelectMany(workflow => workflow.Nodes)
+            .Any(node => node.Subworkflow is { MaxOutstanding: null } child && ReferenceEquals(child.Completion, function))
+            ? [arguments[0], PortableInputs.Child(null, Guid.Empty, EdgeKind.Success, arguments[1])]
+            : arguments;
 }

@@ -252,7 +252,8 @@ internal static class CountGates
     /// <summary>
     /// Counts the shared buffers that one start admission reads: the hits and the reads of the start item of
     /// <c>advance_leases_v2</c> in <paramref name="pool"/>, run under <c>EXPLAIN (ANALYZE, BUFFERS)</c> and rolled back. The
-    /// function is the same for both hosts. The call starts a run of the tenant <c>t</c> under the scope that the caller names.
+    /// function is the same for both hosts. Each pass uses a fresh tenant so that unique-index checks do
+    /// not revisit aborted generation, run and per-tenant rows from an earlier pass.
     /// The call runs twice on one session, and the second count is returned. The first call plans again the statements of
     /// the function that an <c>ANALYZE</c> made stale, and those planner reads of the catalog are not reads of an admission.
     /// </summary>
@@ -278,7 +279,7 @@ internal static class CountGates
                 EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
                 SELECT * FROM bifrost_server.advance_leases_v2(
                     '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
-                    ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY[$1::text], ARRAY[gen_random_uuid()],
+                    ARRAY[0], ARRAY[$3::text], ARRAY['flow'], ARRAY[1], ARRAY[$1::text], ARRAY[gen_random_uuid()],
                     ARRAY['dep'], ARRAY['digest'], ARRAY['Running'], ARRAY['first'], ARRAY['{"s":1}'], ARRAY['{}'],
                     ARRAY['op'], ARRAY['effect'], ARRAY['{}'], ARRAY[true],
                     ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()],
@@ -287,6 +288,7 @@ internal static class CountGates
             await using var explain = new NpgsqlCommand(sql, connection, transaction);
             explain.Parameters.AddWithValue(scope);
             explain.Parameters.AddWithValue(pool);
+            explain.Parameters.AddWithValue(Guid.NewGuid().ToString("N"));
             string json = (string)(await explain.ExecuteScalarAsync())!;
             await transaction.RollbackAsync();
             using var document = System.Text.Json.JsonDocument.Parse(json);

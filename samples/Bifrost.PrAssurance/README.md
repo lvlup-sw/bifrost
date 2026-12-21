@@ -1,12 +1,14 @@
 # PR Assurance
 
+The host loads the generated format 4 program. Ingress derives the review and repair operation keys from the authenticated snapshot. The start policy verifies the keys and rejects an initial state carrying evidence or a candidate. The terminal message decoder checks each artifact and winning decision before the kernel commits a receipt. Use a fresh sample database for the new state shapes.
+
 The ingress validates the installation and repository grant, normalizes the contribution, and starts `AssuranceDefinition.Workflows.ReviewGenerationV1` through the scoped `IWorkflowClient`. The stable delivery key includes the trusted installation, repository, pull request and review generation. A redelivery after a newer generation returns the original receipt while the newer review keeps publication authority.
 
 The PR Assurance sample accepts trusted pull request generations, dispatches a typed static review, and verifies the worker's private content-addressed report. A separate publisher checks the active generation and live pull request head and base before writing a neutral GitHub check. It verifies the check and live revision again after publication.
 
 The [review](ReviewGeneration.cs) and [repair](RepairFinding.cs) workflows share the same PR generation fence. The sample supports one repair finding per generation: tabs in the reviewed summary. Spend approval releases the scoped worker registered as `jobs.For(AssuranceDefinition.Jobs.PreparePatchV1).Use<PreparePatchWorker>()`. It writes a private candidate with the reviewed head, the original summary digest, and a proposed summary with spaces. The dispatcher verifies the artifact and the coordinator attaches it to the repair state before opening patch approval. Both approval gates expire after 24 hours.
 
-Review completion emits `ReviewAssessed` with the verified evidence. Patch approval emits `PatchAuthorized` with the approved artifact and its winning apply decision. Rejection or expiry at either gate emits `RepairClosed`. All three travel through the durable PostgreSQL queue to the Wolverine case handler. It records a Marten case update per emission ID. Only an approved patch creates a publication intent. The existing advisory publisher owns the GitHub check. [Messages and case handler](AssuranceTerminalMessages.cs)
+Review completion emits `ReviewAssessed` with the verified evidence. Patch approval emits `PatchAuthorized` with the approved artifact and its winning apply decision. Rejection or expiry at either gate emits `RepairClosed`. All three travel through the durable PostgreSQL queue to the Wolverine case handler. It records one case update per emission ID. Only an approved patch creates a publication intent. The existing advisory publisher owns the GitHub check. [Messages and case handler](AssuranceTerminalMessages.cs)
 
 ## Verify locally
 

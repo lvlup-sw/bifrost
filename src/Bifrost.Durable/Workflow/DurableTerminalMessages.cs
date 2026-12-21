@@ -213,7 +213,9 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End);
         var ticket = arrival.Approval;
         var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, arrival.Grant!, ticket.DecisionId!.Value,
-            ticket.Outcome!.Value.ToString(), ticket.Actor, ticket.DecidedAt!.Value);
+            ticket.Outcome!.Value.ToString(), ticket.Actor, activation.PortableService is null
+                ? ticket.DecidedAt!.Value
+                : DateTimeOffset.FromUnixTimeMilliseconds(ticket.DecidedAt!.Value.ToUnixTimeMilliseconds()));
         var completion = new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
             run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
             arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
