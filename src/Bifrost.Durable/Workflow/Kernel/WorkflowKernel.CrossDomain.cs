@@ -1,0 +1,452 @@
+// =============================================================================
+// <copyright file="WorkflowKernel.CrossDomain.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Security.Cryptography;
+using System.Text;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Durable.Workflow.Kernel;
+
+internal enum CrossDomainAcceptStatus : short
+{
+    Started = 1,
+    IdempotentReplay = 2,
+    Conflict = 3,
+}
+
+internal enum CrossDomainReplyStatus : short
+{
+    Applied = 1,
+    IdempotentReplay = 2,
+    Conflict = 3,
+    SupersededOrUnknown = 4,
+}
+
+internal sealed record CrossDomainInvocationEnvelope(
+    Guid InvocationId,
+    string SourceDomain,
+    string TargetDomain,
+    Guid SourceRunId,
+    Guid SourceVisitId,
+    long SourceEpoch,
+    string ContractDigest,
+    byte[] RequestFingerprint,
+    string RequestPayloadJson);
+
+internal sealed record CrossDomainAcceptResult(
+    CrossDomainAcceptStatus Status,
+    Guid TargetRunId,
+    bool Completed,
+    string? StoredReplyPayloadJson,
+    byte[]? StoredReplyFingerprint);
+
+internal sealed record CrossDomainReplyEnvelope(
+    Guid InvocationId,
+    string SourceDomain,
+    string TargetDomain,
+    Guid SourceRunId,
+    Guid SourceVisitId,
+    string ContractDigest,
+    byte[] ReplyFingerprint,
+    string ReplyPayloadJson);
+
+internal abstract partial class WorkflowKernel
+{
+    internal static byte[] ComputeCrossDomainFingerprint(string payloadJson)
+        => SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
+
+    /// <summary>
+    /// Atomically records a source domain invocation wait and durable outbox row (Item 2).
+    /// Idempotent on <c>(source_run_id, source_visit_id)</c> when fingerprint and contract_digest match;
+    /// throws <see cref="InvalidOperationException"/> on conflict.
+    /// </summary>
+    internal static async Task<CrossDomainInvocationEnvelope> BeginCrossDomainInvocationAsync(
+        NpgsqlTransaction tx,
+        string sourceDomain,
+        string targetDomain,
+        Guid sourceRunId,
+        Guid sourceVisitId,
+        long sourceEpoch,
+        string contractDigest,
+        string requestPayloadJson,
+        CancellationToken ct = default)
+    {
+        byte[] fingerprint = ComputeCrossDomainFingerprint(requestPayloadJson);
+
+        await using (var check = new NpgsqlCommand(
+            """
+            SELECT invocation_id, contract_digest, request_fingerprint, request_payload::text, source_epoch
+            FROM bifrost_server.domain_invocation_outbox
+            WHERE source_run_id = $1 AND source_visit_id = $2
+            FOR UPDATE
+            """,
+            tx.Connection!,
+            tx))
+        {
+            check.Parameters.AddWithValue(sourceRunId);
+            check.Parameters.AddWithValue(sourceVisitId);
+            await using var reader = await check.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct))
+            {
+                Guid existingId = reader.GetGuid(0);
+                string existingDigest = reader.GetString(1);
+                byte[] existingFp = await reader.GetFieldValueAsync<byte[]>(2, ct);
+                string existingPayload = reader.GetString(3);
+                long existingEpoch = reader.GetInt64(4);
+                if (!string.Equals(existingDigest, contractDigest, StringComparison.Ordinal) ||
+                    !CryptographicOperations.FixedTimeEquals(existingFp, fingerprint))
+                {
+                    throw new InvalidOperationException("Conflicting cross-domain invocation for the same source visit.");
+                }
+
+                return new CrossDomainInvocationEnvelope(
+                    existingId,
+                    sourceDomain,
+                    targetDomain,
+                    sourceRunId,
+                    sourceVisitId,
+                    existingEpoch,
+                    existingDigest,
+                    existingFp,
+                    existingPayload);
+            }
+        }
+
+        Guid invocationId = Guid.CreateVersion7();
+        await using (var ins = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.domain_invocation_outbox
+                (invocation_id, source_domain, target_domain, source_run_id, source_visit_id,
+                 source_epoch, contract_digest, request_fingerprint, request_payload, state)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 0)
+            """,
+            tx.Connection!,
+            tx))
+        {
+            ins.Parameters.AddWithValue(invocationId);
+            ins.Parameters.AddWithValue(sourceDomain);
+            ins.Parameters.AddWithValue(targetDomain);
+            ins.Parameters.AddWithValue(sourceRunId);
+            ins.Parameters.AddWithValue(sourceVisitId);
+            ins.Parameters.AddWithValue(sourceEpoch);
+            ins.Parameters.AddWithValue(contractDigest);
+            ins.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = fingerprint });
+            ins.Parameters.AddWithValue(requestPayloadJson);
+            await ins.ExecuteNonQueryAsync(ct);
+        }
+
+        return new CrossDomainInvocationEnvelope(
+            invocationId,
+            sourceDomain,
+            targetDomain,
+            sourceRunId,
+            sourceVisitId,
+            sourceEpoch,
+            contractDigest,
+            fingerprint,
+            requestPayloadJson);
+    }
+
+    /// <summary>
+    /// Marks a source visit superseded (for example, replaced after retry/restart) so delayed replies
+    /// from the old visit can never advance a replacement visit.
+    /// </summary>
+    internal static async Task SupersedeCrossDomainInvocationAsync(
+        NpgsqlTransaction tx,
+        Guid sourceRunId,
+        Guid sourceVisitId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.domain_invocation_outbox
+            SET state = 2
+            WHERE source_run_id = $1 AND source_visit_id = $2 AND state = 0
+            """,
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(sourceRunId);
+        cmd.Parameters.AddWithValue(sourceVisitId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Target domain atomic inbox deduplication: starts at most one target run per <c>invocation_id</c>,
+    /// rejects conflicting fingerprints or contract digests, and replays the stored result on retry.
+    /// </summary>
+    internal static async Task<CrossDomainAcceptResult> AcceptCrossDomainInvocationAsync(
+        NpgsqlTransaction tx,
+        CrossDomainInvocationEnvelope envelope,
+        CancellationToken ct = default)
+    {
+        await using (var check = new NpgsqlCommand(
+            """
+            SELECT target_run_id, contract_digest, request_fingerprint, state, reply_payload::text, reply_fingerprint
+            FROM bifrost_server.domain_invocation_inbox
+            WHERE invocation_id = $1
+            FOR UPDATE
+            """,
+            tx.Connection!,
+            tx))
+        {
+            check.Parameters.AddWithValue(envelope.InvocationId);
+            await using var reader = await check.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct))
+            {
+                Guid existingTargetRunId = reader.GetGuid(0);
+                string existingDigest = reader.GetString(1);
+                byte[] existingFp = await reader.GetFieldValueAsync<byte[]>(2, ct);
+                short state = reader.GetInt16(3);
+                string? replyJson = await reader.IsDBNullAsync(4, ct) ? null : reader.GetString(4);
+                byte[]? replyFp = await reader.IsDBNullAsync(5, ct) ? null : await reader.GetFieldValueAsync<byte[]>(5, ct);
+
+                if (!string.Equals(existingDigest, envelope.ContractDigest, StringComparison.Ordinal) ||
+                    !CryptographicOperations.FixedTimeEquals(existingFp, envelope.RequestFingerprint))
+                {
+                    return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Conflict, existingTargetRunId, state == 1, null, null);
+                }
+
+                return new CrossDomainAcceptResult(CrossDomainAcceptStatus.IdempotentReplay, existingTargetRunId, state == 1, replyJson, replyFp);
+            }
+        }
+
+        Guid targetRunId = Guid.CreateVersion7();
+        await using (var ins = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.domain_invocation_inbox
+                (invocation_id, source_domain, target_domain, source_run_id, source_visit_id,
+                 contract_digest, request_fingerprint, target_run_id, state)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)
+            """,
+            tx.Connection!,
+            tx))
+        {
+            ins.Parameters.AddWithValue(envelope.InvocationId);
+            ins.Parameters.AddWithValue(envelope.SourceDomain);
+            ins.Parameters.AddWithValue(envelope.TargetDomain);
+            ins.Parameters.AddWithValue(envelope.SourceRunId);
+            ins.Parameters.AddWithValue(envelope.SourceVisitId);
+            ins.Parameters.AddWithValue(envelope.ContractDigest);
+            ins.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = envelope.RequestFingerprint });
+            ins.Parameters.AddWithValue(targetRunId);
+            await ins.ExecuteNonQueryAsync(ct);
+        }
+
+        return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Started, targetRunId, false, null, null);
+    }
+
+    /// <summary>
+    /// Records the single terminal reply for a target inbox invocation; replays identically if retried,
+    /// and rejects conflicting reply content.
+    /// </summary>
+    internal static async Task<CrossDomainReplyEnvelope> CompleteCrossDomainInvocationAsync(
+        NpgsqlTransaction tx,
+        Guid invocationId,
+        string replyPayloadJson,
+        CancellationToken ct = default)
+    {
+        byte[] replyFp = ComputeCrossDomainFingerprint(replyPayloadJson);
+        await using var check = new NpgsqlCommand(
+            """
+            SELECT source_domain, target_domain, source_run_id, source_visit_id, contract_digest, state, reply_fingerprint, reply_payload::text
+            FROM bifrost_server.domain_invocation_inbox
+            WHERE invocation_id = $1
+            FOR UPDATE
+            """,
+            tx.Connection!,
+            tx);
+        check.Parameters.AddWithValue(invocationId);
+
+        string sourceDomain;
+        string targetDomain;
+        Guid sourceRunId;
+        Guid sourceVisitId;
+        string contractDigest;
+        short state;
+        byte[]? existingFp;
+        string? existingPayload;
+
+        await using (var reader = await check.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                throw new InvalidOperationException($"Unknown cross-domain invocation '{invocationId}'.");
+            }
+
+            sourceDomain = reader.GetString(0);
+            targetDomain = reader.GetString(1);
+            sourceRunId = reader.GetGuid(2);
+            sourceVisitId = reader.GetGuid(3);
+            contractDigest = reader.GetString(4);
+            state = reader.GetInt16(5);
+            existingFp = await reader.IsDBNullAsync(6, ct) ? null : await reader.GetFieldValueAsync<byte[]>(6, ct);
+            existingPayload = await reader.IsDBNullAsync(7, ct) ? null : reader.GetString(7);
+        }
+
+        if (state == 1)
+        {
+            if (existingFp is null || !CryptographicOperations.FixedTimeEquals(existingFp, replyFp))
+            {
+                throw new InvalidOperationException("Conflicting completion reply for already-completed cross-domain invocation.");
+            }
+
+            return new CrossDomainReplyEnvelope(
+                invocationId,
+                sourceDomain,
+                targetDomain,
+                sourceRunId,
+                sourceVisitId,
+                contractDigest,
+                existingFp,
+                existingPayload!);
+        }
+
+        await using (var upd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.domain_invocation_inbox
+            SET state = 1,
+                reply_fingerprint = $2,
+                reply_payload = $3::jsonb
+            WHERE invocation_id = $1
+            """,
+            tx.Connection!,
+            tx))
+        {
+            upd.Parameters.AddWithValue(invocationId);
+            upd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = replyFp });
+            upd.Parameters.AddWithValue(replyPayloadJson);
+            await upd.ExecuteNonQueryAsync(ct);
+        }
+
+        return new CrossDomainReplyEnvelope(
+            invocationId,
+            sourceDomain,
+            targetDomain,
+            sourceRunId,
+            sourceVisitId,
+            contractDigest,
+            replyFp,
+            replyPayloadJson);
+    }
+
+    /// <summary>
+    /// Applies a cross-domain reply at most once to the matching source visit, rejecting conflicting
+    /// reply content, mismatched contract digests, or replies targeting superseded visits.
+    /// </summary>
+    internal static async Task<CrossDomainReplyStatus> ApplyCrossDomainReplyAsync(
+        NpgsqlTransaction tx,
+        CrossDomainReplyEnvelope reply,
+        CancellationToken ct = default)
+    {
+        short state;
+        string contractDigest;
+        Guid sourceRunId;
+        Guid sourceVisitId;
+        byte[]? existingReplyFp;
+
+        await using (var check = new NpgsqlCommand(
+            """
+            SELECT state, contract_digest, source_run_id, source_visit_id, reply_fingerprint
+            FROM bifrost_server.domain_invocation_outbox
+            WHERE invocation_id = $1
+            FOR UPDATE
+            """,
+            tx.Connection!,
+            tx))
+        {
+            check.Parameters.AddWithValue(reply.InvocationId);
+            await using var reader = await check.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
+            {
+                return CrossDomainReplyStatus.SupersededOrUnknown;
+            }
+
+            state = reader.GetInt16(0);
+            contractDigest = reader.GetString(1);
+            sourceRunId = reader.GetGuid(2);
+            sourceVisitId = reader.GetGuid(3);
+            existingReplyFp = await reader.IsDBNullAsync(4, ct) ? null : await reader.GetFieldValueAsync<byte[]>(4, ct);
+        }
+
+        if (sourceRunId != reply.SourceRunId ||
+            sourceVisitId != reply.SourceVisitId ||
+            !string.Equals(contractDigest, reply.ContractDigest, StringComparison.Ordinal))
+        {
+            return CrossDomainReplyStatus.Conflict;
+        }
+
+        if (state == 2)
+        {
+            return CrossDomainReplyStatus.SupersededOrUnknown;
+        }
+
+        if (state == 1)
+        {
+            return existingReplyFp is not null && CryptographicOperations.FixedTimeEquals(existingReplyFp, reply.ReplyFingerprint)
+                ? CrossDomainReplyStatus.IdempotentReplay
+                : CrossDomainReplyStatus.Conflict;
+        }
+
+        await using var upd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.domain_invocation_outbox
+            SET state = 1,
+                reply_fingerprint = $2,
+                reply_payload = $3::jsonb,
+                reply_applied_at = clock_timestamp()
+            WHERE invocation_id = $1 AND state = 0
+            """,
+            tx.Connection!,
+            tx);
+        upd.Parameters.AddWithValue(reply.InvocationId);
+        upd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = reply.ReplyFingerprint });
+        upd.Parameters.AddWithValue(reply.ReplyPayloadJson);
+        await upd.ExecuteNonQueryAsync(ct);
+        return CrossDomainReplyStatus.Applied;
+    }
+
+    internal static async Task MarkCrossDomainReplyDeliveredAsync(
+        NpgsqlTransaction tx,
+        Guid invocationId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "UPDATE bifrost_server.domain_invocation_inbox SET reply_delivered_at = COALESCE(reply_delivered_at, clock_timestamp()) WHERE invocation_id = $1",
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(invocationId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task<(int OutboxCount, int AppliedCount)> ReadCrossDomainSourceCountsAsync(
+        NpgsqlTransaction tx,
+        Guid sourceRunId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*)::integer, count(*) FILTER (WHERE state = 1)::integer FROM bifrost_server.domain_invocation_outbox WHERE source_run_id = $1",
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(sourceRunId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        await r.ReadAsync(ct);
+        return (r.GetInt32(0), r.GetInt32(1));
+    }
+
+    internal static async Task<int> ReadCrossDomainTargetCountAsync(
+        NpgsqlTransaction tx,
+        Guid invocationId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*)::integer FROM bifrost_server.domain_invocation_inbox WHERE invocation_id = $1",
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(invocationId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+}
