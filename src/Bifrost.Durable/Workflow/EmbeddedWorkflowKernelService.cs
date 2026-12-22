@@ -56,7 +56,8 @@ internal sealed record KernelGraphEligibility(
     string Pool,
     WorkflowPendingLimits PendingLimits,
     AllocationLimits AllocationLimits,
-    bool HasCompensations = false);
+    bool HasCompensations = false,
+    bool HasEmittingTerminalEnd = false);
 
 /// <summary>
 /// Hosts the shared PostgreSQL <see cref="WorkflowKernel"/> inside an embedded <see cref="DurableCoordinator"/> process
@@ -458,9 +459,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal KernelGraphEligibility EvaluateGraphEligibility(WorkflowActivation activation, VersionedKey workflowKey)
     {
+        var cacheKey = (activation.Manifest.Identity, workflowKey);
+        if (this.eligibilityCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
         return this.eligibilityCache.GetOrAdd(
-            (activation.Manifest.Identity, workflowKey),
-            key => this.ComputeGraphEligibility(activation, key.Workflow, []));
+            cacheKey,
+            static (key, state) => state.Service.ComputeGraphEligibility(state.Activation, key.Workflow, []),
+            (Service: this, Activation: activation));
     }
 
     private KernelGraphEligibility ComputeGraphEligibility(
@@ -490,6 +498,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             WorkflowPendingLimits primaryPending = default;
             AllocationLimits? primaryLimits = null;
             bool hasCompensations = false;
+            bool hasEmittingTerminalEnd = false;
 
             var visited = new HashSet<string>(StringComparer.Ordinal);
             var queue = new Queue<string>();
@@ -506,6 +515,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 switch (node.Kind)
                 {
                     case NodeKind.End:
+                        if (node.Emit is not null)
+                        {
+                            hasEmittingTerminalEnd = true;
+                        }
+
                         break;
 
                     case NodeKind.Step:
@@ -627,16 +641,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 if (this.controlPoolName is { } ctrlName && this.poolKernels.TryGetValue(ctrlName, out var ctrlKernel))
                 {
-                    return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits, hasCompensations);
+                    return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits, hasCompensations, hasEmittingTerminalEnd);
                 }
 
                 var firstKernel = this.poolKernels.Values.FirstOrDefault();
                 return firstKernel is null
                     ? ineligible
-                    : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits, hasCompensations);
+                    : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits, hasCompensations, hasEmittingTerminalEnd);
             }
 
-            return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value, hasCompensations);
+            return new KernelGraphEligibility(true, primaryPool, primaryPending, primaryLimits!.Value, hasCompensations, hasEmittingTerminalEnd);
         }
         finally
         {
@@ -1573,6 +1587,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             : new CancellationTokenSource();
         ActiveKernelLease? trackedLease = null;
         WorkflowKernel.Run? cachedKernelRun = null;
+        WorkflowActivation? cachedRunActivation = null;
+        KernelGraphEligibility? cachedRunEligibility = null;
         bool stepExecutorAlreadyClonesResult = this.stepExecutor is InProcessStepExecutor;
 
         try
@@ -1821,8 +1837,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                             validResult = this.resultReader!.Accepts(res.Schema, executable.ResultReaderDigest, res.Value);
                             if (validResult && finalOutcome.ResultReference is { } resultRef)
                             {
-                                validResult = string.Equals(resultRef, CanonicalJsonDigest.ComputeHex(res.Value), StringComparison.Ordinal) ||
-                                    string.Equals(resultRef, CanonicalJsonDigest.ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(res.Value)), StringComparison.Ordinal);
+                                validResult = CanonicalJsonDigest.MatchesHex(res.Value, resultRef);
                             }
                         }
                         catch (ArgumentException)
@@ -1880,9 +1895,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return;
                 }
 
-                WorkflowActivation? currentRunActivation = this.activations!.Find(payload.RunIdentity.ActivationId ?? string.Empty);
-                bool runHasCompensations = currentRunActivation is not null &&
-                    this.EvaluateGraphEligibility(currentRunActivation, payload.RunIdentity.Workflow).HasCompensations;
+                WorkflowActivation? currentRunActivation = cachedRunActivation ??= this.activations!.Find(payload.RunIdentity.ActivationId ?? string.Empty);
+                KernelGraphEligibility? currentRunEligibility = currentRunActivation is not null
+                    ? (cachedRunEligibility ??= this.EvaluateGraphEligibility(currentRunActivation, payload.RunIdentity.Workflow))
+                    : null;
+                bool runHasCompensations = currentRunEligibility is { HasCompensations: true };
 
                 (var transition, finalOutcome) = DurableCoordinator.PlanEmbeddedKernelContinuationOrReview(
                     this.activations!,
@@ -2124,11 +2141,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     trackedLease.InTransition = false;
                 }
 
-                var terminalMessage = this.HasEmittingTerminalEnd(
-                    payload.RunIdentity.ActivationId,
-                    payload.RunIdentity.Workflow.Name,
-                    payload.RunIdentity.Workflow.Version,
-                    transition.TerminalEndNode)
+                var terminalMessage = currentRunEligibility is { HasEmittingTerminalEnd: true } &&
+                    this.HasEmittingTerminalEnd(
+                        payload.RunIdentity.ActivationId,
+                        payload.RunIdentity.Workflow.Name,
+                        payload.RunIdentity.Workflow.Version,
+                        transition.TerminalEndNode)
                     ? await this.StageKernelTerminalMessageAsync(
                         poolKernel,
                         transition,

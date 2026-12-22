@@ -646,10 +646,19 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string WorkflowName, int WorkflowVersion), string> cachedCarrierStubs = new();
 
-    private string GetCachedCarrierStubPayload(string workflowName, int workflowVersion) =>
-        this.cachedCarrierStubs.GetOrAdd(
-            (workflowName, workflowVersion),
-            key => this.SerializeCarrierStubPayload(key.WorkflowName, key.WorkflowVersion));
+    private string GetCachedCarrierStubPayload(string workflowName, int workflowVersion)
+    {
+        var key = (workflowName, workflowVersion);
+        if (this.cachedCarrierStubs.TryGetValue(key, out string? cached))
+        {
+            return cached;
+        }
+
+        return this.cachedCarrierStubs.GetOrAdd(
+            key,
+            static (k, self) => self.SerializeCarrierStubPayload(k.WorkflowName, k.WorkflowVersion),
+            this);
+    }
 
     /// <summary>Runs the carrier finishes that <paramref name="indexes"/> names and marks the applied ones.</summary>
     private static async Task FinishCarriersAsync(

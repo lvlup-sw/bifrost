@@ -61,7 +61,10 @@ internal sealed partial class SupervisorPollingService(
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
     private static readonly TimeSpan InProcessStopWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan IdleRetiredSweepInterval = TimeSpan.FromSeconds(5);
     private Guid after;
+    private long lastIdleRetiredSweepTicks;
+    private bool idleRetiredSweepClean;
     private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // A fault must never end the supervisor: the host would stop, or keep running without supervision.
@@ -182,11 +185,21 @@ internal sealed partial class SupervisorPollingService(
                 DurableDispatchRoutes.IsKernelTimedRetriesEnabled(provider))
             : routes.PoolsFor(graphs);
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
-        await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
         if (directActive && pools.Length == 0 && this.claims.Count == 0)
         {
+            if (this.idleRetiredSweepClean && clock.GetElapsedTime(this.lastIdleRetiredSweepTicks) < IdleRetiredSweepInterval)
+            {
+                return;
+            }
+
+            int swept = await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
+            this.idleRetiredSweepClean = swept == 0;
+            this.lastIdleRetiredSweepTicks = clock.GetTimestamp();
             return;
         }
+
+        this.idleRetiredSweepClean = false;
+        await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
 
         var owned = this.claims.Values.ToArray();
         var duration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
