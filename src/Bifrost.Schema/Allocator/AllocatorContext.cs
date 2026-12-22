@@ -207,6 +207,7 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Generation).HasColumnName("generation");
             entity.Property(e => e.LastClaimAt).HasColumnName("last_claim_at");
             entity.Property(e => e.LastClaimReplica).HasColumnName("last_claim_replica");
+            entity.Property(e => e.LastClaimReplicaId).HasColumnName("last_claim_replica_id");
             entity.Property(e => e.LeaseExpiresAt).HasColumnName("lease_expires_at");
             entity.Property(e => e.LeaseId).HasColumnName("lease_id");
             entity.Property(e => e.OperationKey)

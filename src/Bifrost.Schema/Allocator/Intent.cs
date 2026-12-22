@@ -35,6 +35,8 @@ internal partial class Intent
 
     public string? LastClaimReplica { get; set; }
 
+    public short? LastClaimReplicaId { get; set; }
+
     public Guid? LeaseId { get; set; }
 
     public DateTime? LeaseExpiresAt { get; set; }
