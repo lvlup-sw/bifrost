@@ -334,7 +334,14 @@ public sealed partial class WorkflowCoordinatorTests
     private const double BenchmarkRunsPerSecond = 4000.0;
 
     private static readonly System.Text.RegularExpressions.Regex TimedLoopStatement =
-        new(@"wolverine_|stamp_held_settlements_v1|claim_due_waits_v1|claim_expired_leases_v2|claim_queued_leases_v2|SELECT MIN\(wq\.not_before\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"wolverine_|stamp_held_settlements_v1|claim_due_waits_v1|claim_expired_leases_v2|claim_queued_leases_v2|SELECT MIN\(wq\.not_before\)" +
+            @"|SELECT l\.payload::text\s+FROM bifrost_allocation\.supervisor_launch AS l\s+JOIN bifrost_allocation\.intent" +
+            @"|SELECT wq\.pool,\s+wq\.queued_seq,\s+wq\.invocation_id,\s+wr\.tenant,[\s\S]*?FROM bifrost_server\.workflow_queue AS wq",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex FirstDeadlinePage =
+        new(@"SELECT p\.dispatch_deadline, p\.position, p\.tenant,[^;]+?FROM bifrost_allocation\.workflow_pending AS p\s+WHERE p\.dispatch_deadline <=",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>Long projections put the poll function beyond the diagnostic log cutoff. A productive queue claim counts as work.</summary>
     [Test]
@@ -353,17 +360,48 @@ public sealed partial class WorkflowCoordinatorTests
             logger.LogInformation("Command execution completed: {Command}", command);
         }
 
-        var snapshot = counter.Snapshot(TimedLoopStatement);
-        await Assert.That(snapshot.Total).IsEqualTo(4);
-        await Assert.That(snapshot.Matching).IsEqualTo(3);
-        var window = BatchWindow(default, snapshot, 1);
+        var snapshot = counter.Snapshot();
+        await Assert.That(snapshot.Length).IsEqualTo(4);
+        await Assert.That(snapshot.Count(TimedLoopStatement.IsMatch)).IsEqualTo(3);
+        var window = BatchWindow(snapshot, 1);
         await Assert.That(window.Sent).IsEqualTo(4L);
         await Assert.That(window.Timed).IsEqualTo(2L);
+
+        var sweep = BatchWindow(
+        [
+            "SELECT clock_timestamp()",
+            "SELECT p.dispatch_deadline, p.position, p.tenant, p.dispatch_scope FROM bifrost_allocation.workflow_pending AS p WHERE p.dispatch_deadline <= $1",
+            "SELECT wq.pool,\n wq.queued_seq,\n wq.invocation_id,\n wr.tenant, wr.scope FROM bifrost_server.workflow_queue AS wq",
+            "SELECT l.payload::text\nFROM bifrost_allocation.supervisor_launch AS l\nJOIN bifrost_allocation.intent AS i ON i.work_id = l.work_id",
+            "SELECT clock_timestamp()",
+        ], 0);
+        await Assert.That(sweep.Sent - sweep.Timed).IsEqualTo(1L);
     }
 
-    private static (long Sent, long Timed) BatchWindow(
-        (int Total, int Matching) start, (int Total, int Matching) end, long productiveClaims) =>
-        (end.Total - start.Total, end.Matching - start.Matching - productiveClaims);
+    /// <summary>The deadline sweeper samples one cutoff per first page. Any extra clock reads count in full.</summary>
+    private static (long Sent, long Timed) BatchWindow(ReadOnlySpan<string> commands, long productiveClaims)
+    {
+        int deadlines = 0;
+        int cutoffs = 0;
+        int polls = 0;
+        foreach (string command in commands)
+        {
+            if (TimedLoopStatement.IsMatch(command))
+            {
+                polls++;
+            }
+            else if (FirstDeadlinePage.IsMatch(command))
+            {
+                deadlines++;
+            }
+            else if (command.TrimEnd().EndsWith("SELECT clock_timestamp()", StringComparison.Ordinal))
+            {
+                cutoffs++;
+            }
+        }
+
+        return (commands.Length, polls + deadlines + Math.Min(deadlines, cutoffs) - productiveClaims);
+    }
 
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
     private static BatchMeasure? batchResult;
@@ -406,15 +444,15 @@ public sealed partial class WorkflowCoordinatorTests
         var before = await bench.ReadTableStatsAsync(warmup * 3L);
         var writesBefore = await bench.ReadWritesAsync();
         string lsn = await bench.ReadLsnAsync();
-        var start = bench.Exchanges.Snapshot(TimedLoopStatement);
+        int start = bench.Exchanges.Snapshot().Length;
         long claims = bench.QueueClaimCalls;
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
 
         await bench.StartManyAsync("three", measured, warmup);
         await bench.WaitForSucceededAsync(warmup + measured);
         double seconds = Math.Max(elapsed.Elapsed.TotalSeconds, 1.0);
-        var end = bench.Exchanges.Snapshot(TimedLoopStatement);
-        var (sent, timed) = BatchWindow(start, end, bench.QueueClaimCalls - claims);
+        var end = bench.Exchanges.Snapshot();
+        var (sent, timed) = BatchWindow(end.AsSpan(start), bench.QueueClaimCalls - claims);
         long wal = await bench.WalSinceAsync(lsn);
         var after = await bench.ReadTableStatsAsync(minimumUpdates: before.Updates + (measured * 3L));
         var writesAfter = await bench.ReadWritesAsync();
