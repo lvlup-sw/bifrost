@@ -168,8 +168,32 @@ internal static class CanonicalJsonDigest
             return false;
         }
 
-        return string.Equals(ComputeHex(element), expectedHex, StringComparison.Ordinal) ||
-            string.Equals(ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(element)), expectedHex, StringComparison.Ordinal);
+        ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(element);
+        if (rawUtf8.IndexOf((byte)'\\') < 0)
+        {
+            Span<byte> rawHash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(rawUtf8, rawHash);
+            if (HashEqualsLowerHex(rawHash, expectedHex))
+            {
+                return true;
+            }
+        }
+
+        Span<byte> canonicalHash = stackalloc byte[SHA256.HashSizeInBytes];
+        ComputeHash(element, canonicalHash);
+        if (HashEqualsLowerHex(canonicalHash, expectedHex))
+        {
+            return true;
+        }
+
+        if (rawUtf8.IndexOf((byte)'\\') >= 0)
+        {
+            Span<byte> rawHash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(rawUtf8, rawHash);
+            return HashEqualsLowerHex(rawHash, expectedHex);
+        }
+
+        return false;
     }
 
     internal static bool MatchesTextHex(string json, string expectedHex)
@@ -186,7 +210,7 @@ internal static class CanonicalJsonDigest
             Span<byte> utf8 = stackalloc byte[maxBytes];
             int written = Encoding.UTF8.GetBytes(json.AsSpan(), utf8);
             SHA256.HashData(utf8[..written], hash);
-            return string.Equals(Convert.ToHexStringLower(hash), expectedHex, StringComparison.Ordinal);
+            return HashEqualsLowerHex(hash, expectedHex);
         }
 
         byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
@@ -194,12 +218,69 @@ internal static class CanonicalJsonDigest
         {
             int written = Encoding.UTF8.GetBytes(json.AsSpan(), rented);
             SHA256.HashData(rented.AsSpan(0, written), hash);
-            return string.Equals(Convert.ToHexStringLower(hash), expectedHex, StringComparison.Ordinal);
+            return HashEqualsLowerHex(hash, expectedHex);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(rented);
         }
+    }
+
+    private static void ComputeHash(JsonElement element, Span<byte> destination)
+    {
+        if (element.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)
+        {
+            SHA256.HashData(JsonMarshal.GetRawUtf8Value(element), destination);
+            return;
+        }
+
+        var buffer = bufferWriter ??= new ArrayBufferWriter<byte>(512);
+        buffer.ResetWrittenCount();
+        var writer = jsonWriter;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer, WriterOptions);
+            jsonWriter = writer;
+        }
+        else
+        {
+            writer.Reset(buffer);
+        }
+
+        try
+        {
+            WriteCanonical(writer, element);
+            writer.Flush();
+        }
+        catch (InvalidOperationException error)
+        {
+            bufferWriter = null;
+            jsonWriter = null;
+            throw new ArgumentException("JSON string contains an unpaired UTF-16 surrogate.", nameof(element), error);
+        }
+
+        SHA256.HashData(buffer.WrittenSpan, destination);
+        if (buffer.Capacity > 65_536)
+        {
+            bufferWriter = null;
+            jsonWriter = null;
+        }
+    }
+
+    private static bool HashEqualsLowerHex(ReadOnlySpan<byte> hash, string expectedHex)
+    {
+        const string Hex = "0123456789abcdef";
+        for (int i = 0; i < hash.Length; i++)
+        {
+            byte b = hash[i];
+            int charIndex = i << 1;
+            if (expectedHex[charIndex] != Hex[b >> 4] || expectedHex[charIndex + 1] != Hex[b & 0x0F])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void WriteCanonical(Utf8JsonWriter writer, JsonElement element)
@@ -239,10 +320,26 @@ internal static class CanonicalJsonDigest
     private static void WriteCanonicalObject(Utf8JsonWriter writer, JsonElement element)
     {
         writer.WriteStartObject();
-        var props = new List<JsonProperty>();
-        foreach (var prop in element.EnumerateObject())
+        var enumerator = element.EnumerateObject();
+        if (!enumerator.MoveNext())
         {
-            props.Add(prop);
+            writer.WriteEndObject();
+            return;
+        }
+
+        JsonProperty first = enumerator.Current;
+        if (!enumerator.MoveNext())
+        {
+            writer.WritePropertyName(first.Name);
+            WriteCanonical(writer, first.Value);
+            writer.WriteEndObject();
+            return;
+        }
+
+        var props = new List<JsonProperty>(4) { first, enumerator.Current };
+        while (enumerator.MoveNext())
+        {
+            props.Add(enumerator.Current);
         }
 
         props.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));

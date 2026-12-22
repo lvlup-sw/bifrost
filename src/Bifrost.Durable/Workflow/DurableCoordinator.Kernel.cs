@@ -152,7 +152,7 @@ public sealed partial class DurableCoordinator
             firstCursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
             DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey),
-            SubmittedState: state);
+            SubmittedState: DistinctSubmittedState(state, execution.Table.Entry, cursor));
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -382,7 +382,7 @@ public sealed partial class DurableCoordinator
             firstIntent?.InvocationId,
             firstCursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
-            SubmittedState: initialState);
+            SubmittedState: DistinctSubmittedState(initialState, execution.Table.Entry, cursor));
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -732,7 +732,7 @@ public sealed partial class DurableCoordinator
                 firstCursorId,
                 EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
                 deliveryId,
-                SubmittedState: state);
+                SubmittedState: DistinctSubmittedState(state, execution.Table.Entry, cursor));
             string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
             var transition = new EmbeddedKernelTransition(
@@ -1153,6 +1153,17 @@ public sealed partial class DurableCoordinator
             static (program, _) => program.Match<WorkflowActivation?>(static activation => activation, static _ => null),
             static () => null,
             static () => null);
+
+    /// <summary>
+    /// Omits the submitted state from <c>workflow_run.run_origin</c> whenever it already equals revision 1's
+    /// <c>workflow_checkpoint.state_envelope</c>, keeping <c>workflow_run</c> compact (3 rows per page at fillfactor 32).
+    /// <see cref="EmbeddedWorkflowKernelStore"/> falls back to checkpoint revision 0/1 when <c>initial</c> is absent.
+    /// </summary>
+    private static JsonElement? DistinctSubmittedState(JsonElement submitted, string entryNode, Cursor cursor) =>
+        string.Equals(cursor.Node, entryNode, StringComparison.Ordinal) ||
+        string.Equals(submitted.GetRawText(), cursor.State.GetRawText(), StringComparison.Ordinal)
+            ? null
+            : submitted;
 
     internal static PortableBudget.Scope BeginTransitionBudget(IContinuationBindings bindings) =>
         bindings is PortableFunctions ? PortableBudget.Begin() : default;

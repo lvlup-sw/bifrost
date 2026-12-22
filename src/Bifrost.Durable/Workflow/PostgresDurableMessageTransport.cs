@@ -58,6 +58,8 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     private readonly string serviceSchema;
     private readonly IServiceScopeFactory? scopeFactory;
     private readonly ILogger<PostgresDurableMessageTransport> logger;
+    private volatile bool internalMessageTablePresent;
+    private volatile bool handledMessageTablePresent;
     private readonly Func<IServiceProvider, string, string, DurableMessageEnvelope, CancellationToken, Task>? customDispatcher;
     private readonly string[] subscribedQueues;
     private readonly SemaphoreSlim wakeSignal = new(0, int.MaxValue);
@@ -179,14 +181,19 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
-            await using var checkCmd = new NpgsqlCommand(
-                "SELECT to_regclass('bifrost_allocation.internal_message') IS NOT NULL",
-                conn,
-                tx);
-            if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
+            if (!this.internalMessageTablePresent)
             {
-                await tx.RollbackAsync(cancellationToken);
-                return 0;
+                await using var checkCmd = new NpgsqlCommand(
+                    "SELECT to_regclass('bifrost_allocation.internal_message') IS NOT NULL",
+                    conn,
+                    tx);
+                if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return 0;
+                }
+
+                this.internalMessageTablePresent = true;
             }
 
             await using var cmd = new NpgsqlCommand(
@@ -414,12 +421,17 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         }
 
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var checkCmd = new NpgsqlCommand(
-            "SELECT to_regclass('bifrost_allocation.handled_message') IS NOT NULL",
-            conn);
-        if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
+        if (!this.handledMessageTablePresent)
         {
-            return;
+            await using var checkCmd = new NpgsqlCommand(
+                "SELECT to_regclass('bifrost_allocation.handled_message') IS NOT NULL",
+                conn);
+            if (await checkCmd.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return;
+            }
+
+            this.handledMessageTablePresent = true;
         }
 
         await using var delCmd = new NpgsqlCommand(
