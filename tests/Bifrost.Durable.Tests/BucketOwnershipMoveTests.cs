@@ -1,0 +1,407 @@
+// =============================================================================
+// <copyright file="BucketOwnershipMoveTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Diagnostics;
+using System.Text.Json;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Schema;
+using Npgsql;
+
+namespace Bifrost.Durable.Tests;
+
+public sealed class BucketOwnershipMoveTests
+{
+    [Test]
+    public async Task BucketOwnershipMovePreservesSingleWriterZeroLostWritesAndUncertainChargesAcrossInterruptions(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")
+            ?? Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_RECOVERY_CONTROL_TEST_CONN or BIFROST_ALLOCATION_TEST_CONN.");
+        }
+
+        string dbDir = $"bifrost_bdir_{Guid.NewGuid():N}"[..31];
+        string dbTarget = $"bifrost_btgt_{Guid.NewGuid():N}"[..31];
+        await CreateDatabaseAsync(baseConn, dbDir, ct);
+        await CreateDatabaseAsync(baseConn, dbTarget, ct);
+
+        var dsDir = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDir }.ConnectionString);
+        var dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
+
+        try
+        {
+            foreach (NpgsqlDataSource ds in new[] { dsDir, dsTarget })
+            {
+                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            const string bucket = "bucket-07";
+            const string cellA = "cell-a";
+            const string cellB = "cell-b";
+            var frames = new List<int[]>();
+
+            await using (var conn = await dsDir.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await WorkflowKernel.InitializeBucketAsync(tx, bucket, cellA, """{"cursor":10}""", uncertainWorkCharges: 2, ct);
+                BucketFencedWriteResult w1 = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, Guid.CreateVersion7(), "ack-1", ct);
+                BucketFencedWriteResult w2 = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, Guid.CreateVersion7(), "ack-2", ct);
+                await Assert.That(w1.Accepted).IsTrue();
+                await Assert.That(w2.Accepted).IsTrue();
+                await tx.CommitAsync(ct);
+            }
+
+            frames.Add([1, 0, 1, 0, 2, 2]);
+
+            await using (var conn = await dsDir.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await Assert.That(await WorkflowKernel.PrepareBucketMoveAsync(tx, bucket, 1, cellB, ct)).IsTrue();
+                await Assert.That(await WorkflowKernel.PrepareBucketMoveAsync(tx, bucket, 1, cellB, ct)).IsTrue();
+                await tx.CommitAsync(ct);
+            }
+
+            BucketSnapshotBundle snapshot;
+            await using (var conn = await dsDir.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                snapshot = await WorkflowKernel.SealBucketSourceAsync(tx, bucket, cellA, 1, ct);
+                BucketFencedWriteResult delayedOld = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, Guid.CreateVersion7(), "late-old", ct);
+                await Assert.That(delayedOld.Accepted).IsFalse();
+                await tx.CommitAsync(ct);
+            }
+
+            frames.Add([1, 2, 0, 0, snapshot.Writes.Count, snapshot.UncertainWorkCharges]);
+
+            await using (var connTarget = await dsTarget.OpenConnectionAsync(ct))
+            await using (var txTarget = await connTarget.BeginTransactionAsync(ct))
+            await using (var connDir = await dsDir.OpenConnectionAsync(ct))
+            await using (var txDir = await connDir.BeginTransactionAsync(ct))
+            {
+                await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTarget, txDir, cellB, snapshot, ct);
+                BucketFencedWriteResult prematureTarget = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 2, Guid.CreateVersion7(), "too-early", ct);
+                await Assert.That(prematureTarget.Accepted).IsFalse();
+                await txTarget.CommitAsync(ct);
+                await txDir.CommitAsync(ct);
+            }
+
+            frames.Add([1, 3, 0, 0, 2, 2]);
+
+            await using (var connDir = await dsDir.OpenConnectionAsync(ct))
+            await using (var txDir = await connDir.BeginTransactionAsync(ct))
+            {
+                (bool decided, long newEpoch, string newOwner) =
+                    await WorkflowKernel.DecideBucketMoveCasAsync(txDir, bucket, 1, cellB, snapshot.SnapshotDigest, ct);
+                await Assert.That(decided).IsTrue();
+                await Assert.That(newEpoch).IsEqualTo(2L);
+                await Assert.That(newOwner).IsEqualTo(cellB);
+
+                (bool staleReplay, long stillEpoch, _) =
+                    await WorkflowKernel.DecideBucketMoveCasAsync(txDir, bucket, 1, cellB, snapshot.SnapshotDigest, ct);
+                await Assert.That(staleReplay).IsFalse();
+                await Assert.That(stillEpoch).IsEqualTo(2L);
+                await txDir.CommitAsync(ct);
+            }
+
+            frames.Add([2, 4, 0, 0, 2, 2]);
+
+            await using (var connTarget = await dsTarget.OpenConnectionAsync(ct))
+            await using (var txTarget = await connTarget.BeginTransactionAsync(ct))
+            await using (var connDir = await dsDir.OpenConnectionAsync(ct))
+            await using (var txDir = await connDir.BeginTransactionAsync(ct))
+            {
+                await WorkflowKernel.EnableBucketTargetAsync(txTarget, txDir, bucket, cellB, 2, ct);
+
+                BucketFencedWriteResult staleEpochOnTarget = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 1, Guid.CreateVersion7(), "stale-e1", ct);
+                await Assert.That(staleEpochOnTarget.Accepted).IsFalse();
+
+                BucketFencedWriteResult freshWrite = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 2, Guid.CreateVersion7(), "ack-3", ct);
+                await Assert.That(freshWrite.Accepted).IsTrue();
+
+                int targetWrites = await WorkflowKernel.ReadBucketWriteCountAsync(txTarget, bucket, ct);
+                int remainingUncertain = await WorkflowKernel.ReadBucketUncertainChargesAsync(txTarget, cellB, bucket, ct);
+                await Assert.That(targetWrites).IsEqualTo(3);
+                await Assert.That(remainingUncertain).IsEqualTo(2);
+
+                BucketRecoveryResult refusedSplit = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
+                    txTarget,
+                    bucket,
+                    "cell-c",
+                    authorityPromotedReplica: false,
+                    uncertainPhysicalWorkCount: 2,
+                    ct);
+                await Assert.That(refusedSplit.Promoted).IsFalse();
+
+                int afterReconcile = await WorkflowKernel.ReconcileUncertainBucketWorkAsync(txTarget, cellB, bucket, 2, ct);
+                await Assert.That(afterReconcile).IsEqualTo(0);
+
+                await txTarget.CommitAsync(ct);
+                await txDir.CommitAsync(ct);
+            }
+
+            frames.Add([2, 0, 0, 1, 3, 0]);
+
+            string? captureDir = Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE");
+            if (!string.IsNullOrWhiteSpace(captureDir))
+            {
+                Directory.CreateDirectory(captureDir);
+                string json = JsonSerializer.Serialize(new { kind = "bucket_move_r14", frames });
+                await File.WriteAllTextAsync(Path.Combine(captureDir, "bucket_move_r14.json"), json, ct);
+            }
+        }
+        finally
+        {
+            await dsDir.DisposeAsync();
+            await dsTarget.DisposeAsync();
+            await DropDatabaseAsync(baseConn, dbDir);
+            await DropDatabaseAsync(baseConn, dbTarget);
+        }
+    }
+
+    /// <summary>
+    /// Separate real PostgreSQL 16 streaming-replication failover acceptance test:
+    /// runs an actual primary + streaming replica (<c>pg_basebackup -R</c>), stops the primary,
+    /// executes <c>pg_ctl promote</c>, and verifies acknowledged writes survive in the protected prefix
+    /// while uncertain work remains charged until explicit reconciliation (Issue #652 Item 1).
+    /// </summary>
+    [Test]
+    public async Task RealPostgresStreamingReplicationPromotionPreservesProtectedPrefixAndUncertainCharges(CancellationToken ct)
+    {
+        if (!await IsDockerAvailableAsync(ct))
+        {
+            return;
+        }
+
+        string suffix = Guid.NewGuid().ToString("N")[..8];
+        string netName = $"bifrost_repl_net_{suffix}";
+        string primaryName = $"bifrost_repl_pri_{suffix}";
+        string standbyName = $"bifrost_repl_stb_{suffix}";
+        int primaryPort = 15441 + (Math.Abs(suffix.GetHashCode(StringComparison.Ordinal)) % 400);
+        int standbyPort = primaryPort + 1;
+
+        try
+        {
+            await RunDockerAsync($"network create {netName}", ct);
+            await RunDockerAsync(
+                $"run -d --name {primaryName} --network {netName} -p 127.0.0.1:{primaryPort}:5432 " +
+                "-e POSTGRES_PASSWORD=postgres -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 " +
+                "-c wal_level=replica -c max_wal_senders=4 -c max_replication_slots=4 -c hot_standby=on",
+                ct);
+            await WaitForPostgresAsync(primaryPort, ct);
+
+            await RunDockerAsync(
+                $"exec {primaryName} bash -c \"echo 'host replication all all trust' >> /var/lib/postgresql/data/pg_hba.conf && gosu postgres /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/data reload\"",
+                ct);
+
+            string priConn = $"Host=127.0.0.1;Port={primaryPort};Database=postgres;Username=postgres;Password=postgres";
+            await using (var conn = new NpgsqlConnection(priConn))
+            {
+                await conn.OpenAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+                await WorkflowKernel.InitializeBucketAsync(tx, "repl-bucket", "cell-primary", """{"v":1}""", uncertainWorkCharges: 0, ct);
+                await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-primary", "repl-bucket", 1, Guid.CreateVersion7(), "before-backup", ct);
+                await tx.CommitAsync(ct);
+            }
+
+            await RunDockerAsync(
+                $"run -d --name {standbyName} --network {netName} -p 127.0.0.1:{standbyPort}:5432 " +
+                "--entrypoint bash postgres:16 -c \"" +
+                "mkdir -p /var/lib/postgresql/data && rm -rf /var/lib/postgresql/data/* && " +
+                "chown -R postgres:postgres /var/lib/postgresql/data && chmod 700 /var/lib/postgresql/data && " +
+                $"gosu postgres pg_basebackup -h {primaryName} -U postgres -D /var/lib/postgresql/data -Fp -Xs -P -R && " +
+                "exec gosu postgres postgres -D /var/lib/postgresql/data -c hot_standby=on -c listen_addresses='*'\"",
+                ct);
+            await WaitForPostgresAsync(standbyPort, ct);
+
+            await using (var conn = new NpgsqlConnection(priConn))
+            {
+                await conn.OpenAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-primary", "repl-bucket", 1, Guid.CreateVersion7(), "streamed-ack", ct);
+                await tx.CommitAsync(ct);
+            }
+
+            string stbConn = $"Host=127.0.0.1;Port={standbyPort};Database=postgres;Username=postgres;Password=postgres";
+            for (int i = 0; i < 40; i++)
+            {
+                await using var conn = new NpgsqlConnection(stbConn);
+                await conn.OpenAsync(ct);
+                await using var cmd = new NpgsqlCommand("SELECT pg_is_in_recovery(), count(*)::integer FROM bifrost_recovery_control.bucket_write_log WHERE bucket_id = 'repl-bucket'", conn);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                await r.ReadAsync(ct);
+                bool inRecovery = r.GetBoolean(0);
+                int count = r.GetInt32(1);
+                if (inRecovery && count == 2)
+                {
+                    break;
+                }
+
+                await Task.Delay(200, ct);
+            }
+
+            await using (var conn = new NpgsqlConnection(stbConn))
+            {
+                await conn.OpenAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                BucketRecoveryResult stillStandby = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
+                    tx, "repl-bucket", "cell-standby", authorityPromotedReplica: true, uncertainPhysicalWorkCount: 3, ct);
+                await Assert.That(stillStandby.Promoted).IsFalse();
+                await tx.RollbackAsync(ct);
+            }
+
+            await RunDockerAsync($"stop -t 2 {primaryName}", ct);
+            await RunDockerAsync($"exec -u postgres {standbyName} /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/data promote", ct);
+
+            for (int i = 0; i < 40; i++)
+            {
+                await using var conn = new NpgsqlConnection(stbConn);
+                await conn.OpenAsync(ct);
+                await using var cmd = new NpgsqlCommand("SELECT pg_is_in_recovery()", conn);
+                bool inRecovery = (bool)(await cmd.ExecuteScalarAsync(ct))!;
+                if (!inRecovery)
+                {
+                    break;
+                }
+
+                await Task.Delay(200, ct);
+            }
+
+            await using (var conn = new NpgsqlConnection(stbConn))
+            {
+                await conn.OpenAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                BucketRecoveryResult promoted = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
+                    tx, "repl-bucket", "cell-standby", authorityPromotedReplica: true, uncertainPhysicalWorkCount: 3, ct);
+                await Assert.That(promoted.Promoted).IsTrue();
+                await Assert.That(promoted.ActiveEpoch).IsEqualTo(2L);
+                await Assert.That(promoted.UncertainWorkChargesRemaining).IsEqualTo(3);
+
+                int preservedWrites = await WorkflowKernel.ReadBucketWriteCountAsync(tx, "repl-bucket", ct);
+                await Assert.That(preservedWrites).IsEqualTo(2);
+
+                BucketFencedWriteResult fencedOld = await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-primary", "repl-bucket", 1, Guid.CreateVersion7(), "zombie", ct);
+                await Assert.That(fencedOld.Accepted).IsFalse();
+                BucketFencedWriteResult freshNew = await WorkflowKernel.BucketFencedWriteAsync(tx, "cell-standby", "repl-bucket", 2, Guid.CreateVersion7(), "post-promote", ct);
+                await Assert.That(freshNew.Accepted).IsTrue();
+                await tx.CommitAsync(ct);
+            }
+        }
+        finally
+        {
+            await TryRunDockerAsync($"rm -f {standbyName} {primaryName}");
+            await TryRunDockerAsync($"network rm {netName}");
+        }
+    }
+
+    private static async Task<bool> IsDockerAvailableAsync(CancellationToken ct)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("docker", "info")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using Process? proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return false;
+            }
+
+            await proc.WaitForExitAsync(ct);
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task RunDockerAsync(string args, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo("docker", args)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using Process proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start docker.");
+        string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+        string stderr = await proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+        if (proc.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"docker {args} failed ({proc.ExitCode}): {stderr} {stdout}");
+        }
+    }
+
+    private static async Task TryRunDockerAsync(string args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("docker", args)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using Process? proc = Process.Start(psi);
+            if (proc is not null)
+            {
+                await proc.WaitForExitAsync();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static async Task WaitForPostgresAsync(int port, CancellationToken ct)
+    {
+        string cs = $"Host=127.0.0.1;Port={port};Database=postgres;Username=postgres;Password=postgres;Timeout=2";
+        for (int i = 0; i < 60; i++)
+        {
+            try
+            {
+                await using var conn = new NpgsqlConnection(cs);
+                await conn.OpenAsync(ct);
+                await using var cmd = new NpgsqlCommand("SELECT 1", conn);
+                await cmd.ExecuteScalarAsync(ct);
+                return;
+            }
+            catch
+            {
+                await Task.Delay(300, ct);
+            }
+        }
+
+        throw new TimeoutException($"Timed out waiting for PostgreSQL on port {port}.");
+    }
+
+    private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)
+    {
+        await using var admin = new NpgsqlConnection(baseConn);
+        await admin.OpenAsync(ct);
+        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task DropDatabaseAsync(string baseConn, string dbName)
+    {
+        await using var admin = new NpgsqlConnection(baseConn);
+        await admin.OpenAsync();
+        await using var term = new NpgsqlCommand(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+            admin);
+        term.Parameters.AddWithValue(dbName);
+        await term.ExecuteNonQueryAsync();
+        await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+        await drop.ExecuteNonQueryAsync();
+    }
+}
