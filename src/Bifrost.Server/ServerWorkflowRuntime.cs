@@ -1469,7 +1469,7 @@ public sealed partial class ServerWorkflowRuntime
                     ? recoveredAttempt + 1
                     : 1))
             : 0;
-        var attempt = new HttpStepExecutor.AttemptArtifacts();
+        var attempt = HttpStepExecutor.AttemptArtifacts.Rent();
         string? cachedWfName = null;
         int cachedWfVer = 0;
         string? cachedWfScope = null;
@@ -1932,6 +1932,7 @@ public sealed partial class ServerWorkflowRuntime
         }
         finally
         {
+            HttpStepExecutor.AttemptArtifacts.Return(attempt);
             if (openSession is not null)
             {
                 await openSession.ReleaseToPoolOrDisposeAsync();
@@ -1967,9 +1968,16 @@ public sealed partial class ServerWorkflowRuntime
         return string.IsNullOrWhiteSpace(raw) ? "{}" : raw;
     }
 
-    private ActivatedJobExecutable GetOrCreateActivatedExecutable(string jobName, int jobVersion, string graphDigest) =>
-        this.activatedExecutables.GetOrAdd(
-            (jobName, jobVersion, graphDigest),
+    private ActivatedJobExecutable GetOrCreateActivatedExecutable(string jobName, int jobVersion, string graphDigest)
+    {
+        var key = (jobName, jobVersion, graphDigest);
+        if (this.activatedExecutables.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        return this.activatedExecutables.GetOrAdd(
+            key,
             static k => new ActivatedJobExecutable(
                 new VersionedKey(k.JobName, k.JobVersion),
                 k.JobName,
@@ -1977,6 +1985,7 @@ public sealed partial class ServerWorkflowRuntime
                 k.GraphDigest,
                 k.GraphDigest,
                 k.GraphDigest));
+    }
 
     private void StoreAttemptCount(string tenant, Guid invocationId, int attemptNumber)
     {
@@ -2017,7 +2026,22 @@ public sealed partial class ServerWorkflowRuntime
     /// complete and the dispatcher only counts it. When none came back, the run has a carrier lease (an effect permit
     /// made one) or lost its lease, and the dispatcher's completion applies as before.
     /// </remarks>
-    private async ValueTask LeaveLanesAsync(
+    private ValueTask LeaveLanesAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant rootGrant,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        bool fromDispatcherWorker)
+    {
+        if (!currentGrant.KernelLease && this.workReleasedByWaitRegistration.IsEmpty)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        return this.LeaveLanesCoreAsync(lane, rootGrant, currentGrant, currentLease, fromDispatcherWorker);
+    }
+
+    private async ValueTask LeaveLanesCoreAsync(
         ServerPoolLane lane,
         AllocatedWorkGrant rootGrant,
         AllocatedWorkGrant currentGrant,
