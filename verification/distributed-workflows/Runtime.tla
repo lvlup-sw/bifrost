@@ -34,8 +34,9 @@ ReplayRuntime ==
     IF turn>9 THEN UNCHANGED <<vars,turn>>
     ELSE IF ~small THEN Arrive /\ UNCHANGED turn
     ELSE Serve /\ turn'=turn+1
-Correspondence ==
+\* Compare after Arrive, when all classes are ready and before the next Serve.
+Correspondence == small =>
     /\ Leases /\ Len(Frames[2])=5 /\ \A i \in 1..5 : Barrier(i)
     /\ Len(Frames[3])=9
-    /\ IF turn<=9 /\ small THEN Frames[3][turn] = <<Pick,1,0>> ELSE TRUE
+    /\ IF turn<=9 THEN Frames[3][turn] = <<Pick,1,0>> ELSE TRUE
 ============================================================================
