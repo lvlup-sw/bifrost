@@ -78,6 +78,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private long continuedSessionStepCount;
     private long reusedSessionExecutionCount;
     private long discardedContinuationCount;
+    private TimeProvider sessionClock = TimeProvider.System;
+    private TimeSpan stepSessionMaxAge = BifrostServerOptions.DefaultStepSessionMaxAge;
+    private long stepSessionMaxAgeClockTicks = ComputeExactClockTicks(TimeProvider.System, BifrostServerOptions.DefaultStepSessionMaxAge);
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -148,14 +151,61 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// Gets or sets the clock that measures the age of each step session (DR-15, task 5.3). Only its monotonic time is
     /// read. Registration sets the clock of the host.
     /// </summary>
-    internal TimeProvider SessionClock { get; set; } = TimeProvider.System;
+    internal TimeProvider SessionClock
+    {
+        get => this.sessionClock;
+        set
+        {
+            this.sessionClock = value;
+            this.stepSessionMaxAgeClockTicks = ComputeExactClockTicks(value, this.stepSessionMaxAge);
+        }
+    }
 
     /// <summary>
     /// Gets or sets the maximum age of a step session. A session whose age is equal to or greater than this value is not
     /// used for another step: the server closes it at its next command boundary and opens a new one. Registration sets
     /// <see cref="BifrostServerOptions.StepSessionMaxAge"/>.
     /// </summary>
-    internal TimeSpan StepSessionMaxAge { get; set; } = BifrostServerOptions.DefaultStepSessionMaxAge;
+    internal TimeSpan StepSessionMaxAge
+    {
+        get => this.stepSessionMaxAge;
+        set
+        {
+            this.stepSessionMaxAge = value;
+            this.stepSessionMaxAgeClockTicks = ComputeExactClockTicks(this.sessionClock, value);
+        }
+    }
+
+    private static long ComputeExactClockTicks(TimeProvider clock, TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero)
+        {
+            return 0;
+        }
+
+        long freq = clock.TimestampFrequency;
+        if (freq > 0 && freq % TimeSpan.TicksPerSecond == 0)
+        {
+            long scale = freq / TimeSpan.TicksPerSecond;
+            if (duration.Ticks <= long.MaxValue / scale)
+            {
+                return duration.Ticks * scale;
+            }
+        }
+
+        return -1;
+    }
+
+    internal bool IsSessionPastMaxAge(long openedAt)
+    {
+        long threshold = Volatile.Read(ref this.stepSessionMaxAgeClockTicks);
+        if (threshold >= 0)
+        {
+            return this.sessionClock.GetTimestamp() - openedAt >= threshold;
+        }
+
+        return this.sessionClock.GetElapsedTime(openedAt) >= this.stepSessionMaxAge;
+    }
 
     internal bool CanUseReusableStepSession(
         string tenant,
@@ -227,11 +277,38 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// </summary>
     internal sealed class AttemptArtifacts
     {
+        private static readonly ConcurrentStack<AttemptArtifacts> Pool = new();
+        private static int pooledCount;
+
         internal SpeculativeContinuationV1? Continuation { get; set; }
 
         internal WorkflowInferenceEvidenceV1? Evidence { get; set; }
 
         internal bool Retryable { get; set; }
+
+        internal static AttemptArtifacts Rent()
+        {
+            if (Pool.TryPop(out var item))
+            {
+                Interlocked.Decrement(ref pooledCount);
+                return item;
+            }
+
+            return new AttemptArtifacts();
+        }
+
+        internal static void Return(AttemptArtifacts item)
+        {
+            item.Reset();
+            if (Interlocked.Increment(ref pooledCount) <= 256)
+            {
+                Pool.Push(item);
+            }
+            else
+            {
+                Interlocked.Decrement(ref pooledCount);
+            }
+        }
 
         internal void Reset()
         {
@@ -1430,8 +1507,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         /// monotonic clock of the executor, and an age equal to the maximum is too old, so a session is never used at
         /// or after its limit.
         /// </summary>
-        public bool IsPastMaxAge =>
-            this.owner.SessionClock.GetElapsedTime(this.openedAt) >= this.owner.StepSessionMaxAge;
+        public bool IsPastMaxAge => this.owner.IsSessionPastMaxAge(this.openedAt);
 
         public bool IsHealthyForCheckout =>
             Volatile.Read(ref this.disposed) == 0 &&
