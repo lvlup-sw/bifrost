@@ -41,6 +41,13 @@ internal sealed class ExchangeCounter : ILoggerProvider
     /// <summary>Gets the logged text of each completed exchange, in completion order, each cut to 300 characters.</summary>
     public IReadOnlyList<string> Log => [.. this.completed.Select(static text => Brief(text))];
 
+    /// <summary>Captures both counts from the same set of complete commands, before diagnostic truncation.</summary>
+    public (int Total, int Matching) Snapshot(System.Text.RegularExpressions.Regex pattern)
+    {
+        var commands = this.completed.ToArray();
+        return (commands.Length, commands.Count(pattern.IsMatch));
+    }
+
     /// <summary>Counts the completed exchanges whose full logged text matches <paramref name="pattern"/>.</summary>
     /// <param name="pattern">The pattern.</param>
     /// <returns>The number of exchanges.</returns>
@@ -109,6 +116,9 @@ internal sealed class ExchangeCounter : ILoggerProvider
         /// <summary>Stops the counting until the returned scope is disposed.</summary>
         /// <returns>The scope that restores the counting.</returns>
         public IDisposable Mute() => this.counter.Mute();
+
+        /// <summary>Captures total and matching exchanges at the same boundary.</summary>
+        public (int Total, int Matching) Snapshot(System.Text.RegularExpressions.Regex pattern) => this.counter.Snapshot(pattern);
 
         /// <summary>Counts the exchanges so far whose full text matches <paramref name="pattern"/>.</summary>
         /// <param name="pattern">The pattern.</param>
