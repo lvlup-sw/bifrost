@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the pinned PostgreSQL, scheduler and RESP services that the source tests read, for this checkout.
+# Start the pinned PostgreSQL and RESP services that the source tests read, for this checkout.
 # Remit runs it as verification.setup, and a person runs it before a local test run.
 #
 #   test-services.sh        start fresh services and print their connection variables
@@ -55,7 +55,7 @@ pull_image() {
 
 pull_images() {
   local image backend kept=()
-  for image in "$vector_image" "$native_image" "$witness_image" "$scheduler_image"; do
+  for image in "$vector_image" "$native_image" "$witness_image"; do
     pull_image "$image" || die "Could not pull $image"
   done
   for backend in "${resp_backends[@]}"; do

@@ -4,7 +4,6 @@
 # The caller sets engine (docker or podman) and an array containers. Each started container id is
 # appended to containers. Arguments in the array service_args go to every docker run, for labels.
 
-scheduler_image=mcr.microsoft.com/dts/dts-emulator@sha256:82ceb7df2fdfc2e22b0013c7b87b7a8e443bcd220d4fb37c32ced8ee23438719
 vector_image=docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
 native_image=docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
 witness_image=docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
@@ -50,14 +49,13 @@ wait_postgres() {
 }
 
 # Start the services of the source tests, except the witness server: the workload server with
-# pgvector, the performance test servers, the scheduler emulator, the three RESP backends and a password server.
+# pgvector, the performance test servers, the three RESP backends and a password server.
 start_source_services() {
   start_postgres workload "$vector_image"
   # WAL positions span databases, and other sessions can delay heap pruning.
   # The Server and Durable test lanes take these measurements concurrently.
   start_postgres server_perf "$vector_image"
   start_postgres durable_wal "$vector_image"
-  start_service scheduler 8080 "$scheduler_image"
   local backend
   for backend in "${resp_backends[@]}"; do
     case "$backend" in
@@ -95,13 +93,13 @@ source_service_variables=(
   BIFROST_PASSWORD_AUTH_TEST_CONN SCHEMA_TEST_CONTAINER SCHEMA_TEST_INDEPENDENT_CONTAINER SCHEMA_TEST_CONNECTION
   BIFROST_SERVER_PERF_TEST_CONN BIFROST_DURABLE_WAL_TEST_CONN
   BIFROST_ALLOCATION_TEST_CONN BIFROST_PG_TEST_CONN BIFROST_BEHAVIORAL_TEST_CONN BIFROST_PARITY_POSTGRES
-  DURABLE_TASK_SCHEDULER_CONNECTION_STRING BIFROST_REDIS_TEST_CONN BIFROST_VALKEY_TEST_CONN BIFROST_DRAGONFLY_TEST_CONN
+  BIFROST_MANAGED_WORK_POSTGRES BIFROST_REDIS_TEST_CONN BIFROST_VALKEY_TEST_CONN BIFROST_DRAGONFLY_TEST_CONN
 )
 
 # Wait for the source services, export their connections and create the test databases.
 # Run it after start_source_services and export_service_connections.
 provision_source_services() {
-  local backend backend_port database scheduler_port server_perf_port durable_wal_port
+  local backend backend_port database server_perf_port durable_wal_port
   wait_postgres "$workload"
   wait_postgres "$server_perf"
   wait_postgres "$durable_wal"
@@ -125,9 +123,7 @@ provision_source_services() {
   export BIFROST_PG_TEST_CONN="$workload_conn;Database=ontology"
   export BIFROST_BEHAVIORAL_TEST_CONN="$workload_conn;Database=legacy"
   export BIFROST_PARITY_POSTGRES="$workload_conn;Database=runtime_parity"
-  scheduler_port=$(service_port "$scheduler" 8080)
-  [[ -n "$scheduler_port" ]] || die 'The scheduler emulator did not publish a loopback port'
-  export DURABLE_TASK_SCHEDULER_CONNECTION_STRING="Endpoint=http://127.0.0.1:$scheduler_port;TaskHub=default;Authentication=None"
+  export BIFROST_MANAGED_WORK_POSTGRES="$workload_conn;Database=managed_work"
   for backend in "${resp_backends[@]}"; do
     backend_port=$(service_port "${!backend}" 6379)
     [[ -n "$backend_port" ]] || die "$backend did not publish a loopback port"
@@ -135,7 +131,7 @@ provision_source_services() {
     export "BIFROST_${backend^^}_TEST_CONN"
   done
 
-  for database in allocation ontology legacy runtime_parity; do
+  for database in allocation ontology legacy runtime_parity managed_work; do
     "$engine" exec "$workload" createdb -U postgres "$database"
   done
   "$engine" exec "$workload" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \

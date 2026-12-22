@@ -112,7 +112,6 @@ verify_migrations() {
 workload=
 witness=
 password_server=
-scheduler=
 redis=
 valkey=
 dragonfly=
@@ -151,9 +150,9 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet build bifrost.slnx --configuration Release
   fi
 
-  # The replay uses SQLite and the emulator, independently of the PostgreSQL migrations.
+  # ManagedWork uses its own PostgreSQL database and a temporary SQLite effect store.
   if [[ "$mode" == source-with-coverage ]]; then
-    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both >"$work/replay.log" 2>&1 &
+    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay >"$work/replay.log" 2>&1 &
     replay_pid=$!
   fi
 
@@ -187,7 +186,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     verify_queue_mutations
   fi
 
-  echo "--- Verifying scheduler replay"
+  echo "--- Verifying benchmarks and native workflow replay"
   dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Bifrost.Benchmarks.Tests.dll
   # The protected PR coverage and samples jobs run these checks on code changes.
   if [[ "$mode" == source ]]; then
@@ -214,7 +213,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     cat "$work/replay.log"
     (( replay_status == 0 )) || exit "$replay_status"
   else
-    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both
+    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay
   fi
 
   # The default test host exercises the compatibility wrapper. Also persist a native union.
