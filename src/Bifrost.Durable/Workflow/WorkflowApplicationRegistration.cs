@@ -248,7 +248,7 @@ public sealed class PostgresWorkflowBuilder
         return workers;
     }
 
-    private static void AddChecks(CompiledService service, WorkflowDeployment deployment, List<HostActivationCheck> checks,
+    internal static void AddChecks(CompiledService service, WorkflowDeployment deployment, List<HostActivationCheck> checks,
         DurableDispatchRoutes routes)
     {
         foreach (var job in service.Dispatcher.Jobs)
@@ -259,7 +259,20 @@ public sealed class PostgresWorkflowBuilder
             }
         }
 
-        RoleRequirements[] roles = [RoleArtifacts.Requirements(service.Coordinator), RoleArtifacts.Requirements(service.Dispatcher),
+        var dispatcher = service.Dispatcher;
+        bool portable = service.Graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
+        if (portable)
+        {
+            if (RoleArtifacts.Write(dispatcher) != RoleArtifacts.Write(RoleArtifacts.Dispatcher(service.Graph, service.Digest)) ||
+                RoleArtifacts.Write(service.Worker) != RoleArtifacts.Write(RoleArtifacts.Worker(service.Graph, service.Digest)))
+            {
+                throw new ArgumentException("The deployed dispatcher and worker must match the portable program.", nameof(service));
+            }
+
+            dispatcher = DurableDispatchRoutes.ManifestOf(service);
+        }
+
+        RoleRequirements[] roles = [RoleArtifacts.Requirements(service.Coordinator), RoleArtifacts.Requirements(dispatcher),
             RoleArtifacts.Requirements(service.Worker)];
         if (deployment.Capabilities.IsDefault || deployment.Capabilities.Any(grant =>
             !roles.Any(role => role.Header.RequiredCapabilities.Contains(grant, StringComparer.Ordinal))))
@@ -271,8 +284,14 @@ public sealed class PostgresWorkflowBuilder
         {
             var registration = new HostRegistration(HostExecutionMode.Durable, role.Bindings, role.SchemaIds,
                 deployment.Capabilities, role.Resources);
-            checks.Add(new(role, registration, role.Header.Role, service.Digest, HostConfigurationSource.Unspecified,
-                role.Header.RoleSchemaVersion));
+            var expected = portable && role.Header.Role == ServiceRole.Worker
+                ? service.Worker.Header.GraphDigest
+                : service.Digest;
+            checks.Add(new(role, registration, role.Header.Role, expected, HostConfigurationSource.Unspecified,
+                role.Header.RoleSchemaVersion)
+            {
+                WorkerGraphDigest = portable ? service.Worker.Header.GraphDigest : null,
+            });
         }
     }
 

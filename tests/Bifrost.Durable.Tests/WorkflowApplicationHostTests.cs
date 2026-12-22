@@ -39,6 +39,27 @@ public sealed partial class WorkflowCoordinatorTests
         new(new(compiled.Worker.Header.ServiceKey, "execute", 1), Schema, Schema);
 
     [Test]
+    public async Task ApplicationHostChecksPortableContractsBeforeResolvingProgramRoutes()
+    {
+        var service = PortableSignalService();
+        var routes = new DurableDispatchRoutes([DurableDispatchRoutes.ManifestOf(service)],
+            [new DurableJobRoute(service.Digest, service.Dispatcher.Jobs.Single().Key, "physical", new() { Pool = 8, PerTenant = 2 })]);
+        var deployment = Deployment(service);
+        var checks = new List<HostActivationCheck>();
+        PostgresWorkflowBuilder.AddChecks(service, deployment, checks, routes);
+        await Assert.That(checks.Single(check => check.Role == ServiceRole.Dispatcher).GraphDigest).IsEqualTo(service.Digest);
+        await Assert.That(checks.Single(check => check.Role == ServiceRole.Worker).GraphDigest).IsEqualTo(service.Worker.Header.GraphDigest);
+        await Assert.That(checks.All(check => check.WorkerGraphDigest == service.Worker.Header.GraphDigest)).IsTrue();
+
+        var dispatcher = service.Dispatcher with { Header = service.Dispatcher.Header with { GraphDigest = service.Digest } };
+        var worker = service.Worker with { Header = service.Worker.Header with { GraphDigest = service.Digest } };
+        await Assert.That(() => PostgresWorkflowBuilder.AddChecks(service with { Dispatcher = dispatcher }, deployment, [], routes))
+            .Throws<ArgumentException>();
+        await Assert.That(() => PostgresWorkflowBuilder.AddChecks(service with { Worker = worker }, deployment, [], routes))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
     [Arguments("", 128)]
     [Arguments(";Maximum Pool Size=8", 8)]
     [Arguments(";MaxPoolSize=100", 100)]
