@@ -1,644 +1,231 @@
-# The Bifrost engineering convention and portable workflows
+# Portable workflows on .NET and PostgreSQL
 
-Date: 2026-12-17. Status: proposed (revision 13). Release: v4.2.0. Baseline: `main` after stacks 608 and 639 merge. The audit ran on [`f734c161`](https://github.com/lvlup-sw/bifrost/commit/f734c161f28e7af9e1ca45ca0f1ab29329b95bed), the head of #607.
-Sources: Charter proposal `art_D14HPABMNZBMZ2B76ZYTYJ7WJM` (revision 8, `sha256:26d3b906`),
-[#615](https://github.com/lvlup-sw/bifrost/pull/615) (closed), [#593](https://github.com/lvlup-sw/bifrost/issues/593),
-[#395](https://github.com/lvlup-sw/bifrost/issues/395), [#616](https://github.com/lvlup-sw/bifrost/issues/616),
-the compile-time correctness proposal of 17 December 2026 (not merged, replaced by Part I), and the review of [#591](https://github.com/lvlup-sw/bifrost/pull/591).
-Plan: [implementation plan](../plans/2026-12-17-portable-workflows-dotnet-runtime.md).
+**Revision 14 · Proposed · 2026-12-18**
+Supersedes revision 13 (`f93a27b2`) and incorporates the distributed design. This is the single specification for embedded, managed and multi-cell execution. The DR numbers identify the decisions replaced here. Format 5 is the only execution format in this proposal.
 
-## Decision
+**Decision in brief.** Compile an entire service into a pinned program. A pure .NET planner proposes one transition. PostgreSQL authorizes it and commits the evidence and the next action together. A tenant scales across independent writers by moving whole buckets of execution domains. Crossing a domain always uses a durable request and reply. Admission remains local while the tenant limit is enforced by conserved rights.
 
-This record has two parts. **Part I** is the engineering convention for the whole repository: three principles, the invariants U-1 to U-19, and enforcement that starts at compilation. It keeps the full text of the proposal that it replaces. **Part II** is portable workflows, the first feature that is designed and built under it.
+**[Open the illustrated design](figures/bifrost-runtime-r14.html)** · [Hosts](figures/bifrost-runtime-r14.html#hosts) · [Cells](figures/bifrost-runtime-r14.html#cells) · [Kernel](figures/bifrost-runtime-r14.html#kernel) · [Batch](figures/bifrost-runtime-r14.html#batch) · [Invocation](figures/bifrost-runtime-r14.html#invoke) · [Permits](figures/bifrost-runtime-r14.html#permits) · [Migration](figures/bifrost-runtime-r14.html#move) · [Failover](figures/bifrost-runtime-r14.html#failover)
 
-An author writes a workflow in C# or TypeScript and publishes it as data. The .NET runtime makes every workflow decision. PostgreSQL holds every committed fact. The author's process can then stop, and the run still finishes.
+The figures follow one tenant from a local commit to a remote call and recovery. The [decision crosswalk](#15-decision-crosswalk) identifies changes from revision 13 and the guarantees carried forward.
 
-The whole scope ships in v4.2.0. There is one code path for each operation, no feature flag, no reduced first release and no decision left for later. v4.2.0 already replaces the 4.1.0 storage model (#593), so this is the release in which a clean cut costs least.
+**Evidence.** [Section 12](#12-verification) records five verified protocol guarantees, their assumptions and local database results. [Section 13](#13-performance) separates measurements from acceptance criteria. The [reproduction guide](../../verification/distributed-workflows/README.md) covers the executable models, SQL fixtures and benchmark. These artifacts exercise the proposed design. The shipped library is outside the change.
 
-The existing performance work is a requirement, not a side effect. DR-15 lists each mechanism, the rule that protects it and the test that proves it.
-
-These parts of revision 8 are unchanged: one executable contract, prepare before write, workers that return outcomes only, runs pinned to one program, and no cache of mutable run state across replicas.
-
-## What changed from revision 8 of the Charter proposal
-
-| Topic | Revision 8 | What the code shows | This design |
-| --- | --- | --- | --- |
-| Version number | `ServiceDefinition` v3 to v4, `formatVersion: "4.0"` | Format is an integer, 1 or 2. The "3" is the normalization version | Format `4`, an integer (DR-1) |
-| Contract scope | Workflows, imports, schemas, adapters | Pools, jobs, schedules, role contracts and most job members are missing | Every current member is present or excluded by name (DR-1) |
-| Digest | Strip defaults, then RFC 8785 | Stripping makes the digest depend on the reader's schema version | Hash the submitted canonical bytes (DR-2) |
-| Operators | 25 operators, no literals, no construction | A one-dispatch workflow cannot be written | Operators come from a table of every function position (DR-3) |
-| Engine | Bytecode VM over raw UTF-8 bytes | Scanning raw bytes for each operation is slower than one parse. A flat plan over one parse is faster still | One shared planner and one flat plan over one parse (DR-4) |
-| Failed decision | Write nothing | The job result is lost and the job runs again | Commit the result and suspend the run (DR-5) |
-| Kernel lane | Wire into the Continuation CAS lane | Only the server uses that lane, and it stages successors after its commit | A wait-input lane with batched reads and batched writes (DR-7) |
-| Batch safety | One `jsonb` argument, sorted by run | One bad payload fails 128 runs. Sorted batches still deadlock | Typed arrays, locks by phase, a result for each item (DR-7) |
-| Composition | One commit for every primitive | Child, arm, compensation and emission paths evaluate under locks or commit twice | A closed successor matrix (DR-8) |
-| Rollout | Additive migrations, rolling deploy, feature flags | Every host refuses a schema it does not know | One paused cutover (DR-10) |
-| Capability table | New table, existing invalidation | The fingerprint covers only deployment rows, so routes go stale | Derive contracts from deployment rows (DR-11) |
-| Managed host | Same engine as embedded | No planner, one pool, no fork, join, child, compensation or emission | All 11 primitives and several pools, in this release (DR-12) |
-
-## Settled decisions
-
-| Decision | Effect |
+| Design question | Sections |
 | --- | --- |
-| One release, v4.2.0, with no incremental delivery | No feature flag, no reduced first release, the managed host is complete, and the TypeScript SDK (#395, phase 4) is in scope |
-| Stack 608 (#591, #606, #607, #609) and stack 639 (#633, #634, #635, #637) merge first | This work is written on `main` after both. It does not compete with them for files |
-| The TypeScript SDK is its own package | `@lvlup-sw/bifrost`, apart from `@lvlup-sw/bifrost-contracts` (DR-13) |
-| 4.1.0 runs that live in Marten documents are not carried over | An accepted breaking change, because the product has no production deployment yet. Runs in the kernel tables continue (DR-10) |
-| The compile-time correctness proposal is part of this record | One convention governs the kernel protocol. Parallel work on the same stores is declined (Part I, DR-16 to DR-19) |
-| v4.2.0 adopts the convention for the workflow path. A second stack adopts it for the other subsystems | Six pull requests in v4.2.0, not five. The other subsystems are recorded exceptions that expire at v4.3.0, the assumed target of the second stack |
+| What does the caller get and where does code run? | [Contract](#1-decision-and-observable-contract) · [Components](#2-component-ownership-and-data-flow) |
+| What must share a commit? | [Locality](#3-identity-locality-and-routing) · [Compiler](#4-compiler-contracts-and-publication) · [Kernel](#5-local-execution-and-the-postgresql-kernel) |
+| What crosses cells? | [Invocation](#6-remote-invocation-protocol) · [Admission](#7-distributed-admission-control) · [Placement](#8-catalog-cuts-placement-and-recovery) |
+| What happens under failure and load? | [Durability](#9-durability-and-failure-model) · [Invariants](#10-correctness-obligations) · [Optimization](#11-execution-and-batching) |
+| What supports the design and where are its limits? | [Verification](#12-verification) · [Performance](#13-performance) · [Prior art and limits](#14-prior-art-and-decision-limits) |
 
-Two points still need the owner:
+## 1. Decision and observable contract
 
-- **Release order.** No v4.2.0 tag, including a pre-release, is cut between those merges and this work. A tag freezes migrations 4 to 7 (DR-10).
-- **npm publisher.** `@lvlup-sw/bifrost` needs a trusted publisher on npm for `publish.yml` before the release.
+**Scale independent decisions within one tenant by giving each execution domain exactly one writable home during normal operation.** An execution domain contains the records whose invariants require a shared transaction. During transfer it can have zero writable homes. A cell is a physical PostgreSQL primary, its HA replicas and the runtime capacity assigned to it. Thousands of domains can share a cell. Add writers by assigning disjoint domains to different cells.
 
-## Part I. The engineering convention
+| Caller asks for | Promise | Where the decision takes effect |
+| --- | --- | --- |
+| Start, step, wait, signal, local child, join, compensation or emission | Conditional state change with its required successor and evidence | One transaction at the current home. A caller-owned transaction takes effect at the caller's commit |
+| Work in another worker pool or language | Exact job contract, projected input and outcome only | The original home commits the grant and later the outcome. Workers can run anywhere allowed |
+| Work in another domain | Durable intent, repeatable delivery, at most one accepted target start and one application of its result per invocation | Separate source and target commits. Either side can be waiting while the other progresses |
+| Tenant limit of 12 concurrent jobs | At most 12 authorized units across all cells under the declared resource policy | Local charge against disjoint rights. Transfers can temporarily reduce usable capacity |
+| Strict catalog change | One tenant-wide authorization cut, with a possible pause | One durable control decision after old authorities close |
+| Atomic update of independent domains, global read snapshot or tenant-wide FIFO across independent queues | Unsupported by this profile | Co-locate the complete constraint or reject deployment |
 
-This part applies to every Bifrost subsystem. It adds no product behavior. It takes over the text of the compile-time correctness proposal of 17 December 2026, which was never merged, with these changes: U-1 names one planner and the kernel protocol, the workflow suite has no document path, two tables say what v4.2.0 activates, the delivery sequence is replaced by the adoption cut below, an exception expires at a release version, and the compatibility rules give way to DR-10 inside the workflow path. Part II applies this part to portable workflows.
+The guarantee is conditional on the HA and access assumptions in section 9. There is no end-to-end exactly-once promise for a worker or an external effect. A single hot generation scope, barrier or serial order remains limited by one writer. The target workload has many independently addressable scopes, skew that can be redistributed, and enough local work to amortize occasional remote calls.
 
-### Foundational Engineering Principles
+## 2. Component ownership and data flow
 
-1. **Correctness by construction** — Make invalid operations unrepresentable wherever the language permits. Give each decision one owner and expose only the operations valid for the caller’s role and state.
-2. **Correctness by compilation** — Make remaining statically recognizable violations fail the build. Use compiler errors, generation checks and targeted diagnostics so a developer sees the misuse at its source.
-3. **Correctness by conformance** — Verify dynamic guarantees independently and deterministically. Control the relevant inputs and interleavings, assert the expected observable result, and demonstrate that a deliberately broken implementation fails the same check.
+The example uses tenant T. Accounts 101 and 102 live on A, 201 and 202 on B. Account 101 invokes 201 with logical invocation R42. Both cells may use the same worker deployment. Only the owning cell can accept an outcome. [Compare the hosts](figures/bifrost-runtime-r14.html#hosts) or [follow the cell boundaries](figures/bifrost-runtime-r14.html#cells).
 
-All three apply together. For a lease, the caller can request only a conditional write. The build rejects an independent writer. A controlled database test then proves that a lease expiring during a lock wait cannot authorize the write. The compiler can enforce who makes the decision. Only the store can establish whether the lease is still live.
-
-### Repository-wide convention
-
-The [existing U-1 through U-9 catalog](../architecture/invariants/README.md) continues to govern architecture, authoring and public APIs. U-10 through U-15 capture the six guarantees from the review. U-16 through U-19 make time, replay, lifecycle and state explicit wherever those guarantees depend on them.
-
-**Rules follow behavior.** A new provider, alternate backend, optimized batch, repair command or generated entry point inherits the same obligations as the operation it performs. A read-only inspector never acquires write authority. Adding a retry button to that inspector brings the new command under the mutation rules even if the rest of the project remains read-only.
-
-#### Applying the principles to the existing catalog
-
-These examples show how to apply the principles to U-1 through U-9. The [catalog](../architecture/invariants/README.md) remains authoritative for their scope and severity. The checks below describe the intended coverage as each boundary adopts the convention.
-
-| Existing invariant | Construction | Compilation | Conformance |
-|---|---|---|---|
-| U-1 · Workflow durability | Lower declarations into one portable graph. One planner decides, and durable operations go through the kernel protocol. | Reject forbidden runtime dependencies and writes that bypass the kernel owners. | Replay the same workflow on each supported host and check its state, history and effects against an independent expected model. |
-| U-2 · Self-contained ontology | Keep ontology validation in analyzers and persistence in adapters. | Reject ontology source generators and forbidden storage dependencies. | Build a standalone ontology consumer and verify diagnostics without a durable host. |
-| U-3 · MCP | Model required metadata, result kinds and tool schemas in response types. | Detect missing required fields against the declared protocol revision. | Compare serialized responses with independent protocol fixtures. |
-| U-4 · Domain vocabulary | Express the DSL in concrete workflow terms. | Check public symbols against the vocabulary for each receiver. | Compile representative consumer examples and verify a prohibited name triggers the expected check. |
-| U-5 · Stable diagnostics | Source diagnostic identities from the canonical catalogs. | Reject duplicate, unknown or reassigned IDs. | Exercise equivalent invalid declarations at each applicable validation tier and check the expected diagnostic. |
-| U-6 · Sealed types | Seal concrete DSL and descriptor types and expose explicit composition points. | Reject unintended inheritance and unapproved extensible declarations. | Verify composed behavior survives lowering and execution. |
-| U-7 · Immutable state | Return new state values and use immutable members throughout the state graph. | Reject mutable setters and recognizable writes through input references. | Preserve the original snapshot, including nested collections, across execution and replay. |
-| U-8 · Polyglot identity | Accept CLR or symbol identity and define precedence when both exist. | Detect unguarded CLR access in code that must support both forms. | Exercise CLR-only, symbol-only and dual identities, including symbol precedence at merge. |
-| U-9 · Public API | Expose conventional .NET entry points and keep implementation types private. | Check public API baselines and conventions for each target. | Compile and run packaged consumers on supported targets. |
-
-#### Applying the principles to the proposed invariants
-
-The owner in each row controls construction. Each invariant below specifies the API restriction, the rejected program and the independent behavioral test.
-
-| When a change… | Accountable owner | What the build must prevent | What a live test must establish |
-|---|---|---|---|
-| U-10 · Changes protected state | Store for that resource | Independent writers and commands missing the expected claim | Replaced or expired owners cannot write |
-| U-11 · Stages or publishes work | Transaction owner | Publishing a stage or committing someone else's transaction | Rollback leaves no escaped effect. Lost acknowledgements reconcile. |
-| U-12 · Parks durable work | Transition and recovery owner | A position without required evidence or a recovery binding | A fresh host can discover the next action |
-| U-13 · Creates or carries identity | Domain that issues the identity | Substituting unrelated identifiers or using history as authority | Identity survives exactly the intended retries and handoffs |
-| U-14 · Consumes a bounded resource | Owner of the physical budget | Dispatch outside the admission boundary | Competing producers conserve capacity |
-| U-15 · Implements a capability | Provider and contract owner | Missing required members or scenario bindings | Each implementation meets independent expectations |
-| U-16 · Makes a time-dependent decision | Planner, host or store responsible for that decision | Unapproved clocks or entropy in deterministic logic | Time is sampled at the correct decision point |
-| U-17 · Accepts a replayable request | Request codec and receipt store | Omitting required identity or content evidence | Duplicate, conflict, rollback and gap outcomes are distinct |
-| U-18 · Starts background work | Host lifecycle owner | Untracked launches and admission through the draining view | Old references and callbacks cannot affect a replacement |
-| U-19 · Introduces an outcome | Domain defining the transition | Missing required data or unhandled cases in closed consumers | Invalid external combinations are rejected consistently |
-
-#### Applying the convention to a change
-
-1. **Identify the decision and its owner.** The domain defines identity, equality, lifetime, legal outcomes and compatibility. Adapters translate representations. The component that can observe current authority owns the mutation. An optimization may change how the decision executes while preserving who makes it.
-2. **Choose the strongest practical static guarantee.** Start with types and visibility. Generate repeated structure from a single declaration. Use build-blocking checks for recognizable bypasses and cross-project omissions. For every remaining dynamic fact, identify the authoritative operation and a counterexample.
-3. **Show the rule holds.** A new boundary needs a valid caller, a rejected misuse and a behavioral control for the live decision. A new implementation of an existing operation can reuse that evidence and add its adapter to the applicable scenarios. Keep the links between rule, owner and evidence in the existing catalog and tests.
-
-For example, adding a new durable wait requires a legal position with bound evidence, a recovery path and a way to resolve competing callbacks. The build must reject an omitted binding. A restart test must prove discovery, and a race test must show that a stale callback cannot consume a replacement wait. The particular table, class and diagnostic implementation belong to the change that adds the wait.
-
-### Evidence and scope
-
-The evidence comes from the [main review of PR #591](https://github.com/lvlup-sw/bifrost/pull/591#pullrequestreview-6386786561), the [first follow-up](https://github.com/lvlup-sw/bifrost/pull/591#issuecomment-7798454970) and the [second follow-up](https://github.com/lvlup-sw/bifrost/pull/591#issuecomment-7798455939). The 65 findings are numbered in that order. Classifying each by its primary cause gives 36 about ownership, atomicity, recovery, identity or capacity, eight about API, lifecycle or execution semantics, and 21 about evidence, examples or documentation. This count includes disputed findings resolved through specification or test corrections.
-
-The SQL experiments were run for the proposal that this part replaces. They used [the review fix at 93685a5a](https://github.com/lvlup-sw/bifrost/commit/93685a5ab2637d4c0b8374296b3fd2521ac47bc8). The wider repository inventory uses [the qualification branch at cb880aa5](https://github.com/lvlup-sw/bifrost/commit/cb880aa56ea3cec12925caf89055040776c04b3f). The snapshots diverge from `67124c1a`. Recheck the current schema and branch ancestry before implementation. Apply the protocol to the storage representations present on the target branch.
-
-#### Confirmed failures
-
-Two PostgreSQL 17.12 sessions ran the production SQL against minimal tables. One session held a row lock without changing the row. The second began while the lease was live. The first session observed blocking through `pg_blocking_pids` and released only after database time passed expiry.
-
-| Lease holder | Command | Observed after expiry | Required outcome |
-|---|---|---|---|
-| [Direct carrier](https://github.com/lvlup-sw/bifrost/blob/93685a5a/src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs#L1184-L1196) | Rotate for retry | New lease ID installed | No rotation or attempt |
-| [Direct carrier](https://github.com/lvlup-sw/bifrost/blob/93685a5a/src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs#L1391-L1403) | Park for delayed retry | Lease cleared and retry scheduled | No schedule change |
-| [Agent session](../../src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs) | Commit | Payload stored and revision advanced | Reject stale turn |
-| Agent session | Renew | Expired lease extended | Reject stale renewal |
-| [Server memo](../../src/Bifrost.Server/ServerStepStore.cs) | Write with carrier lease | One memo inserted | Return `StaleLease` without inserting |
-| Server memo | Write with kernel lease | One memo inserted | Return `StaleLease` without inserting |
-
-The ordinary direct rotation and parking controls rejected delayed writes. Session and memo statements accepted live leases and rejected leases expired at entry. These experiments establish SQL behavior. Full host execution, deployed schema, routing and caller-visible results still need verification. Treat the other opportunities below as design requirements to audit, without assuming each is a defect.
-
-#### Boundaries
-
-Keep the [existing invariants](../architecture/invariants/README.md), [public API policy](2026-12-10-public-api-freeze.md), [shared kernel](2026-12-11-embedded-workflows-on-the-shared-kernel.md) and [server visibility requirement](2026-12-11-server-lease-visibility.md). Preserve public signatures, serialized data, schema ownership, tenant isolation, hot paths and supported provider differences. Keep a single workflow semantics model. Inside the workflow path, Part II governs compatibility: v4.2.0 is a breaking release with one paused cutover (DR-10). This design introduces no shared runtime service, distributed transaction coordinator, new queue, universal base class or promise of exactly-once external effects.
-
-### Architecture
-
-#### Who owns a decision
-
-```text
-Public DTO, generated declaration or provider callback
-    │  validate, authenticate and normalize once
-    ▼
-Typed command with expected identity
-    │  plan a domain transition from observed state
-    ▼
-Store operation accepting only legal plans
-    │  lock, check current authority, apply writes and record recovery work
-    ├── conflict / stale / rejected ──► no partial transition
-    ├── enlisted ─────────────────────► actual owner commits or rolls back
-    ├── unknown commit ───────────────► reconcile by original identity
-    └── confirmed commit ─────────────► publish committed results and local hints
+```mermaid
+flowchart TB
+  SDK["C# and TypeScript builders"] --> V["Compiler and publish validator"]
+  V --> C["Control PostgreSQL · tenant catalog, placement, moves, budgets"]
+  U["Authenticated commands and callbacks"] --> R["Ingress · derive domain and resolve cached home"]
+  C -.->|assignments| R
+  subgraph A["Cell A · domains 101 and 102"]
+    direction TB
+    H1[".NET replicas · resolver, pure planner, commit lanes"]
+    D1["Pool dispatchers, allocator, timers and recovery"]
+    K1[("PostgreSQL A · guarded kernel functions")]
+    T1["Local transaction · state, evidence, successor, rights 1–8"]
+    M1["Inbox handler and outbox relay"]
+    H1 -->|batched proposals| K1
+    D1 <-->|claims and grants| K1
+    K1 --- T1
+    M1 <--> K1
+    K1 -->|synchronous WAL| S1[("Standby A")]
+  end
+  subgraph B["Cell B · domains 201 and 202"]
+    direction TB
+    H2[".NET replicas · resolver, pure planner, commit lanes"]
+    D2["Pool dispatchers, allocator, timers and recovery"]
+    K2[("PostgreSQL B · guarded kernel functions")]
+    T2["Local transaction · state, evidence, successor, rights 9–12"]
+    M2["Inbox handler and outbox relay"]
+    H2 -->|batched proposals| K2
+    D2 <-->|claims and grants| K2
+    K2 --- T2
+    M2 <--> K2
+    K2 -->|synchronous WAL| S2[("Standby B")]
+  end
+  R --> H1
+  R --> H2
+  C -.->|install authority| K1
+  C -.->|install authority| K2
+  D1 -->|projected job| W["Compatible workers"]
+  D2 -->|projected job| W
+  W -->|outcome A| H1
+  W -->|outcome B| H2
+  M1 -.->|R42 request| M2
+  M2 -.->|R42 result| M1
 ```
 
-1. **Ingress** converts existing public and wire types into validated commands. Authenticate the principal, derive the tenant from trusted context and bind the resource, action, schema and request version. A matching identifier alone grants no permission.
-2. **Planning** extends [ContinuationPlanner](../../src/Bifrost/Execution/Continuation/ContinuationPlanner.cs) and the existing domain calculators. Deterministic functions receive explicit inputs, including time and identity sources. Produce a decision or an immutable plan with prerequisites. Reading a snapshot confers no right to write it.
-3. **Mutation** belongs to one small owner per operation and storage representation. The caller supplies an expected claim and command. The owner controls database access, validation and the compare-and-apply operation. A batch owner checks each item and returns results by ordinal. Keep failed items distinct from retryable failures of the whole batch.
-4. **Publication** consumes evidence of a successful commit. Persist required delivery and recovery work before that point. Local queues, counters, timers, cache entries and notifications can be rebuilt or dropped without losing accepted work.
-5. **Verification** uses the existing architecture tests for cross-assembly checks and subsystem tests for live facts. Normal builds enforce local rules without PostgreSQL, containers or a separate review process.
+Solid database paths end at one primary. Dashed paths cross independent durability boundaries. Each control arrow represents an authenticated controller installing a durable decision through a restricted local function. No SQL transaction waits for another cell, worker or controller over the network.
 
-#### Worked example — a delayed retry after a carrier handoff
+- **Control service.** A strongly consistent PostgreSQL authority owns tenant namespaces, placement, activation and budget issuance. Partition its records by tenant if necessary. Serialize conflicting administrative operations on one tenant row. Keep a durable operation log, expected versions, participant list, acknowledgements and final decisions. A replacement controller resumes the stored operation. Its process lease alone authorizes nothing.
+- **Runtime.** Replicas can serve multiple cells with separate connection pools, queue limits, lane groups and cancellation lifetimes. Group compatible work by physical database and pool, preserving batching across domains. Host affinity, scanner ranges and notification listeners are optimizations. Any qualified replica can reclaim expired work through the kernel.
+- **Data service.** One set of versioned kernel functions serves embedded and managed hosts. Embedded deployment can have one fixed home and in-process workers. Distributed embedded hosts must implement the same gates and authenticated transport or refuse those capabilities. Managed ingress derives tenant and actor from the principal. Separate grants authorize publication, operation, relay, budget transfer and placement.
+- **Reads.** Resolve authoritative reads at the current primary with an authority check and optional minimum revision. Return a retryable route error while moving. A fan-out listing exposes cell watermarks, partial failures and continuation per cell. Reconcile duplicates by logical identity after a move. Require a coordinated export for a consistent tenant snapshot. Never use a listing or standby read to authorize a write.
 
-A successful step hands its allocator slot to its successor. The successor runs under the same physical carrier but has a new logical invocation. Its first attempt fails and requests a delay.
+### 2.1 Deployment and process boundaries
 
-1. The planner issues a park command for the **successor** and includes the expected carrier claim, run identity, attempt and retry policy. The types distinguish the dispatched work from the allocator work. Passing the step ID in place of the carrier ID must fail compilation.
-2. Both ordinary and carried retries call the same intent owner. Its private operation locks the correct row, verifies the pinned incarnation, then samples storage time. The representation determines how to record attempts. It cannot change the expiry rule.
-3. If the lease expired while blocked, the owner returns stale. It writes no journal entry, clears no lease, increments no counter and arms no wake. A later renewal callback for the old epoch cannot cancel a replacement.
-4. If valid, write the due time and matching recovery evidence in one transaction. Preserve the effect scope and retire any active capacity charge according to the retry policy. Publish the wake only after commit. A host crash at that point loses at most a local hint.
-5. A fresh host discovers the due retry, obtains capacity through the same admission rule and issues a new attempt under live ownership. A history query for the earlier dispatch still resolves to its own revision. The test asserts one new attempt, a stable logical effect ID and no duplicate external effect.
+| Component | Embedded | Managed |
+| --- | --- | --- |
+| Authoring and publishing | Application compiles and validates its catalog at build or startup | C# or TypeScript publisher submits canonical bytes to authenticated ingress |
+| Runtime | Application process owns the .NET coordinator, connection pools and hosted loops | Server replicas own the same coordinator and loops. Clients submit commands and query state over authenticated APIs |
+| Job execution | In-process handler with a projected input and a bounded lease, or an authorized remote deployment | External workers advertise job contracts and return outcomes over reusable authenticated sessions |
+| Storage and transactions | Kernel functions in the application's PostgreSQL database. Same-home business writes may share the outer transaction | Kernel functions in the owning cell. An API request cannot enlist its client's connection |
+| Routing and control | A single fixed assignment can be installed locally. Multiple homes require the full directory, transport and fencing protocol | Ingress uses cached routes. Control PostgreSQL records decisions. Each cell checks its own installed authority |
+| Recovery | Hosted recovery scanner uses durable due rows on restart | Any qualified replica for the same cell can resume the same work |
 
-A change that reintroduces raw SQL in the planner must fail the build. A change that moves the clock read before the lock **inside the authorized owner** must fail the PostgreSQL negative control. These are distinct failure modes and require both checks.
+The one-home case has the same authorization, receipt and recovery rules. It needs no network hop for a local child. A job routed to another language or pool remains an execution at the original home.
 
-#### Allocation of responsibilities
+### 2.2 Inside a cell
 
-Each name below denotes a project under `src/Bifrost.*` unless shown otherwise. The table covers all 35 projects in the qualification snapshot plus contracts and linked sources. A project adopts the rules for the operations it owns.
-
-| Area and projects | Owns | Key boundary |
-|---|---|---|
-| `src/Bifrost` | Planner, local execution, schedule math, lifecycle and identities | No database or transport dependency. Keep domain rules pure and local synchronization private. |
-| Durable, Server | Kernel, allocator, recovery, supervision, effects, remote lease and operation stores | Keep U-1 routing. Share domain decisions and tests. Keep SQL in designated owners. |
-| Schema, Schema.Tool | Versioned DDL, checks, access roles, adoption and drift validation | Runtime writers work under the supported workload role. Apply changes through the responsible store's migration mechanism. |
-| Durable.EntityFrameworkCore, Durable.Wolverine, Durable.RabbitMQ, Durable.Redis, Quartz | Enlistment, delivery, receipts, ordering, wakes and schedule handover | Respect each provider's identity and commit semantics. Redis wakes remain advisory. |
-| Agents, Agents.AgentFramework, Agents.AgentFramework.Npgsql, Agents.Mcp | Turn ownership, execution, tool authorization, effect identity and spending | Session persistence owns renewal and revision checks. Tool dispatch requires current scoped authorization. |
-| Ontology, Ontology.Npgsql, Ontology.MCP, Ontology.MCP.Hosting, Ontology.Embeddings | Action scope, facts, grants, query cursors and retrieval | Bind actor and target to a transaction for mutations. Preserve analyzer-only ontology and polyglot identity. |
-| Infrastructure, Caching.Fusion, Rag | Budgets, ledgers, caches and retrieval | Distinguish estimates from permits. Version keys by semantic scope and codec. A cache hit cannot authorize a write. |
-| AspNetCore, Client, Server.Sdk, Inspector | Request parsing, retries, operator controls and inspection | Normalize wire contracts at ingress. Preserve replay keys. Historical views have no mutation operations. |
-| WorkerRunner.Docker, WorkerRunner.Hosting, Aspire | Worker generations, stop, drain and host registration | Launch through the owning supervisor. Bind lifecycle and configuration at startup. |
-| Generators, Ontology.Generators, Contracts.Codegen, Platform.Contracts, `contracts/` and `src/Shared` | Compilation proofs, TypeSpec, public schemas and shared protocol code | Preserve U-2 through U-9. Generate from canonical definitions. Keep the internal analyzer out of consumer packages. |
-| Testing, WorkerRunner.Testing, Benchmarks | Failure injection, behavioral contracts and measured evidence | Include negative controls, successful terminal outcomes and reproducible workload definitions. |
-
-Use private nested types for restricted construction. An `internal` constructor is callable throughout its assembly and by friend assemblies. Keep cross-project contracts in an existing shared dependency where permitted. Use linked, dependency-free implementation code only where type identity never crosses assemblies. Two source-linked copies of a C# type are different types. Introduce no circular reference to share a helper.
-
-### Ten invariants
-
-Each proposed invariant applies the [three foundational principles](#foundational-engineering-principles) to a specific decision.
-
-#### U-10. Only a current owner can mutate protected state
-
-- **Construction** — Expose conditional commands carrying the expected claim. Keep the mutation and the live ownership check inside the store.
-- **Compilation** — Reject a missing or mismatched claim type and any independent writer outside the designated owner.
-- **Conformance** — Block a valid request until expiry or replacement. Verify the stale result and the absence of changes to the protected row and its evidence.
-
-Expose operations such as `TryRotateAsync(expected, duration, cancellationToken)` and `TryParkAsync(expected, delay, cancellationToken)`. Remove caller-chosen expiry, skip-fence flags, bare-ID overloads and public mutation helpers from internal paths. Avoid returning a live database authority from an asynchronous callback. A caller can capture it beyond the critical section.
-
-| Representation | Identity checked under lock | Additional condition |
-|---|---|---|
-| Allocator intent or carrier | Tenant, allocator work, generation, lease | Unsettled intent. For a carried dispatch also validate its current invocation and cursor when required. |
-| Kernel run | Service schema, run, generation, revision, active work, lease | Expected phase and matching slot or invocation when the command requires it |
-| Agent turn | Tenant, session, revision, token | Active turn. Release of an abandoned matching token must never clear its successor. |
-| Remote memo or effect | Validated signed claims, tenant, invocation, generation, work, lease, effect scope | Exactly one supported backing representation. Authorize the requested operation and require the intent evidence needed by recovery. |
-| Scheduled delivery, recovery or worker | Scoped occurrence and token, epoch or launch generation as applicable | Validate the relevant live authority at settlement. A calendar instant cannot prove current ownership. |
-
-**PostgreSQL protocol**
-
-1. Lock the authoritative row by stable identity and match the expected incarnation. For multiple rows, define one order for all competing operations on those rows. Preserve the existing schedule and allocator ordering. For cross-pool transfers, order pool locks by a stable key. Sort batch keys and map decisions back to input order.
-2. Read the current state after acquiring the required locks. Sample `clock_timestamp()` once for the decision. Expiry equal to that sample is stale. Derive replacement expiry from that same sample. Readiness filters and signed tokens may reject early. Neither may authorize a write.
-3. Perform the guarded mutation, evidence writes and cursor changes in the same transaction. Drive dependent writes from rows actually accepted. A zero-row conditional write produces a stale or conflict result. A cardinality violation rolls back. Recheck after releasing a lock or entering another transaction.
-4. Use a materialized locked row followed by a dependent time sample for single-statement paths. A predicate that runs before `FOR UPDATE` or `FOR SHARE` can become stale during a wait. A separate lock statement followed by a fresh read is appropriate where a new snapshot is required. Keep set-based execution and verify the actual plan under contention.
-5. Define the ownership decision at the final guarded check under lock. Commit may finish later. Before starting an external handler, check that the committed lease is still usable. A timeout after a successful write needs reconciliation. Cancellation cannot undo an external side effect.
-
-For example, the session implementation can use this shape. The owner binds the original parameter types and checks the returned row count.
-
-```sql
-WITH locked AS MATERIALIZED (
-    SELECT tenant, session_id, revision, lease_token, lease_expires_at
-    FROM bifrost_effects.agent_session
-    WHERE tenant = $1 AND session_id = $2 AND revision = $3 AND lease_token = $4
-    FOR UPDATE
-), checked AS MATERIALIZED (
-    SELECT locked.*, clock_timestamp() AS observed_at FROM locked
-)
-UPDATE bifrost_effects.agent_session AS s
-SET payload = $5::json, revision = c.revision + 1,
-    lease_token = NULL, lease_expires_at = NULL, updated_at = c.observed_at
-FROM checked AS c
-WHERE s.tenant = c.tenant AND s.session_id = c.session_id
-  AND s.revision = c.revision AND s.lease_token = c.lease_token
-  AND c.lease_expires_at > c.observed_at
-RETURNING s.revision
+```mermaid
+flowchart LR
+  W["Worker · local handler or external process"]
+  subgraph Runtime[".NET host · bounded resources per cell"]
+    In["Commands, replies and timers"] --> S["Snapshot reader and pinned program cache"]
+    S --> P["Pure planner"]
+    P --> L["Commit lanes by pool"]
+    D["Dispatcher and renewal loop"]
+    C["Host confirms commit"]
+    A["Allocator"] -->|confirmed carrier| D
+    R["Recovery scanner and relay"] --> In
+  end
+  subgraph PG["PostgreSQL primary · each function call belongs to one local transaction"]
+    Read["Read snapshots"] --- Rows[("Runs, waits, obligations and receipts")]
+    Mut["Check gates, lock, validate and apply"] --> Rows
+    Mut --> Q[("Queue, lane cursor and intents")]
+    Scan["Discover and claim due work"] <--> Rows
+    Scan <--> Q
+    Grant["Claim, charge and renew"] <--> Q
+    Grant <--> Rights[("Rights and attempts")]
+    Mut --> Rights
+  end
+  D -->|projected job| W
+  W -->|result plus attempt| P
+  S <-->|batched read| Read
+  L -->|typed proposals| Mut
+  Mut -->|provisional result| C
+  C -->|usable direct grant| D
+  A -->|allocate carrier| Grant
+  C -->|carrier receipt| A
+  D -->|claim or renew| Grant
+  Grant -->|provisional result| C
+  R <-->|bounded sweep| Scan
 ```
 
-Keep the existing non-shortening renewal behavior. For memos, lock the matching representation before checking time and before reading or inserting the memo. Resolve concurrent identical inserts using a fresh read if the conflicting row was invisible to the insertion snapshot. Revalidate ownership on retry. Audit effect authorization, observation, compensation, takeover and supervisory calls using the same test schedule.
+Arrows to stored records denote restricted function access. Planning and worker I/O happen outside kernel locks. A durable commit makes a successor discoverable. A notification merely reduces discovery latency. The host releases replies, grants and messages through the confirmation rule in section 9.
 
-In memory, serialize rotation, cancellation, expiry and renewal publication under one owner. A renewal targets an immutable snapshot and rotation epoch. Ignore stale successes and failures. Make an in-progress rotation settle on every error path. Do not run arbitrary user callbacks under the gate.
+### 2.3 Routing and worker protocol (DR-11 and DR-12)
 
-#### U-11. Only committed changes may escape
+Require `portable-jobs.v1` with job key, version, request and result schema IDs and digests. A worker need not own the service document. The program chooses pool and recovery policy. The principal determines tenant and actor. Pin a matching non-draining deployment on the attempt. Quarantine invalid registrations and refuse retirement until every reachable job on every live pin has coverage. A change to a guard alone needs no worker rebuild.
 
-- **Construction** — Give owned and enlisted transactions distinct stage types. Only the commit owner can issue the receipt a publisher accepts.
-- **Compilation** — Reject publishing a stage, committing through an enlisted view or fabricating a receipt.
-- **Conformance** — Interrupt each write and lose a commit acknowledgement. Verify rollback leaves no raw delivery and reconciliation applies a committed operation once.
+One tenant catalog epoch covers the service, ownership, deployment set, adapters and activation. Refresh on the first request after invalidation. Without a notification, check the catalog on demand when the cached epoch reaches 100 ms of age. Bound negative caching. Database gates enforce the cut even against stale caches. Never fall back to a default handler.
 
-The following internal interfaces illustrate the separation between staging, committing and publishing.
+The coordinator plans starts and every outcome in process. Reject precomputed starts, worker-supplied continuations and binding evaluation. Quarantine a violating deployment and retain reported effect evidence for reconciliation before any retry. Return only the projected job, authorized attempt and deadline to a worker. Bind callbacks to tenant, invocation, generation, attempt and lease. Check the endpoint allowlist on connect, disable redirects and use mutual TLS for streaming. Restrict signed whole-body requests to a configured single tenant with rotating key IDs. Check separate permissions for registration, publishing, activation, start, signal, approval and operator actions. Record the authenticated approval actor.
 
-```csharp
-internal interface IEnlistedWriter
-{
-    ValueTask<EnlistedStage> StageAsync(TransitionPlan plan, CancellationToken cancellationToken);
-}
+Reject publication to an unserved pool. Quarantine and report a bad deployment without blocking unrelated deployments. Every entry primitive can start without a worker round trip. Match the contract again on replacement. Return reusable HTTP/2 streams to their pool on deployment change. Bind each HMAC key ID to the configured tenant. A signature over a complete body cannot authorize an open stream.
 
-internal interface IOwnedWriter
-{
-    ValueTask<CommitDecision> ApplyAsync(TransitionPlan plan, CancellationToken cancellationToken);
-}
+Each pool owns independent dispatch, bounded channels, connection limits and timed waits. Stop intake before canceling and joining all hosted loops. Drain confirmed completions and release resources only after their owners exit. Any unresolved attempt remains discoverable by the next host.
 
-internal interface ICommittedPublisher
-{
-    ValueTask PublishAsync(CommitReceipt receipt, CancellationToken cancellationToken);
-}
-```
+## 3. Identity, locality and routing
 
-- Reuse [WorkflowTransactionContext](../../src/Bifrost.Durable/Workflow/WorkflowTransactionContext.cs). Stage history, successor, attempt records, compensation ledger, outbox, release and recovery obligations with the transition. Preserve strict inserts during coalescing. Uniqueness uses the full service, run and sequence key. Roll back failed suboperations to a savepoint or abort the whole unit.
-- For owned execution, keep result arrays and counters private until commit. Only `Applied` carries a receipt. A failed commit discards staged notifications. A lost acknowledgement returns an indeterminate result and reconciles by original ID before reissuing a command.
-- For caller-owned execution, expose neither commit nor rollback through the enlisted view. Restrict raw native transaction access to the integration adapter. Preserve [CallerTransactionCommit](../../src/Bifrost.Durable/Workflow/WorkflowTransactions.CallerOwned.cs) compatibility. Invocation of a public callback cannot prove an external commit. Treat it as a hint and verify durable visibility before dispatching sensitive work. Recover committed work even if the callback never runs. Preserve current restrictions on independent recovery sessions and outbox routing.
-- Keep external sends outside transactional business logic unless enlisted via a supported durable mechanism. Commit receiver effects and inbox evidence together, then acknowledge. Require a durable route and validated native envelope when Wolverine needs them.
-- Bind scoped ontology writes through [PostgresScopedOntologyActionDispatcher](../../src/Bifrost.Ontology.Npgsql/PostgresScopedOntologyActionDispatcher.cs). Its binder must hold live grants and target state against competing revocation. Test loss of authority before binding and revocation racing a bound action.
+### 3.1 The unit of placement
 
-#### U-12. Every durable nonterminal state has a recovery path
+Start with the generation key `(tenant, scope)`. Define a versioned, total mapping from that key to a canonical domain. For the first distributed profile use the entire scope as the domain key, or an immutable prefix defined by a single tenant-wide scope grammar. Example — `account/101/order/7` maps to `account/101`. All workflow names, versions and generations using that scope agree. Include the authenticated tenant in every lookup. A payload field can be checked against the scope, never override it.
 
-- **Construction** — Require each durable position to carry its next action or a repair obligation for the same revision.
-- **Compilation** — Reject a position missing required evidence or a binding for persistence, discovery or recovery.
-- **Conformance** — Stop the host at each registration boundary. Start a fresh host with empty queues and verify the current obligation survives and stale callbacks cannot consume it.
+Map canonical domain bytes to a stable logical bucket by a specified hash and fixed bucket count in an immutable tenant routing policy. Use length-prefixed UTF-8 fields and unsigned big-endian first 64 bits of SHA-256 modulo the configured count. Reject malformed, ambiguous or noncanonical scopes. The complete key remains the identity. Hash collisions only co-locate domains. The directory maps `(tenant, bucket)` to `(cell, placementEpoch, state)`. Move whole buckets. Allocate many more buckets than cells. Changing grammar, bucket count or hash requires a coordinated reindex and proof of preserved identities.
 
-Each position has a corresponding discovery strategy and authorized transition.
+Every start, retry, signal, approval, schedule occurrence, callback, relay, repair and history request must recover the same domain from its established key or an authenticated durable reference containing that key. An opaque ID without an unambiguous route needs a prior immutable binding with unique creation authority or stays single-home. Reject unqualified fan-out writes. Never append a caller-selected shard to a uniqueness key to make it local.
 
-| Position | Evidence committed with position | Recovery action |
-|---|---|---|
-| Queued or retry due | Work or invocation identity, pool, kind and eligibility | Claim once eligible, including compensation and cooldown |
-| Executing | Current owner, expiry and pinned activation | Renew or reclaim. Reconcile saved outcomes before running again. |
-| Sleeping | Wake token, due time and cursor identity | Consume once when due |
-| Awaiting signal or approval | Bound cursor, optional timeout and decision identity | Apply saved evidence or consume the winning timeout |
-| Awaiting child, join or effect | Expected participant identities and outstanding evidence | Reconcile durable results, review uncertain effects |
-| Paused or operator review | Reason, preserved position and permitted operator action | Rebind on authorized resume or resolution |
-| Registration interrupted | Revision-scoped repair obligation | Replay registration or saved decision |
-| Settled | Terminal outcome and retained evidence | Prevent further execution. Complete independent delivery obligations. |
+| Identity | Authority and lifetime |
+| --- | --- |
+| Tenant, workflow name, version, scope | Existing run key. Replacement advances the scope generation. Placement preserves that generation |
+| Domain, bucket, placement epoch | Logical domain and bucket survive moves. Each assignment has a fresh monotone epoch, including rollback |
+| Catalog epoch, program digest, activation | Catalog epoch fences new decisions. Existing runs pin exact bytes and semantics independent of placement |
+| Recovery epoch, run revision, visit, attempt lease | Independent conditional claims. None substitutes for another or for home authority |
+| Signal delivery | Run, signal name and delivery ID across generations. Compare name and payload fingerprint. Expected generation is a claim |
+| Remote invocation, effect and transfer IDs | Each belongs to one logical operation. Retransmission, worker changes, rebalancing and lost acknowledgements preserve it |
 
-Use the [server registration marker](https://github.com/lvlup-sw/bifrost/blob/93685a5a/src/Bifrost.Schema/Workflow/Migrations/20261204000005_KernelSignalsAndApprovals.cs#L86-L102) where a cursor cannot be written immediately. Acknowledge it only in the transaction that establishes or verifies the matching cursor, or applies the saved decision. Never clear evidence on a failed evaluation. Carry the original due instant through delayed registration. An old generation or revision cannot acknowledge a new obligation.
+### 3.2 Deriving the boundary
 
-Discover due work on startup and periodically with empty local queues. Bound each sweep, isolate service schema and tenant, use expiring repair claims and preserve both reclaim and timed-scan requests across gate contention. Track oldest outstanding obligation. Escalate repeated failures to visible review with evidence intact. Progress depends on an available host, capacity and any required external event.
+Construct a graph of **facts required together**. Connect every atomic decision to the mutable predicates it reads and writes, including absence, uniqueness, range, ordering and eligibility predicates. Collapse connected components after removing only edges covered by a specific protocol below. Unconditional hashing of roots fails when two roots share a generation, a child completes a parent barrier, or a replay key spans generations. This is a conservative placement test informed by [Bailis et al. on invariant confluence](https://www.vldb.org/pvldb/vol8/p185-bailis.pdf).
 
-#### U-13. Identities describe one lifetime and one scope
+| Fact family | Placement obligation |
+| --- | --- |
+| Generation, run, checkpoint, visit, queue, timer, input evidence, history | One domain including old receipts, replacement and operator paths |
+| Ordinary children, arms, links, barriers and compensation | Parent domain, including independently addressable children. Each child's own canonical scope must derive that domain |
+| Shared effect or business uniqueness key | Prove the same domain, use a separately qualified external authority, or reject |
+| Admission, carrier intent, pool and queue order | Bind to cell-local rights under section 7. A strict order group must have a single home |
+| Catalog and deployment eligibility | Replicated immutable bytes with coordinated changes under section 8 |
+| Caller-owned business rows | Same PostgreSQL database and transaction as the workflow. Refuse cross-database enlistment |
+| Explicit remote invocation | Two independent state machines joined by durable messages under section 6 |
 
-- **Construction** — Give each identity one scope and lifetime. Separate historical references from active commands.
-- **Compilation** — Reject swapped identifier types, implicit conversions and operator commands using a history result.
-- **Conformance** — Trace a retry, handoff and rerun. Check which IDs changed, which remained stable and whether the original history is still addressable.
+Two domains currently on A may later separate. Enforce these rules even when both happen to share a connection string.
 
-Reuse `WorkflowRunIdentity`, `DispatchAddress`, `ScheduleScope`, `AgentSessionIdentity` and `VersionedKey` where they already provide the correct semantics. Introduce internal value types for substitutable identifiers at protected boundaries. Keep constructors and primitive extraction in the owning module. Permit no implicit conversion between identifiers. Validate `default`, empty and malformed values at ingress and on storage reads. Preserve deployed key formats and tenant partitioning.
+### 3.3 Identity through retries
 
-| Identity | Preserved across | Changes when |
-|---|---|---|
-| Tenant, service schema, run and activation | Retries and local host replacement | Explicitly authorized migration or new logical run |
-| Generation and recovery epoch | Ordinary transitions within their respective scopes | Replacement or control transition that invalidates existing authority, or epoch change after restore or failover |
-| Revision | Replays of one accepted transition | Next committed workflow transition |
-| Logical invocation and effect scope | Attempts of the same logical operation | A new logical invocation or explicit effect policy |
-| Dispatch work ID | Retries of that dispatch | A distinct dispatch requiring independent operator or history identity. Keep physical carrier identity separate. |
-| Attempt and lease IDs | References to the respective attempt or ownership interval | New execution attempt or new lease. Renewal alone preserves lease identity. |
-| Occurrence, wake and delivery IDs | Retransmission or repair of the same occurrence, decision or message | A genuinely new occurrence, decision or message |
-| Session revision and turn token | Revision persists through failed turns. Token persists through renewal. | Successful commit advances revision. Checkout issues a new token. |
+Keep service schema, dispatch work ID and effect scope distinct from physical carrier, attempt and lease. Renewal keeps the lease ID. A new attempt gets its own identity. Persist a rerun ID before returning it. Historical lookups give no authority to stop or renew active work. Reject empty, default or malformed protected identities at ingress and when decoding storage.
 
-Mint rerun identity before responding and persist it through claim. Keep history bound to the original authorized revision. Use separate historical and active lookups in place of switches such as `includeRetriedHistory`. A history result exposes no stop, renewal or write API. Recheck active identity when executing an operator command. Preserve the provider's full receipt key, including destination where configured.
+Choose identity-only or content-checked start semantics explicitly. For the latter, fingerprint the **original submission** with the versioned codec before pure entry steps change it. Persist the scope, key, digest version and decision together. Exact retries return the original IDs. A conflicting insert loser re-reads under a fresh snapshot and compares content. Reuse the original wake token on a retried timeout. A missing predecessor blocks an ordered checkpoint. Require review if retained evidence cannot justify a replay decision.
 
-#### U-14. Admission conserves resources
+## 4. Compiler, contracts and publication
 
-- **Construction** — Give the physical budget one admission owner. Require a reservation at execution or keep the executor private to that owner.
-- **Compilation** — Reject dispatch without a required reservation and direct calls that bypass the owner.
-- **Conformance** — Make two producers compete for one slot. Cancel, transfer and release under controlled ordering. Check that no slot is leaked or spent twice.
+### 4.1 Single executable contract (DR-1 and DR-14)
 
-Local and PostgreSQL implementations share the admission rule. Avoid a global lock across unrelated pools.
+Read the header before binding the body. Require `ServiceDefinition.formatVersion = 5`, a supported semantics version and the full required capability set. Reject unsupported versions with `BF102`. Compile every function position in a service as one unit. Reject opaque selectors, runtime delegates and missing edges. Keep the separate `WorkflowDefinitionV1` family independent. TypeSpec owns the wire shape and emits one bundled schema, C# and Zod representation per family. The service compiler owns semantics. Use the existing workflow vocabulary for both.
 
-- For each resource dimension, reserved and active units must be disjoint, nonnegative and within the effective limit. Each accepted reservation eventually transfers to active use, is durably queued, or is explicitly released. After a limit decrease, stop new charges until consumption fits the new limit. Never discard already accepted work to meet the limit.
-- Align host admission and kernel SQL. Count allocator pending rows and unscheduled starts exactly once. A timed wait is outside this pending-start budget. Acquire the pool lock before the counting statement under read committed isolation. Filter saturated tenants before candidate limits. Test each route against the same expected census.
-- Direct start, ordinary queue, retry, wake, compensation, continuation, rerun, reclaim and cross-pool transfer must acquire or inherit an appropriate reservation. A transfer cannot charge twice. Preserve FIFO, relaxed priority and fairness contracts independently.
-- For local pools, include caller cancellation, queued workers, reusable workers and parked dependencies. A worker holding the only permit sees a nonblocking acquisition or yields its place. Keep the blocking acquisition API inaccessible to that context.
-- Bind [producer admission](../../src/Bifrost.Durable.EntityFrameworkCore/ProducerAdmission.cs) to the configured data source and share it across participating producers. Inject a bounded writer into bounded workloads. Keep independent and ambient transaction APIs separate. Preserve reserved connections for recovery.
-- `BudgetGuard` predicts affordability. An estimate gives no spending authority. Where a hard budget is promised, reserve all relevant dimensions atomically before execution. Settle actual usage, refund unused units once, and reconcile uncertain external consumption before retry. If usage can exceed an estimate, require a provider limit or additional reservation before consuming more. Report advisory budgets as advisory.
+Ordinary children belong to their parent's program. Only an explicit remote invocation may select a separately activated program. Classify every service member and enum value as retained, lowered or explicitly unsupported. Fail the build on an unclassified addition. Check the service graph directly, without translating through `WorkflowDefinitionV1`.
 
-C# references can be copied. Use an owner-controlled state transition for release, transfer and settlement. Prefer an owner-run operation or a private slot on measured hot paths. Prevent double release even on cancellation, exceptions and late callbacks.
+The declaration pipeline produces the common transition table for local simulation and both durable hosts. `Bifrost.Services` owns the compiled model. Under [U-1](../architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md), `Bifrost.Durable` has no reference to Platform.Contracts, Marten or Wolverine. Schema migrations own the PostgreSQL objects. Keep optional external delivery behind the adapter boundary.
 
-#### U-15. Providers conform to the capabilities they advertise
+This decision replaces the requirement that only a worker can compute the next state. Pure expressions must survive the loss of the authoring process. Durable state belongs to the coordinator. User code can perform effects only through jobs and their authorized effect protocol.
 
-- **Construction** — Express optional capabilities as narrow interfaces with required members and named behavioral contracts.
-- **Compilation** — Reject static registrations with missing members or required scenario bindings.
-- **Conformance** — Run each declared capability against independent expected results. Verify a provider that always returns success fails the relevant negative case.
+For example, a service rooted at `account/101/order/7` derives `account/101`. The compiler checks these operations before the catalog can be activated.
 
-Reject silent fallback for required operations. Validate dynamically loaded providers, deployment-specific modes and external configuration at startup.
+| Operation | Compiler decision | Required evidence |
+| --- | --- | --- |
+| Reserve a child at `account/101/reservation/3` | Ordinary child | Same domain, child link and parent wake |
+| Reserve an ordinary child at `account/201/reservation/3` | Reject | The required joint commit would cross domains |
+| Invoke `CheckCredit` at `account/201` as R42 | Explicit remote edge | Pinned request and result schemas, target projection, origin visit and edges for success, rejection and cancellation |
 
-Keep behavior equivalent where the contract is the same. A local scheduler need not survive a host crash. An advisory wake provider cannot claim durable delivery. A deployment on Kubernetes and compatibility with an external queue do not imply a dedicated integration. Publish the supported capability set and reject incompatible combinations at registration or startup.
-
-Keep the execution oracle independent. In particular, a failed dispatch followed by a pure state reduction and end remains failed. A successful fallback dispatch can change settlement. Compare the terminal status, reduced state, history and effects in both cases. Agreement between two engines is insufficient if both outcomes violate the specification.
-
-#### U-16. Each time decision has one source
-
-- **Construction** — Give each decision its designated clock. Live ownership commands accept no caller-supplied instant.
-- **Compilation** — Reject the wrong time type, ambient clock reads and entropy in deterministic planners.
-- **Conformance** — Advance controlled time to the exact deadline while a wake is ready. Verify expiry wins and replay uses the recorded instant.
-
-| Decision | Source | Enforcement |
-|---|---|---|
-| Lease, live eligibility, distributed admission | Storage clock at the guarded decision | No caller-supplied `now` on live ownership APIs |
-| Calendar, cron, preview and catch-up | Explicit calendar instant, time zone, policy and version | Reuse [ScheduleOccurrenceCalculator](../../src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs) and schedule delivery rules |
-| Workflow replay | Recorded logical instant and persisted decision identity | No direct wall clock, random GUID or ambient entropy in deterministic planners |
-| Local timeout, retry delay and health | Injected `TimeProvider` and monotonic elapsed time | Close over the deadline in every loop condition. Arm shutdown deadlines before the first await. |
-| Telemetry | Host clock where appropriate | Observations never determine mutation authority |
-
-Retain the distinction between a simulated calendar instant and current lease time in [schedule delivery](../../src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Delivery.cs). Normalize stored precision and UTC at the codec. Use typed timestamp reads. Test equal deadlines, simultaneous readiness and expiry, host clock skew, time-zone transitions and restart between scheduling and delivery. A winning wake task cannot establish that the deadline remains live.
-
-#### U-17. Replays preserve intent
-
-- **Construction** — Distinguish identity-only requests from content-checked requests. The codec binds the original request to its fingerprint.
-- **Compilation** — Reject a missing fingerprint on a content-checked operation and attempts to substitute an identity-only request.
-- **Conformance** — Submit identical and conflicting requests concurrently. Verify one committed effect, the original replay result and a conflict for changed content. Deliver an ordered successor early and check the checkpoint stays put.
-
-Select either content-checked or identity-only deduplication in the declared contract. Content-checked requests take one immutable, codec-produced object combining scope, key, version, normalized original payload and fingerprint. Keep the two policies on distinct APIs. Do not silently change an existing identity-only contract.
-
-| Observation | Decision |
-|---|---|
-| New scoped identity | Apply and persist decision with all effects in one transaction |
-| Exact replay | Return original decision and identifiers without executing again |
-| Same identity, inconsistent content under a content-checked policy | Conflict without mutation, including concurrent insert losers |
-| Ordered successor arrives early | Gap. Keep the last contiguous committed position. |
-| Rollback before commit | Retry the original identity and payload |
-| Connection lost during commit | Look up the original receipt and reconcile. Never mint a replacement key on ambiguity. |
-| Evidence outside the promised retention window | Apply the documented expiration policy. If replay safety is required but cannot be proven, require review. |
-
-Use original submission state even if entry steps transform it. Use the saved wake token for automatic timeout decisions. Include signal name and payload. Keep ordered checkpoint, receipt and business write atomic as in [DeliveryReceiver](../../src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs). Preserve receipts while work remains deliverable. Cover purge racing redelivery and a missing predecessor followed by later success.
-
-Version the digest algorithm and normalization rules per protocol. Reuse [CanonicalJsonDigest](../../src/Bifrost.Durable/Workflow/CanonicalJsonDigest.cs) only where its equality matches the contract. Test object order, whitespace, numbers, nulls, omitted fields, schema changes and tenant separation. Never reinterpret existing bytes under a new codec without a compatibility reader. Keep effect IDs stable across retries. Uncertain external sends require provider evidence, idempotent replay or review.
-
-#### U-18. Lifecycle owners control background work
-
-- **Construction** — Give admission only to the running view. Let the lifecycle owner track tasks and revoke the current generation on stop.
-- **Compilation** — Reject admission through a draining view and direct launches outside the lifecycle owner.
-- **Conformance** — Pause a callback, drain the host and start a replacement. Release the callback and verify it cannot act on the new generation or touch disposed resources.
-
-On stop, atomically revoke the running generation, stop new admissions, start a bounded drain and signal tracked tasks. Retain the primitives they use until the last callback, waiter and releaser finishes. Leave unfinished durable work reclaimable. Repeated stop and disposal converge. A stale running reference must fail the live generation check.
-
-Apply this to local pools, schedule loops, subscriptions, wake listeners, session renewal, server sweepers, worker launchers and probes. Retain a durable stop decision before launch. A replacement host cannot inherit stale cancellation. Asynchronously dispose owned scopes. Clean up timers even when background polling is disabled. Distinguish an injected resource from one the component created.
-
-Expose health from a coherent snapshot. Distinguish starting, idle, scheduled wait, active, saturated since an instant, retrying, disconnected with unknown demand, stalled, draining, stopped and faulted where applicable. Preserve separate measures for liveness and oldest due work. Test faults with controlled time, including a permanently saturated worker and an intentionally paused subscription.
-
-#### U-19. State determines available operations
-
-- **Construction** — Make each outcome carry exactly the information its valid operations require.
-- **Compilation** — Reject missing case data and incomplete consumers when a required outcome is added.
-- **Conformance** — Feed contradictory wire values through each adapter and verify rejection. Exercise every legal case and assert its expected transition.
-
-Use enums for simple finite states. Use sealed implementations with restricted constructors and a required visitor or `Match` for cases carrying different data. A catch-all switch over an open hierarchy can hide a new state. Change the required visitor signature when adding a case and compile all consumers. Keep invalid default values out of the normalized model.
-
-| Boundary | Cases or distinction | Reject or route explicitly |
-|---|---|---|
-| Step executor | Succeeded, retryable failure, final failure, deferred, needs review | Success plus final-failure flag, absent required result, expired deferral |
-| Continuation | Selected with mutation, ignored, superseded, conflict, reconcile | Selected without a valid transition |
-| Budget | Allowed, warning with reason, blocked with reason | Contradictory flags or absent required reason |
-| Delivery | Pending, leased, acknowledged, quarantined, uncertain | Acknowledgement without evidence or gap skipped |
-| Effect | Authorized, observed, uncertain, reconciled | New evidence without a backing intent or mismatched permit |
-| Admission | Accepted, replayed, conflict, overloaded, indeterminate | Treating unknown commit as a safe new request |
-
-Validate external DTOs once and translate back through existing public adapters. Preserve documented compatibility defaults. Reject unsupported values explicitly. Keep the existing public API analyzer baselines, named required configuration inputs, options binding, cancellation ordering and TypeSpec contracts.
-
-### Compiler integration
-
-#### Make the build reject the smallest invalid program
-
-Use C# first. A private operation, distinct type, required parameter or capability interface is cheaper and clearer than a diagnostic recreating the same restriction. Prefer an error at the offending call over a test that discovers it later. Where code generation already owns a declaration, generate the required companion mappings from that declaration. Make omissions or contradictory mappings build errors. Keep authorization, concurrency and storage semantics in the owning operation.
-
-#### Enforcement across languages and artifacts
-
-**Declare each decision once.** Generate a projection when a complete declaration determines the result and multiple consumers would otherwise maintain it separately. Good candidates include wire codecs, transition tables, visitor signatures, recovery registrations and provider-to-scenario mappings. Make an incomplete or contradictory declaration fail its build. Keep the expected behavior in the test oracle independent of the code that emits the implementation.
-
-| Surface | Authoritative input | Build or qualification check |
-|---|---|---|
-| C# domain and provider code | Typed commands, restricted owners and capability interfaces | Compile invalid uses as negative controls. Use repository-only Roslyn errors for indirect bypasses. |
-| Workflow and ontology declarations | Existing DSL, graph and ontology rules | Generate workflow projections from validated declarations. Preserve U-2's analyzer-only ontology boundary and U-5 diagnostics. |
-| TypeSpec and wire contracts | [Wire declarations](../../contracts/main.tsp) and [platform declarations](../../src/Bifrost.Platform.Contracts/main.tsp) for their respective schemas | Compile and compare schemas. Regenerate projections and fail on drift or incompatible changes. |
-| TypeScript and .NET clients | Generated contract shapes and public adapters | Type-check both surfaces with strict settings, require exhaustive handling of closed variants and run shared valid and invalid wire fixtures. Validate unknown input at ingress. |
-| SQL and migrations | Versioned storage contract and designated writer | Restrict execution paths at build time. Check deliberate SQL copies for parity. Qualify constraints, ordering, permissions, rollback and lock behavior against the database. |
-| Build tools, samples and benchmarks | Effective project configuration and published APIs | Verify enrollment and package boundaries. Compile examples as consumers. Benchmark through the same authority and settlement rules as production. |
-
-Use the [wire package checks](../../contracts/package.json) and [platform schema and round-trip checks](../../src/Bifrost.Platform.Contracts/package.json) as the starting point. Preserve existing public and stored representations. A change in identity, version or equality semantics needs an explicit compatibility decision and a mixed-version control before rollout.
-
-#### Keeping the rules active
-
-Shared build settings enroll applicable projects automatically. Keep internal diagnostics separate from consumer-facing DSL diagnostics and out of published packages. Reuse the [BF120 approach](../../src/Bifrost.Generators/Analyzers/DurableBodyInvocationAnalyzer.cs) of checking symbols and operations, including indirect calls through method references. Restrict exact operations and owners. A class name, directory or self-applied attribute grants no exemption.
-
-A normal build must reject local violations. Repository verification compares discovered projects, providers and generated entry points with the applicable contracts. An unclassified addition, stale owner, missing analyzer or missing scenario must fail verification. Exercise the effective build with a deliberately invalid example and check the expected diagnostic. An unexpected successful build is a failure of that check.
-
-Where a deployment selects a provider dynamically, validate the supported capability set at startup before accepting work. A feature may require stronger guarantees than the selected provider offers. Reject that configuration explicitly or use a separately qualified implementation.
-
-#### Diagnostic contract
-
-The following codes illustrate the diagnostic families. Assign stable identifiers when a rule is adopted. Every diagnostic names the forbidden symbol, the correct entry point and its invariant. The compiler's own errors remain sufficient where no alternate route exists.
-
-| Code | Build must reject | Permitted alternative | First active in |
-|---|---|---|---|
-| BFI001 | A new raw persistence executor or protected mutation outside its declared owner | Typed conditional store command | v4.2.0, workflow path |
-| BFI002 | Commit, rollback, transaction extraction or ownership conversion by an enlisted participant | Stage through the enlisted view and return to its owner | Second stack |
-| BFI003 | Direct dispatch, acknowledgement or publication from a staging path via a restricted sink | Durable intent or receipt-consuming publisher | Second stack |
-| BFI004 | Untyped identity parameters or explicit default identities at protected internal boundaries | Domain identity created by an approved codec | v4.2.0, workflow path |
-| BFI005 | Ambient time or entropy in designated deterministic code | Recorded inputs or approved clock for this domain | v4.2.0: planner, evaluator, canonical codec |
-| BFI006 | Direct execution or bypass of a bounded writer in a capacity-managed component | Reservation-taking executor or owner-run operation | Second stack |
-| BFI007 | A declared durable position lacking evidence, discovery or recovery binding | Complete the position registration | v4.2.0, workflow path |
-| BFI008 | Direct timer or detached launch in a managed component outside its lifecycle owner | Tracked loop or owned scheduler | Second stack |
-| BFI009 | Fallback consumption of a protected closed outcome that would hide an added case | Required visitor or total match | v4.2.0, workflow path |
-| BFI010 | Static provider with missing capability implementation, duplicate mapping or missing required test binding | Declare supported capabilities and provide each required member and test adapter | Second stack |
-
-For BFI007 and BFI010, use one capability catalog with stable keys, required symbols, applicable scenarios and explicit exclusions. Production compilation validates the declarations visible to that project. The aggregate test compilation references the implementations and validates their scenario bindings. Cross-project inventory tests verify that a new implementation cannot disappear by omitting its registration. Do not introduce a product-to-test reference. No provider may opt out of mandatory cases by declaring an empty capability list.
-
-Compile-time checks constrain ordinary code built with repository settings. They cannot prove a native transaction committed, that a task will finish, that a reference was consumed exactly once, or what arbitrary provider code does. Treat external inputs, dynamic registration and live state as explicit validation points. A failed analyzer load must fail build verification. Do not use compilation as a security boundary.
-
-#### Evidence already obtained
-
-A standalone signature experiment compiled one valid fixture and 14 individually invalid programs under SDKs 10.0.303 and 11.0.100. Both SDKs rejected all invalid programs with the expected C# errors.
-
-| Invalid operation | Expected diagnostic | Cases |
-|---|---|---:|
-| Call a private writer or construct a commit receipt or reservation | CS0122 | 3 |
-| Publish an enlisted stage, commit it as owned, swap IDs, pass a host timestamp as calendar time | CS1503 | 4 |
-| Commit through an enlisted view or admit through a draining view | CS1061 | 2 |
-| Omit wake evidence, reservation, fingerprint or match handler | CS7036 | 4 |
-| Declare renewal capability without the required implementation | CS0535 | 1 |
-
-These exercises establish language behavior only. Replace fixtures with compilations against the real declarations as each slice lands. For the proposed session SQL above, a separate PostgreSQL 17.12 experiment executed the statement from this document. It accepted the valid write and rejected an already-expired lease, expiry during a confirmed lock wait, replacement during the wait, wrong revision and wrong tenant. The fixture used a minimal session table. None of these experiments installs a production fix or validates a proposed BFI diagnostic.
-
-### Conformance and qualification
-
-#### A shared contract for each capability
-
-Follow [WorkerIsolationConformance](../../src/Bifrost.WorkerRunner.Testing/WorkerIsolationConformance.cs) and its [deliberately defective backends](../../tests/Bifrost.WorkerRunner.Testing.Tests/WorkerIsolationConformanceTests.cs). Keep internal fixtures in the existing test projects and shared test sources. Use the existing public testing packages only where a public extension contract calls for it.
-
-Give each case a stable name, preconditions, command sequence, expected observable facts, fault point, affected capabilities and a known defect it detects. Run the same case against all applicable adapters. A skipped database case is missing evidence. Required jobs fail if the matching fixture was unavailable, no case ran or an expected negative control passed.
-
-| Suite | Targets | Required distinguishing test | In v4.2.0 |
-|---|---|---|---|
-| Lease | Direct intent, carrier, kernel, agent, memo, scheduled settlement, worker | Expire during an observed lock wait, replace owner, deliver old renewal success and failure. Assert no late mutation. | Carrier, kernel, agent session, memo |
-| Transaction | Owned, enlisted, batched, EF Core, Wolverine, ontology | Inject after each write and around commit. Check rollback, dropped callback, savepoint failure, ambiguous commit and revocation. | Owned, enlisted, batched |
-| Workflow | Local, embedded kernel and server | Replay generated command histories. Compare state, attempt counts, history, effects and terminal results with an independent expected model, never only one host with another. | All three hosts |
-| Recovery | Server, embedded host, supervisor, managed recovery | Stop the first host after each durable boundary. Restart with empty memory. Advance epoch and replay stale callbacks. | All four |
-| Admission | Local queues, PostgreSQL allocator, producers, budgets | Compete for one permit across producers. Cancel, transfer, park and retry. Verify conservation and tenant progress. | PostgreSQL allocator and kernel pools |
-| Scheduling | Local, PostgreSQL and portable handover | Replace a schedule with queued occurrences, overlap a running owner, retain one successor and prevent checkpoint advancement across gaps. | Workflow schedule occurrences on PostgreSQL |
-| Delivery | PostgreSQL, Wolverine and RabbitMQ | Drop acknowledgement, reorder, duplicate and cross destinations. Observe raw sends and receiver effects separately. | The terminal relay of DR-8 |
-| Replay | Starts, signals, HTTP, events, commands and effects | Retry identical and conflicting inputs concurrently, after rollback and after retention boundaries. | Starts, signals, approvals, HTTP |
-| Session | In-memory and PostgreSQL agent sessions | Race two checkouts, stale turn commit, cancellation and replacement. Test expiry only for renewable implementations. | The lease cases |
-| Ontology | In-memory, PostgreSQL and MCP | Compare authorized query and action results. Change principal, target, grant or scope between binding and use. | Second stack |
-| Lifecycle | Pools, agents, workers, sweepers, subscriptions and wake listeners | Stop before start, during activity and with a pending callback. Dispose twice. Distinguish idle from stalled. | Kernel lanes, sweepers, wake listeners, step sessions |
-
-Use [ServerLeaseFaultHarness](../../src/Bifrost.Testing/ServerLeaseFaultHarness.cs), [ControlledDelivery](../../src/Bifrost.Testing/ControlledDelivery.cs), transaction checkpoints and PostgreSQL lock observations. Use deadlines to bound a test. Synchronize on observed events, never elapsed sleeps. Record seeds and minimize failing traces using the [queue invariant tests](../../tests/Bifrost.Concurrency.Tests/GeneratedQueueInvariantTests.cs) as a precedent. Compare against a small independent state model. Normalize opaque IDs by relationships while preserving generation, ordering and effect multiplicity.
-
-#### First acceptance gate
-
-For each of the six failing paths, establish its public entry point and real storage representation. Exercise a live lease, an already expired lease, an observed wait crossing expiry, a replacement owner, and mismatched scope or revision. Run the ordinary direct controls alongside carrier tests. Use installed migrations and workload-role permissions. Check both externally returned outcomes and persisted rows, including counters, attempts, cursors, memos and any escaped deliveries. If a branch cannot route to a statement, demonstrate that with a routing test and remove or restrict the unreachable writer.
-
-The broken control must pass all initial checks, block on the intended lock, then fail the test because it writes after expiry. The fixed path must reject without converting a stale outcome into an unrelated retry, timeout or authorization error. A test that times out before blocking supplies no evidence.
-
-#### Traceability to the 65 findings
-
-The numbers below follow the original review order. Each finding appears once under its primary acceptance obligation. Cross-cutting cases can run in several suites.
-
-| Review items | Obligation | Enforcement |
-|---|---|---|
-| 1, 2, 13, 27, 40, 41 | Validate authority and time at the mutation, renewal or admission decision | U-10, U-16 and contention controls |
-| 3, 9, 14, 17, 35, 43 | Retain historical, requested, issued and replay identities | U-13, U-17 and scoped replay cases |
-| 6, 8, 10 | Count one pending budget after locking and select eligible tenants | U-14 and concurrent admission |
-| 11, 12, 16, 28, 31, 32, 33, 36, 38 | Preserve atomic writes, strict inserts, one-time import and deliverable evidence | U-11, migration and retention tests |
-| 15, 18, 19, 20, 21, 22, 23, 24, 25, 26, 39, 44 | Discover and resume every current obligation with the right cursor, time and scope | U-12, U-16 and restart cases |
-| 4, 42, 63 | Dispose asynchronous scopes and timers, respect pre-cancellation | U-18 and adapter lifetime tests |
-| 5, 7, 61, 62, 64 | Express final failure, preserve settlement and validate new interfaces | U-9, U-15, U-19 and compiled consumers |
-| 29, 30, 52, 59, 60 | Measure successful settlement under equal concurrency and reproduce the run | Benchmark qualification below |
-| 34, 37, 65 | Use the real legacy fixture, correct supervised host and current dependencies | Migration rehearsal and compiled examples |
-| 45, 46, 47, 48, 49, 50, 51 | Observe persisted state, actual hosts, raw delivery and stable retry identity | Independent behavioral oracles |
-| 53, 54, 55, 56, 57, 58 | Dispose responses, assert expected outcomes, explain suppressions and control timing | Fixture review and negative controls |
-
-#### Performance and operating evidence
-
-- Compare the pre-change target with each candidate on matched runtime, PostgreSQL, CPU, storage and workload settings. Alternate runs in ABBA order. Separate warmup from timed visits. Keep equal start limits and hold each in-flight permit through terminal settlement. Count failures, replays, timeouts and missing completions explicitly.
-- Cover single and batched execution, cold and saturated pools, idle wakes, retries, multi-tenant contention, recovery and both server lease representations. Retain existing promotion thresholds for throughput, tail latency, allocations, round trips, WAL, HOT updates and scan budgets. Inspect query plans on representative cardinalities. If a path has no budget, establish a matched baseline and tolerance before measuring the candidate. An inconclusive result supplies no performance claim.
-- Keep set-based operations. Prefer common generation or [installed-function parity tests](../../tests/Bifrost.Durable.Tests/InlineAllocatorSqlParityTests.cs) where SQL has intentional copies. Verify partial indexes on due obligations avoid churn on ordinary handoffs. Measure incremental and clean build overhead of analyzers.
-- Record bounded metrics for stale rejections by operation, commit uncertainty, oldest overdue repair, reclaim outcomes, replay conflicts, outstanding capacity, lifecycle drain and refused admissions. Use existing telemetry naming checks. Keep tenant, session, work, token and payload data out of metric labels. On a rising backlog, inspect scoped evidence before replaying. On ambiguous commits, reconcile the original key. On an ownership violation, stop affected writers and preserve evidence.
-
-### Adoption and compatibility
-
-#### What each release adopts
-
-**v4.2.0.** All ten invariants are registered (DR-16). The six stale-lease writes are closed (DR-17). The workflow path meets all ten by construction and conformance, with BFI001, 004, 005, 007 and 009 active (DR-18, DR-19). The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel of `Bifrost.Durable` with both hosts, `Bifrost.Server` and the TypeScript SDK. Every other boundary is a recorded exception.
-
-**The second stack.** Agents beyond the session lease, the ontology, the delivery and schedule providers, budgets and caches, the worker runner, and local pool admission and lifecycle. It activates BFI002, 003, 006, 008 and 010, completes every suite, and removes the exceptions. It targets v4.3.0 and gets its own plan when v4.2.0 is tagged.
-
-Split the work by change that can be reviewed alone, and keep each pull request below 150 changed files. Reuse the existing builds, test jobs and local CI equivalents. Add no CI job for an invariant. Track build time and CI minutes against the baseline.
-
-#### Adoption and exceptions
-
-New work inherits the convention from its first build. During migration, distinguish existing gaps from newly introduced operations. A legacy writer does not authorize a second writer. Each milestone closes a complete behavior across its producers, recovery paths and optimizations. Verify coverage from the repository's discovered implementations so additions cannot vanish by being left out of a manual list.
-
-Apply the same rules to shared and generated production code. Test doubles may deliberately violate a rule only inside isolated negative controls. Examples demonstrate the supported route. Tooling that mutates real state follows the same ownership and recovery contracts as the product.
-
-A capability that genuinely does not apply, such as host-crash recovery for an in-memory store, is part of the provider's documented scope. A temporary inability to meet an applicable guarantee is an exception. Record the exact boundary, accountable module, reason, compensating check and expiry. The expiry is a release version, so a test can read it: the exceptions of v4.2.0 expire at v4.3.0. Review exceptions with the invariant owner. Fail verification on expired exceptions or silent expansion. Never use an exception to advertise an unsupported guarantee.
-
-For each invariant adopted, update its prose file, [catalog index](../architecture/invariants/README.md), [machine-readable entry](../../.exarchos/invariants.md) and [deterministic checks](../architecture/invariants/deterministic-checks.md) together. Track the guarantee, exclusion boundaries and proof in those artifacts. Keep the migration inventory and implementation choices with the affected change.
-
-#### Compatibility and failure handling
-
-These rules hold outside the workflow path, and inside it wherever DR-10 is silent.
-
-- **Mixed binaries.** New code cannot guarantee safety while an older writer can still issue the affected mutation. Inventory hosts and workers, drain or fence old writers, then enable the new path. Use existing recovery epochs where supported. Gate activation on compatible writers. Verify failover with both existing and newly started hosts.
-- **Schema expansion.** Use forward migrations for deployed schemas. Add readers before writers, backfill idempotently in bounded batches and validate before tightening constraints. Commit a unique import marker with each successful schema import. Audit nulls and duplicates before enforcing uniqueness. Exercise interrupted apply, concurrent upgrade, legacy adoption, drift detection, backup and restore. Test the actual historical table and verify exactly one redirected row and its restoration.
-- **Rollback.** Disable the affected optimization and route through a qualified compatible owner. If none exists, stop that class of writes, retain evidence and roll forward. Never restore a writer known to accept expired claims. Retain additive columns, receipts, old codecs and recovery obligations until the rollback window closes. Do not replay uncertain external effects to clear a queue.
-- **Policy deployment.** Roll out compile checks with each converted boundary. A false positive gets a minimal reproducer, a narrowly scoped rule correction and a positive fixture. Keep unrelated diagnostics enabled. Retire temporary exceptions at the stated exit condition.
-
-#### Completion rule
-
-Every new or revised invariant must answer three questions before adoption.
-
-1. **Construction** — Which owner and API make the invalid operation unrepresentable?
-2. **Compilation** — Which invalid program fails to build, and which diagnostic proves the restriction is active?
-3. **Conformance** — Which live fact remains, and which deterministic test fails when the defect returns?
-
-Where a property is entirely static, a valid consumer and an intentionally invalid fixture can demonstrate conformance. Where a decision depends on live state, the build must still restrict who makes it. Verify the decision independently at runtime. Shipping also requires compatibility and performance evidence for the affected paths.
-
-## Part II. Portable workflows
-
-The sections from here to the end apply Part I to one feature.
-
-## Defects at the baseline
-
-| Id | Defect | In v4.1.0 | Removed by |
-| --- | --- | --- | --- |
-| B-1 | Server pause left the approval or signal visit at the old generation, so after resume nobody could decide the approval. Commit `93685a5a` fixed it on the baseline | No | Fixed on the baseline. DR-7 keeps the test |
-| B-2 | A child or fork arm commits, then informs its parent in a second transaction. A crash between them strands the parent | No | DR-8 |
-| B-3 | The overdue-queue sweeper marks a run `Failed` when the host does not know its activation | Yes | DR-10 |
-| B-4 | The server commits `Waiting`, then writes the visit or timer later. Since `93685a5a`, a registration marker and a recovery sweep repair a crash between them after the fact. The two writes are still not one transaction | Not in this form | DR-7 |
-| B-5 | A server approval commits before its run advances. Since `93685a5a`, the same recovery sweep continues the run after the fact. The decision and the advance are still not one transaction | No | DR-7 |
-| B-6 | Five reads lock a run and load its checkpoint in one statement. After a lock wait they can pair a new revision with old state | No | DR-7 |
-| B-7 | The local runner looks for a `Success` edge on a subworkflow, but only `Next` is valid. The parent stops | Yes | DR-4 |
-| B-8 | An exception while planning a finished job is only logged. The job runs again, without a limit when no retry is authored | Yes | DR-5 |
-| B-9 | One stored deployment that does not compile stops the server at startup for every tenant | Yes | DR-11 |
-| B-10 | The compensation entry was written before the job outcome. Since `93685a5a` the write is inside the transaction of the transition, but it still has no lease check of its own | No | DR-8 |
-| B-11 | Kernel writers take generation, run and visit locks in different orders and can deadlock | Partly | DR-7 |
-| B-12 | A direct carrier can rotate its lease for a retry, or park for a delayed retry, after the lease expired during a lock wait | Not retested | DR-17 |
-| B-13 | An agent session commit stores its payload, and a renewal extends the lease, after the lease expired during a lock wait | Not retested | DR-17 |
-| B-14 | A server memo write inserts a memo after its carrier lease or kernel lease expired during a lock wait | Not retested | DR-17 |
-| B-15 | `materialize_carrier_v1` checks the kernel lease in the scan before its row lock, so after a lock wait it moves an expired kernel lease to a new intent row. Owner: the kernel run store (`bifrost_server` functions). Its only caller, the effect permit of `ServerStepStore`, decides again under the intent row lock and rolls back, so no stale permit commits | Not retested | DR-17, task 3.15 |
-| B-16 | `WorkflowEffectJournal` decides the carrier lease of an embedded effect with `lease_expires_at > clock_timestamp()` and no lock on the intent row. It locks only the generation row, so a writer of the lease that does not take that lock can change the lease after the decision. Owner: the effect journal of `Bifrost.Durable` | Not retested | DR-17, task 3.15 |
-| B-17 | Task 0.3 observed that parking a direct step for a delayed retry fails with error 23514 on check `intent_check4`, on an allocator row that the fast path wrote, also under a live lease. The host keeps the lease, so the delayed retry runs only after the lease expires. It is not a stale-lease write. Task 4.1 reproduces it first, then fixes it | Not retested | DR-8, in task 4.1 |
-
-The table was checked again on the baseline after commit `93685a5a`: B-1 is fixed there, B-4, B-5 and B-10 changed form, and the others are present. Most of B-2 to B-11 exist only in unreleased code, so replacing that code removes them. No repair scan is needed. The defects that are in v4.1.0 left no rows to repair.
-
-The review of PR 0 found the effect permit and the effect observation of `ServerStepStore` with the same defect as B-14: their lease statement checked the expiry in the scan before `FOR NO KEY UPDATE`. PR 0 closes them with the six writes, with the same lock-wait case and broken control. B-15 and B-16 are in other owners and keep their target, task 3.15, so that BFI001 for the kernel stores does not inherit them.
-
-B-12 to B-14 were confirmed with two PostgreSQL 17.12 sessions that ran the production SQL of commit `93685a5a` against minimal tables. The three files exist in v4.1.0, but the experiment was not repeated on that tag. The experiment shows SQL behavior. Full host execution, routing and caller-visible results are checked by DR-17.
-
-**Runs from 4.1.0.** At v4.1.0 the kernel ran only step, branch, loop, dispatch and end, on one pool, without retry, compensation or messages. Every other embedded run is in Marten documents. #606 imports 12 document types. Runs, visits, approvals, signals, sleeps, forks and child calls are not among them. DR-10 states this as an accepted break.
-
-## Requirements
-
-### DR-1: One executable contract, format 4
-
-`ServiceDefinition` gains one new integer value of `formatVersion`: `4`. The legacy family (format 1 and 2, normalization 1 to 3) keeps its bytes, digests and delegates.
-
-- **Complete.** Each member and enum value of the current `ServiceDefinition` is kept, replaced by an expression, or excluded by name. A test finds the members by reflection and fails on one with no entry.
-- **Once.** The contract includes first-child selection, schema adapters, migration and pools from the start, so it changes one time.
-- **Unit of portability.** A catalog opts in as a whole. Each function position in it must lower, or the build fails at that position. A parent and its children are in one program.
-- **Two owners, one shape.** TypeSpec in `src/Bifrost.Platform.Contracts/` owns the wire shape, JSON Schema, Zod validators and fixtures. `Bifrost.Services` owns the compiled model. `Bifrost.Durable` must not reference the contracts project (architecture check 1.4), so it handles bytes, digests and compiled results.
-- **Bundled output.** Each new contract family generates one schema, one C# file and one Zod file. The present emitters write three files for each declaration, about 225 for this contract.
-- **Older readers.** Released hosts report format 4 as `BF001`. Hosts from v4.2.0 on read the header first and report `BF102` with the version or feature they found.
-- **`WorkflowDefinitionV1` does not change.** Nothing derives it from `ServiceDefinition` today. The proof path reads the service graph directly, and C# programs in format 4 enter that same path.
-
-### DR-2: Canonical bytes are the identity
+### 4.2 Canonical bytes and expressions (DR-2 and DR-3)
 
 `GraphDigest` is the lowercase SHA-256 of the RFC 8785 bytes of the document, as submitted.
 
 - The host does not sort, fill in or strip anything before it hashes. Each SDK sorts sets for stable output.
-- The validator rejects what it would otherwise have to guess: a missing outcome edge, a missing time zone, a `null` for an absent member, a duplicate key.
+- The validator rejects a missing outcome edge, a missing time zone, a `null` for an absent member, a duplicate key.
 - JSON numbers in a program are integers within ±(2^53 − 1). Larger integers, decimals, durations and instants each have one string form. A finer value is rejected, not rounded.
 - Integer and decimal strings reuse `ActionIntegerLiteralV1` and `ActionDecimalLiteralV1`. Scale has no meaning, so `1.50` is invalid.
 - The store keeps exact bytes as `bytea`, because `jsonb` reorders keys and rewrites numbers. To verify, hash the stored bytes. Never serialize again.
 - No existing digest moves to RFC 8785. Each imported module is hashed with the rule of its own format.
 
 Both SDKs produce the same bytes for the same document. This design does not promise the same document for the same logic.
-
-### DR-3: Expressions are defined by position
 
 | Position | Named inputs | Result |
 | --- | --- | --- |
@@ -658,13 +245,12 @@ Both SDKs produce the same bytes for the same document. This design does not pro
 | Schedule input | `occurrence` | job input or state |
 | Schema adapter | `payload` | payload |
 | Run migration | `state` | state |
+| Remote invocation | `state` | canonical target scope and request |
+| Remote continuation | `state` and the bound reply variant | state |
 
-The batch key selector is the one exclusion. It is a host identifier today, not a graph expression.
+The host's batching key is a scheduling hint. It cannot determine program behavior.
 
-Each expression has a constant `kind`: `literal`, `field`, `member`, `unary`, `binary`, `all`, `any`, `if`, `object`, `array`, `text` or `update`. Arms that group operators carry a closed `op` value. `field` names its input and path. `member` reads a path of the value that its operand gives, for example the state of a join arm: `{"kind":"member","operand":{"kind":"binary","op":"index","left":{"kind":"field","input":"arms","path":[]},"right":{"kind":"literal","value":{"type":"integer","value":0}}},"path":["state"]}`. The set includes conditionals, object and array construction, string concatenation, integer to string, array `length` and `index`, and duration literals. Multiplication, division, aggregates and iteration are excluded, each with its own diagnostic.
-
-- A `member` path has at least one name. The operand is an object whose schema declares each name of the path, and the read follows the rules of a `field` path: an optional member that is absent, or a read through a null object, gives null. Each read has one form, so the operand is never a `field` or a `member` expression. That read is one `field` or one `member` with the longer path. The type checker refuses the longer form with `BF105`. The `member` kind was added in contract 0.31.0, because `field` and `index` alone cannot read `arms[i].state` or `lines[0].qty`.
-- The result of an `if` of two objects has the members of both branches. A member is required only when both branches require it, and a member in both branches has the type that the two branch types unify to, by the same rule. The result is closed only when both branches are closed.
+Each expression has a constant `kind` drawn from `literal`, `field`, `unary`, `binary`, `all`, `any`, `if`, `object`, `array`, `text` or `update`. Arms that group operators carry a closed `op` value. `field` names its input and path. The set includes conditionals, object and array construction, string concatenation, integer to string, array `length` and `index`, and duration literals. Multiplication, division, aggregates and iteration are excluded, each with its own diagnostic.
 
 - Operators work on decoded values. A result is the same before and after a `jsonb` round trip. Strings support equality only.
 - The pinned schema says whether a state or payload field is a JSON number or a decimal string. The evaluator reads the token exactly and writes it back in that form.
@@ -672,163 +258,64 @@ Each expression has a constant `kind`: `literal`, `field`, `member`, `unary`, `b
 - A nullable field that is absent equals null. A required field that is absent is an error (DR-5).
 - The contract freezes only when each row above has a valid fixture and a wrong-type fixture that the type checker handles.
 
-**Schema identity.** C# and TypeScript generate different JSON Schema text for the same type. The job contract is therefore a published artifact: id, schema text, digest. A worker repeats the digest of the contract it was built against and checks its own types against that contract. Schemas use a closed profile: types, required, nullable, enum, open or closed objects, array items and size bounds.
+**Schema identity.** C# and TypeScript generate different JSON Schema text for the same type. Publish the job contract with an ID, schema text and digest. A worker repeats the digest of the contract it was built against and checks its own types against that contract. The schema profile supports types, required and nullable fields, enums, open or closed objects, array items and size bounds.
 
-### DR-4: One planner, one flat plan
+### 4.3 Front ends (DR-6 and DR-13)
 
-Exactly one component decides transitions. `DurableCoordinator.ResolveCursor` and the two walks of `LocalWorkflowRunner` become one pure planner in `src/Bifrost`, built on the integer-slot transition table of #632.
+Extend `CheckedInlineExpression` to lower expression-bodied static methods and inline lambdas into the same typed tree. Require explicit checked arithmetic. Resolve property names, enum encoding, numeric form and nullability from the declared profile. Support instant arithmetic, comparisons and bounded string interpolation. Reject captures, side effects, hidden I/O and unrecognized calls at the authoring span. No delegate backend is available.
+
+Publish the TypeScript builder, client, publisher and worker as `@lvlup-sw/bifrost` for Node 22 and 24. Pin the generated `@lvlup-sw/bifrost-contracts` data package exactly. Scan raw JSON for duplicate keys before parsing. Use generated command bodies and the same job contracts over `node:http2` for discovery, execution, memo, effects and reusable sessions. Match by negotiated capabilities and schema digests. Both SDKs share positive and negative fixtures for bytes, limits and reductions.
+
+At startup compare the registered serializer with the catalog profile and refuse a mismatch. Preserve `BF114` for unsupported inline constructs. Report nonportable C# at its exact span through the source diagnostic catalog. Compile TypeScript strictly and match outcomes exhaustively. Generate validators and wire bodies from the pinned contracts package. Ship the SDK on the product release train after its contracts dependency. A changed golden document means a new digest and requires a compatibility note.
+
+### 4.4 Compilation pipeline
+
+```mermaid
+flowchart TB
+  CS["C# declaration pipeline"] --> IR["Canonical format 5 service"]
+  TS["TypeScript builder"] --> IR
+  IR --> V["Reconstruct facts, edges and guards"]
+  V --> K{"Can each atomic predicate stay in one domain?"}
+  K -->|Yes| L["Local instruction and guards"]
+  K -->|No| X{"Explicit supported protocol?"}
+  X -->|No| E["Reject with the conflicting keys and witness path"]
+  X -->|Yes| M["Remote messages, escrow or control barrier"]
+  L --> P["Validate manifest and lower the flat program"]
+  M --> P
+  P --> A["Publish immutable bytes and activate under the catalog gate"]
+```
+
+A remote edge changes the contract to separate commits. The compiler must never turn an ordinary child or shared uniqueness constraint into a remote edge on its own.
+
+1. **Type and canonicalize.** Extend the TypeSpec service family in `Bifrost.Platform.Contracts`, bundled C#, JSON Schema and Zod emitters and fixture corpus. Extend `CheckedInlineExpression` and the TypeScript builder with the same closed scope projections. Reuse DR-2/3 number, absence, normalization, path and evaluation limits. Validate submitted RFC 8785 bytes as supplied. Hash those bytes for `GraphDigest`. Bind grammar meaning, remote contracts, policy and outcomes into the digest. Keep physical cells, epochs and live budgets outside it.
+2. **Summarize each primitive.** Generate exhaustive descriptors for generation and run keys, reads, writes, negative predicates, replay scope, admission dimensions, ordering, effect scope and recovery obligations. Include failures, retries, rollback, abandonment, cancellation and migration. An unrecognized primitive fails closed.
+3. **Close over control flow.** Propagate symbolic domain expressions through every reachable edge, join, loop and ordinary child graph to a fixed point over a finite set of facts (same, distinct, runtime check, unknown). Compare canonical projections structurally. A known domain mismatch fails even when the domains hash to the same bucket. A bounded dynamic key may use an explicit equality guard if all keys can be recomputed before mutation and checked by the kernel. A guard must compare canonical domain bytes before bucket hashing. Unknown side effects, opaque selectors and unbounded predicate sets fail. A mutable field may select a target, never re-key an existing run.
+4. **Discharge shared constraints.** For each nonlocal predicate require a supported protocol and its preconditions. Remote nodes produce request, wait, reply and cancellation obligations. Prohibit treating them as ordinary links or sharing a compensation stack. Reject cyclic synchronous dependencies. Require an acyclic graph of awaited remote workflow contracts across active and still-reachable pins, plus bounded fan-out and depth. Admission must also avoid resource cycles (section 7).
+5. **Emit a checkable manifest.** For each node emit the descriptor version, symbolic keys, guard indices, required capabilities, target contracts, local successor writes and recovery action. Key it by digest, semantics and checker version. The server independently reconstructs and validates the manifest from the bytes. A client assertion is insufficient. The publisher checks tenant-wide grammar, shared-key ownership, capability coverage, job and remote schema coverage, and cross-service cycles before activation.
+6. **Lower once.** Extend the DR-4 integer-target flat array with precomputed selectors, domain guards and remote cursor kinds. `Plan(program, snapshot, input, facts)` remains synchronous and deterministic. Facts supply ordered identities and logical time. Resolve routes and mutable admission outside planning. Retain one parse, overlay and write. The same compiled result enters local, embedded and managed execution. A local simulator records proposed remote requests without claiming durable delivery. `Bifrost.Durable` takes opaque bytes, digests and compiled results through the existing dependency boundary.
+
+**Error contract.** Give a C# source error an AGWF diagnostic with exact span, a document error a BF diagnostic with JSON pointer, and internal bypasses a BFI diagnostic. A diagnostic identifies the violated predicate, witness path, two conflicting keys and remedy. For example, `fork[1] → child Reserve → account/201` conflicts with parent `account/101`. Select a local scope or author a remote call and handle its failure. Header-first readers reject unsupported versions per DR-1.
+
+**Required fixtures.** Pin identical C# and TypeScript bytes, plans, digests and proposals for the positive example. Include aliases of the same scope, malformed UTF-8, Unicode variants, numeric overflow, stale grammar, a forged certificate, cross-scope replacement, cross-domain child, hidden effect uniqueness, remote cycle and absent cancellation edge. A dynamic guard failure before start stores nothing. A deterministic fault after acceptance follows DR-5 and retains the input for review.
+
+### 4.5 Planner (DR-4)
+
+Compile to flat instructions with integer targets, typed slots, precomputed field paths and bound input indices. Traverse pure nodes using one parsed state, a bounded overlay and one final serialization. Emit an immutable proposal with the original claims, delta, evidence and an exhaustive successor variant. Only the kernel may accept it.
 
 ```text
 Plan(program, snapshot, input, facts) -> proposal | decision failure
 ```
 
-Portable and legacy programs differ only in how a function position is evaluated. Legacy C# catalogs keep their generated delegates. Portable programs use a flat plan: an array of nodes with integer targets, field paths that are already split into UTF-8 segments, and postfix expression arrays. State is parsed once for each transition, updates go to an overlay, and the new state is written once by copying unchanged spans.
-
-Measured on one machine (i9-13900K, .NET 10, synthetic 1 KiB state, two runs):
-
-| Work | Generated C# delegates | Tree over `JsonElement` | Flat plan |
-| --- | --- | --- | --- |
-| One guard | 3.2 µs, 4,544 B | 52 ns, 32 B | 37 ns, 0 B |
-| One field update | 5.1 µs, 6,664 B | 3.7 µs, 7,536 B | 23 ns, 0 B, then one write of 41 ns |
-| Transition with six pure nodes | 25 to 31 µs, 36 KB | 12 µs, 25 KB | 0.2 µs, 2.1 KB |
-
-The flat plan keeps what revision 8 wanted from bytecode: no string hashing, no dictionary lookup and no allocation that grows with node count. It leaves out the part that cost time, which was scanning raw bytes again for each operation. There is no separate virtual machine and no later bytecode stage.
-
 - A proposal is a pure function of its four arguments. Facts include an ordered source of identities and one `now`. The same input gives the same bytes on every run.
-- `now` is the snapshot's database time for approvals, signals and timers. A job outcome has no snapshot read, so it records the host time. PostgreSQL decides deadlines in both cases. That `now` is a recorded logical instant for the plan (U-16). It never proves ownership: each kernel function samples its own clock under its locks. A delay that the planner computes, such as a retry delay, a sleep or a job timeout, is stored as a duration, and the kernel function adds it to its own clock sample. A deadline position of DR-3 returns an instant that comes from the state, because no position has a `now` input, and it is stored as that instant. A wrong host clock therefore moves no due time.
+- `now` is the snapshot's database time for approvals, signals and timers. A job outcome has no snapshot read, so it records the host time. PostgreSQL decides deadlines in both cases. That `now` is a recorded logical instant for the plan (U-16). Only the kernel clock sampled under lock can establish lease validity. A delay that the planner computes, such as a retry delay, a sleep or a job timeout, is stored as a duration, and the kernel function adds it to its own clock sample. A deadline position of DR-3 returns an instant that comes from the state, because no position has a `now` input, and it is stored as that instant. A wrong host clock therefore moves no due time.
 - The planner is synchronous. A host resolves the compiled program once, when a grant or snapshot arrives, and keeps it in the resident payload.
 - Compiled programs are cached by tenant, digest and semantics version, with one compile for concurrent misses and byte limits for the host and the tenant.
 
-**Limits.** The limits are evaluated expression nodes and bytes read and written. Starting values, confirmed by measurement before the contract freezes: 16,384 nodes and 4 MiB for each transition, depth 32, 256 KiB of state, 32 fork arms. Publication computes the worst case of each pure path and rejects a program over the limit. A loop whose body crosses a durable boundary has no iteration cap.
+**Limits.** Initially allow 16,384 evaluated nodes and 4 MiB of reads and writes per transition, depth 32, 256 KiB of state and 32 fork arms. Publication computes the worst case of each pure path and rejects a program over the limit. A loop whose body crosses a durable boundary has no iteration cap.
 
-The expired-dispatch fold can join up to 64 pure paths in one transition, and each hop is charged to the same limit. Before a hop that does not fit, the planner commits the current cursor with a due wake. The fold never causes a limit failure.
+The expired-dispatch fold can join up to 64 pure paths in one transition, and each hop is charged to the same limit. Before a hop that does not fit, the planner proposes saving the current cursor with a due wake. The fold never causes a limit failure.
 
-**Measured limits (task 2.7).** The starting values stay. `PortableLimits` in `src/Bifrost/Services/Compilation/PortableCostModel.cs` holds them once, and publication and the evaluator both read them. A limit at publication is `BF131` with the JSON pointer of the position, or of the place where the transition starts.
-
-| Limit | Value | Publication | Run time |
-| --- | --- | --- | --- |
-| Nodes in one transition | 16,384 | The size of each program in operations, which equals what the evaluator compiles, and one node for each visit of the walk. A loop runs at most its maximum, from zero | `PortableBudget` charges the size of each program that runs and each visit |
-| Bytes in one transition | 4 MiB | An upper bound of what the evaluator writes and joins, linear in the state size. It counts the copies of the state at the end of each segment of 256 nodes, when 64 changed members fill the list, and when an expression reads an object above a changed member | Each frame stops before it writes past the bytes that are left |
-| Nesting and path length | 32 | The type checker refuses a deeper expression or a longer path | The plan compiler refuses them too |
-| State and other application inputs | 256 KiB | Each bound assumes inputs at this size | The one-pass check refuses a larger input at ingestion |
-| Fork arms | 32 | A fork with more arms is refused | None needed |
-| Hops of the expired-dispatch fold | 64 | Each hop has its own bound | `PortableBudget.Fits` with the bound of the next hop, before the hop starts |
-
-Measured on one machine (i9-13900K, .NET 10, Release build):
-
-- A loop of 1,800 iterations is 12,601 nodes, equal to its bound. One transition takes 254 µs.
-- A walk of six steps that copy two strings of 125,000 characters writes 2,500,419 bytes. Its bound is 3,444,152 bytes. One transition takes 2.5 ms.
-- Property test: 240 generated programs, run with a small state and with states of 256 KiB of long strings and of escaped control characters, and with up to 64 expired dispatches folded into one transition. Publication accepted 118 and refused 122. The 18,540 hops that ran stayed inside their bounds. The largest transition used 16,257 nodes and 2,282,975 bytes. The measured bytes were at most 0.304 of the bound.
-
-The byte bound is safe but not tight. It counts each read of a member of the state at the full state size, so a walk that copies members of a large state several times is refused. The 14-step differential test of the evaluator has a bound of 21 MB for a state of 256 KiB, so it runs as two walks. A member whose schema fixes its size, such as an integer, a Boolean, a decimal, a duration or an instant, has a fixed bound, and setting it again does not grow the state. A string length or an enum of a schema bounds nothing yet, because the evaluator does not check them when it writes. A join merge reads `arms`, which is at most 32 inputs, but one element of `arms` is at most one input. So an `index` of the whole `arms` input, and a `member` read of that element, are bounded by one input and not by 32.
-
-**Static rules (task 2.7).** The type checker types each position of DR-3 with the inputs and the result of its row, and refuses a fault with `BF105` at the position. Equality takes two values of one scalar type, and null only where the other side can be null. Order takes two integers, decimals, durations or instants. Addition takes two integers, two decimals, two durations, or an instant and a duration. Subtraction also takes two instants. Text joins only strings. A read is declared by the schema of its input, and it can be null when a member on the path is optional. An update sets only declared members. The two branches of a choice have one kind. For two objects the choice has the members of both, and a member is always present only when both branches have it. A schema id that the program does not pin is `BF104`. A run migration and a schema adapter are checked against the source program or the pinned schemas that the caller can read. Without that store the host that migrates or adapts must check them before it evaluates them.
-
-**One pass at ingestion (task 2.7).** `PortableInputCheck` reads an input once. It refuses a size over the limit, a repeated member name, U+0000 in a value or a name, a number with an exponent, and a value that does not fit its pinned schema, with the kind of the fault and its JSON pointer. A string length counts Unicode scalar values, and a number with a zero fraction is an integer, as JSON Schema and Zod read them.
-
-### DR-5: A failed decision is a durable fact
-
-A deterministic failure returns the same answer on each retry. It must never discard a committed external result, and it must never cause another attempt.
-
-| Cause | Input | Run |
-| --- | --- | --- |
-| A signal payload does not fit the pinned schema, and no adapter applies | Refused at delivery, or discarded with a receipt if it was buffered | Keeps waiting |
-| A job result does not fit | Stored as evidence | Final failed outcome. The authored retry does not run. `ReviewRequired` if an effect permit is open |
-| A limit, an overflow, or a fault of the program | Stored, not consumed | `ReviewRequired`, with program digest, node key, limit and input identity. The slot is released in the same commit |
-| A fault before a run exists: start, schedule input, selector | A start stores nothing. A schedule occurrence is settled as failed | No run. The schedule continues |
-
-When a failure enters review, the run uses the existing `ReviewRequired` status with a reason. Signals continue to buffer during review.
-
-An operator has two ways out, on both hosts:
-
-- **Migrate.** The run moves to another program with a new generation, a target node and an adapter from the old state schema. The host evaluates the adapter. A failure leaves the run unchanged.
-- **Abandon.** The run becomes `Cancelled` under the generation fence. Abandon closes its visit and queue row, records the actor and reason, and refuses while an effect permit is open. A child or fork arm releases its parent in the same commit.
-
-`resume` and `restart` across programs ask a worker for the next state, so they refuse a portable run.
-
-**Closed in PR 5 (task 5.11).** Both hosts call `migrate_run_v1` and `abandon_run_v1`. The embedded host has `DurableCoordinator.MigrateReviewedRunAsync` and `AbandonReviewedRunAsync`, and the server has the routes `workflows:migrate` and `workflows:abandon`. A run in review has a recovery path on both hosts (U-12), and the restart case of (`OperatorHold`, embedded) runs.
-
-**Open after PR 3.** The planner gives the deadline function the instant of the host clock as the recorded instant of the outcome. A deadline that the function derives from that instant reaches `hand_off_v2` and `hand_off_cross_pool_v1` as an absolute value, so a wrong host clock moves it. The fix is a recorded instant that comes from the database: the clock sample of the last call of the kernel plus the monotonic time since then. Sending a duration instead would move a deadline that the author wrote as an absolute instant. Task 4.1 closes this with a skew case for the hand-off and cross-pool paths.
-
-### DR-6: C# lowering extends the checker that exists
-
-`CheckedInlineExpression` already parses and checks a subset of C# lambdas. Portable lowering is a second back end over that tree, next to the one that renders C#.
-
-- Named static methods with an expression body lower too. In the samples, 62 of 70 bindings are named methods.
-- The front end accepts more forms: instant arithmetic and comparison, string interpolation, `Length` and indexing. Each form also gets its C# rendering, because it becomes legal in legacy bindings.
-- `BF114` stays for constructs that no inline binding allows. One new `AGWF` id covers legal C# that is not portable, with the exact span.
-- The generator requires an explicit `checked` expression for arithmetic, so the two paths cannot differ in silence.
-- JSON names, nullability, number form and enum form come from the catalog's declared profile. The host compares it with its registered serializer at startup and fails on a difference.
-- Golden documents pin the lowered output. A change in that output makes a new digest, so it is a release note.
-
-### DR-7: Waits commit through one batched protocol
-
-Every wait on both hosts, for portable and legacy programs, uses the same three operations. The functions that they replace are removed from the unreleased migrations, so they never ship.
-
-| Operation | Contract |
-| --- | --- |
-| `read_workflow_snapshots_v1` | One statement for an array of runs, no row locks. Returns run key, generation, revision, status, node, origin, pinned digest, newest checkpoint, visit, next eligible signal and database time. Program bytes come once for each distinct digest that the host does not hold. For a run that waits on a child link or barrier, it also returns each settled child or arm: index, outcome, and the state of its final checkpoint. For a child set it also returns the members that still run, and tells which members can win. For a parent that waits for children, a join or a rollback, it returns the ledger entries. The byte limit of the batch covers all of it |
-| `register_wait_v1` | Commits the wait, its visit and its timer together, and releases capacity. If an eligible signal is buffered, it also stages a run-ready wake |
-| `apply_wait_inputs_v1` | Takes typed arrays, up to 128 runs and a byte limit. Returns one result for each item. Serves approvals, signals, timers and parent wakes |
-
-A signal is sent first without a proposal, because the host does not know if the run waits.
-
-**Results.** A closed type with a required match (U-19). `Applied`, `Duplicate`, `DecidedNotAdvanced`, `Buffered`, `WaitingForDecision`, `Stale`, `Busy`, `Conflict`, `Forbidden`, `NotFound`, `Superseded`, `Terminal`, `Expired`, `NotDue`, `Invalid`. `Stale`, `WaitingForDecision` and `DecidedNotAdvanced` carry a fresh snapshot. When the run still waits and an eligible signal is buffered, `Applied` and `register_wait_v1` return that signal with the new revision and database time. The host already holds the new state, so it decides and applies with no claim and no read. The run-ready row stays as the wake after a crash.
-
-**Rules**
-
-1. An item never changes the result of another item. Payloads are checked one by one on the host and with `pg_input_is_valid` in SQL. If a batch still fails, the lane runs its items singly. Receipts make that safe.
-2. An input waits only for its own run. A locked run or generation row returns `Busy`. The item goes into the next flush with the same proposal, with no new read and no new decision. That is not a lost race. After 50 ms, a starting value, rule 10 applies.
-3. One held run never stops a shared lane. The slot and hand-off functions also lock their runs with `SKIP LOCKED` and return `Busy` for a locked one, and the other items commit. The lane keeps that outcome, with its result and its lease renewal, in a separate retry queue with backoff. It does not go into a shared batch again, and it is never reported as a failed step. An outcome in that queue is not yet committed. If the host stops, the lease expires and the attempt is reclaimed, as after any crash before a commit.
-4. Locks are taken by phase over the whole batch: generation rows by `(tenant, scope)`, then runs by run key, then visits, then signals. Order uses `COLLATE "C"`. Runs use `FOR NO KEY UPDATE`. The apply function takes generation rows and runs with `SKIP LOCKED`. A later statement tells a locked row from a missing one, and it runs only when an item is missing.
-5. A lock and the read that depends on it are separate statements. A function that checks a lease or a deadline samples `clock_timestamp()` once, after its locks. An expiry equal to that sample is stale, and a new expiry derives from the same sample. No kernel function takes the current time from its caller.
-6. A duplicate means that the decision is recorded and the run has left that visit. A recorded decision with a run that still waits returns `DecidedNotAdvanced`, with the saved outcome, decision id, actor and time. The host evaluates that outcome and calls again with the saved decision id. The function then skips the deadline test and applies it.
-7. A signal with no matching active visit is `Buffered`, never `Stale`.
-8. No committed state has a pending signal visit and an eligible unconsumed signal without a durable wake.
-9. Each wait input declares its replay policy (U-17). A signal to a portable run is content-checked. Its identity is run, name and delivery id on both hosts, and its fingerprint covers name and payload. The same identity with other content is `Conflict`. The generation that an embedded caller names is an expected claim, not part of the identity, so a retransmission after a new generation is still a `Duplicate`. An approval is identified by its visit and decision id, and a different outcome for a decided approval is `Conflict`. A start keeps the policy that it has today, and its server body states that policy. Legacy runs keep their present ids.
-10. After three lost races, the host asks the function to store the signal. Under the run lock, it stores the signal and stages the wake in the same commit. If the run stays locked, nothing is stored and the caller gets a retryable `Busy`. A signal is never acknowledged before one of these commits.
-
-**Direct admission.** When the host holds a reserved slot, the apply function can grant the successor's lease in the same commit, as a sleep wake does today. Approvals and signals gain this. Without a reserved slot it only enqueues. A call in a caller-owned transaction never passes a reserved slot, so it never locks a pool or a tenant counter. Its run is claimed after the caller commits.
-
-**The queue row.** `workflow_queue` is unique for each run and means "look at this run". The visit owns the deadline. The signal, child link or barrier owns the input. A wait function recomputes the row as the earlier of input ready and deadline, and writes it only when it changes. Retry, sleep and dispatch rows own their wake time, so buffering a signal never changes them. A run-ready row (kind 6) is stored as due now, and the existing due-wait claim serves it. Start admission reads due rows too, under the pool lock. Migration 4 therefore splits the due index: one partial index for kinds 0, 1 and 3, which admission and the queued claim read, and one for kinds 2, 4, 5 and 6.
-
-**Lock order:** history and child-order advisory locks, generation, runs by key, visit, signal, child link or barrier, queue, slot, intent, pool, tenant count. Two exceptions: `SKIP LOCKED` claims, and admission that locks pool rows first, in `COLLATE "C"` order. A function that holds a pool row never waits for a generation, run, visit or signal row. It skips a locked one and returns `Busy` for that item. An operator verb (pause, resume, restart, work stop) takes the generation row and then the run row in its first exchange, and raises the generation on the row that it holds. A fence never moves the generation row alone: it also retires the open intents of the older generations or changes the run row in the same transaction, so a carrier write that waited for its run sees the fence on the newest intent or run row.
-
-**Caller-owned transactions.** The decision holds no lock that this call took. Locks last until the caller commits. Savepoint, apply and release go out as one `NpgsqlBatch`. `40P01` returns to the caller as "retry the transaction". This mode is outside the zero-lock and zero-deadlock gates and has its own tests.
-
-### DR-8: One transition locks at most one existing run
-
-A transition can insert new child and arm runs in the same commit.
-
-| Successor | Same commit | After the commit |
-| --- | --- | --- |
-| Dispatch in the same pool | State, lease rotation | None |
-| Dispatch in another pool | State, slot release, and a direct lease if the target has room and the host reserved a slot. Otherwise a queue row | None, or the target pool claims |
-| Dispatch in a pool that needs a carrier: supervised, isolated, quota, fairness, relaxed, batch | State, slot release, allocator intent row. Never a queue row, because the queued claim skips such pools | The allocator grants the carrier lease |
-| Retry delay | State, slot release, queue row | Claim when due |
-| Sleep, signal or approval wait | State, visit, timer, slot release | None |
-| Child start, fork start | State, link or barrier, new runs and their queue rows | Pools claim the runs |
-| Child or arm settles | Own terminal state, its outcome on the link or barrier, parent wake if it is the last | Parent advances as its own transition |
-| Compensable job succeeds | State, ledger entry on the run that did the job, under the same lease check | A join or rollback merges arm entries by recorded time, arm index and step |
-| Rollback step | Ledger entry, state, next dispatch | None |
-| End | Terminal state, slot release | None |
-| End with a message | Terminal state, projected payload in `workflow_emission_receipt` | Relay to the configured emitter at least once, with one stable message identity that the receiver deduplicates on. After an ambiguous acknowledgement the relay sends again with the same identity |
-
-- No binding or expression runs while a kernel transaction is open.
-- A barrier counts each batch once: arms that settle together are grouped before the count changes. Each arm writes one small outcome row. Its state stays in its own final checkpoint and is not copied.
-- The same rules apply on both hosts, through the same functions.
-- History is derived from checkpoint, visit, link and receipt rows. It adds no write and does not load state.
-
-**Composition decisions (task 3.6).** Four forms that the table does not state. Each keeps one transaction for each transition, runs no binding while a kernel transaction is open, and adds no exchange to a path that DR-15 counts.
-
-- **(a) A child set with a limit.** A child set is one open wait, and its members are the links that carry its wait id and are not consumed. The refill is one `start_children_v1` call on the waiting parent: the claim is the expected revision with no lease, and the input is one settled member that can win. The same commit writes the folded state, marks that member consumed, resolves the old wait row, moves the open members to the new wait id and revision, starts the new members (which can be none), and computes the queue row again. The snapshot returns the open members that still run, so the planner reads the owned keys from that one snapshot. The kernel stores no draining state, because no kernel route sets one. The unused form of `apply_wait_inputs_v1` that consumed a child with no new state is removed.
-- **(b) A child or arm whose first position is not a dispatch.** The parent plans that position and inserts the run there with no staged dispatch and with its start queue row. A child that ends at entry is inserted with no node and with its input. The pool that claims the start row plans the position under the lease and commits it as the first transition of that run: `register_wait_v1`, `start_children_v1`, or the end with its settlement. The same path recovers a granted run that rests at a position that is not a dispatch. The transition of the parent still locks one existing run, and a child that starts at a dispatch costs the same as before.
-- **(c) An arm that ends at entry.** Such an arm is not a run, and the barrier counts only the arms that are runs. The join plans that arm again from the state of the fork checkpoint, with the same pure walk (DR-4), and merges it by arm index with the settled arms of the same snapshot. Its terminal message, if its end emits one, is a side record of the fork start. A fork whose arms all end at entry starts no run: the planner folds through the join in the same transition.
-- **(d) A failed arm.** The barrier has no quiescing step. An arm that fails writes its outcome and `failed_reason`, and the parent wakes only when the last arm settles, as the table says. The join wake reads the arms and the ledger entries in one snapshot. When an arm failed, or a rollback waits for the fork, and an entry is not rolled back, the planner proposes the rollback in place of the merge. The same rule holds for a child that failed: the snapshot of a parent that waits for children has its ledger entries too.
-- **(e) A rollback step.** The host plans each step with no transaction open: it reads the pending ledger entries of the run and of its fork arms with no lock, or takes them from the snapshot of a parent wake, runs the synchronous compensations on the state, and stops at the first compensation that is a dispatch. One call of `commit_transition_v1` commits the step: the state, the next dispatch or the end, the marks of the compensated entries (side record kind 6), and the rollback row. The claim is the step lease of the failed step or of the compensation, or for a parent wake and an operator rollback the expected revision with no lease; a parent wake also closes its child link or barrier in that commit. A live lease of another owner gives `Busy`, and an expired one gives back its slot in the commit. The same function commits the first transition of a start that the host seeded at revision 0 and the continuation of an overdue start, so no route evaluates under a lock. A work stop uses it too: the host reads the run with no lock, plans the `Cancelled` continuation and the terminal message with no transaction open, and sends one call in the transaction of the operator. Its claim is the expected revision and the active work. It takes the generation row for update, records the stop and the operator event, and raises the generation when the run ends. A continuation that is not a dispatch rests at its node, as in (b). A run that moved between the read and the call gives `Stale`, and the host plans again from a new read.
-- **(f) A lost lease.** A host finds a lease that another host lost through its one timed read of the pool: the read also returns the earliest expiry of a lease of another host, and the pool timer is armed for it. The sweep of that timer takes back the expired leases. A host with an in-process step pump already sweeps them on its idle ticks. An idle host that has not read the pool since the lease was granted finds it at its next timed read, its next peer wake or its next start: no new poll.
-
-### DR-9: Programs are published, pinned and never deleted
+### 4.6 Publication and pinning (DR-9)
 
 | Table | Key | Content |
 | --- | --- | --- |
@@ -837,119 +324,545 @@ A transition can insert new child and arm runs in the same commit.
 | `portable_workflow_owner` | `(tenant, workflow_name)` | The one service that can use the name |
 | `portable_schema_adapter` | `(tenant, source_digest, target_digest)` | Adapter expression. The receipt records the adapter that was used |
 
-- Activation moves the whole service, because a program is a service.
-- The owner table exists because a run's key has no service in it. Compiled services take part. Ownership is checked at publication and registration, not at each start. A start that finds a run of another service returns a conflict, never that run.
-- A run pins with the existing `graph_digest` and `deployment_id` columns and one new `smallint` format column on `workflow_run`. That column has no index, check, foreign key or trigger.
-- The runtime never deletes a program. Retiring one stops new starts. Deletion needs a design for run retention.
-- One resolver (tenant and activation to compiled program) serves compiled and published programs on both hosts. A warm lookup is synchronous and allocates nothing. A pinned run never falls back to the current activation.
-- Format 4 documents never enter `deployment.manifest`.
-- Publication has its own type and access policy. Publish and activate fail closed when no policy is set. Each tenant has limits on publication rate and stored bytes.
-- Ontology action references without build-time proof are recorded as unproved, and the publish response says so.
+A workflow name has one service owner per tenant because service identity is absent from the run key. Publish exact bytes under a dedicated grant. Reject unresolved ontology references and missing deployments before activation. Move the pointer for the whole service. Pin the digest, semantics, activation and deployment on each run. One resolver handles compiled and submitted catalogs. Retiring a program prohibits new starts and preserves the pinned bytes, adapters and evidence for replay. Activation follows section 8.
 
-### DR-10: One storage model and one cutover
+## 5. Local execution and the PostgreSQL kernel
 
-**One storage model.** Every workflow run is a kernel run. `UseWorkflowKernel`, the workflow part of the document path and `coordinator_record` are deleted. Supervised, isolated, quota, fairness and batch pools enter through the kernel's carrier lease, which the server already uses. Hosts with a recovery session run the kernel too. The managed gate checks its epoch in the same call and adds no exchange. The independent gate keeps its permits on another cluster, so it takes one permit for each batch, stages one receipt in the batch's transaction and confirms after the commit. It has its own stated budget, outside the counts of DR-15. A host or graph that cannot run fails at startup or publication with a stable diagnostic.
+### 5.1 Durable records and capabilities (DR-10)
 
-**One cutover.** An unknown schema shape is refused at startup, and there is no down migration, so 4.1.0 and 4.2.0 hosts cannot share a database.
+Embedded and managed hosts start with the same format 5 schema, program resolver and conditional write path. Reject unsupported schema versions or missing capabilities before accepting work. Use restricted execution roles. Only the matching kernel functions may write. Enforce tenant isolation, bounded inputs, constrained search paths, uniqueness and exact affected-row counts in PostgreSQL.
 
-1. Stop every 4.1.0 host. A host that is left running can still fail an overdue run that it does not know (B-3), and its inline commits still work.
-2. Take a verified backup. It is the only way back.
-3. Run the migration. It refuses while another Bifrost session is connected.
-4. Start the 4.2.0 hosts.
+| Authority | Key | Essential state |
+| --- | --- | --- |
+| Control | tenant, bucket | Policy digest, cell, epoch, pending move, immutable decision log |
+| Control | tenant, catalog epoch | DR-9 owner, activation, retirement, adapters, deployment set, cut participants and acknowledgements |
+| Control | tenant, resource, budget version | Limit, unit namespace, initial issuance, frozen participants and resize decision |
+| Cell | tenant, bucket | Installed assignment, epoch, open/closing/sealed state, move ID and seal marker |
+| Cell | tenant, catalog epoch | Verified immutable programs, adapters and deployments, active authorization and barrier state |
+| Domain | Run and visit keys | Runs, generations, visits, signals, queue, attempts, checkpoints, barriers, ledger, review and receipts |
+| Domain | tenant, origin domain, invocation ID, direction, message kind | Immutable envelope, fingerprint, inbox decision or outbox progress, claim, next attempt |
+| Domain | tenant, origin domain, invocation ID | Target binding, run or tombstone, decision, result digest and origin visit correlation |
+| Cell | tenant, resource, unit ID | Ownership version, state, holder, transfer, durable release evidence |
+| Cell | tenant, resource, transfer ID | Exact unit/version set, peers, debit or credit receipt, delivery status |
+| Cell | cell, pool, lane | Writer term, durable version, next ordinary turn and decision evidence |
+| Control | authority, configuration, term | Voter set, candidate, boot identity, fence evidence, confirmed prefix and immutable winner |
+| Recovery | authority, recovery epoch, batch | Permit, transaction receipt and confirmation state |
 
-- A server start does not upgrade a populated older store by itself. Today one new replica would migrate the schema under running 4.1.0 replicas.
-- Released function names whose contract changes are dropped, not replaced: start and finish, hand-off, queued claim and expired claim. A forgotten 4.1.0 host then fails those calls.
-- A host that cannot resolve a program never writes a business outcome for that run.
-- Claim functions do not filter by format. Every host that can open the database knows every format in it.
+Derive buckets from protected keys or use a narrow indexed side relation. Keep cell-level permit ownership out of domain snapshots. Packet handlers must compare the stored target, caller and fingerprint on conflict. A matching ID alone is insufficient. Index unconfirmed outbox rows by due time, pending obligations by domain, and free rights by resource. Partition cold receipts separately only with identical uniqueness and retention semantics.
 
-**Runs in the kernel tables continue.** 4.1.0 server runs, and the embedded runs that 4.1.0 already ran on the kernel, are rows in `bifrost_server`. They stay in place. Their graph digests and activation identities still resolve, and the new format column has a default for them.
+### 5.2 Prepare, authorize, apply, confirm
 
-A 4.1.0 server wrote `Waiting` for any next node without a dispatch, with no visit and no wake time. The new protocol needs a visit for each wait. One adoption step, at the first 4.2.0 start, handles each such run:
+[Figure 3 · From planner to confirmed grant](figures/bifrost-runtime-r14.html#kernel)
 
-- A signal or approval wait gets a visit. Its deadline counts from the run's `updated_at`, the time of the transition into the wait, so the authored timeout does not restart. A buffered signal wakes the run.
-- A sleep gets its duration from the pinned worker and counts from the same time.
-- If that worker is not available, or the node is one that the server cannot run for a legacy graph, the run moves to `ReviewRequired` with a reason.
+1. Authenticate and derive the stable domain. Resolve a cached assignment. Obtain the pinned program with the resident grant or a batched snapshot. Resolve cold misses once per tenant, digest and semantics. Evaluate selectors, adapters and the plan before opening the kernel transaction. Never cache authoritative mutable state across replicas.
+2. Place the proposal on a bounded lane for its database and pool. Include original operation ID, semantic fingerprint, scope, expected authority, input evidence, required guard values, proposed delta and typed successor. Batch independent items only. One run participates once per batch. Keep DR-7's 128-item and byte limits for wait inputs.
+3. For a scheduled drain, first lock the lane row by stable key and compare writer term and version. Acquire transaction gates in canonical order for tenant catalog, budget and placement where applicable. Ordinary writers take shared gates. A controller sealing or replacing authority takes the corresponding exclusive gate. Verify installed state and expected epochs in a **fresh statement after acquiring the locks** at READ COMMITTED. Compute the bucket from protected keys. Reject a stale route even if the run is absent. A request cannot enroll an unauthorized bucket. Use the same gates on bulk claims, renewals, maintenance, schedules, inboxes, outboxes, privileged repair and control installations.
+4. Preserve DR-7 order within the gates. Take history and child-order advisory locks, generation, run, visit, signal, child link or barrier, queue, slot, intent, pool and tenant count in phases with deterministic key order. Serialize competing invocation decisions by an invocation advisory key in the first advisory phase. Lock rights last in resource and unit order. A transfer that holds rights never goes back for a run or pool. Admission taking pool locks first must skip every conflicting earlier lock. Discover candidates without authority, then revalidate under these gates. A skipped row proves neither absence nor capacity.
+5. Check generation, revision, node, status, applicable visit, attempt token, recovery authority, deployment and domain equality. Sample `clock_timestamp()` once after the locks for time decisions. Equality with expiry is stale. Derive relative deadlines from that sample. Use planner time only for recorded logical decisions. Drive all dependent writes from accepted rows. A stale item has no effects. Roll back the batch on impossible cardinality or violated internal consistency.
+6. Write the accepted state, evidence, rights transition and successor in one commit. Return one result per item. Expose a grant, acknowledgement, transfer or message only after durable confirmation under section 9. Recheck that the lease is usable before invoking a handler. Ambiguous completion goes through reconciliation with the original identity and matching evidence before any retry that could duplicate work.
 
-Adoption is idempotent and can resume after an interruption. Each run is adopted in its own transaction, and its visit or its review reason is the marker. A run that is not yet adopted has no recovery binding (U-12), so the server starts no run and applies no input until adoption ends. Worker registration and discovery stay open, because adoption asks a pinned worker for a sleep duration. It is not a standing scan.
+A gate can use namespaced transaction-scoped shared advisory locks and an exclusive administrative lock. Sort and deduplicate the actual lock IDs. Collisions serialize unrelated work. Bound distinct keys per batch and use try-locks to isolate busy groups. A higher isolation caller may retain a stale snapshot after waiting, so refuse movable enlistment above READ COMMITTED until a separate proof exists. See [PostgreSQL locking](https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS) and [statement snapshots](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED).
 
-**Runs in Marten documents do not continue.** This is an accepted breaking change, because the product has no production deployment yet.
+**Lease checks (DR-17).** Apply this same lock, clock and compare sequence to carrier rotation and parking, memo writes, effect journal and session updates. Lock the row that actually owns the live lease. A generation lock alone cannot exclude a lease replacement. Stale means zero changes to counters, evidence, attempts, cursor and delivery. Report the typed stale outcome. Exercise an owner replaced while blocked and a lease expiring during a lock wait as well as wrong scope, valid and already expired claims.
 
-- The migration does not read the document tables and leaves them in place.
-- There is no drain gate and no converter.
-- The changelog has a "Breaking:" entry, and the consumer notice says to finish or cancel those runs on 4.1.0 first.
+For rotation, delayed parking, session commit and renewal, and both carrier-backed and kernel-backed memo writes, lock exactly the live representation. Refuse ambiguous backing. Renewal never shortens a lease. Lock before reading or inserting a memo, recheck ownership on retry and use a fresh read when a concurrent unique-key winner was invisible to the insert. Serialize rotation, cancellation and renewal publication in memory. Ignore late success and failure for a previous rotation epoch. Settle every rotation on error and run user callbacks outside the gate.
 
-**Migrations.** Workflow migrations 1 to 3 are released and frozen. Migrations 4 to 7 are in no tag, so they are edited in place, and one new migration, 8, holds everything else. Stack 639 adds no workflow migration. If a tag does contain migrations 4 to 7 when the work starts, they are not edited. Their changes go into migration 8, as new function versions that drop the old ones.
+### 5.3 Successor matrix (DR-8)
 
-### DR-11: Route by job contract
+```mermaid
+flowchart TD
+  D["Accepted dispatch proposal"] --> P{"Target requires a carrier?"}
+  P -->|Yes| I["Write one allocator intent"]
+  I --> A["Allocator claims, charges and confirms a grant"]
+  P -->|No| S{"Compatible held slot or reserved target with all rights?"}
+  S -->|Yes| G["Rotate or grant in the transition"]
+  S -->|No| Q["Write a durable queue row"]
+  Q --> C["Dispatcher claims and confirms a grant"]
+  G --> H["Confirm the transition and grant"]
+  A --> W["Recheck lease before worker I/O"]
+  H --> W
+  C --> W
+```
 
-- A worker advertises job key, version, and request and result schema ids with digests. This is one optional field in the existing discovery manifest, with the capability token `portable-jobs.v1`. With that token, a worker can register without a service document.
-- Pool, recovery policy and tenant never come from the worker. The program states the first two, and the authenticated call states the third.
-- Deployment rows stay the one source. One per-tenant epoch covers deployments, programs, pointers, owners and adapters. It changes in the same transaction as each write.
-- A change on one replica is used by another at its first request after the notification arrives, or within 100 ms without a listener. The database checks protect correctness in the gap. Unknown keys have a bounded negative cache.
-- The router picks a deployment that is not draining and matches the pinned contract exactly, records it on the attempt, and never uses the default handler address. A replica set is one address behind a load balancer.
-- A worker is safe to retire only when each job that an unfinished program can still reach has another deployment.
-- Worker and dispatcher roles bind to job, pool and schema contracts. Only the coordinator binds to the program digest. A change to a guard therefore needs no new worker build.
-- One stored deployment that does not compile is quarantined and reported. The server still starts.
+The intent, direct grant or queue row is written with the state change. Claiming an intent or queue row is a later transaction. Caller-owned starts and waits always defer dispatch until their owner commits.
 
-### DR-12: The managed host is complete
+Each row is one logical transition over at most one **existing** run. Multiple such transitions can share a physical commit. Neither the planner nor worker code executes in these transactions.
 
-- The server plans portable runs in process, through `Bifrost.Durable`, with the shared planner and the shared composition functions. All 11 primitives work. A portable run makes no `bindings:evaluate` call, and any entry node starts without a worker call.
-- Every portable outcome, including failures, goes from resident state to one lane call.
-- The server serves several pools. Each has its own dispatcher, lanes, limits and timed waits. Publication rejects a pool that the host does not serve.
-- The server refuses `precomputedStart`. On a portable run it discards a worker's continuation, keeps the result, counts the event and logs the deployment, so a wrongly built worker is visible. Workers receive the projected input and return the result. State does not cross the wire.
-- Server catalogs that are not portable keep worker-supplied continuations and batched binding evaluation, because the server has no delegates for them. Both kinds of program produce a proposal, and everything after that is one path. A legacy graph that needs fork, subworkflow, compensation or emission on the server is refused at registration. Today it would stop in `Waiting`.
-- An authenticated approval route is added. Actor and grants come from the principal, and the tenant check is part of the route.
-- Publish, activate, start, signal, approve, register and operate each have a policy.
+| Operation | Commit at home | Follow-up |
+| --- | --- | --- |
+| Same-pool job | State and lease rotation, transfer held charge once | Dispatch confirmed resident grant |
+| Cross-pool job | State, release old slot, bind reserved target and rights if eligible, otherwise queue | Target claims if queued |
+| Carrier pool | State, release and allocator intent only | Allocator grants through the same admission checks |
+| Retry, sleep, approval, signal | State, release, durable due row or visit and timer, wake if already eligible | Due claim or wait application |
+| Local child or fork | State, links or barrier, new runs and queue rows | Independent local claims |
+| Child or arm settles | Own terminal state, outcome, grouped barrier decrement and final parent wake | Parent separately plans the join |
+| Compensable success, rollback | Own ledger update with accepted state and successor | Merge arm entries by recorded time, arm index and step |
+| End or emit | Terminal state, release, projected emission receipt when required | At-least-once relay with stable message identity |
+| Remote invocation | Waiting visit, release and request outbox | Request relay, target acceptance |
+| Remote target finishes | Terminal decision and reply outbox | Result relay |
+| Remote result arrives | Deduplication, durable input and correlated wake, or late-result evidence | Origin separately plans the continuation |
 
-**Transport.** Worker addresses must match an operator's allowlist, checked when a connection opens, and redirects are off. A server without mutual TLS must name its one tenant and refuses every other tenant. Mutual TLS is the fast secured path, because it works with step sessions. HMAC signs whole bodies, so it cannot sign an open stream. It gets key ids for rotation. The tenant of a callback comes from the authenticated connection: the mutual TLS identity or the HMAC key id. The lease token is one claim that the store checks together with tenant, invocation, generation and work (U-10). It is never the boundary alone.
+A newly accepted approval commits the decision and successor together. `DecidedNotAdvanced` recovers an already recorded decision. Resume rebinds the visit and wake to the current generation under lock. A completed subworkflow follows its declared `Next` continuation. Delayed parking under a live lease must write a valid durable retry and release the old slot immediately, even for a fast-path carrier. Materialization, effect authorization and effect observation all repeat the post-lock live check.
 
-### DR-13: The TypeScript SDK is its own package
+**Choose the successor route before applying the same-pool shortcut.** Supervised, isolated, quota, fairness, relaxed and batch pools that require a carrier get one allocator intent. The ordinary queued claim skips these pools. Writing only a queue row there would strand the job. A plain pool needs no carrier even after failure or a wait. Reuse a compatible held slot on rotation, bind a reserved target slot and rights on direct transfer, or persist a queue row when capacity is unavailable. Retry, wake, compensation, rerun and reclaim each acquire or inherit capacity.
 
-`@lvlup-sw/bifrost-contracts` is a data package that consumers pin for its schemas. A client and an HTTP/2 worker are runtime code with their own defects and API. In one package, each SDK fix would publish a new contracts version, and the contracts gate ties a version to an unchanged schema.
+Record compensation evidence on the executing run under its accepted attempt. Keep arm state in its final checkpoint and store only the small outcome on the barrier. History reads require no new history write or full state load. A failed dispatch followed by pure reductions and an end remains failed. An explicit recovery outcome such as a successful fallback dispatch can change that settlement.
 
-- The SDK is `@lvlup-sw/bifrost`: authoring, client and publisher, worker. Apache-2.0. Node 22 and 24.
-- It ships in the product release train with the product's version, so SDK 4.2.0 talks to server 4.2.0. `LevelUp.Bifrost.Client` and `LevelUp.Bifrost.Server.Sdk` already ship this way under the same licence. No third release train is added.
-- It depends on an exact version of `@lvlup-sw/bifrost-contracts` for all types and validators, and writes none by hand. The contracts release comes first, as it does today.
-- Its source is in `contracts/sdk/`, with its own `package.json` and lockfile. The CI triggers for `contracts/**` already select the steps that test it, so the pipeline file does not change. It can move to a top-level folder later with one pipeline change.
-- The server's start, signal, approval, memo, deployment and program bodies move to TypeSpec, because today they are hand-written twice in C#.
-- The builder uses the domain words of the C# catalog (`defineWorkflow`, step, dispatch, approval). It never uses node, edge or graph (U-4).
-- The worker uses the existing handler protocol over `node:http2`: discovery, execute, memo, effects and reusable step sessions. It does not advertise binding evaluation or metered execution.
-- JavaScript drops duplicate keys when it parses, so the canonicalizer scans the source text for them.
+History is derived from checkpoints, visits, links and receipts. Store one outcome per arm. Aggregate newly accepted arms per barrier before advancing its count. Only the transition to the final count inserts a parent wake. A parent continuation runs later under its own revision fence.
 
-### DR-14: Record the decisions that this reverses
+### 5.4 Wait inputs (DR-7)
 
-Two accepted records exclude a user-facing expression language: the [state-ownership design](2026-12-09-bifrost-state-ownership.md) and the [server-mode decision record](../adrs/2026-12-09-u1-server-mode-and-continuation-fusion.md). [`kernel-v1.md`](../architecture/kernel-v1.md) also says not to add a parallel vocabulary.
+These are logical operations in the format 5 schema. The dispatcher submits a signal without a proposal first. For a waiting run the result supplies the inputs needed to plan.
 
-A new decision record gives the reason: pure decisions must survive without the author's process. It limits worker-supplied continuations to catalogs that are not portable, opens phase 4 of #395, and states why the action predicate language is not reused (it reads ontology properties, not JSON paths). It also corrects the claim that the server already runs through `DurableCoordinator`. The older records link to it.
+| Operation | Contract |
+| --- | --- |
+| `read_workflow_snapshots_v1` | One statement for an array of runs, no row locks. Returns run key, generation, revision, status, node, origin, pinned digest, newest checkpoint, visit, next eligible signal and database time. Program bytes come once for each distinct digest that the host does not hold. For a run that waits on a child link or barrier, it also returns the index, outcome and final checkpoint state of each settled child or arm. For a join or rollback, it returns the ledger entries. The byte limit of the batch covers all of it |
+| `register_wait_v1` | Commits the wait, its visit and its timer together, and releases capacity. If an eligible signal is buffered, it also stages a run-ready wake |
+| `apply_wait_inputs_v1` | Takes typed arrays, up to 128 runs and a byte limit. Returns one result for each item. Serves approvals, signals, timers and parent wakes |
 
-### DR-15: Keep or improve every optimization
+**Results.** A closed type with a required match (U-19). `Applied`, `Duplicate`, `DecidedNotAdvanced`, `Buffered`, `WaitingForDecision`, `Stale`, `Busy`, `Conflict`, `Forbidden`, `NotFound`, `Superseded`, `Terminal`, `Expired`, `NotDue`, `Invalid`. `Stale`, `WaitingForDecision` and `DecidedNotAdvanced` carry a fresh snapshot. When the run still waits and an eligible signal is buffered, `Applied` and `register_wait_v1` return that signal with the new revision and database time. The host already holds the new state, so it decides and applies with no claim and no read. The run-ready row stays as the wake after a crash.
 
-**Rules on the hot path.** Each row names a mechanism that exists today and what this design must not do to it.
+1. Validate each payload independently on the host and with `pg_input_is_valid` in SQL. On a known abort caused by an individual payload, split and retry. Reconcile an unknown outcome before resubmitting.
+2. Return `Busy` for a locked generation or run. Retry the same proposal with backoff. After 50 ms of contention use the store-and-wake path for signals. A stale revision requires replanning. A stale assignment requires rerouting.
+3. Use `SKIP LOCKED` for shared lanes. Hold blocked job outcomes and renewal work in a separate bounded queue. Recover through the attempt protocol on host loss. A blocked commit never becomes a failed handler result.
+4. Follow the phases in section 5.2 for the whole batch. Sort by `COLLATE "C"` and use `FOR NO KEY UPDATE` for runs. Distinguish absent from locked in a later statement.
+5. Sample the database clock after locking. A decision already accepted for the same visit retains its original time and actor.
+6. `Duplicate` for a decision means the run left that visit. `DecidedNotAdvanced` returns the saved outcome, ID, actor and time. Plan again and apply under that decision ID without retesting its deadline.
+7. Buffer valid early signals on a live run. Recompute one `workflow_queue` row from the earliest eligible input or deadline. The visit owns the deadline. Retry, sleep and dispatch wake times remain independent.
+8. A pending visit with an eligible signal always has a durable wake. Separate admission and due-wait indexes so overdue timers cannot inflate the admission scan.
+9. Compare signal name and payload under the run, name and delivery ID across generations. Compare approvals by visit and decision ID. Changed content conflicts. Bind each start to its declared replay policy and immutable identity.
+10. After three lost races, store the signal and wake together under the run lock or return retryable `Busy`. A reserved slot can authorize an immediate successor in an owned transaction. Without one, enqueue.
 
-| Mechanism | Today | Rule | Result |
+**Enlistment.** Use one authorized same-home connection, one domain and READ COMMITTED. Send savepoint, apply and release in one `NpgsqlBatch`. Hold authority gates through the owner's commit. Enqueue only. No direct grant, publication or remote call inside the transaction. Retry the whole transaction on `40P01`. Business rows move with their domain or require fixed placement. A remote outbox row can join the commit. The target's business change cannot.
+
+**Publication authority.** An enlisted participant can stage through a savepoint. Only the owner can commit or roll back the outer transaction. Even when coalescing, keep strict inserts by full service, run and sequence identity. Roll back a failed stage to its savepoint or abort the unit. Keep result arrays and counters private until commit. Discard staged notifications on rollback. An outer callback is a hint and may be absent. Discover the committed receipt independently and apply section 9 before publishing. A caller cannot issue its own confirmation token.
+
+An emitting end writes `workflow_emission_receipt` and the projected payload with the terminal decision. A relay retries the same message and destination after an ambiguous acknowledgement. Where receiver deduplication is promised, commit inbox evidence, business effects and the contiguous checkpoint together before acknowledging. An optional transactional adapter must enlist its durable outbox write in the owning transaction. No external send runs inside it.
+
+### 5.5 Decision failure and review (DR-5)
+
+| Cause | Input | Run |
+| --- | --- | --- |
+| A signal payload does not fit the pinned schema, and no adapter applies | Refused at delivery, or discarded with a receipt if it was buffered | Keeps waiting |
+| A job result does not fit | Stored as evidence | Final failed outcome. The authored retry does not run. `ReviewRequired` if an effect permit is open |
+| A limit, an overflow, or a fault of the program | Stored, not consumed | `ReviewRequired`, with program digest, node key, limit and input identity. The slot is released in the same commit |
+| Start, schedule input or selector fault before run creation | A start stores nothing. A schedule occurrence is settled as failed | No run. The schedule continues |
+
+The run uses the existing `ReviewRequired` status with a reason. Signals continue to buffer during review.
+
+An operator has two ways out, on both hosts:
+
+- **Migrate.** The run moves to another program with a new generation, a target node and an adapter from the old state schema. The host evaluates the adapter. A failure leaves the run unchanged.
+- **Abandon.** The run becomes `Cancelled` under the generation fence. Abandon closes its visit and queue row, records the actor and reason, and refuses while an effect permit is open. A child or fork arm releases its parent in the same commit.
+
+Retain the original evidence, generation and outstanding remote correlations during review. Resolve open effects before permitting an operation that would destroy their owner. Migration uses a checked adapter between supported programs. It never asks a worker to supply the new state.
+
+### 5.6 Restart with empty memory
+
+A missing pin or unavailable deployment is an infrastructure condition. Keep the obligation discoverable and alert the operator. A sweeper cannot turn the missing activation into a failed business outcome.
+
+Declare evidence, discovery index and permitted next operation for every durable position. Scan bounded pages on startup and periodically even with empty queues. Use tenant and service isolation, expiring repair claims and the existing due timer. Preserve reclaim and timed-scan demand across gate contention. Escalate repeated failures to review with evidence intact.
+
+| Position found | Recovery action |
+| --- | --- |
+| Queued, delayed, sleeping or executing | Claim eligible work, consume a matching due token, or reconcile saved outcomes before reclaiming an expired attempt |
+| Waiting for a decision, child or effect | Use the saved decision, participant evidence or review path. Retain original due instants |
+| Registration interrupted | For an auxiliary registration that spans commits, persist a generation- and revision-scoped repair marker with the original position. Clear it only with the matching cursor or applied decision. Normal wait entry remains atomic |
+| Paused or in review | Preserve reason and continuation. Require authorized resolution |
+| Terminal with outstanding deliveries | Complete delivery without running the workflow again |
+
+A scheduled occurrence uses its recorded calendar instant, time zone, policy and version. Check live ownership against the database clock. Normalize timestamp precision and UTC at the codec. Use monotonic elapsed time for local waits. Replacement fences stale occurrences and preserves the ordered checkpoint across gaps.
+
+## 6. Remote invocation protocol
+
+[Figure 5 · R42 between two accounts](figures/bifrost-runtime-r14.html#invoke)
+
+`InvokeRemote` is an explicit durable request and result. Ordinary fork, child and rollback keep local semantics. The source may react to a committed rejection, failure or cancellation. Any compensating remote work is another explicit idempotent invocation. There is no distributed rollback or atomic join.
+
+```mermaid
+sequenceDiagram
+  participant A as Account 101 in A
+  participant X as Retrying relays
+  participant B as Account 201 in B
+  A->>A: A1 commit wait and request R42, release slot
+  A-->>X: Claim confirmed request
+  X->>B: Deliver R42 with original fingerprint
+  B->>B: B1 commit inbox and local start or rejection
+  B-->>X: Acknowledge after confirmation
+  X->>B: Retry R42 if acknowledgement lost
+  B-->>X: Return stored decision
+  B->>B: Local jobs, waits and settlements
+  B->>B: B2 commit terminal result and reply R42
+  B-->>X: Claim confirmed reply
+  X->>A: Deliver result R42
+  A->>A: A2 commit input receipt and wake
+  A-->>X: Acknowledge after confirmation
+  A->>A: A3 plan and commit continuation once
+```
+
+**Envelope.** Bind protocol version, tenant, origin domain and run, originating generation and visit, logical invocation ID, target domain and scope, workflow key and version, request and result schema digests, immutable input, authorization context and message kind. Hash canonical semantic fields and bytes under a versioned, domain-separated encoding. Keep transient addresses, credentials, placement epochs and transport attempts outside the fingerprint. A cancel names the original request fingerprint. Authenticate both peers, check the target grant and content limits, and bind the sender to the origin. Initial scope is intra-tenant only.
+
+**A1.** Allocate the invocation identity from recorded planner facts, scoped to this logical visit and occurrence. Preserve the same ID in the wait, outbox and retries. Pin the requested contract. A repeated commit against the old revision cannot create another invocation. Relays claim committed rows with expiring, fenced claims, resolve the target's current home and retry with bounded backoff. An acknowledgement updates only the sender's delivery record.
+
+**B1.** Serialize by invocation key. On first receipt, validate policy, schema, immutable target and currently authorized compatible activation. Pin the selected target digest and bind one target run identity. Insert inbox and local start or queue atomically. An existing unrelated run at that key is a conflict. A permanent authenticated refusal commits a terminal rejection and reply together. Capacity pressure, missing authority or unavailable catalog yields retry without acceptance. Route a misdelivered packet to the authoritative target derived from its authenticated request. Reject a conflicting target before any local inbox insert. Separate target inboxes cannot enforce global uniqueness for a forged second address. A byte-equivalent duplicate returns the recorded decision even if the default activation has changed. A content mismatch is a conflict with audit evidence. Authentication failure discloses no existing receipt.
+
+**B2.** Target completion and cancellation compete under the same invocation and run fences. Select exactly one terminal decision and immutable reply. If cancellation arrives first, persist a pre-start tombstone and cancellation reply, so a delayed request cannot launch. If already running, record cancellation intent and settle under the target's cancellation policy after resolving open effects. A late cancel returns the existing decision. A source timeout can trigger a durable cancel and a status query. It proves nothing about execution at B.
+
+**A2 and A3.** Validate the expected peer, contract, invocation and result fingerprint. Commit one receipt plus one eligible input and wake under the origin visit fence. If the origin has advanced or been replaced, retain late evidence without waking a different generation. Repeated replies return the original receipt. A3 consumes the input once under revision and visit checks. A deterministic reducer failure leaves it recoverable. Keep outstanding obligations accessible after origin cancellation or review. Refuse an operator migration that loses correlation with a live invocation. If ordered delivery is declared, persist sequence and missing predecessors, request retransmission and block release across gaps. Default ordering is per invocation only.
+
+**Recovery and retention.** Scan due outboxes, expired claims, unresolved cancellation and accepted invocations lacking progress. A crash after any commit restarts from its durable successor. Requests and replies can cross in flight. A reply may arrive before a request acknowledgement. Keep decisions, fingerprints, tombstones and transfer receipts indefinitely in the first profile. Compact only with a later protocol proving a durable low watermark across senders, backups, moves and retries, plus rejection of older input. Bound pending bytes and publication rates, reserve response capacity on acceptance and backpressure new work before exhaustion. Deleting old deduplication evidence by age alone re-enables duplicates.
+
+## 7. Distributed admission control
+
+### 7.1 Conserved rights
+
+For each hard divisible dimension, the tenant budget authority creates exactly L uniquely numbered units in a non-reusable namespace. Treat the authority as the first holder. Assign through the same transfer protocol as a cell. At a consistent logical cut, classify each unit once.
+
+```text
+L = unassigned + inTransit + free + reserved + active + uncertain
+reserved + active + uncertain <= L
+```
+
+A debit with no matching committed credit is in transit. A credited unit belongs to the receiver even if its acknowledgement is lost. Historical receipts are evidence, never extra units. A dashboard assembled from asynchronous observations cannot establish this equation. Reconstruct each version chain or take a coordinated cut for audit. This adapts [Balegas et al.'s bounded counter](https://arxiv.org/pdf/1503.09052) to explicit, durable ownership transfer.
+
+**Charge.** Under the local admission locks, reserve every required dimension together or grant none. Bind a unique holder to each charge. A host's worker reservation is additional to the durable right. Transition free → reserved → active. A same-pool rotation changes the holder conditionally, with no free interval. Release exactly once by matching holder and unit version. Double callbacks, cancellation and stale completion cannot release a successor's charge. Local reservations that never reach SQL are released by the host owner. Durable reservations have a recovery binding and a fenced release path.
+
+**Define the resource.** A logical lease limit bounds current authorizations. For a physical job or external spend limit, a lost worker may still consume the resource. Move the charge to uncertain until independent evidence proves termination or settlement. Require a provider-side fence, idempotency or enforced ceiling as appropriate. A lease timeout alone cannot free uncertain consumption. Refuse hard physical promises that the provider cannot enforce. Keep independent recovery permits separately from capacity rights.
+
+**Queueing.** Preserve the U-14 locked census for allocator pending and unscheduled starts. Acquire the pool lock before the count statement, filter saturated tenants before candidate limits, and exclude timed waits from that start budget. If a hard pending limit spans cells, allocate a separate set of rights. A caller-owned enqueue that cannot take the required locks must use a preallocated, transactionally consumed producer allowance or be refused for this policy. Never let a retry, wake, settlement or cancellation depend on fresh external start admission. Reserve independent connections, scheduling service, durable space and recovery capacity for accepted work.
+
+**Avoid circular wait.** Release execution rights at remote wait entry. Before accepting a root reserve enough bounded continuation storage for its local obligations. Classify remote starts separately with protected service for already accepted requests and replies. Require an acyclic dependency order and a positive service allocation at every supported depth, or reject the policy. A wait retaining the only right required by its callee is invalid. A zero limit intentionally pauses progress.
+
+Share producer admission per data source. Cancellation and late callbacks release each reservation at most once. A local worker holding the last permit must yield or use a nonblocking acquisition. It cannot wait for itself. Cross-pool changes order pool locks by stable key.
+
+### 7.2 Transfer, resize and fairness
+
+1. Request a transfer of a specific set of free units from A to B. Use a stable transfer ID bound to tenant, resource, source, destination, budget version and exact ordered list of unit IDs with prior and next ownership versions. Each holder has a unique predecessor certificate per unit, rooted in issuance.
+2. A locks the units in order, verifies free possession and the expected versions, consumes local spendability and appends the immutable debit and delivery obligation atomically. A conflicting transfer loses. Only a durably confirmed debit can be sent.
+3. B accepts an authenticated debit addressed to B from the preceding owner. Validate the issuance and transfer chain, namespace, version continuity, participant authority and fingerprint. Verify missing history against durable certificates before crediting. Commit one credit receipt and the owned units atomically. A unique key on resource, unit and incoming ownership version plus immutable transfer receipts prevents reuse. Check the exact receipt first on replay, even after onward transfer. A stale version never overwrites a higher one.
+4. A records the acknowledgement for delivery cleanup only. A lost reply triggers a retry or receipt lookup. Never refund by timeout. To reverse, complete the credit and make a new transfer back. Unavailable peers strand capacity. Rebalancing policy may use observed demand, minimum reserves and hysteresis without granting spend authority.
+
+For T, A begins with 1–8, B with 9–12. Assume six active at A and four at B.
+
+| Cut | A active / free | In transit | B active / free | Uncertain | Total |
+| --- | --- | --- | --- | --- | --- |
+| Initial | 6 / 2 | 0 | 4 / 0 | 0 | 12 |
+| A debits 7 and 8 | 6 / 0 | 2 | 4 / 0 | 0 | 12 |
+| B credits, ACK lost | 6 / 0 | 0 | 4 / 2 | 0 | 12 |
+| Duplicate, then B grants both | 6 / 0 | 0 | 6 / 0 | 0 | 12 |
+| One physical job loses contact | 6 / 0 | 0 | 5 / 0 | 1 | 12 |
+
+[Figure 6 · Follow units 7 and 8 through a lost acknowledgement](figures/bifrost-runtime-r14.html#permits)
+
+```mermaid
+flowchart LR
+  F["Freeze new charges, issuance and debits"] --> D["Drain existing obligations"]
+  C["Credit prior debits at original recipients"] --> D
+  S["Settle or reconcile existing charges"] --> D
+  D --> V{"All participants accounted for and consumption fits?"}
+  V -->|No| P["Stay frozen and keep recovery open"]
+  P --> D
+  V -->|Yes| R["Stage free retirements or fresh issuance"]
+  R --> A["Commit version once and reopen on that version"]
+```
+
+**Resize.** Stop intake at each participant before waiting for existing transactions to drain. Freeze issuance, new charges and new transfers under the old version. Drain in-flight debits through their original destinations and permit settlement. Reconcile all units. For a decrease, wait until consumption fits, retire enough exclusively free units and activate the new limit under one control decision. For an increase issue fresh IDs once. Stage changes before deciding, reopen only on the recorded version, and preserve holder bindings. Report pending until the cut is safe. No unreachable participant may be presumed empty.
+
+The receive path for an already committed debit must remain enabled during the freeze. Authenticate the original transfer certificate and recipient even when the invocation has moved to a different cell. A moved invocation may need a separate transfer to fund its new home. A promotion must preserve historical credit receipts, including those for retired units. Blocking all inbound credits causes the circular wait reproduced in section 12.
+
+Strict FIFO belongs to a single admission authority for the declared eligible-claim order. A strict global order spanning cells needs a separately specified sequencer and gap protocol. Refuse it here. For relaxed policies schedule locally using configured shares, age and occupancy. Measure starvation and quiet-tenant delay. Exact rolling rate, nonfungible quotas and hard financial limits require separate contracts. Never infer them from a concurrency proof.
+
+## 8. Catalog cuts, placement and recovery
+
+### 8.1 Catalog authority
+
+Preserve DR-9's one owner per tenant/workflow name, service-wide pointer CAS, never-deleted pinned bytes, retirement of new starts only and exact adapter evidence. Extend DR-11's tenant epoch to a replicated authorization barrier. The control transaction updates the authoritative catalog and epoch together. Every local projection is either closed or enforces that decision for affected operations.
+
+1. Reserve a change ID and expected epoch. Serialize with moves, budget reconfiguration and changes to participants. Stage immutable bytes and manifests everywhere. Validate service ownership, schema compatibility, reachable remote contracts and worker coverage for unfinished runs. Quarantine invalid deployments.
+2. Mark affected intake as closing on each participant before waiting for exclusive access. New entrants must observe this fence. Wait for already authorized transactions to commit or abort under the catalog gate. Existing workflows retain their pins and can resume after activation without having to finish first. Include starts, schedules, remote acceptance, routing, grants, replay or operator paths that rely on changed policy. A state-changing authorization check must see the current installed epoch. Allow pinned progress only where authorization is independent. Default to a full tenant pause if the dependency set is unclear.
+3. Collect durable closure receipts. Commit the service-wide decision and next epoch by compare-and-set. Install and reopen each participant at that epoch. A pre-decision abort is itself a durable mutually exclusive decision. Reject stale install and reopen commands using the operation ID, phase and monotone local high-water mark.
+4. Refresh caches via notification and DR-11's bounded fallback. A cache hit never reopens a closed gate. An unreachable old participant blocks the cut. After the decision, a lagging participant remains closed until recovery. During a directory outage continue only previously installed, independently authorized work.
+
+Check deployment key, version, request and result schema IDs and digests on every new attempt. Keep tenant, pool and policy with the authenticated authority. Pin the selected deployment to the attempt. Drain existing streams under the agreed policy. A worker can retire only with coverage for every remaining reachable job. Pinned programs never fall forward to a new default.
+
+### 8.2 Offline bucket move
+
+[Figure 7 · Seal, copy, decide and enable](figures/bifrost-runtime-r14.html#move)
+
+**Concurrent moves.** Serialize registration of moves and tenant-wide cuts on the tenant control row. Track a separate durable operation per bucket. Reject a second active operation for the same bucket. Release the control transaction after registration. Disjoint moves may then copy and activate independently, including opposite directions between the same cells. Update only the named assignment by expected epoch. Replacing a cached tenant map can erase another controller's seal. A pending tenant-wide change stops new move registration and waits for the registered set to empty before beginning its cut. Keep cell rights outside copied snapshots and serialize any shared resource changes separately.
+
+Movement preserves logical identifiers and pinned bytes. It changes the authority to mutate them.
+
+```mermaid
+sequenceDiagram
+  participant C as Control PostgreSQL
+  participant A as Old home A
+  participant B as Dormant home B
+  C->>C: Reserve move M at epoch e
+  C->>B: Prepare disabled target
+  C->>A: Close bucket intake and finish active writes
+  A->>A: Exclusive gate, seal and record final marker
+  A-->>C: Durable closure proof
+  A-->>B: Copy sealed bucket and evidence
+  B-->>C: Durable verified manifest
+  C->>C: Decide M once, B at e plus 1
+  C->>B: Enable exact assignment
+  B-->>C: Confirm, publish route and resume
+```
+
+- **Prepare.** Persist source, destination, bucket, expected epoch, schema, tenant policy and operation ID. Close intake and new grants for this bucket only. Finish or durably requeue in-flight work, classify ambiguous attempts and wait for enlisted transactions to commit or abort. Keep recovery paths open until sealing. Check every sibling in the bucket. Refuse the move while any domain holds any active, reserved, uncertain or pending-budget charge tied to A. Resolve those charges before sealing. Cell rights stay at A. Give B sufficient free capacity independently. A long-running or uncertain effect can block mobility.
+- **Seal.** Take the exclusive placement gate after prior writers finish. Recheck no bound charges, claims or outstanding local writers. Commit a tombstone and final marker. Fenced paths include direct SQL permissions, schedule generators, delayed callbacks, outbox claims, independent recovery gates and background repair. Already sent packets may still arrive and deduplicate. A sealed A rejects every stale operation, including a missing-run start.
+- **Copy and verify.** Bind each chunk to the sealed move ID, table, key range and digest. Reject inconsistent duplicates. Verify complete coverage without gaps or overlaps against the source manifest. Copy all domain rows, generation floors, uniqueness evidence, program pins, deployment references, clocks and absolute deadlines, pending inbox/outbox records, cancellation, emission, effect and review evidence. Include compatible business data or refuse movement. Rebuild indexes. Verify schema, row counts and canonical per-table digests, sequence floors, references, queue reachability and control versions. Keep B dormant and stop copy access before activation.
+- **Decide.** Require confirmed source seal and destination manifest for this move. CAS exactly one irreversible decision. Enable B only for that committed assignment under its own gate. Redirect stale routes and resume expired obligations. Preserve tombstones and monotone assignment history. A delayed enable after a later move must fail against the newer local phase or seal.
+- **Recover.** Before decision a recorded abort disables and invalidates the staged B and permits A to reopen at a fresh epoch. After commit recover B forward. Returning to A requires a new move. Ambiguous control commits are read by move ID. Silence from A cannot substitute for its seal. If the decision or durable history is unavailable, stay closed.
+
+This protocol can pause a bucket for the entire copy. An online variant would need a consistent snapshot plus ordered change capture through the final seal, bounded retained WAL and proof that every stream is applied exactly through that marker. It is outside this proposal's acceptance scope.
+
+## 9. Durability and failure model
+
+Assume non-Byzantine services, authenticated commands, crash and restart, arbitrary message loss, duplication, reordering and delay, network partitions and a trusted operator boundary. Model clock skew explicitly. Leases rely on a qualified database clock and monotone fencing tokens. Budget transfers and writer changes never rely on wall-clock expiry. Preserve absolute deadlines on moves. Gate activation on clock health and refuse tighter real-time guarantees than measured uncertainty permits.
+
+For the proposed HA profile, tolerate loss of one availability zone without loss of acknowledged history. Require synchronous WAL flush in a separate zone for every authority, prohibit asynchronous fallback, fence the old primary before promotion and prove the chosen successor contains all required history. Stop writes when that cannot be shown. Apply this rule to control PostgreSQL too. See [PostgreSQL synchronous replication](https://www.postgresql.org/docs/16/warm-standby.html#SYNCHRONOUS-REPLICATION) and [failover](https://www.postgresql.org/docs/16/warm-standby-failover.html).
+
+A canceled backend waiting for replication can leave locally visible changes that a promotion loses. See the [Patroni replication caveat](https://patroni.readthedocs.io/en/latest/replication_modes.html) and the reproduced history in section 12. A successful local read or SQL result alone cannot release an irreversible effect, a duplicate acknowledgement, a grant, a move proof or a budget credit. Treat interrupted replication waits and uncertain driver outcomes as unconfirmed, even when the local statement succeeded. Require a verified synchronous commit acknowledgement on the valid timeline or a fresh synchronous claim or confirmation write covering the earlier WAL on that timeline. Confirm identity and current authority again. If status cannot be established, retain uncertainty.
+
+**Election and membership.** Use a separately fenced control directory to serialize votes. Persist one vote per voter, configuration and term. A three-member configuration needs a majority. Enter and leave joint membership with majorities of both old and new sets, each time advancing the configuration ticket. Suspend new elections during the change. Reject votes from retired members and stale tickets. Protect the directory itself with independent writer exclusion.
+
+Before authorizing a candidate, exclude the old boot and sessions, prevent restart from retired storage and verify system identity, lineage and replay coverage. Commit the winner by compare-and-set. Retain the exact term, boot, candidate, voters, configuration and positions used for that decision. Later observations cannot rewrite the winning fence. Keep admission closed until the promoted writer has the required synchronous protection. A timeout or a majority alone cannot fence a writable database.
+
+**Recovery authority.** If an independent recovery authority is required, acquire a permit before the batch, stage its receipt in the same transaction and confirm after durability. Hold uncertain permits until reconciled. This permission to write, a tenant capacity unit and a queue slot reserved for recovery have different owners and lifetimes.
+
+| Failure | Safe response | Progress dependency |
+| --- | --- | --- |
+| Host dies before commit | Roll back, reclaim by lease or durable queue | A qualified scanner and capacity |
+| Commit response disappears | Reconcile original key and fingerprint, including the original attempt | Durable history or qualified recovery |
+| Worker disappears during an effect | Preserve evidence and quarantine uncertain usage | Provider proof, idempotent recovery or operator review |
+| Directory unavailable | Serve installed open authorities only. Block cuts and new assignments | Control recovery |
+| Cell or network unavailable | Other homes use only their own rights. Retain pending messages | Eventual delivery and intact target history |
+| Restore or divergent timeline | Isolate before accepting traffic. Reconcile against external placement, transfer, message and effect evidence | Restore the missing history or remain quarantined |
+
+Independent point-in-time rewind can resurrect a spent right or forget a remote acceptance. Forbid independent writable restores. If cross-cell evidence cannot be reconstructed, require a coordinated recovery cut and explicit reconciliation with external systems. Losing all durable copies is outside the safety claim.
+
+**Promotion and work recovery.** Reconstruct all affected grants from the protected prefix. Rotate the writer term, invalidate stale attempts and move every unresolved physical execution to uncertain while keeping its charge. The recovery owner must reconcile each provider outcome or enter review before retry or release. A confirmed receipt can resolve a lost response. An absent receipt alone cannot prove an external action did not occur.
+
+[Figure 8 · Visibility, writer exclusion and retry](figures/bifrost-runtime-r14.html#failover)
+
+## 10. Correctness obligations
+
+These are proposed distributed obligations, scoped to this design. They do not allocate new repository-wide U numbers. A safety obligation must hold in every reachable state, including a partition. Progress requires the explicit assumptions below.
+
+| ID | Required property | Enforcement and negative control | Related rules |
 | --- | --- | --- | --- |
-| Group-commit lanes, 128 runs | 0.1805 statements for each embedded run, limit 0.20 | A same-pool step or finish is one lane call and nothing else. No query for owner, pointer, retirement or epoch at a start | Kept |
-| One-exchange hand-off with lease rotation | 1 exchange | The hot statement keeps its plan shape. Only its lock clause gains `SKIP LOCKED`. A ledger entry is a second statement that runs only when the batch has one | Kept |
-| Finish and start in one call | 44 parameters, one of them unread | The unread one is removed. Settlement and ledger work runs before the pool lock | Kept |
-| Lane pacing and low-depth bypass | Three locks in each depth test | One atomic depth counter for all four lanes | Improved |
-| Approvals and signals | 6 and 8 exchanges embedded, at least 5 and 13 on the server | Reads and writes are both batched | Improved to 2 |
-| Cross-pool hand-off with direct admission | 3 exchanges, not batched | One batched function that still grants the lease when the target has room | Improved to 1 |
-| Direct lease on a sleep wake | Granted in the same commit | The apply function keeps it and extends it to approvals and signals | Improved |
-| HOT updates and compact rows | HOT ratio at least 0.99. 4,526 WAL bytes for each embedded run, 4,249 on the server | One `smallint` on the run. No new column on the checkpoint | Kept |
-| Carrier elision | No allocator row for a fused run | In a plain pool, a run never uses the allocator for a successor, also after an approval, a signal or a failure. A pool that needs a carrier writes one row | Kept, and extended to failures |
-| Resident payload and parsed state | A hand-off reads and parses nothing | Parsed state, overlay, counters and the compiled plan stay in a host-only field, apart from any wire type | Kept |
-| Index-pinned and generic plans | Pinned for batch functions | Each new function pins its planner settings and probes by key | Kept |
-| Wake elision and one timer | An idle host is quiet | Relay and parent work use the existing counters and timer. No new poll | Kept |
-| Reusable HTTP/2 step sessions | One stream for each run | Portable steps use the reusable session. A stream goes back to its pool when a run changes deployment | Kept |
-| Worker continuation in the commit | One exchange for each step | In-process planning keeps one exchange and removes state from both directions | Improved |
-| Zero-call start | Only for a dispatch entry with simple input | Any entry node | Improved |
-| Evaluation | 36 KB and about 25 µs for six pure nodes | 2 KB and about 0.2 µs | Improved |
-| Fork settlement | Each arm rewrites all arm states | One small row for each arm | Improved |
-| Result checks | Several passes over each result | One pass for duplicates, schema, `NUL`, exponents and size | Improved |
+| D1 | At most one writable cell per bucket, including after restore | Local gate through commit, sealed source before decision. Omit the seal and resume an old writer | U-10, U-13, DR-17 |
+| D2 | Every required mutable predicate of an accepted local operation has one home or an explicit protocol | Compiler manifest plus kernel checks. Put a child in another domain or split an absence check | U-10, U-15, DR-6/8 |
+| D3 | A committed transition advances the expected revision once and records exactly the required successor set | Guarded writes and affected-row checks. Accept an expired grant or omit the final wake | U-10, U-12, U-16, DR-7/8 |
+| D4 | Every escaped action has durably confirmed evidence with matching authority | Commit owner and confirmation fence. Publish before rollback or after an unconfirmed local read | U-11, section 9 |
+| D5 | One semantic identity has one accepted fingerprint, target start, terminal decision and applied result at most | Unique evidence and decision lock. Replay after a move or erase a pre-start cancellation | U-13, U-17 |
+| D6 | Each issued unit has exactly one logical state. Total charge never exceeds the effective limit | Versioned escrow and holder checks. Replay credit after return, refund on timeout or release a newer holder | U-14, U-15 |
+| D7 | Old authorization cannot be used after a committed cut. Existing runs keep their pins | Closure receipts, epoch gate and immutable resolver. Leave a disconnected writer open | U-10, U-13, DR-9/11 |
+| D8 | Every accepted nonterminal state has sufficient durable evidence and a discoverable next action, including operator review | Closed successor table and recovery index. Remove the only intent or outbox | U-12, U-19, DR-5 |
+| D9 | Routing, elapsed transport time and host replacement cannot change a replayed plan or create new time authority | Ordered facts, canonical bytes and locked clock. Read placement or ambient time in the planner | U-16, U-17, DR-2/4 |
+| D10 | Each background action belongs to a live lifecycle owner and remains subject to store fences | Track, stop intake, cancel, join and dispose loops. Resume a stale relay after host replacement | U-18, U-19 |
 
-Items from #616 that rewrite the same lines are included: the depth counter, the flat plan on the table of #632, the single validation pass, and the smaller portable frames. Its other items stay out, because they change lines that this work does not touch.
+### 10.1 Engineering rules (DR-16, DR-18 and DR-19)
 
-**Count gates** run inside existing test projects, with no new CI step:
+The [repository catalog](../architecture/invariants/README.md) governs U-1 through U-9.
+
+| Rules | Review decision |
+| --- | --- |
+| U-1, U-2, U-3 | Keep the pure SQL kernel boundary. Ontology stays self-contained and analyzer-only. MCP contracts are unchanged |
+| U-4, U-5 | Both SDKs use workflow terms such as dispatch, approval and child. Keep graph terminology in compiler internals. Preserve public diagnostic identities across validation tiers |
+| U-6, U-7 | Seal descriptors by default. Reducers return new immutable state, including nested values |
+| U-8, U-9 | Accept symbol and CLR identities at the authoring boundary. Use portable keys, versions and digests on the wire. Record removed members in the API baseline and breaking changes in the changelog |
+
+U-10 through U-19 below are proposal rules. Separate identity types and restricted capabilities prevent misuse. Build checks catch recognizable bypasses. Exercise each dynamic condition against a deliberately broken control.
+
+| When a change… | Accountable owner | What the build must prevent | What a live test must establish |
+|---|---|---|---|
+| U-10 · Changes protected state | Store for that resource | Independent writers and commands missing the expected claim | Replaced or expired owners cannot write |
+| U-11 · Stages or publishes work | Transaction owner | Publishing a stage or committing someone else's transaction | Rollback leaves no escaped effect. Lost acknowledgements reconcile. |
+| U-12 · Parks durable work | Transition and recovery owner | A position without required evidence or a recovery binding | A fresh host can discover the next action |
+| U-13 · Creates or carries identity | Domain that issues the identity | Substituting unrelated identifiers or using history as authority | Identity survives exactly the intended retries and handoffs |
+| U-14 · Consumes a bounded resource | Owner of the physical budget | Dispatch outside the admission boundary | Competing producers conserve capacity |
+| U-15 · Implements a capability | Provider and contract owner | Missing required members or scenario bindings | Each implementation meets independent expectations |
+| U-16 · Makes a time-dependent decision | Planner, host or store responsible for that decision | Unapproved clocks or entropy in deterministic logic | Time is sampled at the correct decision point |
+| U-17 · Accepts a replayable request | Request codec and receipt store | Omitting required identity or content evidence | Duplicate, conflict, rollback and gap outcomes are distinct |
+| U-18 · Starts background work | Host lifecycle owner | Untracked launches and admission through the draining view | Old references and callbacks cannot affect a replacement |
+| U-19 · Introduces an outcome | Domain defining the transition | Missing required data or unhandled cases in closed consumers | Invalid external combinations are rejected consistently |
+
+Use one capability catalog to bind every supported operation to its implementation and conformance cases. Inspect generated and handwritten paths together. The following BFI checks are requirements for the implementation.
+
+| Check | Reject | Required path |
+| --- | --- | --- |
+| BFI001 | A new raw persistence executor or protected mutation outside its declared owner | Typed conditional store command |
+| BFI002 | Commit, rollback, transaction extraction or ownership conversion by an enlisted participant | Stage through the enlisted view and return to its owner |
+| BFI003 | Direct dispatch, acknowledgement or publication from a staging path via a restricted sink | Durable intent or receipt-consuming publisher |
+| BFI004 | Untyped identity parameters or explicit default identities at protected internal boundaries | Domain identity created by an approved codec |
+| BFI005 | Ambient time or entropy in designated deterministic code | Recorded inputs or approved clock for this domain |
+| BFI006 | Direct execution or bypass of a bounded writer in a capacity-managed component | Reservation-taking executor or owner-run operation |
+| BFI007 | A declared durable position lacking evidence, discovery or recovery binding | Complete the position registration |
+| BFI008 | Direct timer or detached launch in a managed component outside its lifecycle owner | Tracked loop or owned scheduler |
+| BFI009 | Fallback consumption of a protected closed outcome that would hide an added case | Required visitor or total match |
+| BFI010 | Static provider with missing capability implementation, duplicate mapping or missing required test binding | Declare supported capabilities and provide each required member and test adapter |
+
+Test valid consumers and invalid source, wire and storage inputs. Run conformance through the public entry points for both hosts, with real migration schemas and least-privilege roles. Verify refusal paths leave no observable mutation. A new optimized writer inherits the same contract.
+
+Load the internal analyzer through the shared build for all product projects. Keep it out of consumer packages. Fail on a missing analyzer, duplicate diagnostic ID, uncovered successor or a required negative fixture that compiles. Track public surfaces and check generated bindings against installed functions. Never silently weaken a required provider capability.
+
+**Closed outcomes.** Use distinct variants with required data and total consumers. Refuse contradictory status flags, a missing successful result, a delivery acknowledgement without evidence, a budget refusal without a reason or an effect observation without its matching intent. Validate provider capability sets at registration and startup.
+
+**Conformance.** Require seeded histories evaluated against an independent model for local, embedded and managed execution. Compare attempts, state, history, terminal outcome and effect multiplicity. Distinguish raw sends from receiver effects. Include lock-wait expiry, savepoint failure, lost acknowledgement, schedule replacement, cold restart, conflicting replay and a late callback after host replacement. Each case needs a broken control that fails for the expected reason. Exercise a mixed C# and TypeScript invoice in the server test suite. Missing Node, a required database fixture or an empty selection fails the required check. These are implementation acceptance rules, separate from section 12's model results.
+
+**Host lifecycle.** Revoke the running generation before draining. Retain resources through the last waiter, releaser and callback. Repeated stop and disposal converge. Distinguish idle, saturated, disconnected, stalled and draining hosts. Record oldest due work, uncertainty, stale claims, admission refusals, replay conflicts and repairs without identifiers or payloads in metric labels.
+
+### 10.2 Progress
+
+Safety must hold even when communication stops. Durable work remains discoverable during a partition. Progress additionally needs restored authority, sufficient capacity, storage and compatible workers, eventual retransmission, fair service and finite provider or operator resolution. A permanent outage can leave a safe obligation pending. The precise modeled service guarantee is in section 12.
+
+The [fixed-ring proof](../../verification/distributed-workflows/Continuity.lean) selects the first eligible class and resumes after it. In a ring of K classes a continuously eligible member can miss at most K − 1 productive selections. The order survives promotion. This bound requires the same ring and selector. It does not extend automatically to class churn, elapsed time or mixed batches with rejected heads.
+
+The [repeated-partition check](../../verification/distributed-workflows/Continuity.tla) assumes recurring full connectivity and **strong fairness** of intermittently enabled fence, claim, promote and serve actions. Weak fairness permits losing connectivity just before each promotion. The `Weak` and `Unhealed` controls reproduce starvation. The bounded invocation check in section 12 uses different fairness assumptions.
+
+## 11. Execution and batching
+
+### 11.1 Flat combining
+
+[Flat combining](https://people.csail.mit.edu/shanir/publications/Flat%20Combining%20SPAA%2010.pdf) amortizes synchronization by letting one producer drain a local lane. Each host can elect a drainer. PostgreSQL remains the serialization point across hosts.
+
+1. Publish immutable proposals into bounded per-lane queues. Separate enlisted transactions, destinations, incompatible contract versions, isolation requirements and recovery traffic. Partition hot lanes by a stable hash of the contention key. Give each tenant a fair share of drain opportunities. Avoid one tenant-wide combiner.
+2. A producer that wins the idle-to-draining transition takes the ready items up to the item, byte, distinct-lock and time limits. Test immediate flush for isolated arrivals and retain pacing for bursts. Allow short coalescing only with measured slack before the oldest deadline or lease expiry. At handoff clear ownership and recheck pending work to prevent a lost wake. Cap consecutive drains so other lanes run.
+3. Collapse exact duplicates by logical ID and fingerprint. Report conflicting inputs separately. Carry an ordinal for every caller. Choose at most one transition per run and preserve causal order. Acquire the existing lock phases once in canonical order and recheck authority under the gates. Derive outcomes, receipts, charge releases and successors exclusively from accepted rows. A busy group can retry on a separate queue. An aborted transaction publishes no successful item.
+4. Complete each waiter only after confirmed commit. Caller cancellation after submission cannot erase an accepted item. On an unknown outcome reconcile by stable operation ID before retrying. A combiner crash can lose queued memory. Durable input or caller retry must reconstruct the work. Keep lease renewal, reconciliation and transfer credits schedulable even while new grants are frozen.
+
+[Figure 4 · A mixed drain with a locked arm, duplicate and one winner](figures/bifrost-runtime-r14.html#batch)
+
+The drainer must publish ownership release and recheck pending work under the same synchronization as producers. A producer arriving after the drain snapshot must be seen by this drainer or elect the next one. Keep the original pacing policy as the default pending qualification. Fair selection, recovery reservations and durable turns apply wherever promised, independently of the fill heuristic.
+
+### 11.2 Scheduling and recovery
+
+**A fill target controls waiting. It never caps a ready drain.** Let B be the hard batch cap, L the minimum target and p the size of the last confirmed batch. The prototype stops waiting at `min(B, max(L, 2p))`. It also stops on a quiet queue, an absolute fill limit, an old ordinary request or an urgent recovery head, whichever comes first. Sample age from the original due time. A new arrival can reset the quiet timer only. Leave the target outside correctness-critical state. A cold owner can safely start at B.
+
+Use two independent reservations. Reserve admission capacity so that a saturated ordinary publisher cannot prevent recovery from entering the lane. Reserve selection capacity so that admitted recovery work actually runs. Neither introduces new tenant escrow rights. For a snapshot with n ordinary and r recovery requests and a recovery floor F strictly between zero and B, select
+
+```text
+ordinary = min(n, B − min(F, r))
+recovery = min(r, B − ordinary)
+```
+
+Take up to F recovery heads first, then ordinary heads in tenant rotation, then any remaining recovery work that fits. Keep FIFO order inside each class. Hold the admission slots until the batch outcome is known. A recovery-only drain leaves the ordinary cursor unchanged. If k eligible recovery items precede a request, it must receive service by committed drain `floor(k / F) + 1` from the first snapshot that includes it. This bound counts drains that honor the floor with accepted, continuously eligible items and assumes arrivals join at the tail. A locked or stale item returning `Busy` cannot count as successful service. A stuck provider needs a resolution path. Never hold the commit connection during provider I/O.
+
+**One lane version per accepted drain.** Read the durable cursor on startup and takeover. Derive its successor from the last accepted ordinary tenant. Check writer term and expected lane version under lock and record the new turn, version, receipt set and job advances in one transaction. Order competing operations consistently. A rollback changes none of them. The benchmark deliberately accepts only independent new items and aborts an incomplete drain. A lane accepting a subset derives its next turn from that subset and preserves the DR-7 `Busy` retry path. An entirely rejected batch leaves the cursor and version unchanged. Use the order in section 5.2 for every lane writer, including takeover. A producer may never wait for the lane row while holding a gate or item lock. The final-arm fixture measures a separate delivery ordinal.
+
+For an all-or-nothing drain after a fenced promotion, reconcile the exact outstanding IDs, attempts and image before publishing. All matching receipts and the expected advanced version complete the callers. With the old version, no receipts and the same validated input state, rebind claims to the new term and retry. Stop on a mixed result, unknown lineage, conflicting digest or unexpected version. For a lane designed to allow partial success, reconcile every ordinal against its own receipt and original claims, then replan only unresolved items. A version by itself cannot identify a commit. This simple decision assumes one outstanding batch per lane. Persist a decision identity or retain a receipt chain before allowing concurrent lane writers.
+
+### 11.3 Hot path (DR-15)
+
+Retain low-depth bypass, a single atomic depth counter, immediate direct dispatch when admissible, lease rotation, fused finish and start, resident payloads, carrier elision for eligible pools and reusable HTTP/2 sessions. Validate result size, duplicate keys, forbidden NULs, exponent form and schema together. Keep mutable rows compact, avoid indexing frequently changed columns and target a HOT update ratio of at least 0.99. Check batch query plans at small and large widths. Share one next-due timer per pool and coalesce notifications.
+
+Use the ordinary paced lane for independent jobs where the contract permits it. When promising durable rotation or recovery service, require the cursor and both reservations. A short queue may skip the fill wait only. Every path still validates the same claims. A scheduled source with known due times may collect eligible work directly at selection. Arbitrary publishers need admission queues. Never scan beyond the due frontier or infer ownership from an in-memory schedule.
+
+| Boundary | Constraint on the optimized path |
+| --- | --- |
+| Start and handoff | Fold pointer, retirement and epoch checks into the authorized call. A warm same-pool outcome, including failure, needs one lane exchange without a separate lookup or worker planning call |
+| Lock footprint | Keep the hot handoff plan keyed and set-based. Prepare accepted settlements and conditional ledger work before taking the pool lock where the lock protocol allows. Skip the ledger statement for an empty ledger batch. Keep fresh reads after gates even inside one exchange |
+| Storage | Preserve the one-small-integer run metadata budget and unchanged checkpoint layout for the reference workload. Keep placement, obligations, rights and scheduling metadata in separate indexed records. Measure their writes and WAL as part of the distributed path |
+| Memory and I/O | Keep plan, counters, parsed state and overlay host-local. Do not reparse on handoff or transmit workflow state. Share the lane group depth counter and existing timer for relay and parent wakes. Avoid per-obligation polling |
+| Plans | Pin planner settings where needed. Inspect indexed probes at representative small and large batch sizes, including generic plans. Verify parity between generated and installed SQL |
+
+| Operation | Work that can be shared | Boundary to preserve |
+| --- | --- | --- |
+| Planner reads and dispatch | Group snapshot reads by cell and pinned program. Reuse immutable decoded programs and preallocate proposal buffers | Validate each revision and epoch at commit. A batch never advances a run twice |
+| Allocator and escrow | Acquire several free units under ordered locks. Replenish local reserves in chunks with low and high watermarks | One conditional binding per holder. Debit and credit remain separate confirmed transactions. Keep the exact certificate and receipt for every unit and drain the original recipient during a freeze |
+| Inbox, outbox and result delivery | Group relays by destination and contract, combine accepted results under the existing parent barrier | Preserve invocation identity, item fingerprints and per-item acknowledgements. A lost response retries the same IDs. The source cannot infer success from a partial transport response |
+| Bucket movement | Stream bounded chunks into disabled staging, parallelize disjoint buckets, verify each manifest before deciding | Keep the source sealed, preserve every pin and receipt, exclude wallets and rate-limit copying by WAL and replica lag. Pre-copy while writable needs a separate delta protocol |
+| Independent small exchanges | Compare pipelining with larger local transactions when network latency dominates | Maintain explicit sync and error boundaries, as in [PostgreSQL pipeline mode](https://www.postgresql.org/docs/16/libpq-pipeline-mode.html). Pipelining alone cannot provide atomicity across cells |
+
+## 12. Verification
+
+### 12.1 Five guarantees and their scope
+
+The verification target is the observable history of the protocol. Treat the authority, budget and invocation transitions as one system. An accepted history must preserve all five properties at once. A completed safety proof covers the transition relation under its premises. A checked fixture demonstrates correspondence for the observed schedule. Neither certifies an unmodeled runtime.
+
+[Five.lean](../../verification/distributed-workflows/Five.lean) describes the confirmed state of any number of invocation keys, buckets and numbered units. [History.lean](../../verification/distributed-workflows/History.lean) adds provisional transactions, loss, confirmation and publication. Its `composition` theorem preserves the joint invariant and the history of already published results across arbitrary finite sequences. No safety proof requires eventual delivery. [FiveWitness.lean](../../verification/distributed-workflows/FiveWitness.lean) constructs a successful execution from initialization through two-dimensional admission, lost settlement, retry, movement of the origin, activation, application and release.
+
+| Guarantee | Lean result | What fails when the guard is broken |
+| --- | --- | --- |
+| Exclusive authority and policy (D1, D7) | `exclusive`, `mandate`, `fenced` and `fixed`. Epochs increase on reinstallation. A charged target cannot move. The original request pin survives the cut. | A stale caller inserts a missing key after A → B → A, a delayed enable restores B, or a cut changes the pin. |
+| Valid durable decisions (D2, D3, D4, D9) | `legal`, `correct` and `survives` connect [checked planning](../../verification/distributed-workflows/Locality.lean), [guarded payload installation](../../verification/distributed-workflows/Persistence.lean) and permanent receipt evidence. The same instruction and logical facts determine one proposal. | A split auxiliary predicate, premature ACK or omitted final wake violates the durable state. |
+| Invocation uniqueness (D5) | `increasing`, `once` and `noDuplicate`. A key binds one immutable request. The target can start once. Cancellation before start skips that milestone. Once chosen, the answer is immutable. Receipt and application separately check the origin visit. | A canceled target revives, a conflicting reply overwrites evidence or an old visit wakes its replacement. |
+| Capacity (D6) | `preserve` and `budget` prove simultaneous backing, disjoint holders and a finite bound per dimension. `creditDuringFreeze`, `receiver`, `noReplay` and `staleRelease` preserve the transfer chain. Uncertainty keeps every charge. | Partial grant, refund on loss, credit rewind, blocking an owed credit or freeing a replacement's charge. |
+| Recoverability and service (D8, D10) | `recover` gives a durable next action for each open phase. `advances` connects confirmed transitions to the [durable turn order](../../verification/distributed-workflows/Continuity.lean). `completes` uses strict phase progress to prove eventual application or late disposition. | Forgetting the obligation, resetting the turn, accepting an old host or starving the quiet class. |
+
+The inductive proof uses logical records per key. Each endpoint advances in its own transaction. The confirmation relation orders successful actions at their serialization points. D10 is modeled through stale authority and durable service. Joining real host threads is an implementation requirement. A provisional entry is invisible to that relation until revalidated and covered. The model keeps one such outstanding entry per site. [Prefix](../../verification/distributed-workflows/Prefix.lean) independently handles arbitrary log suffixes. A recorded answer remains valid history even when the original ticket can no longer issue writes.
+
+The proof assumes authenticated immutable identities, checked pinned IR and bindings, atomic local commits, complete transfer of the sealed logical image, old-writer exclusion and retention of the confirmed prefix. Provider evidence is required to settle uncertain work. The budget counts issued units in the selected dimension. The progress theorem needs eventual registration and continuous eligibility of stalled work, including sufficient capacity, retransmission, resolution and access to the store. While a key is eligible some class must eventually complete a turn. The proof uses the durable turn order to show which waiting key gets served. This gives no latency bound during an outage. The SQL evidence covers the local schedules in sections 12.3 and 12.4.
+
+[ProofAudit.lean](../../verification/distributed-workflows/ProofAudit.lean) requires 123 named theorem declarations spanning safety, progress, constructive witnesses and replay. The runner checks that every Lean source is enrolled. It compiles them in dependency order and checks transitive axiom dependencies, including private lemmas, allowing only `propext`, `Classical.choice` and `Quot.sound`. An injected false axiom was rejected. The separate Z3 checks cover 12 arithmetic and finite-set queries.
+
+**What connects the models.** [History.check](../../verification/distributed-workflows/History.lean) revalidates the entry against its ticket, original request, phase and funding before installation. The proof starts at decoded instructions and bindings. A logical binding must preserve **domain equality** before mapping to a bucket. Two different domains that hash to the same bucket pass a bucket-only comparison. Reject that case as an ordinary child even if it would fit in one SQL transaction. Neither source-language lowering nor hash injectivity follows from the locality theorem.
+
+[Five](../../verification/distributed-workflows/Five.lean) treats the request book as immutable, models a confirmed installation and a policy cut as abstract steps, and takes the inventory of issued units as input to its budget bound. Deriving that inventory from a numeric limit, collecting closure records, moving bytes, retaining a WAL prefix and excluding a writer are separate obligations. Their focused models and PostgreSQL schedules test those boundaries. The composition theorem does not turn an operator's assertion of exclusion into a physical fence.
+
+### 12.2 Composition and failure controls
+
+[Five.tla](../../verification/distributed-workflows/Five.tla) explores one focal invocation, two resource dimensions, three wallet sites, two target moves, one origin move, a catalog cut, one lost tail, a shrink, regrant and two continuously backlogged ordinary classes. Recovery can run independently. [FinalArm.tla](../../verification/distributed-workflows/FinalArm.tla) computes winners and the cursor by accepted ordinal. The [ordered overlap test](../../verification/distributed-workflows/Overlap.tla) forces the failures into one history. A disabled step before its terminal state fails the run.
+
+TLC 2.19 explored **14,144 distinct states** with 87,585 generated and depth 26. The same graph passed all five temporal branches under the weak fairness assumptions in `Five.Fair`. Those assumptions cover administrative steps, start, staging, confirmation, publication, receipt, application, service and release of the replacement charge. Safety was checked separately without fairness. The 35-step forced history also passed. It exercises loss of an unconfirmed settlement, provider resolution, both endpoint moves including a return to A, an obsolete visit, a debit credited during a freeze, onward transfer, regrant, a delayed credit and an old holder's release.
+
+The runner requires six reachability witnesses. It also requires 18 broken variants to violate the named property. Sixteen fail safety or transition checks and two fail progress. The latter starve the quiet class or block an inbound credit while a freeze waits for all transfers to drain. These are exhaustive results within the bounds above.
+
+The companion models vary the dimensions held small in that graph. The distinct state counts below are per configuration. They cannot be added to obtain a larger joint proof.
+
+| Model | Distinct states | Additional coverage |
+| --- | ---: | --- |
+| [Unified](../../verification/distributed-workflows/Unified.tla) | 89,560 | Data movement, outstanding transfers, freeze, recovery and reply application |
+| [Multi](../../verification/distributed-workflows/Multi.tla) | 6,796 | Three cells and two calls, concurrent copy and transfers |
+| [Multi, wider configuration](../../verification/distributed-workflows/verify.py) | 98,376 | Four cells and three calls, including all three charges uncertain during a shrink |
+| [Pipeline](../../verification/distributed-workflows/Pipeline.tla) | 576 | Five commands, error propagation and rollback between sync boundaries |
+| [Shared](../../verification/distributed-workflows/Shared.tla) | 2,074 | Calls sharing a bucket, competing candidates and combined settlement |
+| [Continuity](../../verification/distributed-workflows/Continuity.tla) | 2,784 | Partitions, repeated changes of writer and service of backlogged classes |
+| [Adaptive](../../verification/distributed-workflows/Adaptive.tla) | 18,960 | Filling, durable rotation and reserved service |
+| [Authority](../../verification/distributed-workflows/Authority.tla) | 48,756 | Membership, decisions and retained fence evidence |
+
+[Adaptive.lean](../../verification/distributed-workflows/Adaptive.lean) proves the fill bounds under advancing ticks, the reservation split, the recovery drain bound and reconstruction of the cursor after promotion. [Compact.lean](../../verification/distributed-workflows/Compact.lean) proves that a summary with distinct guarded receipts and input ordinals refines the serial settlement. It also proves order preservation and the recovery floor for collection of an ordered due prefix when the previous batch has resolved and dedicated capacity is available. This says nothing about how quickly an OS schedules the watcher.
+
+### 12.3 PostgreSQL visibility and confirmation
+
+[The SQL function](../../verification/distributed-workflows/final_arm.sql) commits the cursor with the accepted arm updates. [The probe](../../verification/distributed-workflows/arm_probe.py) holds job 30 in a second backend and submits `[8, 30, 19, 19, 18]` after arms 8 and 18 have settled. Exactly the first occurrence of 19 wins, at ordinal 3.
+
+| Observation on PostgreSQL 16.10 | Last arm present | Wakes | Cursor | ACK released by observer |
+| --- | --- | ---: | ---: | --- |
+| Before batch and after outer rollback | No | 0 | 2 | No |
+| Canceled synchronous wait, local primary | Yes | 1 | 3 | No |
+| Disconnected standby, then promoted writer | No | 0 | 2 | No |
+| Second retry racing the uncommitted winner | No | 0 | 2 | No |
+| Confirmed winner on both copies | Yes | 1 | 3 | No |
+| Duplicate retry and cold restart | Yes | 1 | 3 | Yes |
+
+The duplicate labels in figure 4 explain why those inputs lost. The fixture encodes already-settled and repeated items as stale, separate from busy and accepted. The cursor here is **a winning input ordinal** in [FinalArm](../../verification/distributed-workflows/FinalArm.tla). The scheduling cursor in section 11 identifies **the next ordinary class**. For a mixed batch, first compute the ordered winners, then derive the turn from the last accepted ordinary class. Rejected ordinals and recovery-only drains cannot move that turn. The final-arm test alone does not verify tenant fairness.
+
+The old term returned five route refusals. The racing retry returned five busy results. The duplicate returned no new acceptance. A fresh session found the wake without a notification. The observer controls ACK release. The rows, transaction results and replication warning come from PostgreSQL.
+
+[ArmCheck.lean](../../verification/distributed-workflows/ArmCheck.lean) computes the expected states through the kernel transaction function and pairs them with reachable worlds from the composition proof. [ArmJoint.tla](../../verification/distributed-workflows/ArmJoint.tla) checks the eight [captured observations](../../verification/distributed-workflows/arms.json) while stepping the joint model. Both tools reject an early ACK, an old-term write, a second accepted arm, a missing wake and a cursor advanced past the winner.
+
+### 12.4 Other database boundaries
+
+| Exercise | Observed outcome |
+| --- | --- |
+| [Caller and prefix](../../verification/distributed-workflows/foundation_probe.py) | Seal waited through outer commit and rollback. Stale routes failed. Independent replication interruptions discarded unconfirmed suffixes while retaining earlier receipts covered by a fresh synchronous marker |
+| [Payload and membership](../../verification/distributed-workflows/assurance_probe.py) | All 17 modeled successor outcomes replayed. Changed headers and bytes, incomplete descriptors and hidden absence failed. A joint-stage control promotion retained the winning evidence. Old sessions, stale votes and a second winner were excluded |
+| [Cross-cell move](../../verification/distributed-workflows/cells_probe.py) | Copied a 64 KiB payload with its pin, cursor and inbox between private primaries. Old and premature writes failed. Promotion preserved both concurrent grants and dropped the tentative reply. Credit during a freeze, retirement, duplicate settlement and reordered replies left one application per origin |
+| [Shared bucket](../../verification/distributed-workflows/shared_probe.py) | Two promotion candidates competed. The observer compared the combined and handoff histories, including the surviving receipts, with the models |
+
+The three-cell rerun yielded 29 TLC snapshots and 28 Lean snapshots after combining the placement decision and enablement. A separate [two-promotion test](../../verification/distributed-workflows/continuity_probe.py) restored each confirmed turn, rejected both stale terms and committed each of three slots once.
+
+The local fence uses process exclusion and storage quarantine. The SQL fixtures test actual PostgreSQL behavior, including lock waits, WAL loss and physical promotion. The trusted inputs are the authenticated principal, checked instruction and binding environment, complete copy, correct old-writer exclusion, durable confirmed prefix and provider evidence. Local tests do not establish those properties for an external infrastructure provider. A real implementation must preserve these preconditions and the modeled serialization points.
+
+## 13. Performance
+
+### 13.1 Acceptance criteria (DR-15)
+
+Count on a warm, authorized home with capacity available unless specified. Count a lane call once even when it contains multiple logical transitions. Track cross-domain transport, control changes, confirmation fences and recovery separately. Never remove a required check to meet a count.
 
 | Operation | PostgreSQL round trips |
 | --- | --- |
@@ -963,117 +876,79 @@ Items from #616 that rewrite the same lines are included: the depth counter, the
 | Child or last arm settles | 1, then 2 for the parent |
 | Each further buffered signal in a chain | 1 more |
 
-Also gated by count: at most 0.20 statements and 4,750 WAL bytes for each embedded run, and 5,400 WAL bytes for each server run. A portable run may differ from a legacy one by 2%. Allocation is equal for 1, 6 and 100 pure nodes. A hand-off parses no state. A portable three-step run opens one stream. An idle host sends no more statements than v4.1.0 does. One tenant's open transaction does not delay another tenant. With 10,000 run-ready and overdue timer rows in a pool, start admission reads the same number of buffers as with none.
+On the embedded reference workload budget at most 0.20 statements and 4,750 WAL bytes per run. Budget 5,400 WAL bytes per managed run. Require constant allocation for 1, 6 and 100 pure nodes, no state parse on handoff, one stream for a three-step run and no increase in idle traffic over the pinned baseline. A transaction on one tenant must not block another's unrelated work. Admission should read the same number of buffers with 10,000 unrelated overdue timer and ready rows as with none.
 
-**Timed gates** run once, on one T2 VM, before the tag, with the paired harness in `verification/benchmarks/postgres-dispatch/`. The arms are the v4.1.0 packages, `main` before this stack, v4.2.0 legacy and v4.2.0 portable. Each must keep 97% of throughput, with at most 10% more p99 latency and CPU. If the variation is above half the limit, the result is "no signal" and needs more rounds. The old gate, a ratio against `UseWorkflowKernel = false`, ends with that switch.
+For comparable timed runs require **at least 97% throughput, at most 110% p99 and at most 110% CPU**. Report no signal when either arm's population coefficient of variation exceeds 1.5% for throughput or 5% for latency or CPU. Compare medians within paired blocks. Full-workflow qualification uses a dedicated T2 host and pinned external controls for released packages, the pre-change tree and the prior executable path alongside the candidate. No compatibility implementation belongs in the candidate.
 
-**Acceptance.** The mixed-language invoice test runs in `tests/Bifrost.Server.Tests`, which CI executes. `tests/Bifrost.Scenarios` is in no CI lane. The test fails, and does not skip, when Node is missing.
+Keep the 2% per-run comparison with the prior execution path as a matched reference check alongside the absolute statement and WAL limits. Run the control externally. Count every extra call, including any independent confirmation or recovery write. Report it separately **and** in the end-to-end totals.
 
-### DR-16: The convention is registered and applied
+Alternate matched arms in ABBA order after warmup. Fix admission, connections, traffic, data, replication and durability. Hold in-flight permits through settlement. Report errors, replays, timeouts, missing completions and backlog separately. Include sparse, burst and sustained arrivals, hot and cold pools, both lease paths, retries and a locked item. Separate fill, queue, lock, SQL and confirmation time. Compare pacing, a drainer alone and set-based SQL at several widths before attributing a gain to combining.
 
-- U-10 to U-19 enter the invariant catalog in v4.2.0, each with its owner, its three answers and its enforcement scope. The prose files, the index, `.exarchos/invariants.md` and the deterministic checks change together.
-- U-1's text names one planner and the kernel protocol as the one durable route, once the document path is gone.
-- Each boundary that v4.2.0 does not convert is a recorded exception that expires at v4.3.0. A test discovers every project that references Npgsql. It fails on a project that is neither converted nor listed, on a stale owner, on a project without the analyzer, on an exception that grew, and on one past its release.
-- Each requirement in this part answers the three questions. The table after DR-19 holds the answers.
+### 13.2 What the experiments support
 
-### DR-17: A stale lease never authorizes a write
+The [benchmark](../../verification/benchmarks/postgres-dispatch/CombinerBench/Sustained.cs) reconstructs revision 13 FIFO pacing for a terminal lane. Its 96 retained timed windows cover 2,227,200 settlements. These are historical measurements on a shared host with PostgreSQL 16.10, synchronous physical replication, .NET 10.0.11 and Npgsql 10.0.4. A fresh smoke run checks the cleaned driver separately. The workload uses 1 KiB precharged jobs, two ordinary producers and a recovery source. Latency includes backpressure from original due time through confirmation. Throughput includes draining the backlog. CPU per settlement covers the client and the active backend separately.
 
-The six writes B-12 to B-14 are closed first, before any other change to those files, with no change to a public signature or to the schema.
+The prototype bounds publication at 128 slots with 16 reserved for recovery. Its selection floor is one eighth of the batch cap. It uses a minimum target of 8, quiet limit of 50 µs, maximum fill wait of 1 ms and age cutoffs of 250 µs for recovery and 1 ms for ordinary work. These are benchmark parameters.
 
-- Each write follows the ownership protocol of U-10: lock, then sample `clock_timestamp()` once, then decide. An expiry equal to the sample is stale.
-- A stale result changes nothing: no journal entry, counter, cursor, memo, attempt or wake.
-- Each write has the lock-wait control. One session holds the row lock. The write starts in a second session while the lease is live. The test sees the block through `pg_blocking_pids` and releases after database time passes the expiry. The present SQL must fail this control.
-- The broken control is exact: the present SQL passes every earlier check, blocks on the intended lock, and then fails the test because it writes after expiry.
-- Each write also has a live lease, a lease that is expired at entry, a replaced owner, and a wrong scope or revision. The ordinary direct rotation and parking controls run beside the carrier cases.
-- Each case starts from the public entry point and the real storage representation, on installed migrations, under the workload role. It checks the returned outcome and the stored rows: counters, attempts, cursors, memos and any escaped delivery.
-- A stale write returns its own stale result. A memo write returns `StaleLease` and inserts nothing. A stale result is never turned into a retry, a timeout or an authorization error.
-- The carrier and memo owners come under BFI001 with the workflow path. The agent session store is outside that path: it is a recorded exception to BFI001 until v4.3.0, and its lease cases are the compensating check.
-- If no route reaches a write, a routing test shows that, and the write is removed.
-- Every function that this design adds or changes, and that checks a lease, gets the same control (DR-7, DR-8).
+**Independent costs.** Each control in the [isolation matrix](../../verification/distributed-workflows/isolate.csv) removes one policy. No cursor removes the entire persisted wrapper. No reserve removes both admission and selection reservations. No adaptive fill keeps the same cap and uses paced filling. Each entry is a median of four windows.
 
-### DR-18: The build rejects what it can recognize
+| Offer/s | Variant | Confirmed/s | Overall p99 ms | Recovery p99 ms | Client µs | Backend µs | Median fill µs |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,200 | All | 1,198 | 280 | 264 | 124.7 | 65.6 | 0.40 |
+| | No cursor | 1,198 | 286 | 238 | 122.8 | 64.6 | 0.30 |
+| | No reserve | 1,197 | 266 | 272 | 131.1 | 70.8 | 0.40 |
+| | No adaptive fill | 1,197 | 314 | 289 | 151.7 | 68.2 | 52.35 |
+| 4,000 | All | 2,589 | 4,552 | 325 | 32.4 | 59.7 | 0.40 |
+| | No cursor | 2,736 | 3,691 | 377 | 34.4 | 61.9 | 0.35 |
+| | No reserve | 2,249 | 6,208 | 6,405 | 14.8 | 65.9 | 0.40 |
+| | No adaptive fill | 2,714 | 4,172 | 385 | 33.5 | 61.6 | 0.60 |
 
-- One internal analyzer project in `eng/` holds the `BFI` rules. Every product project loads it through shared build settings. No package contains it, and a failed load fails the build.
-- `BFI` ids come from one catalog, and the duplicate check covers them with the `BF` and `AGWF` ids (U-5).
-- A harness compiles one valid fixture and one invalid fixture for each active rule. An invalid fixture that builds is a failure.
-- v4.2.0 activates five rules, each in the pull request that converts its boundary: BFI005 for the planner, the evaluator and the canonical codec; BFI001, BFI004, BFI007 and BFI009 for the kernel stores and then for the server.
-- BFI001 in `Bifrost.Durable` names seven owner types: the kernel (`WorkflowKernel` and its carrier form), the kernel store with its wait inputs, the program registry, the terminal relay store, the deadline sweeper and the direct step service. Each other file that runs SQL is a recorded exception by name, with its type, its compensating check and its expiry: the document-path files at 4.2.0, and the files of the second stack (allocator, supervisor, recovery, schedules, effects, inspection and the other readers) at 4.3.0. A test fails a write to `workflow_run`, `workflow_queue` or `workflow_slot` from a file that declares no owner, and a write to `bifrost_allocation.intent` outside the owners and the four named writers of the second stack.
-- Kernel commands take typed run, generation, lease and work identities. The 15 results of DR-7 and the decision failures of DR-5 are closed types with a required match.
-- One declaration lists each durable position with its evidence, its discovery and its recovery action. The successor matrix of DR-8 is checked against it, and a position without a binding fails the build.
-- The TypeScript SDK compiles with strict settings and handles each closed variant exhaustively.
-- The analyzer's cost on clean and incremental builds is measured against the baseline.
+- **Reserve recovery.** All four unreserved overload windows had recovery p99 above 5 s. All four full-policy windows were below 2 s. The longest gaps between completed repairs were 9.42 s and 321 ms respectively. Removing the reserve reduced client CPU while backpressuring the recovery publisher. A drain bound starts at the first snapshot including the queued item. It is not an ingress latency bound.
+- **Retain cursor persistence.** Without it the overload block ratios for throughput were 0.893 and 1.193. This does not resolve a throughput cost. Removing it also eliminates the very state needed to resume rotation.
+- **Keep the early flush tests in the candidate.** They cut median low-load fill wait by about 52 µs. At overload the batches were already nearly full. No reliable throughput advantage follows from these windows. Removing all three features together would not give the sum of these differences.
 
-### DR-19: Live facts have a conformance suite with a broken control
+**Compact settlement.** Reuse the batch buffer after reconciliation, return slots per class and prepare once per connection. [The SQL function](../../verification/benchmarks/postgres-dispatch/CombinerBench/compact.sql) locks in key order, rechecks all attempts, writes every receipt and returns one version. It aborts unless all distinct inputs succeed. Keep ordinal results for mixed outcomes. A version alone cannot reconcile a lost acknowledgement.
 
-The workflow path has every case that the suites table of Part I marks for v4.2.0: the lease, transaction, workflow, recovery, admission and replay suites, and the marked cases of the scheduling, delivery, session and lifecycle suites. The workflow suite compares each host with a small independent expected model, and generated command histories record their seed. Each case names the defect that it detects, and a deliberately broken implementation fails it. The suites run inside the existing test projects and add no CI step. A required job fails when its database fixture is missing or when no case ran.
+At 4,000 offers/s the [independent publisher](../../verification/distributed-workflows/compact.csv) used 19.21 versus 12.82 µs of client CPU per settlement, **49.8% over FIFO**. [Reducing spin](../../verification/distributed-workflows/low-spin.csv) and [rounding timer delays](../../verification/distributed-workflows/timers.csv) still left a 16.7% client penalty in the timer experiment. In the [scheduled experiment](../../verification/distributed-workflows/sweep.csv) an elected drainer instead collected already-known recovery deadlines up to the dedicated reserve. Only an idle watcher needed a timer. The comparison below uses cap 32 and the same timer and spin settings in both arms.
 
-### How each requirement applies the convention
+At 4,000 offers/s the scheduled lane needed no recovery timer waits. FIFO needed a median of 94.5 per window. The rate ratio was 1.093 in the first paired block and 0.985 in the second.
 
-| Requirement | Construction | Compilation | Conformance |
-| --- | --- | --- | --- |
-| DR-1 | One TypeSpec source generates the schema, the C# records and the Zod validators. `kind` and `op` are closed | The codegen drift guard. A reflection test for every member. `BF102` | A valid and a wrong-type fixture for each position, in .NET, the generator and Node |
-| DR-2 | One codec computes a digest, only from stored bytes. A table check ties the key to the hash. The digest rule has a version (U-17) | BFI001 for the program tables | RFC 8785 vectors in three runtimes. Bytes that do not match their key are refused |
-| DR-3 | Expression kinds and operators are closed | The type checker rejects a wrong-type document with its id and path | Fixtures for each position. Equal results before and after a `jsonb` round trip |
-| DR-4 | One pure planner. Time and identities arrive only as facts (U-16) | BFI005. An architecture test finds one graph walk | Golden traces replay unchanged. The same input gives the same bytes |
-| DR-5 | A decision failure is a closed outcome that carries its evidence (U-12, U-19) | BFI009 | A reducer that always fails leaves one handler execution and a stored result |
-| DR-6 | Lowering is a second back end over one checked tree | An `AGWF` id with the span for C# that is not portable. `checked` is required | Equal JSON through the C# binding and the evaluator. Golden documents |
-| DR-7 | Three operations own every wait write. Claims are typed, and results are closed (U-10, U-13, U-19) | BFI001, BFI004, BFI007, BFI009 | The lock-wait control, batch isolation, forced interleavings, a restart at each registration boundary, and a state check for rule 8 |
-| DR-8 | A closed successor matrix. No binding runs while a kernel transaction is open (U-11) | BFI007 checks each successor against its recovery binding | A crash between commit and relay. 32 arms join once |
-| DR-9 | One resolver. A pointer changes only by compare-and-set | BFI001 for the registry tables | Two activations give one success and one conflict. A retired program refuses starts |
-| DR-10 | One storage model | Removed members no longer compile. An architecture test finds no second path | A populated 4.1.0 store upgrades. Adoption gives each waiting run a visit, a wake time or a review reason, and survives an interruption. A fenced host commits nothing after its epoch moves |
-| DR-11 | A route comes only from deployment rows and the pinned contract (U-15) | The manifest field is generated from TypeSpec | A digest mismatch fails. The default address is never used |
-| DR-12 | The host keeps its own parsed state. A worker returns only an outcome | Server bodies are generated, with no hand-written twin | `precomputedStart` and a worker continuation change nothing. Transport tests |
-| DR-13 | SDK types and validators are generated from the contracts | Strict TypeScript with exhaustive closed variants | The handler-protocol cases and the canonical-byte fixtures (U-15) |
-| DR-14 | One record replaces the older passages | Not applicable | Not applicable: the property is static, and a link check covers it |
-| DR-15 | Each mechanism stays inside its owner | Not applicable | Count gates in CI, and timed gates on matched hardware in ABBA order |
-| DR-16 | The catalog is the one list of invariants and exceptions | Not applicable | The pairing test and the inventory test, each with a deliberately incomplete entry that fails it |
-| DR-17 | Conditional writes that take the expected claim | BFI001 for the carrier and memo owners. The session store is a recorded exception until v4.3.0 | The lock-wait control fails on the present SQL, for the stated reason |
-| DR-18 | Types and visibility first | One valid and one invalid fixture for each rule | Not applicable: the property is static |
-| DR-19 | Cases are data with named defects | Not applicable | A broken implementation fails each case, and a job with no case fails |
+| Measure | FIFO | Scheduled compact | Ratio | Max CV | Local screen |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Confirmed/s | 2,207 | 2,221 | 1.006 | 8.41% | No signal |
+| Overall p99 ms | 6,291 | 6,374 | 1.013 | 20.24% | No signal |
+| Client µs/item | 6.60 | 6.12 | 0.926 | 2.59% | Inside |
+| Backend µs/item | 49.06 | 21.41 | 0.436 | 2.75% | Inside |
+| Recovery p99 ms | 525 | 423 | 0.807 | — | Diagnostic |
+| Allocated bytes/item | 145 | 43 | 0.295 | — | Diagnostic |
 
-## Invariants
+Both arms accumulated backlog. The CPU reduction was measurable. Throughput and tail latency were inconclusive. Keep scheduled collection restricted to an ordered local source. The general publisher has not passed the CPU gate.
 
-| Invariant | Effect |
-| --- | --- |
-| U-1 | Strengthened. One planner and one storage model. No Marten or Wolverine in `Bifrost.Durable`, and no reference to the contracts project |
-| U-2, U-3 | Not touched |
-| U-4 | The TypeScript builder uses the domain vocabulary. New words go into `eng/api/workflow-vocabulary.yml` |
-| U-5 | `AGWF` ids for C# source errors, from `AGWF054`. `BF` ids for errors in a program document. `BFI` ids for the internal analyzer, never shown to a consumer |
-| U-6, U-7 | New types are sealed. Expressions return new state |
-| U-8 | Programs name jobs, schemas and workflows by key, version and digest. No CLR type name appears |
-| U-9 | Breaking changes follow the practice of #606 and #607: `*REMOVED*` baseline lines and a "Breaking:" changelog entry, with no `[Obsolete]` |
-| U-10 to U-19 | New. Registered by DR-16, and met by the workflow path in this release. The table after DR-19 shows where |
+**Failover.** In the 32-window compact comparison 16 local promotions interrupted the serving connection. A lost batch required 256 item retries in aggregate. Suppressed publication required 256 item reconciliations without another application. The client retained the outstanding IDs. Rebuilding the synchronous standby dominated the pause. Variation precludes a performance claim for failover.
 
-## Alternatives
+The results support retaining the recovery reservations and durable turn. They do not establish full-workflow performance or parity with another engine.
 
-| Alternative | Decision |
-| --- | --- |
-| Bytecode VM over raw UTF-8 | Declined. The flat plan has its gains without the repeated scans |
-| A tree evaluator first, a flat plan later | Declined. Update cost grows with node count, and the code would be written twice |
-| Feature flags and a staged first release | Declined. The migration has no way back, so a flag protects little and doubles the test matrix |
-| Keep the document path for special pools | Declined. It is a second planner, a second store and a second set of parity tests |
-| Host-side normalization before hashing | Declined. Each SDK would have to copy the .NET normalizer exactly |
-| `BEGIN ... EXCEPTION` for each batch item | Declined. 128 subtransactions exceed PostgreSQL's 64-entry cache for each backend |
-| Format filters in claim functions | Declined. A host that does not know a format cannot open the database |
-| The SDK as an export of the contracts package | Declined. It saves about 8 files of release wiring, but it ties runtime fixes to the contracts version |
-| A converter or a drain gate for 4.1.0 document runs | Declined. The break is accepted |
-| The convention as a separate, parallel effort | Declined. It rewrites the same kernel and server stores, and two records would govern one protocol |
-| The whole convention, for every subsystem, in v4.2.0 | Declined. The other subsystems share no file with this work, so they go into a second stack |
-| An analyzer rule for each restriction | Declined. A type, a private member or a required parameter comes first, and a rule covers only what those cannot |
+For N cells report efficiency `throughput(N) / (N × throughput(1))` at equal latency and error objectives. Separate saturation of PostgreSQL, the worker fleet and the configured tenant cap. Adding cells cannot overcome an unchanged binding cap. Use a representative workload to check whether adding cells improves the limiting resource while preserving isolation and correctness.
 
-## Risks
+## 14. Prior art and decision limits
 
-| Risk | Control |
-| --- | --- |
-| Deleting the document path removes the only route for supervised pools, quotas and recovery hosts | Those move to the kernel first, in the same pull request. The deletion is its last change |
-| The contract freezes with a gap | `bifrost-contracts` 0.31.0 is published only after the position fixtures, the converted samples and the acceptance suite pass |
-| One pull request holds all the SQL | It is the critical review of the release. Golden traces and the v4.1.0 arm are recorded before it starts |
-| The planner extraction changes legacy behavior | Golden traces are captured from the old code first and must replay unchanged |
-| Stack 639 adds behavior to the `DurableCoordinator` files that this work deletes | The move to the kernel covers that behavior first, and the file count is taken again after both stacks merge |
-| A 4.1.0 sleep has no stored wake time | Adoption asks the pinned worker. Without it, the run goes to review, where an operator decides |
-| The npm publisher is not ready at the release | The package stays private until it is. The NuGet release does not wait for it |
-| An independent recovery gate adds latency to each batch | It has its own budget and its own benchmark arm |
-| The analyzer slows every build | Clean and incremental build times are measured in the pull request that adds it and in each one that activates a rule |
-| A rule reports a false positive | A minimal reproducer, a narrow correction and a positive fixture. Other rules stay on |
-| The lock-wait control passes for the wrong reason | A case that times out before it blocks fails, and the present SQL must fail the control before the fix |
-| Pull request 0, with the lease fixes, touches files that later pull requests change | It lands first and changes three product files. The later pull requests build on the fixed writes |
+[Temporal's History Service](https://github.com/temporalio/temporal/blob/main/docs/architecture/history-service.md) provides a precedent for ownership fencing and persistent work associated with workflow state. [Restate's engine design](https://restate.dev/blog/building-a-modern-durable-execution-engine-from-first-principles) illustrates partition-local execution and durable messaging. [DBOS sharding](https://docs.dbos.dev/typescript/tutorials/sharding) illustrates explicit shard selection, same-shard children and shard-scoped limits. Bifrost's proposed distinction is to preserve existing scope identities and offer a hard tenant-wide divisible budget across independent PostgreSQL writers. Each guarantee requires its own evidence.
+
+If typical workloads require cross-domain atomic predicates, frequent globally ordered operations or constant coordinated changes, revisit the domain model or evaluate a database with qualified distributed transactions. Adding a broker alone cannot make two independent database commits atomic. No benchmark or proof here establishes performance parity with another engine.
+
+## 15. Decision crosswalk
+
+The comparison uses revision 13 at `f93a27b2`, the surviving distributed design sections, the earlier cell diagrams and the [executable verification corpus](../../verification/distributed-workflows/README.md). This table records decisions that affect behavior. The standalone distributed draft was removed during consolidation. The comparison covers the retained protocols and evidence. Historical release dates, stack order and temporary exceptions are excluded.
+
+| Decision | Revision 14 disposition | Where to check |
+| --- | --- | --- |
+| DR-1, DR-14 · executable format and state ownership | **Changed.** One format 5 service, explicit domain rules and a coordinator-owned expression language. No format 4, worker continuation or delegate path | 4.1–4.2 |
+| DR-2, DR-3, DR-6 · portable semantics | Retain exact bytes, closed expression positions, checked arithmetic and serializer parity. Extend with target projections and reply reducers | 4.2–4.4 |
+| DR-4, DR-5 · planning and failure | Retain one flat evaluator, recorded facts, deterministic failure evidence and operator resolution | 4.5, 5.5 |
+| DR-7, DR-8, DR-17 · kernel | Retain one existing run per logical transition, atomic waits, post-lock lease checks and complete successor writes. Add domain gates and remote messages | 5–6 |
+| DR-9, DR-11 · activation and routing | Retain immutable pins and exact job routing. Replace a single-database pointer change with a tenant-wide closure and activation barrier | 2.3, 4.6, 8.1 |
+| DR-10 · storage | Both hosts use one format 5 schema and the same guarded kernel functions | 5.1 |
+| DR-12, DR-13 · managed host and SDK | Retain full coordinator semantics and separate SDK. Reject incompatible worker responses at the protocol boundary. Revision 13 would discard a supplied continuation while keeping the outcome. Preserve uncertain effect evidence on rejection | 2.3, 4.3, 9 |
+| DR-15 · performance | Retain count and timed gates. Restrict scalar summaries to all-new independent drains and scheduled collection to ordered local deadlines | 11, 13 |
+| DR-16, DR-18, DR-19 · engineering rules | Retain typed ownership, build diagnostics and distinguishing tests. Repository-wide adoption beyond workflows is outside this proposal | 10, 12 |
+| D1–D10 · distributed execution | One writable home, conserved rights, explicit request and reply, immutable control decisions, confirmed history and conditional service. Distinguish joint proofs from focused checks | 3, 6–12 |

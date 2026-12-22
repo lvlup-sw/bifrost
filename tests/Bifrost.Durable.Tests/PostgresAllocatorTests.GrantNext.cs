@@ -97,6 +97,11 @@ public sealed partial class PostgresAllocatorTests
         var fourth = Granted(await InTransactionAsync(connection, Next));
         await Assert.That((fourth.Tenant, fourth.FairnessKey)).IsEqualTo(("b", "cold"));
 
+        if (!relaxed && RuntimeObservations.Directory is not null)
+        {
+            await this.CaptureTurnsAsync(connection);
+        }
+
         async Task<AdmissionResult> Next(NpgsqlTransaction tx) =>
             (await this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default)).Result;
         AllocationRequest Granted(AdmissionResult result) => requests.Single(r => r.InvocationId == result.Receipt!.InvocationId);

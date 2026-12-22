@@ -132,6 +132,7 @@ public sealed partial class PostgresAllocatorTests
         }
 
         await Assert.That(await ReadPoolTenantActiveCountAsync(connection, pool, "tenant")).IsEqualTo(3);
+        var pages = new List<int[]>();
         Guid after = Guid.Empty;
         for (int i = 0; i < 2; i++)
         {
@@ -140,11 +141,26 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(page.Count).IsEqualTo(1);
             await Assert.That(page[0].WorkId).IsEqualTo(grants[i].WorkId);
             after = page[0].WorkId;
+            if (RuntimeObservations.Directory is not null)
+            {
+                var id = after;
+                var lease = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, "tenant", id, TimeSpan.FromMinutes(1)));
+                await Assert.That(lease).IsNotNull();
+                await Assert.That(lease!.LeaseId).IsNotEqualTo(grants[i].Lease!.LeaseId);
+                var result = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, "tenant", id, lease.LeaseId, Success));
+                await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
+                pages.Add([Array.FindIndex(grants, grant => grant.WorkId == id), await OccupiedAsync(connection, pool)]);
+            }
         }
 
         var end = await InTransactionAsync(
             connection, tx => PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], after, 1, CancellationToken.None));
         await Assert.That(end.Count).IsEqualTo(0);
+        if (RuntimeObservations.Directory is not null)
+        {
+            pages.Add([end.Count, await OccupiedAsync(connection, pool)]);
+            RuntimeObservations.Save($"reclaim{batchSize}", pages);
+        }
     }
 
     [Test]

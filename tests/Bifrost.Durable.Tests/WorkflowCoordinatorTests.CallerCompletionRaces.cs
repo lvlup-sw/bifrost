@@ -180,6 +180,15 @@ public sealed partial class WorkflowCoordinatorTests
         var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded);
         await using var connection = await fixture.Database.OpenConnectionAsync();
 
+        var frames = new List<int[]>();
+        async Task ObserveAsync()
+        {
+            if (RuntimeObservations.Directory is not null)
+            {
+                frames.Add([(int)await CountOutcomeNoticesAsync(fixture), await CountResultDocumentsAsync(fixture)]);
+            }
+        }
+
         var callerFirst = await LeaseNewVisitAsync(fixture, 111);
         PostgresOutcomeCompletion committed;
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -190,14 +199,17 @@ public sealed partial class WorkflowCoordinatorTests
             await committed.Commit.AfterCommitAsync();
         }
 
+        await ObserveAsync();
         var standaloneRetry = await fixture.Writer.CompleteAsync(callerFirst.Address, callerFirst.WorkId, callerFirst.LeaseId, success,
             new(Schema, Json(112)));
         await Assert.That(standaloneRetry.Status).IsEqualTo(OutcomeStatus.Duplicate);
         await Assert.That(standaloneRetry.Receipt).IsEqualTo(committed.Outcome.Receipt);
 
+        await ObserveAsync();
         var standaloneFirst = await LeaseNewVisitAsync(fixture, 113);
         var original = await fixture.Writer.CompleteAsync(standaloneFirst.Address, standaloneFirst.WorkId, standaloneFirst.LeaseId,
             success, new(Schema, Json(114)));
+        await ObserveAsync();
         await Assert.That(original.Status).IsEqualTo(OutcomeStatus.Applied);
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
         {
@@ -213,6 +225,8 @@ public sealed partial class WorkflowCoordinatorTests
             await retry.Commit.AfterCommitAsync();
         }
 
+        await ObserveAsync();
+        if (RuntimeObservations.Directory is not null) RuntimeObservations.Save("replies", frames);
         await Assert.That(await CountOutcomeNoticesAsync(fixture)).IsEqualTo(2L);
         await Assert.That(await CountResultDocumentsAsync(fixture)).IsEqualTo(2);
     }

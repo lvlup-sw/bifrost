@@ -180,13 +180,18 @@ public sealed partial class PostgresAllocatorTests
         await ExecuteAsync(connection, null,
             "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
             request.Tenant, work);
+        var frames = new List<int[]>();
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         var tooLate = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, expired!.LeaseId, Success));
         await Assert.That(tooLate.Status).IsEqualTo(OutcomeStatus.Stale);
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         var active = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
         await Assert.That(active!.LeaseId).IsNotEqualTo(expired!.LeaseId);
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         var replaced = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, expired.LeaseId, Success));
         await Assert.That(replaced.Status).IsEqualTo(OutcomeStatus.Stale);
 
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         await using (var rolledBack = await connection.BeginTransactionAsync())
         {
             var staged = await this.allocator.CompleteAsync(rolledBack, request.Tenant, work, active.LeaseId, Success);
@@ -194,13 +199,21 @@ public sealed partial class PostgresAllocatorTests
             await rolledBack.RollbackAsync();
         }
 
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         var missing = await InTransactionAsync(connection, tx => this.allocator.FindOutcomeAsync(tx, request.Tenant, work, 1));
         await Assert.That(missing).IsNull();
         var committed = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, active.LeaseId, Success));
         await Assert.That(committed.Status).IsEqualTo(OutcomeStatus.Applied);
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         var replay = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, active.LeaseId, Success));
         await Assert.That(replay.Status).IsEqualTo(OutcomeStatus.Duplicate);
         await Assert.That(replay.Receipt).IsEqualTo(committed.Receipt);
+        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
+        if (RuntimeObservations.Directory is not null)
+        {
+            RuntimeObservations.Save("lease", frames);
+        }
+
         var concealed = await InTransactionAsync(connection, tx => this.allocator.FindOutcomeAsync(tx, "other-tenant", work, 1));
         await Assert.That(concealed).IsNull();
     }
