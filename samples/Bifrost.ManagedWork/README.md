@@ -1,21 +1,30 @@
-# Resume managed document work
+# Recover document indexing after a process crash
 
-The sample runs the same offline Agent Framework document handler from a Durable Task activity or a Wolverine durable local queue. Both use the regular typed Bifrost dispatcher and bind a fresh asynchronous scope for each attempt. The durable provider retains the original operation ID and input while a restart produces a new local completion ticket. SQLite stores the application effect once per operation ID and rejects conflicting input for an existing operation.
+Bifrost owns the workflow. The sample compiles the portable `index` graph and runs its coordinator, dispatcher and worker against PostgreSQL. The worker uses an offline echo agent and stores the indexing result in SQLite. No cloud account or model credentials are needed.
 
-- Durable Task stores the orchestration input and successful activity result. The `agent` CLI reads status and history from Durable Task.
-- Wolverine saves the document and its message in one EF Core/SQLite outbox transaction. The handler acknowledges only after the Bifrost attempt reports success and the SQLite effect is committed.
+## Run the checks
 
-The model in this sample is an in-process echo agent. It needs no model credentials. The optional `before` and `after` worker fault points terminate the sample process on either side of its SQLite effect commit.
-
-## Verify with local fixtures
-
-Build the sample and run the SQLite and Wolverine replay checks from the repository root.
+Set `BIFROST_MANAGED_WORK_POSTGRES` to a dedicated, disposable PostgreSQL database. The sample installs Bifrost storage on startup. The repository test services create and export this database for you.
 
 ```sh
+eval "$(scripts/ci/test-services.sh)"
 dotnet build -c Release samples/Bifrost.ManagedWork
-dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime wolverine
+dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay
 ```
 
-To verify Durable Task as well, use a fresh local Durable Task Scheduler emulator and its default task hub. Configure `DURABLE_TASK_SCHEDULER_CONNECTION_STRING` for its listening address, for example `Endpoint=http://127.0.0.1:8080;TaskHub=default;Authentication=None`. Run the same verification with `--runtime agent`. The verifier sets the Agent Framework isolated deployment mode and prints the directory holding its temporary databases and process logs. Redelivery waits for the emulator's original activity lease to expire.
+Use `--runtime native` for the workflow checks alone. Use `--boundary before` or `--boundary after` to select one crash point. The verifier prints the directory containing each SQLite store, saved run ID and process logs.
 
-The two checks cut the process after local admission and before the SQLite effect, then after the effect and before the durable provider records success. They verify a fresh local ticket, the same durable request, one SQLite effect, and provider settlement. The managed check also reads one scheduled activity and one completion from real orchestration history. The Wolverine check separately forces an EF Core rollback and confirms that both the document and message were rolled back.
+## What recovery proves
+
+The submitter saves the admitted Bifrost run ID and exits abruptly inside the worker. The verifier checks SQLite at each crash point.
+
+| Crash point | Effect rows at exit | Effect rows after recovery |
+| --- | --- | --- |
+| Before the worker writes | 0 | 1 |
+| After the write commits and before the worker returns | 1 | 1 |
+
+A fresh host reopens the same run by ID. Once the abandoned claim expires, Bifrost issues a new attempt with the original effect ID. The verifier checks the original input and operation ID, then reads the run history to confirm one start, one dispatch and one terminal success. The worker can run twice. SQLite enforces one effect per operation ID, and the handler rejects reuse with different input. This is why the job declares idempotent recovery.
+
+## Transactional outbox
+
+The separate `--runtime wolverine` check uses SQLite alone. It saves a document and an outgoing message in one EF Core transaction. The local queue delivers to a typed Bifrost job. The verifier checks redelivery across both crash points, acknowledgement of the original envelope, and rollback of both the document and the message on a failed transaction.

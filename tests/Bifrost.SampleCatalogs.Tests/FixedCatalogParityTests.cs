@@ -9,6 +9,7 @@ using Bifrost.ManagedWork;
 using Bifrost.RelaxedDispatch;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Microsoft.EntityFrameworkCore;
 
 namespace Bifrost.SampleCatalogs.Tests;
 
@@ -40,7 +41,11 @@ public sealed class FixedCatalogParityTests
             "multi-model-router" => (RouterCatalog.CompiledService, FluentCatalogs.MultiModelRouter()),
             "agent-turns" => (AgentTurnCatalog.CompiledService, FluentCatalogs.AgentFramework()),
             "ef-index" => (IndexCatalog.CompiledService, FluentCatalogs.EntityFrameworkCore()),
-            "managed-work" => (ManagedWorkCatalog.CompiledService, FluentCatalogs.ManagedWork()),
+            "managed-work" => (ServiceCompiler.Compile(ManagedWorkCatalog.CompiledService.Graph with
+            {
+                Workflows = [],
+                Jobs = [ManagedWorkCatalog.CompiledService.Graph.Jobs.Single() with { Recovery = JobRecovery.Reconcile }],
+            }).Service!, FluentCatalogs.ManagedWork()),
             "relaxed-dispatch" => (DispatchCatalog.CompiledService, FluentCatalogs.RelaxedDispatch()),
             _ => throw new ArgumentOutOfRangeException(nameof(sample)),
         };
@@ -58,6 +63,26 @@ public sealed class FixedCatalogParityTests
         }
 
         await Assert.That(Hash(string.Join('\n', artifacts.Select(a => a.Json)))).IsEqualTo(rolesHash);
+    }
+
+    [Test]
+    public async Task ManagedWorkDeclaresIdempotentRecoveryAndRejectsConflictingInput()
+    {
+        var graph = ManagedWorkCatalog.CompiledService.Graph;
+        await Assert.That(graph.Jobs.Single().Recovery).IsEqualTo(JobRecovery.Idempotent);
+        await Assert.That(graph.Workflows.Single().Key.Name).IsEqualTo("index");
+
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<SampleStore>().UseSqlite(connection).Options;
+        await using var store = new SampleStore(options);
+        await store.Database.EnsureCreatedAsync();
+        var handler = new StoreEffect(store, OfflineAgent.Create(), new FaultInjection("none"));
+        var input = new DurableWork("operation", ManagedWorkCatalog.Tenant, "original");
+        await Assert.That(await handler.HandleAsync(input, default)).IsEqualTo(input.OperationId);
+        await Assert.That(await handler.HandleAsync(input, default)).IsEqualTo(input.OperationId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => handler.HandleAsync(input with { Text = "changed" }, default).AsTask());
+        await Assert.That(await store.Effects.SingleAsync()).IsEqualTo(new Effect(input.OperationId, "original", "Indexed original"));
     }
 
     [Test]

@@ -1,22 +1,12 @@
 using Bifrost.ManagedWork;
 
-using DurableTask.Core.History;
-
-using Microsoft.Agents.AI;
-using Microsoft.Agents.AI.DurableTask;
 using Microsoft.Data.Sqlite;
-using Microsoft.DurableTask;
-using Microsoft.DurableTask.Client;
-using Microsoft.DurableTask.Client.AzureManaged;
-using Microsoft.DurableTask.Worker;
-using Microsoft.DurableTask.Worker.AzureManaged;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Bifrost.Execution;
-using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
 using Wolverine;
@@ -28,23 +18,37 @@ if (args is ["verify-replay", .. var replayArgs])
     return await ReplayVerification.RunAsync(replayArgs);
 }
 
-if (args is not [("agent" or "wolverine") and var runtime, ("worker" or "submit" or "status" or "history") and var command,
+if (args is not [("native" or "wolverine") and var runtime, ("worker" or "submit") and var command,
         var database, var operationId, ..])
 {
-    Console.Error.WriteLine("Usage: <agent|wolverine> <worker|submit|status|history> <db-file> <operation-id> [none|before|after|rollback]");
+    Console.Error.WriteLine("Usage: <native|wolverine> <worker|submit> <db-file> <operation-id> [none|before|after|rollback]");
     return 2;
 }
 
-var fault = new FaultInjection(args.Length == 5 ? args[4] : "none");
-var input = new DurableWork(operationId, ManagedWorkBridge.Tenant, $"Document for {operationId}");
+var point = args.Length == 4 ? "none" : args[4];
+if (args.Length > 5 || point is not ("none" or "before" or "after" or "rollback") ||
+    (point == "rollback" && (runtime != "wolverine" || command != "submit")))
+{
+    return 2;
+}
+
+var fault = new FaultInjection(point);
+var input = new DurableWork(operationId, ManagedWorkCatalog.Tenant, $"Document for {operationId}");
 var connection = new SqliteConnectionStringBuilder { DataSource = database }.ToString();
 await SampleStore.InitializeAsync(connection);
 
-var compiled = ManagedWorkCatalog.CompiledService;
+var compilation = ServiceCompiler.CompileJson(ManagedWorkCatalogPortableExpressions.Document);
+var compiled = compilation.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compilation.Diagnostics));
+if (runtime == "native")
+{
+    await NativeWorkflow.RunAsync(compiled, input, command, connection, database, fault);
+    return 0;
+}
+
 var job = ManagedWorkCatalog.IndexDocument.ToTypedJob();
 
 IServiceScopeFactory? scopes = null;
-var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+var worker = new WorkerBindings(compiled.Worker, compiled.Worker.Header.GraphDigest)
     .Bind(job, ManagedWorkCatalog.IndexDocument.HandlerKey, async (_, work, cancellationToken) =>
     {
         var factory = scopes ?? throw new InvalidOperationException("The durable work host has not been built.");
@@ -59,16 +63,27 @@ var host = Host.CreateDefaultBuilder()
         services.AddDbContext<SampleStore>(options => options.UseSqlite(connection));
         services.AddSingleton(fault);
         services.AddSingleton(job);
-        services.AddSingleton<ManagedWorkBridge>();
+        services.AddSingleton<OutboxDispatch>();
         services.AddSingleton(OfflineAgent.Create());
         services.AddScoped<StoreEffect>();
         services.AddBifrostHostProfile(HostProfile.Development);
         services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
             [ManagedWorkCatalog.Documents.Key] = new() { Pending = 16, PendingPerTenant = 16, Concurrency = 2, FairnessKey = new() { Pending = 8, Concurrency = 1 } },
-        }, [LocalFairnessBinding.Create(ManagedWorkCatalog.Documents.Key, ManagedWorkCatalog.DocumentTenant, job.Input, ManagedWorkCatalog.TenantKey)]);
+        }, [LocalFairnessBinding.Create(ManagedWorkCatalog.Documents.Key, compiled.Graph.Pools.Single().FairnessKey!.Id, job.Input, ManagedWorkCatalog.TenantKey)]);
     })
-    .ConfigureProviders(runtime, command, connection)
+    .UseWolverine(options =>
+    {
+        options.UseRuntimeCompilation();
+        options.Discovery.DisableConventionalDiscovery();
+        options.Discovery.IncludeType(typeof(WolverineWorkHandler));
+        options.PersistMessagesWithSqlite(connection);
+        options.UseEntityFrameworkCoreTransactions();
+        options.Policies.UseDurableLocalQueues();
+        options.Durability.Mode = DurabilityMode.Solo;
+        options.Durability.ScheduledJobPollingTime = TimeSpan.FromSeconds(1);
+        options.PublishMessage<DurableWork>().ToLocalQueue("bifrost");
+    })
     .Build();
 await using var owner = (IAsyncDisposable)host;
 scopes = host.Services.GetRequiredService<IServiceScopeFactory>();
@@ -82,33 +97,8 @@ if (command == "worker")
     return 0;
 }
 
-if (runtime == "agent")
+await using (var scope = host.Services.CreateAsyncScope())
 {
-    var client = host.Services.GetRequiredService<DurableTaskClient>();
-    if (command == "submit")
-    {
-        await client.ScheduleNewOrchestrationInstanceAsync(nameof(AgentOrchestration), input,
-            new StartOrchestrationOptions(InstanceId: operationId));
-    }
-    else if (command == "history")
-    {
-        var history = await client.GetOrchestrationHistoryAsync(operationId);
-        var scheduled = history.OfType<TaskScheduledEvent>().Count(entry => entry.Name == nameof(AgentActivity));
-        var completed = history.OfType<TaskCompletedEvent>().Count();
-        Console.WriteLine($"activities scheduled {scheduled} completed {completed}");
-    }
-    else
-    {
-        var state = await client.GetInstanceAsync(operationId, getInputsAndOutputs: true);
-        if (state?.RuntimeStatus == OrchestrationRuntimeStatus.Completed)
-            Console.WriteLine($"completed {state.ReadOutputAs<string>()}");
-        else
-            Console.WriteLine($"status {state?.RuntimeStatus}");
-    }
-}
-else if (command == "submit")
-{
-    await using var scope = host.Services.CreateAsyncScope();
     var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<SampleStore>>();
     outbox.DbContext.Documents.Add(new Document(input.OperationId, input.Text));
     if (fault.Point == "rollback")
@@ -130,57 +120,6 @@ else if (command == "submit")
         Console.WriteLine("transaction rolled back");
     }
 }
-else
-{
-    throw new ArgumentException("The status and history commands are available only for the agent runtime.");
-}
 
 await host.StopAsync();
 return 0;
-
-internal static class ProviderRegistration
-{
-    internal static IHostBuilder ConfigureProviders(this IHostBuilder builder, string runtime, string command, string connection)
-    {
-        if (runtime == "wolverine")
-        {
-            return builder.UseWolverine(options =>
-            {
-                options.UseRuntimeCompilation();
-                options.Discovery.DisableConventionalDiscovery();
-                options.Discovery.IncludeType(typeof(WolverineWorkHandler));
-                options.PersistMessagesWithSqlite(connection);
-                options.UseEntityFrameworkCoreTransactions();
-                options.Policies.UseDurableLocalQueues();
-                options.Durability.Mode = DurabilityMode.Solo;
-                options.Durability.ScheduledJobPollingTime = TimeSpan.FromSeconds(1);
-                options.PublishMessage<DurableWork>().ToLocalQueue("bifrost");
-            });
-        }
-
-        var scheduler = Environment.GetEnvironmentVariable("DURABLE_TASK_SCHEDULER_CONNECTION_STRING")
-            ?? "Endpoint=http://localhost:8080;TaskHub=default;Authentication=None";
-        return builder.ConfigureServices(services =>
-        {
-            if (command == "worker")
-            {
-                services.ConfigureDurableAgents(
-                    options => options.AddAIAgent(OfflineAgent.Create()),
-                    workerBuilder: worker =>
-                    {
-                        worker.UseDurableTaskScheduler(scheduler);
-                        worker.AddTasks(tasks =>
-                        {
-                            tasks.AddOrchestrator<AgentOrchestration>();
-                            tasks.AddActivity<AgentActivity>();
-                        });
-                    },
-                    clientBuilder: client => client.UseDurableTaskScheduler(scheduler));
-            }
-            else
-            {
-                services.AddDurableTaskClient(client => client.UseDurableTaskScheduler(scheduler));
-            }
-        });
-    }
-}

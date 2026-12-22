@@ -1,6 +1,6 @@
 {
   "Bifrost.ManagedWork": {
-    "digest": "466d1074ef5296fcc9a6869ea2d0746ab1316ac2adfd2e7a84ec730e38000a83",
+    "digest": "0c02d255c4d1d392ca0134a3ac3fd549be506431ec30fabbb2e279f16b1a7052",
     "document": {
       "formatVersion": 4,
       "imports": [],
@@ -13,7 +13,7 @@
             "version": 1
           },
           "pool": "documents",
-          "recovery": "Reconcile",
+          "recovery": "Idempotent",
           "resultSchema": "document.result"
         }
       ],
@@ -49,6 +49,52 @@
           }
         },
         {
+          "digest": "236a030d2bfb802e8a44c49cda96e373a03bc300766e4ac5049b7c19debad9d0",
+          "id": "document.state",
+          "shape": {
+            "closed": true,
+            "properties": {
+              "completed": {
+                "nullable": true,
+                "type": "string"
+              },
+              "deadline": {
+                "format": "instant",
+                "type": "string"
+              },
+              "review": {
+                "nullable": true,
+                "type": "string"
+              },
+              "work": {
+                "closed": true,
+                "properties": {
+                  "operationId": {
+                    "type": "string"
+                  },
+                  "tenant": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operationId",
+                  "tenant",
+                  "text"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "deadline",
+              "work"
+            ],
+            "type": "object"
+          }
+        },
+        {
           "digest": "9225cf40c429a6b31658ed26d32f2184cc758b10131bdefe5d7e6dee9e220108",
           "id": "document.work",
           "shape": {
@@ -74,7 +120,130 @@
         }
       ],
       "serviceKey": "managed-work",
-      "workflows": []
+      "workflows": [
+        {
+          "entry": "index-document",
+          "key": {
+            "name": "index",
+            "version": 1
+          },
+          "stateSchema": "document.state",
+          "steps": [
+            {
+              "key": "done",
+              "kind": "End"
+            },
+            {
+              "dispatch": {
+                "deadline": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "deadline"
+                  ]
+                },
+                "job": {
+                  "name": "index-document",
+                  "version": 1
+                },
+                "operation": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "work",
+                    "operationId"
+                  ]
+                },
+                "request": {
+                  "input": "state",
+                  "kind": "field",
+                  "path": [
+                    "work"
+                  ]
+                }
+              },
+              "key": "index-document",
+              "kind": "Dispatch",
+              "routes": [
+                {
+                  "expression": {
+                    "kind": "update",
+                    "set": [
+                      {
+                        "path": [
+                          "completed"
+                        ],
+                        "value": {
+                          "input": "result",
+                          "kind": "field",
+                          "path": []
+                        }
+                      },
+                      {
+                        "path": [
+                          "review"
+                        ],
+                        "value": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "null"
+                          }
+                        }
+                      }
+                    ],
+                    "target": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  "kind": "Success",
+                  "label": "success",
+                  "target": "done"
+                },
+                {
+                  "kind": "Failure",
+                  "label": "failure"
+                },
+                {
+                  "kind": "Cancelled",
+                  "label": "cancelled"
+                },
+                {
+                  "kind": "Superseded",
+                  "label": "superseded"
+                },
+                {
+                  "expression": {
+                    "kind": "update",
+                    "set": [
+                      {
+                        "path": [
+                          "review"
+                        ],
+                        "value": {
+                          "input": "review",
+                          "kind": "field",
+                          "path": [
+                            "code"
+                          ]
+                        }
+                      }
+                    ],
+                    "target": {
+                      "input": "state",
+                      "kind": "field",
+                      "path": []
+                    }
+                  },
+                  "kind": "ReviewRequired",
+                  "label": "review-required"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   },
   "Bifrost.PrAssurance": {

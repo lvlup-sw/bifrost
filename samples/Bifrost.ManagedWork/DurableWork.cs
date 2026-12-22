@@ -1,24 +1,19 @@
 using Bifrost.Execution;
 
-using Microsoft.DurableTask;
-using Microsoft.Extensions.Hosting;
-
 namespace Bifrost.ManagedWork;
 
 public sealed record DurableWork(string OperationId, string Tenant, string Text);
 
-public sealed class ManagedWorkBridge(LocalDispatcher dispatcher, TypedJob<DurableWork, string> job, FaultInjection fault)
+public sealed class OutboxDispatch(LocalDispatcher dispatcher, TypedJob<DurableWork, string> job, FaultInjection fault)
 {
-    internal const string Tenant = "sample-tenant";
-
     public async Task<string> RunAsync(DurableWork work, CancellationToken cancellationToken)
     {
-        if (work.Tenant != Tenant)
+        if (work.Tenant != ManagedWorkCatalog.Tenant)
         {
             throw new InvalidOperationException("The durable provider delivery did not match the sample tenant.");
         }
 
-        var submission = new LocalDispatchRequest<DurableWork>(Tenant, Guid.NewGuid(), new(work.OperationId),
+        var submission = new LocalDispatchRequest<DurableWork>(work.Tenant, Guid.NewGuid(), new(work.OperationId),
             DateTimeOffset.UtcNow.AddMinutes(1), work);
         var admission = dispatcher.TryDispatch(job, submission, cancellationToken);
         var ticket = admission.Ticket
@@ -33,24 +28,11 @@ public sealed class ManagedWorkBridge(LocalDispatcher dispatcher, TypedJob<Durab
     }
 }
 
-public sealed class AgentOrchestration : TaskOrchestrator<DurableWork, string>
-{
-    public override Task<string> RunAsync(TaskOrchestrationContext context, DurableWork input) =>
-        context.CallActivityAsync<string>(nameof(AgentActivity), input,
-            TaskOptions.FromRetryPolicy(new RetryPolicy(3, TimeSpan.FromSeconds(1))));
-}
-
-public sealed class AgentActivity(ManagedWorkBridge bridge, IHostApplicationLifetime lifetime) : TaskActivity<DurableWork, string>
-{
-    public override Task<string> RunAsync(TaskActivityContext context, DurableWork input)
-        => bridge.RunAsync(input, lifetime.ApplicationStopping);
-}
-
 public static class WolverineWorkHandler
 {
-    public static async Task Handle(DurableWork work, ManagedWorkBridge bridge, CancellationToken cancellationToken)
+    public static async Task Handle(DurableWork work, OutboxDispatch dispatch, CancellationToken cancellationToken)
     {
-        await bridge.RunAsync(work, cancellationToken);
+        await dispatch.RunAsync(work, cancellationToken);
     }
 }
 
