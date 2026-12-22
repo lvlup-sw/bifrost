@@ -387,9 +387,24 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         ScheduleDeliveryClaim? claim = null;
         lock (this.gate)
         {
-            foreach (var scope in this.owners.Keys.Where(key => key.Service == service).ToArray())
+            if (this.owners.Count > 0)
             {
-                this.RefreshOwner(this.schedules[scope].State, now);
+                List<ScheduleScope>? refreshScopes = null;
+                foreach (var key in this.owners.Keys)
+                {
+                    if (string.Equals(key.Service, service, StringComparison.Ordinal))
+                    {
+                        (refreshScopes ??= []).Add(key);
+                    }
+                }
+
+                if (refreshScopes is not null)
+                {
+                    for (int i = 0; i < refreshScopes.Count; i++)
+                    {
+                        this.RefreshOwner(this.schedules[refreshScopes[i]].State, now);
+                    }
+                }
             }
 
             Delivery? best = null;
