@@ -2636,10 +2636,17 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (trackedLease is not null)
             {
                 this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveKernelLease>(trackedLease.WorkId, trackedLease));
-                this.carriedAddresses.TryRemove(trackedLease.WorkId, out _);
+                if (!this.carriedAddresses.IsEmpty)
+                {
+                    this.carriedAddresses.TryRemove(trackedLease.WorkId, out _);
+                }
             }
 
-            this.carriedAddresses.TryRemove(initialRootGrant.WorkId, out _);
+            if (!this.carriedAddresses.IsEmpty)
+            {
+                this.carriedAddresses.TryRemove(initialRootGrant.WorkId, out _);
+            }
+
             if (localSlotOwned)
             {
                 poolKernel.SlotTracker.Release(1);
@@ -3285,8 +3292,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 validResult = this.resultReader!.Accepts(res.Schema, executable.ResultReaderDigest, res.Value);
                 if (validResult && finalOutcome.ResultReference is { } resultRef)
                 {
-                    validResult = string.Equals(resultRef, CanonicalJsonDigest.ComputeHex(res.Value), StringComparison.Ordinal) ||
-                        string.Equals(resultRef, CanonicalJsonDigest.ComputeRawUtf8Hex(JsonMarshal.GetRawUtf8Value(res.Value)), StringComparison.Ordinal);
+                    validResult = CanonicalJsonDigest.MatchesHex(res.Value, resultRef);
                 }
             }
             catch (ArgumentException)
