@@ -14,6 +14,7 @@ import tempfile
 import arm_replay
 import assurance_replay
 import foundation_replay
+import runtime_replay
 from shared_replay import materialize
 
 ROOT = Path(__file__).resolve().parent
@@ -67,7 +68,7 @@ def require(ok, result):
         raise SystemExit(f"Unexpected result from {result.args}\n{result.stdout}")
 
 
-def check_lean_and_z3(work, history=None, capture=None, arms=None):
+def compile_lean(work, selected=None):
     lean = os.environ.get("LEAN", "lean")
     # The audit imports every proof in dependency order. Fail closed if a
     # source is added without enrolling it in compilation and axiom checks.
@@ -78,6 +79,8 @@ def check_lean_and_z3(work, history=None, capture=None, arms=None):
     if set(modules) != sources or len(modules) != len(sources):
         raise SystemExit(f"Invalid Lean inventory in {audit.name}: {set(modules) ^ sources}")
     for name in modules:
+        if selected and name not in selected:
+            continue
         result = run([lean, "-o", work / f"{name}.olean", f"{name}.lean"],
                      ROOT, LEAN_PATH=str(work))
         require(result.returncode == 0 and "sorry" not in result.stdout
@@ -85,6 +88,11 @@ def check_lean_and_z3(work, history=None, capture=None, arms=None):
         if name == audit.stem:
             require("theorem declarations" in result.stdout, result)
             print(result.stdout.strip(), flush=True)
+
+
+def check_lean_and_z3(work, history=None, capture=None, arms=None):
+    compile_lean(work)
+    lean = os.environ.get("LEAN", "lean")
     for name, data in arm_replay.samples(arms):
         arm_replay.lean(work, data)
         result = run([lean, "ArmTrace.lean"], work, LEAN_PATH=str(work))
@@ -173,6 +181,27 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
             if states is not None:
                 require(f" {states} distinct states found," in text, result)
             print(f"{name}: {summary.group()}", flush=True)
+
+    if suite == "runtime":
+        frames = runtime_replay.capture(work, logs)
+        compile_lean(work, {"Escrow", "Composition", "Fleet", "Unified", "Multi", "Shared",
+                            "Continuity", "Locality", "Kernel", "Runtime"})
+        for module in ("Runtime", "Continuity", "Contract"):
+            shutil.copyfile(ROOT / f"{module}.tla", work / f"{module}.tla")
+        for name, data in runtime_replay.samples(frames):
+            (work / "Recorded.lean").write_text(
+                "import Runtime\nset_option maxRecDepth 4096\nset_option maxHeartbeats 4000000\n"
+                f"example : Bifrost.Runtime.agrees {json.dumps(data)} = true := by decide +kernel\n")
+            result = run([os.environ.get("LEAN", "lean"), "Recorded.lean"], work, LEAN_PATH=str(work))
+            if name == "Runtime":
+                require(result.returncode == 0 and "warning:" not in result.stdout, result)
+            else:
+                require(result.returncode != 0 and "false" in result.stdout and "decide" in result.stdout, result)
+            print(f"Lean: {name} {'matched' if name == 'Runtime' else 'rejected'}", flush=True)
+            arm_replay.tla(work, data)
+            check(name, 'CONSTANT Fault = "None"\nINIT BeginRuntime\nNEXT ReplayRuntime\n'
+                  'INVARIANT Correspondence\n', None if name == "Runtime" else "Correspondence", "Runtime", states=26)
+        return
 
     for module in ("Five", "FinalArm", "ArmReplay", "Overlap", "ArmJoint"):
         shutil.copyfile(ROOT / f"{module}.tla", work / f"{module}.tla")
@@ -400,7 +429,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=os.environ.get("TLA2TOOLS_JAR"))
     parser.add_argument("--logs", type=Path, help="retain TLC traces and configurations")
-    parser.add_argument("--suite", choices=["all", "models", "controls", "proofs", "fleet",
+    parser.add_argument("--suite", choices=["all", "runtime", "models", "controls", "proofs", "fleet",
                                              "unified", "multi", "shared", "continuity", "adaptive", "foundations", "assurance", "five"], default="all")
     parser.add_argument("--history", type=Path, help="foundation_probe.py observations to replay")
     parser.add_argument("--capture", type=Path, help="assurance_probe.py output for SQL replay")

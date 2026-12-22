@@ -23,6 +23,40 @@ python3 -B verify.py --suite all --pg-bin "$PG_BIN" --logs /tmp/bifrost-live
 
 `--suite five` selects the five joint guarantees and their supporting replays. `--suite proofs` runs Lean and Z3 without TLC. Use `--suite models` or `--suite controls` to isolate TLC checks. See `python3 -B verify.py --help` for protocol-specific selections. To replay a live capture, replace `--pg-bin "$PG_BIN"` with `--history /tmp/bifrost-live/history.json --capture /tmp/bifrost-live/capture.json --arms /tmp/bifrost-live/arms.json` and use a different log directory. The checked-in inputs stay unchanged.
 
+## Check the running Bifrost kernel locally
+
+Run this opt-in suite from this directory with the repository .NET SDK, Lean and TLC on PATH (set `TLA2TOOLS_JAR` as above).
+Set `BIFROST_ALLOCATION_TEST_CONN` to a disposable local PostgreSQL test database with schema creation rights.
+Use a fresh database for each schema version. The existing Durable tests migrate it and leave test data behind.
+
+```sh
+python3 -B verify.py --suite runtime --logs /tmp/bifrost-runtime
+```
+
+The runner selects the existing TUnit cases, runs them serially and reads only new observations from a temporary directory.
+Missing data or a failed test stops the run. The optional log directory retains `runtime.json` and TLC output.
+The ordinary test run keeps its concurrent arm release. Neither CI nor `--suite all` starts the local runtime suite.
+
+The three arrays in `runtime.json` are in this order.
+
+| Source | Rows | What the models check |
+| --- | --- | --- |
+| `ExpiredLeaseCannotWriteBeforeOrAfterReplacementAndOutcomeCanRollBack` | Lease ordinal, live bit, revision, outcome count, occupied slots | The expired holder and the replaced holder leave state unchanged. Rollback restores the prior state. Valid completion and replay leave one result and release one slot. |
+| `KernelTwoHostFourArmForkJoinConcurrencyRaceParityAsync` | Remaining count, joined flag, sorted terminal arm indices | Four handlers enter on two hosts. Release indices 2, 0, 3, 1, reading a committed snapshot between releases. Each settlement consumes one arm. The parent joins after the fourth. The test separately counts post-join executions. |
+| `GrantNextHonorsTenantAndKeyTurnsBusyFencesAndCapacity` | Tenant ordinal, occupied slots after grant and after completion | The strict allocator receives four requests per tenant in three consecutive groups. Nine productive turns with one slot keep all three tenants backlogged. Each misses at most two selections. |
+
+Lean uses `Kernel.transaction` and a specialization of `Continuity.Step.serve` with every class ready.
+TLC uses `Contract.Scalar`, `Snapshot` and the `Continuity` selector. Both checks must reject corrupted observations.
+The models read the same database observations and compute their expectations independently.
+
+### Limits
+
+The lease probe samples the side of expiry at controlled boundaries. It cannot identify the exact timestamp inside a statement.
+The barrier probe observes a completed join, including consumption of the final wake. It cannot count transient queue writes.
+The rotation probe compares the selector only. All three tenants have ordinary work, including the class in the model's recovery position.
+These schedules leave distributed fences, remote invocation deduplication, permit transfer, promotion, adaptive filling and the reserved recovery drain bound open.
+The separate `five` suite covers protocol models and fixtures. Its results do not extend the observed production histories.
+
 ## Additional physical schedules
 
 These standalone probes add concrete database histories beyond the three live captures. The shared-bucket runs compile a libpq pipeline client using `cc` and the PostgreSQL installation's sibling `include` and `lib` directories.

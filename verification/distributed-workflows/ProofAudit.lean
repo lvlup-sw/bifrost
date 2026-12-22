@@ -26,6 +26,7 @@ import Five
 import History
 import FiveWitness
 import ArmCheck
+import Runtime
 
 /- Audit the kernel's dependencies, including private lemmas. Require
    actual theorem declarations at the public verification boundary. -/
@@ -61,6 +62,7 @@ run_cmd do
     `Bifrost.Fleet.liftSafety, `Bifrost.Fleet.linearize, `Bifrost.Fleet.pinsSurviveCut,
     `Bifrost.Fleet.recoveredLimit, `Bifrost.Fleet.simulation, `Bifrost.Fleet.stable,
     `Bifrost.Gate.commitGuard, `Bifrost.Gate.noResurrection, `Bifrost.Journey.witness,
+    `Bifrost.Runtime.readyTurn,
     `Bifrost.Kernel.duplicate, `Bifrost.Kernel.localStep, `Bifrost.Kernel.refine,
     `Bifrost.Locality.closed, `Bifrost.Locality.deterministic, `Bifrost.Locality.sound,
     `Bifrost.Multi.everyRunner, `Bifrost.Multi.prefixes, `Bifrost.Multi.separate,
