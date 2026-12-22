@@ -20,6 +20,7 @@ using Bifrost.Durable.Allocation;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using WorkflowKernel = Bifrost.Durable.Workflow.Kernel.WorkflowKernel;
 
 namespace Bifrost.Durable.Tests;
 
@@ -333,7 +334,36 @@ public sealed partial class WorkflowCoordinatorTests
     private const double BenchmarkRunsPerSecond = 4000.0;
 
     private static readonly System.Text.RegularExpressions.Regex TimedLoopStatement =
-        new(@"wolverine_|stamp_held_settlements_v1|claim_due_waits_v1|claim_expired_leases_v2|SELECT MIN\(wq\.not_before\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"wolverine_|stamp_held_settlements_v1|claim_due_waits_v1|claim_expired_leases_v2|claim_queued_leases_v2|SELECT MIN\(wq\.not_before\)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>Long projections put the poll function beyond the diagnostic log cutoff. A productive queue claim counts as work.</summary>
+    [Test]
+    public async Task BatchCountsWholePollCommandsAndChargesProductiveClaims()
+    {
+        using var counter = new ExchangeCounter();
+        var logger = counter.CreateLogger("Npgsql.Command");
+        foreach (var command in new[]
+        {
+            WorkflowKernel.ClaimExpiredLeasesCallSql,
+            WorkflowKernel.ClaimQueuedLeasesCallSql,
+            WorkflowKernel.ClaimQueuedLeasesCallSql,
+            WorkflowKernel.AdvanceLeasesCallSql,
+        })
+        {
+            logger.LogInformation("Command execution completed: {Command}", command);
+        }
+
+        var snapshot = counter.Snapshot(TimedLoopStatement);
+        await Assert.That(snapshot.Total).IsEqualTo(4);
+        await Assert.That(snapshot.Matching).IsEqualTo(3);
+        var window = BatchWindow(default, snapshot, 1);
+        await Assert.That(window.Sent).IsEqualTo(4L);
+        await Assert.That(window.Timed).IsEqualTo(2L);
+    }
+
+    private static (long Sent, long Timed) BatchWindow(
+        (int Total, int Matching) start, (int Total, int Matching) end, long productiveClaims) =>
+        (end.Total - start.Total, end.Matching - start.Matching - productiveClaims);
 
     private static readonly SemaphoreSlim BatchGate = new(1, 1);
     private static BatchMeasure? batchResult;
@@ -361,7 +391,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// The timed loops (the supervisor and outbox polls and the deadline sweeper) send a fixed number of statements each
     /// second, whatever the number of runs. A batch on a loaded host takes longer and so sends more of them, which made the
     /// figure depend on wall time. The loop statements are therefore charged at the rate of the benchmark: their count for
-    /// each second, divided by 4,000 runs. The statements of the runs themselves are counted in full.
+    /// each second, divided by 4,000 runs. Queue polls that return work and all lane claims count in full. The pool
+    /// counters distinguish them from empty timer polls that execute exactly the same SQL.
     /// </remarks>
     private static async Task<BatchMeasure> MeasureThreeStepBatchAsync()
     {
@@ -375,14 +406,15 @@ public sealed partial class WorkflowCoordinatorTests
         var before = await bench.ReadTableStatsAsync(warmup * 3L);
         var writesBefore = await bench.ReadWritesAsync();
         string lsn = await bench.ReadLsnAsync();
-        long statements = bench.Exchanges.Exchanges;
+        var start = bench.Exchanges.Snapshot(TimedLoopStatement);
+        long claims = bench.QueueClaimCalls;
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
 
         await bench.StartManyAsync("three", measured, warmup);
         await bench.WaitForSucceededAsync(warmup + measured);
         double seconds = Math.Max(elapsed.Elapsed.TotalSeconds, 1.0);
-        long sent = bench.Exchanges.Exchanges - statements;
-        long timed = bench.Exchanges.Log.Skip((int)statements).Take((int)sent).Count(TimedLoopStatement.IsMatch);
+        var end = bench.Exchanges.Snapshot(TimedLoopStatement);
+        var (sent, timed) = BatchWindow(start, end, bench.QueueClaimCalls - claims);
         long wal = await bench.WalSinceAsync(lsn);
         var after = await bench.ReadTableStatsAsync(minimumUpdates: before.Updates + (measured * 3L));
         var writesAfter = await bench.ReadWritesAsync();
