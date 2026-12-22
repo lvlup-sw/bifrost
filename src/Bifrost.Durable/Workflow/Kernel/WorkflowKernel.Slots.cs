@@ -133,8 +133,9 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private async ValueTask PaceInProcessStartTargetAsync()
     {
         int waitCapUs = this.InProcessStartTargetWaitMicroseconds;
-        int target = Math.Min(MaxGroupCommitBatchSize, Volatile.Read(ref this.lastStartBatchCount));
-        if (waitCapUs <= 0 || target <= 1 || this.IsActiveAndQueuedBelowRoundMinimum())
+        int previous = Volatile.Read(ref this.lastStartBatchCount);
+        int target = AdaptiveLanePolicy.ComputeTarget(MaxGroupCommitBatchSize, 1, previous);
+        if (waitCapUs <= 0 || previous <= 0 || target <= 1 || this.IsActiveAndQueuedBelowRoundMinimum())
         {
             return;
         }
