@@ -75,6 +75,53 @@ Pacing ==
        /\ \A i \in 1..6 : LET f == rows[i]
                           IN f[4]=(IF Pace(f[1],f[2],f[3])!Due THEN 1 ELSE 0)
 
+Min2(a, b) == IF a <= b THEN a ELSE b
+Max2(a, b) == IF a >= b THEN a ELSE b
+
+AdaptiveR14Wait(d, e, q, oa, ra) ==
+    /\ d < Min2(128, Max2(4, 2 * 8))
+    /\ e < 1000
+    /\ q < 50
+    /\ oa < 600
+    /\ ra < 200
+
+AdaptiveR14 ==
+    LET rows == Frames[13]
+    IN /\ Len(rows) = 16
+       /\ rows[16] = <<4, 6, 8, 64, 128, 2>>
+       /\ \A i \in 1..15 : LET f == rows[i]
+                           IN f[6] = (IF AdaptiveR14Wait(f[1], f[2], f[3], f[4], f[5]) THEN 0 ELSE 1)
+
+RecoveryFloorR14 ==
+    LET rows == Frames[14]
+    IN /\ Len(rows) = 4
+       /\ \A i \in 1..4 :
+            LET f == rows[i]
+                cap == f[1]
+                fl == f[2]
+                n == f[3]
+                r == f[4]
+                expOrd == Min2(n, cap - Min2(fl, r))
+                expRec == Min2(r, cap - expOrd)
+            IN /\ fl > 0 /\ fl < cap
+               /\ f[5] = expOrd /\ f[6] = expRec /\ f[7] = 1
+
+EscrowR14 ==
+    LET rows == Frames[15]
+    IN /\ Len(rows) = 8
+       /\ rows[1][1] = 6 /\ rows[3][4] = 1 /\ rows[6][1] = 4 /\ rows[7][1] = 5
+       /\ \A i \in 1..8 :
+            LET f == rows[i]
+            IN f[2] + f[3] + f[4] = f[1] /\ f[5] = 0 /\ f[6] = 0 /\ f[7] = 0
+
+CrossDomainR14 ==
+    Frames[16] = << <<0,0,0,1>>, <<1,0,1,1>>, <<1,1,1,1>>, <<1,1,1,0>> >>
+
+BucketMoveR14 ==
+    LET rows == Frames[17]
+    IN /\ rows = << <<1,0,1,0,2,2>>, <<1,2,0,0,2,2>>, <<1,3,0,0,2,2>>, <<2,4,0,0,2,2>>, <<2,0,0,1,3,0>> >>
+       /\ \A i \in 1..5 : rows[i][3] + rows[i][4] <= 1
+
 \* Restore eligibility of class 1 between productive selections.
 BeginRuntime == Init /\ turn=1
 ReplayRuntime ==
@@ -83,12 +130,13 @@ ReplayRuntime ==
     ELSE Serve /\ turn'=turn+1
 \* Compare after Arrive, when all classes are ready and before the next Serve.
 Correspondence == small =>
-    /\ Len(Frames)=12 /\ Epochs /\ Dedup
+    /\ Len(Frames)=17 /\ Epochs /\ Dedup
     /\ Handoffs(Frames[7],0) /\ Handoffs(Frames[8],2)
     /\ Len(Frames[9])=14 /\ Resize(SubSeq(Frames[9],1,6),1,2,1)
     /\ Resize(SubSeq(Frames[9],7,14),2,1,3)
     /\ Reclaim(Frames[10]) /\ Frames[11]=Frames[10]
     /\ Pacing
+    /\ AdaptiveR14 /\ RecoveryFloorR14 /\ EscrowR14 /\ CrossDomainR14 /\ BucketMoveR14
     /\ Leases /\ Len(Frames[2])=5 /\ \A i \in 1..5 : Barrier(i)
     /\ Len(Frames[3])=9
     /\ IF turn<=9 THEN Frames[3][turn] = <<Pick,1,0>> ELSE TRUE

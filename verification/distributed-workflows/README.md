@@ -39,7 +39,7 @@ The runner selects the existing TUnit cases, runs them serially and reads only n
 Missing data or a failed test stops the run. The optional log directory retains `runtime.json` and TLC output.
 The ordinary test run keeps its concurrent arm release. Neither CI nor `--suite all` starts the local runtime suite.
 
-The twelve arrays in `runtime.json` are in this order.
+The seventeen arrays in `runtime.json` are in this order.
 
 | Source | Rows | What the models check |
 | --- | --- | --- |
@@ -53,26 +53,29 @@ The twelve arrays in `runtime.json` are in this order.
 | Capacity change | Revision, ceiling, allocated and waiting | Pending and active work prevent a change. After drain the limit shrinks from two to one, then grows to three after another drain. |
 | Supervision at 32 and 160 items (two arrays) | Reclaimed ordinal and occupancy, then final page size and occupancy | Each one-item page finds an expired lease. Reclaim and finish both, leaving one live allocation. |
 | Kernel pacing | Depth, elapsed and quiet microseconds, flush decision, then capped start targets | Sample the production predicates at synthetic monotonic timestamps around 50 µs of silence, 1000 µs of elapsed time and 128 items. |
+| `AdaptiveFillingProbesAllBoundariesAndReconcilesAmbiguousCommitsAtomically` | Depth, elapsed, quiet, ordinary head age, recovery head age, flush decision; plus doubled targets and durable lane version | Exercises `AdaptiveLanePolicy` (`target = min(cap, max(low, 2 * previous))`, separate ordinary and recovery head age cutoffs) and atomic `commit_lane_batch_v1` crash reconciliation with receipt idempotence. |
+| `ClaimMixedFloorBatchGuaranteesRecoveryBoundUnderOrdinaryFloodAndPreservesCursor` | Batch cap, recovery floor, available ordinary/recovery counts, selected counts, cursor-preserved flag | Exercises `bifrost_allocation.claim_mixed_floor_batch` (`ordinary = min(n, B - min(F, r))`, `recovery = min(r, B - ordinary)`), FIFO recovery order, mutual slot lending, and ordinary cursor preservation across recovery-only drains. |
+| `MultiCellEscrowConservesCapacityUnderRetriesFreezesAndOnlineResize` | Total units, free, granted, in-transit, budget/floor/conservation violation counts | Exercises multi-cell `CapacityEscrowCoordinator` across two PostgreSQL databases: debit/credit certificates, duplicate credit open during freeze, lost-ack retries with zero timeout refund, unsafe shrink refusal, and safe online shrink/grow. |
+| `CrossDomainInvocationAndReplyAreExactlyOnceUnderDuplicatesReorderingCrashesAndSupersededVisits` | Target starts, source advances, durable inbox receipts, applied outbox rows | Exercises cross-domain `domain_invocation_outbox` and `domain_invocation_inbox` across two PostgreSQL databases under duplicates, conflicts, restarts, and superseded visits (`Bifrost.Server.Tests` separately exercises HTTP/2 relay and epoch routing). |
+| `BucketOwnershipMovePreservesSingleWriterZeroLostWritesAndUncertainChargesAcrossInterruptions` | Epoch, move phase, source/target write-accept bits, acknowledged writes, uncertain work charges | Exercises `Prepare -> Seal -> Copy -> CAS Decide (e -> e+1) -> Enable`, stale-epoch fencing, and uncertain work charge preservation (`RealPostgresStreamingReplicationPromotionPreservesProtectedPrefixAndUncertainCharges` separately exercises live PostgreSQL 16 `pg_basebackup -R` and `pg_ctl promote`). |
 
-Lean applies `Kernel.transaction`, `Continuity.Step.serve`, `Shared.accepts`, `Shared.combine` and the shared parts of `Adaptive`.
-TLC uses `Contract.Scalar`, `Snapshot`, the `Continuity` selector and `Adaptive.Due`.
-The replay also checks the concrete schedules and accounting above. Both tools must reject each of 16 deliberately corrupted histories.
+Lean applies `Kernel.transaction`, `Continuity.Step.serve`, `Shared.accepts`, `Shared.combine` and `Adaptive` (`Wait`, `target`, `ordinary`, `repairs`).
+TLC uses `Contract.Scalar`, `Snapshot`, the `Continuity` selector, `Adaptive.Due`, and the five Revision 14 production replay invariants.
+The replay also checks the concrete schedules and accounting above. Both tools must reject each of 21 deliberately corrupted histories (16 baseline + 5 Revision 14 negative controls).
 
-### Limits
+### Scope of local production checks vs formal models
 
-These checks cover the sampled schedules. The lease probe observes which side of expiry a lease is on.
-The barrier probe observes the completed join after the final wake, so transient queue writes are invisible.
-All three rotating tenants have ordinary work.
+All five Revision 14 guarantees from issue #652 are exercised by local PostgreSQL acceptance suites and replayed against Lean 4 and TLC above:
 
-| Area | What remains outside the production checks |
-| --- | --- |
-| Ownership | The fixture redirects TCP and copies the epoch row. It does not promote a physical replica or move a bucket between cells. |
-| Invocation | Admission and result identity are local to one store. Cross-cell delivery and deduplication require a distributed invocation protocol. |
-| Capacity | Tenant handoff and changes after drain do not exercise cross-cell escrow transfers or live resizing. |
-| Recovery | Paging shows that old work remains reachable. A minimum recovery share under continuous ordinary load would require a reserved service policy. |
-| Batching | The lane caps the previous start count. Revision 14 also doubles the previous count, applies a lower bound and considers head ages. The probes check decision boundaries, with no claim about elapsed time under OS scheduling. |
+| Area | Production runtime path verified | Separate standalone / model checks |
+| --- | --- | --- |
+| Ownership | `WorkflowKernel.BucketMoves.cs` (`Prepare -> Seal -> Copy -> CAS Decide -> Enable`, fenced writes, protected-prefix recovery) + `Bifrost.Server` bucket-epoch routing middleware + live PostgreSQL 16 `pg_basebackup -R` / `pg_ctl promote` test. | Multi-region network partition injection remains modeled in `Five.tla` / `Continuity.tla` (`--suite five`). |
+| Invocation | `WorkflowKernel.CrossDomain.cs` (`domain_invocation_outbox` / `domain_invocation_inbox`) across two PostgreSQL databases + `Bifrost.Server` HTTP/2 relay endpoints (`/bifrost/v1/domains/{invocations,replies}`). | Unbounded adversarial message reordering across 3+ domains remains modeled in `Five.tla` (`--suite five`). |
+| Capacity | `WorkflowKernel.CapacityEscrow.cs` (`capacity_policy`, `capacity_unit`, `capacity_transfer_outbox`, `capacity_transfer_receipt`) across two PostgreSQL databases with HMAC certificates, credits open during freeze, and coordinated online resize. | Arbitrary multi-cell transfer graphs remain proved in `Escrow.lean` / `Five.tla` (`--suite five`). |
+| Recovery | `AdaptiveLaneAdmissionQueue` + `bifrost_allocation.claim_mixed_floor_batch` enforcing `0 < F < B`, FIFO per class, mutual slot lending, and preserved ordinary cursor across recovery-only drains. | Symbolic `floor(k/F)+1` progress over unbounded steps remains proved in `Adaptive.lean` (`--suite adaptive`). |
+| Batching | `AdaptiveLanePolicy` (`target = min(cap, max(low, 2 * previous))`, separate ordinary/recovery head ages) + `DurableLaneBatchCommitter` (`commit_lane_batch_v1`) with ambiguous-commit crash reconciliation. | Probes check decision boundaries at synthetic monotonic timestamps, with no claim about OS timer jitter. |
 
-The separate `five` suite covers protocol models and fixtures. Its results do not extend these production histories.
+The separate `five` suite covers the unbounded protocol models and SQL fixtures. Its results complement (and do not substitute for) these production runtime histories.
 
 ## Additional physical schedules
 
