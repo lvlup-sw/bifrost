@@ -77,6 +77,15 @@ public sealed class ManagedRecoveryFailoverTests
             await Assert.ThrowsAsync<RecoveryGateException>(() => follower.VerifySendAsync(before, CancellationToken.None));
             await Assert.That(follower.CurrentEpoch).IsEqualTo(session.Epoch);
             await follower.VerifySendAsync(session.Epoch, CancellationToken.None);
+            if (RuntimeObservations.Directory is not null)
+            {
+                var current = (long)(await ScalarAsync(standby, "SELECT epoch FROM bifrost_allocation.managed_epoch"))!;
+                RuntimeObservations.Save<int>("epochs",
+                [
+                    [(int)before.Value, (int)current, (int)follower.CurrentEpoch!.Value, (int)host.RenewalCount],
+                    [.. destination.OrderBy(entry => entry.Key).Select(entry => (int)entry.Value.Single())],
+                ]);
+            }
         }
         finally
         {

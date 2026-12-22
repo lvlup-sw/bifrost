@@ -128,32 +128,31 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             await Task.Yield();
             long now = Stopwatch.GetTimestamp();
             int count = queued(this);
-            if (count >= MaxGroupCommitBatchSize || (this.IsActiveAndQueuedBelowRoundMinimum(out int loopActive) && loopActive > 0))
-            {
-                return;
-            }
-
             if (count != seen)
             {
                 seen = count;
                 changed = now;
             }
-            else if (Stopwatch.GetElapsedTime(changed, now).TotalMicroseconds >= quiet)
-            {
-                return;
-            }
 
-            if (Stopwatch.GetElapsedTime(started, now).TotalMicroseconds >= LanePaceCapMicroseconds)
+            if (LaneIsDue(count, quiet, started, changed, now) ||
+                (this.IsActiveAndQueuedBelowRoundMinimum(out int loopActive) && loopActive > 0))
             {
                 return;
             }
         }
     }
 
+    internal static bool LaneIsDue(int depth, int quiet, long started, long changed, long now) =>
+        depth >= MaxGroupCommitBatchSize ||
+        Stopwatch.GetElapsedTime(changed, now).TotalMicroseconds >= quiet ||
+        Stopwatch.GetElapsedTime(started, now).TotalMicroseconds >= LanePaceCapMicroseconds;
+
+    internal static int StartTarget(int previous) => Math.Min(MaxGroupCommitBatchSize, previous);
+
     private async ValueTask PaceInProcessStartTargetAsync()
     {
         int waitCapUs = this.InProcessStartTargetWaitMicroseconds;
-        int target = Math.Min(MaxGroupCommitBatchSize, Volatile.Read(ref this.lastStartBatchCount));
+        int target = StartTarget(Volatile.Read(ref this.lastStartBatchCount));
         if (waitCapUs <= 0 || target <= 1 || this.IsActiveAndQueuedBelowRoundMinimum())
         {
             return;

@@ -185,8 +185,8 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
     if suite == "runtime":
         frames = runtime_replay.capture(work, logs)
         compile_lean(work, {"Escrow", "Composition", "Fleet", "Unified", "Multi", "Shared",
-                            "Continuity", "Locality", "Kernel", "Runtime"})
-        for module in ("Runtime", "Continuity", "Contract"):
+                            "Continuity", "Adaptive", "Locality", "Kernel", "Runtime"})
+        for module in ("Runtime", "Continuity", "Contract", "Adaptive"):
             shutil.copyfile(ROOT / f"{module}.tla", work / f"{module}.tla")
         for name, data in runtime_replay.samples(frames):
             (work / "Recorded.lean").write_text(

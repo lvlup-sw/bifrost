@@ -96,6 +96,7 @@ public sealed partial class WorkflowCoordinatorTests
             return app.StageAsync(tx, receipt, fence, ct);
         }
 
+        var frames = new List<long[]>();
         Task<JobStartResult> duplicate;
         try
         {
@@ -106,6 +107,8 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await Task.Delay(10, timeout.Token);
             }
+
+            if (RuntimeObservations.Directory is not null) frames.Add(await app.CountsAsync());
         }
         finally
         {
@@ -116,12 +119,19 @@ public sealed partial class WorkflowCoordinatorTests
         var replay = (JobStartResult.Accepted)await duplicate;
         await Assert.That(accepted.Replayed).IsFalse();
         await Assert.That(replay).IsEqualTo(new JobStartResult.Accepted(accepted.Receipt, true));
+        if (RuntimeObservations.Directory is not null) frames.Add(await app.CountsAsync());
         await Assert.That(await app.SubmitAsync(second.ServiceProvider, delivery, RecordUnexpectedEffect, input: 8))
             .IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Conflict));
         await Assert.That(await app.SubmitAsync(second.ServiceProvider, "extra", RecordUnexpectedEffect, input: -1))
             .IsEqualTo(new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
         await Assert.That(await app.SubmitAsync(second.ServiceProvider, "extra", RecordUnexpectedEffect))
             .IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
+        if (RuntimeObservations.Directory is not null)
+        {
+            frames.Add(await app.CountsAsync());
+            RuntimeObservations.Save("admission", frames);
+        }
+
         await Assert.That(effects).IsEqualTo(0);
         await app.AssertCountsAsync(remaining: 0, converted: 1, pinned: 1, work: 1);
     }
@@ -370,6 +380,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task AssertCountsAsync(long remaining, long converted, long pinned, long work)
         {
+            var counts = await this.CountsAsync();
+            await Assert.That(counts).IsEquivalentTo(new[] { remaining, converted, pinned, work }, CollectionOrdering.Matching);
+        }
+
+        public async Task<long[]> CountsAsync()
+        {
             var counts = (long[])(await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
                 SELECT ARRAY[
                     (SELECT remaining FROM {schema}.quota),
@@ -378,7 +394,7 @@ public sealed partial class WorkflowCoordinatorTests
                     (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id IS NOT NULL)
                 ]
                 """, this.Principal.TenantId))!;
-            await Assert.That(counts).IsEquivalentTo(new[] { remaining, converted, pinned, work }, CollectionOrdering.Matching);
+            return counts;
         }
 
         public ValueTask DisposeAsync() => this.Fixture.DisposeAsync();

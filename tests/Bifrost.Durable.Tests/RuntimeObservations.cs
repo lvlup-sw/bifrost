@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Execution;
 using Bifrost.Durable.Allocation;
 using Npgsql;
 
@@ -9,8 +12,23 @@ internal static class RuntimeObservations
 {
     internal static readonly string? Directory = Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE");
 
-    internal static void Save(string name, List<int[]> frames) =>
+    internal static void Save<T>(string name, List<T[]> frames) =>
         File.WriteAllText(Path.Combine(Directory!, name + ".json"), JsonSerializer.Serialize(frames));
+
+    internal static void CapturePacing()
+    {
+        static long Ticks(int us) => (us * Stopwatch.Frequency) / 1_000_000;
+        var frames = new List<int[]>();
+        foreach (var (depth, elapsed, idle) in new[] { (1, 49, 49), (1, 50, 50), (127, 999, 0), (128, 999, 0), (2, 1000, 0), (2, 1001, 1) })
+        {
+            bool due = WorkflowKernel<object, object>.LaneIsDue(depth, WorkflowKernel.LanePaceQuietMicroseconds,
+                0, Ticks(elapsed - idle), Ticks(elapsed));
+            frames.Add([depth, elapsed, idle, due ? 1 : 0]);
+        }
+
+        frames.Add([.. new[] { 0, 1, 4, 127, 128, 256 }.Select(WorkflowKernel<object, object>.StartTarget)]);
+        Save("pacing", frames);
+    }
 
     internal static async Task CaptureBarrierAsync(
         NpgsqlDataSource source, string tenant, TaskCompletionSource<bool>[] releases, CancellationToken token)
@@ -63,6 +81,7 @@ internal static class RuntimeObservations
         }
 
         Save("barrier", frames);
+        CapturePacing();
     }
 }
 
@@ -93,6 +112,64 @@ public sealed partial class PostgresAllocatorTests
         }
 
         frames.Add([.. frame, await OccupiedAsync(connection, request.Pool)]);
+    }
+
+    private async Task CaptureResizeAsync(NpgsqlConnection connection)
+    {
+        const string tenant = "resize";
+        string pool = Guid.NewGuid().ToString("N");
+        var frames = new List<int[]>();
+        static AllocationLimits Policy(int revision, int limit) => new()
+        {
+            Pool = limit,
+            PerTenant = limit,
+            Capacity = new(revision, CapacityMode.Elastic, 1, [new(tenant, 1, limit)]),
+        };
+
+        async Task ObserveAsync()
+        {
+            var status = await InTransactionAsync(connection, tx => PostgresAllocator.ReadCapacityAsync(tx, pool, tenant));
+            frames.Add([(int)status!.Revision, status.Ceiling, (int)status.Allocated, (int)status.Waiting]);
+        }
+
+        var limits = Policy(1, 2);
+        foreach (var next in new[] { Policy(2, 1), Policy(3, 3) })
+        {
+            await InTransactionAsync(connection, async tx =>
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    var request = NewRequest() with { Tenant = tenant, Scope = Guid.NewGuid().ToString("N"), Pool = pool };
+                    await this.allocator.SetGenerationAsync(tx, tenant, request.Scope, request.Generation);
+                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 6, PerTenant = 6 }, 0, limits);
+                    await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+                }
+
+                return true;
+            });
+
+            Task<bool> ResizeAsync() => InTransactionAsync(connection,
+                tx => PostgresAllocator.TryChangeCapacityAsync(tx, pool, limits.Capacity!.Revision, next));
+            await Assert.That(await ResizeAsync()).IsFalse();
+            await ObserveAsync();
+            for (int remaining = 3; remaining > 0;)
+            {
+                var grants = await this.allocator.GrantBatchAsync(connection, pool, 3, limits, TimeSpan.FromMinutes(1));
+                await Assert.That(grants.Count).IsGreaterThan(0);
+                await Assert.That(await ResizeAsync()).IsFalse();
+                await ObserveAsync();
+                var done = grants.Select(g => new AllocationCompletionItem(tenant, g.WorkId, g.Lease!.LeaseId, Success)).ToArray();
+                await InTransactionAsync(connection, tx => this.allocator.CompleteBatchAsync(tx, done));
+                remaining -= grants.Count;
+                await ObserveAsync();
+            }
+
+            await Assert.That(await ResizeAsync()).IsTrue();
+            await ObserveAsync();
+            limits = next;
+        }
+
+        RuntimeObservations.Save("resize", frames);
     }
 
     private async Task CaptureTurnsAsync(NpgsqlConnection connection)
