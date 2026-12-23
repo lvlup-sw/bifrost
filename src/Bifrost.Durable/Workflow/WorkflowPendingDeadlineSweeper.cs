@@ -295,11 +295,8 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                 scope.ServiceProvider.GetService<WorkflowProgramResolver>(),
                 scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
                 scope.ServiceProvider.GetService<WorkflowTransactions>(),
-<<<<<<< HEAD
                 cancellationToken,
                 logger);
-=======
-                cancellationToken);
             if (!this.SettlementsLeftUnstamped)
             {
                 _ = await EmbeddedWorkflowKernelStore.StampHeldSettlementsAsync(dataSource, documents.Options.DatabaseSchemaName, cancellationToken);
@@ -422,7 +419,6 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             }
 
             settled++;
->>>>>>> 7ae7e101 (feat(durable): Run carrier pools, recovery hosts and derived history on the kernel)
         }
 
         return settled;

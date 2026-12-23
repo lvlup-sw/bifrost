@@ -558,3 +558,5 @@ Bifrost.Durable.Workflow.StepExecutionOutcome.IsFinalFailure.init -> void
 Bifrost.Durable.Workflow.DurableRecordStoreOptions.DurableRecordStoreOptions() -> void
 static Bifrost.Durable.Workflow.DurableDispatchRoutes.ManifestOf(Bifrost.Services.Compilation.CompiledService! service) -> Bifrost.Services.Compilation.DispatcherManifest!
 Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind.PublishedProgram = 9 -> Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.RecoverySelectionFloor.get -> int
+Bifrost.Durable.Allocation.PostgresWorkDispatcherOptions.RecoverySelectionFloor.set -> void

@@ -39,7 +39,9 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 o_work_id uuid,
                 o_lease_id uuid,
                 o_lease_expires_at timestamptz,
-                o_ordinary_cursor text)
+                o_ordinary_cursor text,
+                o_admitted_at timestamptz,
+                o_payload text)
             LANGUAGE plpgsql
             SET enable_seqscan = off
             SET jit = off
@@ -78,7 +80,6 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 WHERE pool = p_pool
                 FOR UPDATE;
 
-                -- Count eligible expired leases (recovery class) and eligible queued work (ordinary class) up to B.
                 SELECT count(*)::integer INTO v_rec_avail
                 FROM (
                     SELECT 1
@@ -104,7 +105,6 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                     LIMIT p_batch_cap
                 ) AS ord_cap;
 
-                -- Exact R14 split: ordinary = min(n, B - min(F, r)), recovery = min(r, B - ordinary).
                 v_ord_take := least(v_ord_avail, p_batch_cap - least(p_recovery_floor, v_rec_avail));
                 v_rec_take := least(v_rec_avail, p_batch_cap - v_ord_take);
 
@@ -112,7 +112,6 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                     RETURN;
                 END IF;
 
-                -- Claim recovery items first in strict FIFO order (oldest lease_expires_at, then admitted_at, work_id).
                 IF v_rec_take > 0 THEN
                     RETURN QUERY
                     WITH rec_lock AS MATERIALIZED (
@@ -145,14 +144,13 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                             last_claim_replica_id = v_replica_id
                         FROM rec_pick AS rp
                         WHERE i.ctid = rp.tid
-                        RETURNING i.tenant, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, rp.ord
+                        RETURNING i.tenant, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, i.admitted_at, i.payload, rp.ord
                     )
-                    SELECT 1::smallint, ru.tenant, ru.invocation_id, ru.work_id, ru.lease_id, ru.lease_expires_at, v_cursor
+                    SELECT 1::smallint, ru.tenant, ru.invocation_id, ru.work_id, ru.lease_id, ru.lease_expires_at, v_cursor, ru.admitted_at, ru.payload
                     FROM rec_upd AS ru
                     ORDER BY ru.ord;
                 END IF;
 
-                -- Claim ordinary items in strict FIFO order (workflow_pending.position ASC).
                 IF v_ord_take > 0 THEN
                     RETURN QUERY
                     WITH ord_lock AS MATERIALIZED (
@@ -191,7 +189,7 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                             last_claim_replica_id = v_replica_id
                         FROM ord_pick AS op
                         WHERE i.ctid = op.intent_tid
-                        RETURNING i.tenant, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, op.pending_tid, op.ord
+                        RETURNING i.tenant, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, i.admitted_at, i.payload, op.pending_tid, op.ord
                     ),
                     retire AS (
                         DELETE FROM bifrost_allocation.workflow_pending AS wp
@@ -218,7 +216,9 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                            ou.work_id,
                            ou.lease_id,
                            ou.lease_expires_at,
-                           COALESCE((SELECT nc.last_tenant FROM next_cur AS nc LIMIT 1), v_cursor)
+                           COALESCE((SELECT nc.last_tenant FROM next_cur AS nc LIMIT 1), v_cursor),
+                           ou.admitted_at,
+                           ou.payload
                     FROM ord_upd AS ou
                     ORDER BY ou.ord;
                 END IF;
