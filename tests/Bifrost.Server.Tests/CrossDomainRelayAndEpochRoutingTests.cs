@@ -4,19 +4,34 @@
 // </copyright>
 // =============================================================================
 
+using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
 using Bifrost.Schema;
+using Bifrost.Server.Sdk;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
 public sealed class CrossDomainRelayAndEpochRoutingTests
 {
+    private static readonly JsonSerializerOptions WireJson = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+    };
+
     [Test]
     public async Task Http2CrossDomainRelayDeduplicatesAndBucketEpochMiddlewareFencesStaleWriters(CancellationToken ct)
     {
@@ -257,6 +272,459 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await DropDatabaseAsync(baseConn, dbName);
         }
     }
+
+    [Test]
+    public async Task CrossDomainWorkflowStartAutomaticallyForwardsExecutesAndSettlesAttachAcrossTwoServers(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        string dbDomA = $"bifrost_xdoma_{Guid.NewGuid():N}"[..31];
+        string dbDomB = $"bifrost_xdomb_{Guid.NewGuid():N}"[..31];
+        await CreateDatabaseAsync(baseConn, dbDomA, ct);
+        await CreateDatabaseAsync(baseConn, dbDomB, ct);
+
+        string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomA }.ConnectionString;
+        string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomB }.ConnectionString;
+        var dsA = NpgsqlDataSource.Create(connA);
+        var dsB = NpgsqlDataSource.Create(connB);
+
+        WebApplication? appA = null;
+        WebApplication? appB = null;
+        WebApplication? workerB = null;
+        try
+        {
+            foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
+            {
+                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
+                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            BifrostServerOptions? optsA = null;
+            BifrostServerOptions? optsB = null;
+            appB = await StartFullBifrostServerAsync(connB, opts =>
+            {
+                opts.DomainId = "domain-b";
+                opts.CellId = "cell-b";
+                opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);
+                optsB = opts;
+            }, ct);
+            Uri uriB = new(appB.Urls.First());
+
+            appA = await StartFullBifrostServerAsync(connA, opts =>
+            {
+                opts.DomainId = "domain-a";
+                opts.CellId = "cell-a";
+                opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);
+                opts.PeerDomainEndpoints["domain-b"] = uriB;
+                optsA = opts;
+            }, ct);
+            Uri uriA = new(appA.Urls.First());
+            optsB!.PeerDomainEndpoints["domain-a"] = uriA;
+
+            workerB = await StartTwoStepWorkerAsync(uriB, ct);
+            Uri workerUriB = new(workerB.Urls.First());
+
+            using var clientB = CreateHttp2TenantClient(uriB, "tenant-xdom");
+            using (HttpResponseMessage regResp = await clientB.PostAsync(
+                       "/bifrost/v1/deployments",
+                       CreateJsonContent(new ServerRegisterDeploymentRequest
+                       {
+                           DeploymentId = "dep-domain-b",
+                           BaseUri = workerUriB,
+                           StateSchemaVersions = new Dictionary<string, int>(StringComparer.Ordinal) { ["test.xdom.state"] = 1 },
+                       }),
+                       ct))
+            {
+                await Assert.That(regResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+            }
+
+            using var clientA = CreateHttp2TenantClient(uriA, "tenant-xdom");
+            const string scope = "domain-b:order-77";
+            var startReq = new ServerWorkflowStartRequest
+            {
+                WorkflowName = "xdom-two-steps",
+                WorkflowVersion = 1,
+                Scope = scope,
+                OperationKey = "op-order-77",
+                InitialState = MakeXdomEnvelope(77, completedSteps: 0),
+            };
+
+            using (HttpResponseMessage startResp = await clientA.PostAsync("/bifrost/v1/workflows:start", CreateJsonContent(startReq), ct))
+            {
+                await Assert.That(startResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+            }
+
+            using HttpResponseMessage attachResp = await clientA.GetAsync(
+                $"/bifrost/v1/workflows/xdom-two-steps/1:attach?scope={Uri.EscapeDataString(scope)}",
+                ct);
+            await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            ServerWorkflowSnapshot? settled = JsonSerializer.Deserialize<ServerWorkflowSnapshot>(
+                await attachResp.Content.ReadAsStringAsync(ct),
+                WireJson);
+            await Assert.That(settled).IsNotNull();
+            await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            await Assert.That(settled.Scope).IsEqualTo(scope);
+            await Assert.That(ReadXdomCompletedSteps(settled.State)).IsEqualTo(2);
+
+            using (HttpResponseMessage replayResp = await clientA.PostAsync("/bifrost/v1/workflows:start", CreateJsonContent(startReq), ct))
+            {
+                await Assert.That(replayResp.StatusCode).IsEqualTo(HttpStatusCode.Created);
+                ServerWorkflowSnapshot? replaySnap = JsonSerializer.Deserialize<ServerWorkflowSnapshot>(
+                    await replayResp.Content.ReadAsStringAsync(ct),
+                    WireJson);
+                await Assert.That(replaySnap).IsNotNull();
+                await Assert.That(replaySnap!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            }
+
+            var conflictingReq = startReq with { OperationKey = "op-order-77-different" };
+            using (HttpResponseMessage conflictResp = await clientA.PostAsync("/bifrost/v1/workflows:start", CreateJsonContent(conflictingReq), ct))
+            {
+                await Assert.That(conflictResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+            }
+        }
+        finally
+        {
+            if (workerB is not null)
+            {
+                await workerB.DisposeAsync();
+            }
+
+            if (appA is not null)
+            {
+                await appA.DisposeAsync();
+            }
+
+            if (appB is not null)
+            {
+                await appB.DisposeAsync();
+            }
+
+            await dsA.DisposeAsync();
+            await dsB.DisposeAsync();
+            await DropDatabaseAsync(baseConn, dbDomA);
+            await DropDatabaseAsync(baseConn, dbDomB);
+        }
+    }
+
+    [Test]
+    public async Task SaturatedEscrowPoolAutomaticallyBorrowsSpareUnitFromPeerServerCell(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        string dbCellA = $"bifrost_esca_{Guid.NewGuid():N}"[..31];
+        string dbCellB = $"bifrost_escb_{Guid.NewGuid():N}"[..31];
+        await CreateDatabaseAsync(baseConn, dbCellA, ct);
+        await CreateDatabaseAsync(baseConn, dbCellB, ct);
+
+        string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellA }.ConnectionString;
+        string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellB }.ConnectionString;
+        var dsA = NpgsqlDataSource.Create(connA);
+        var dsB = NpgsqlDataSource.Create(connB);
+
+        WebApplication? appA = null;
+        WebApplication? appB = null;
+        try
+        {
+            foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
+            {
+                await using var conn = await ds.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
+                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            const string pool = "escrow-pool-1";
+            await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(dsA, pool, totalBudget: 2, protectedTenant: null, protectedFloor: 0, localUnits: [], ct);
+            await CrossDomainRelayAndEpochRouting.SeedEscrowPoolAsync(dsB, pool, totalBudget: 2, protectedTenant: null, protectedFloor: 0, localUnits: ["unit-1", "unit-2"], ct);
+
+            await using (var conn = await dsA.OpenConnectionAsync(ct))
+            await using (var cmd = new NpgsqlCommand(
+                """
+                INSERT INTO bifrost_server.workflow_queue
+                    (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at)
+                VALUES ($1, 'tenant-escrow', 'escrow-wf', 1, 'scope-1', $2, clock_timestamp())
+                """,
+                conn))
+            {
+                cmd.Parameters.AddWithValue(pool);
+                cmd.Parameters.AddWithValue(Guid.CreateVersion7());
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            byte[] sharedKey = new byte[32];
+            for (int i = 0; i < sharedKey.Length; i++)
+            {
+                sharedKey[i] = (byte)(i + 19);
+            }
+
+            BifrostServerOptions? optsB = null;
+            appB = await StartFullBifrostServerAsync(connB, opts =>
+            {
+                opts.AllowEphemeralSigningKey = false;
+                opts.LeaseSigningKey = sharedKey;
+                opts.CellId = "cell-b";
+                opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);
+                optsB = opts;
+            }, ct);
+            Uri uriB = new(appB.Urls.First());
+
+            appA = await StartFullBifrostServerAsync(connA, opts =>
+            {
+                opts.AllowEphemeralSigningKey = false;
+                opts.LeaseSigningKey = sharedKey;
+                opts.CellId = "cell-a";
+                opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);
+                opts.PeerCellEndpoints["cell-b"] = uriB;
+            }, ct);
+            Uri uriA = new(appA.Urls.First());
+            optsB!.PeerCellEndpoints["cell-a"] = uriA;
+
+            using var clientA = CreateHttp2TenantClient(uriA, "tenant-escrow");
+            using var clientB = CreateHttp2TenantClient(uriB, "tenant-escrow");
+
+            int freeOnA = 0;
+            int freeOnB = 2;
+            int pendingOutboxOnB = 0;
+            using var pollTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            pollTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            while (!pollTimeout.Token.IsCancellationRequested)
+            {
+                using HttpResponseMessage auditA = await clientA.GetAsync($"/bifrost/v1/escrow/audit/{pool}", pollTimeout.Token);
+                using HttpResponseMessage auditB = await clientB.GetAsync($"/bifrost/v1/escrow/audit/{pool}", pollTimeout.Token);
+                using JsonDocument docA = JsonDocument.Parse(await auditA.Content.ReadAsStringAsync(pollTimeout.Token));
+                using JsonDocument docB = JsonDocument.Parse(await auditB.Content.ReadAsStringAsync(pollTimeout.Token));
+                freeOnA = docA.RootElement.GetProperty("freeUnits").GetInt32();
+                freeOnB = docB.RootElement.GetProperty("freeUnits").GetInt32();
+                pendingOutboxOnB = docB.RootElement.GetProperty("pendingOutbox").GetInt32();
+                if (freeOnA == 1 && freeOnB == 1 && pendingOutboxOnB == 0)
+                {
+                    break;
+                }
+
+                await Task.Delay(25, pollTimeout.Token);
+            }
+
+            await Assert.That(freeOnA).IsEqualTo(1);
+            await Assert.That(freeOnB).IsEqualTo(1);
+            await Assert.That(pendingOutboxOnB).IsEqualTo(0);
+        }
+        finally
+        {
+            if (appA is not null)
+            {
+                await appA.DisposeAsync();
+            }
+
+            if (appB is not null)
+            {
+                await appB.DisposeAsync();
+            }
+
+            await dsA.DisposeAsync();
+            await dsB.DisposeAsync();
+            await DropDatabaseAsync(baseConn, dbCellA);
+            await DropDatabaseAsync(baseConn, dbCellB);
+        }
+    }
+
+    private static async Task<WebApplication> StartFullBifrostServerAsync(
+        string connectionString,
+        Action<BifrostServerOptions> configure,
+        CancellationToken ct)
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+        });
+        builder.Services.AddBifrostServer(connectionString, opts =>
+        {
+            opts.UseInsecureDevelopmentDefaults();
+            opts.DefaultPoolCapacity = 8;
+            opts.AttachPollInterval = TimeSpan.FromMilliseconds(20);
+            configure(opts);
+        });
+        WebApplication app = builder.Build();
+        app.MapBifrostServer();
+        await app.StartAsync(ct);
+        return app;
+    }
+
+    private static async Task<WebApplication> StartTwoStepWorkerAsync(Uri serverBaseUri, CancellationToken ct)
+    {
+        string portableJson = ServiceCompiler.Compile(new ServiceDefinition(
+            ServiceKey: "test-xdom-svc",
+            FormatVersion: ServiceCompiler.FormatVersion,
+            Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 8, 8, 1, 8)],
+            Jobs: [],
+            Workflows:
+            [
+                new WorkflowDefinition(
+                    new VersionedKey("xdom-two-steps", 1),
+                    "test.xdom.state",
+                    "step1",
+                    [
+                        new NodeDefinition(
+                            "step1",
+                            NodeKind.Step,
+                            [new EdgeDefinition(EdgeKind.Next, "next", "step2")],
+                            Function: new BindingReference("test.step1", ["test.xdom.state"], "test.xdom.state")),
+                        new NodeDefinition(
+                            "step2",
+                            NodeKind.Step,
+                            [new EdgeDefinition(EdgeKind.Next, "next", "done")],
+                            Function: new BindingReference("test.step2", ["test.xdom.state"], "test.xdom.state")),
+                        new NodeDefinition("done", NodeKind.End, []),
+                    ]),
+            ],
+            Schedules: [],
+            RequiredCapabilities: [],
+            RoleContracts: [],
+            Imports: [])
+        {
+            NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
+        }).Service!.PortableJson;
+
+        string deadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture);
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+        builder.Services.AddBifrostHandlerSdk(
+            opts =>
+            {
+                opts.DeploymentName = "dep-domain-b";
+                opts.ServerBaseUri = serverBaseUri;
+                opts.AutoRegisterDeployment = false;
+                opts.EnableFusedStepSession = true;
+                opts.HeartbeatInterval = TimeSpan.FromSeconds(5);
+            },
+            registry =>
+            {
+                registry.AddPortableServiceJson(portableJson);
+                registry.AddWorkflowStartDescriptor(new HandlerWorkflowStartDescriptorV1
+                {
+                    WorkflowName = "xdom-two-steps",
+                    WorkflowVersion = 1,
+                    StateSchemaId = "test.xdom.state",
+                    StateSchemaVersion = 1,
+                    EntryNode = "step1",
+                    JobName = "xdom-step-job",
+                    JobVersion = 1,
+                    RequestSchemaId = "test.xdom.req",
+                    OperationKey = "step-1",
+                    ConstantInput = JsonSerializer.SerializeToElement(new XdomStepInput(1), WireJson),
+                    DefaultDeadlineSeconds = 3600,
+                });
+                registry.AddJobHandler<XdomStepInput, XdomStepOutput>(
+                    "xdom-step-job",
+                    1,
+                    (ctx, req, _) =>
+                    {
+                        if (ctx.ContinuationContext is { } cont)
+                        {
+                            JsonElement currentPayload = cont.CurrentState.Payload is JsonElement el
+                                ? el
+                                : JsonSerializer.SerializeToElement(cont.CurrentState.Payload, WireJson);
+                            XdomFlowState current = JsonSerializer.Deserialize<XdomFlowState>(currentPayload.GetRawText(), WireJson)!;
+                            StateEnvelopeV1 nextEnv = MakeXdomEnvelope(current.OrderId, current.CompletedSteps + 1);
+                            string? nextNode = string.Equals(cont.CurrentNode, "step1", StringComparison.Ordinal) ? "step2" : null;
+                            StagedDispatchIntentV1? nextDispatch = nextNode is null
+                                ? null
+                                : new StagedDispatchIntentV1
+                                {
+                                    JobName = "xdom-step-job",
+                                    JobVersion = 1,
+                                    Request = new XdomStepInput(2),
+                                    RequestSchemaId = "test.xdom.req",
+                                    OperationKey = "step-2",
+                                    DeadlineUtc = deadlineUtc,
+                                };
+                            ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = cont.ExpectedRunRevision,
+                                NextState = nextEnv,
+                                NextNode = nextNode,
+                                LoopIterations = cont.LoopIterations,
+                                NextDispatch = nextDispatch,
+                            });
+                        }
+
+                        return ValueTask.FromResult(new XdomStepOutput(req.Ordinal));
+                    });
+            });
+        WebApplication app = builder.Build();
+        app.MapBifrostHandlerSdk();
+        await app.StartAsync(ct);
+        return app;
+    }
+
+    private static HttpClient CreateHttp2TenantClient(Uri baseUri, string tenant)
+    {
+        var handler = new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+        var client = new HttpClient(handler, disposeHandler: true)
+        {
+            BaseAddress = baseUri,
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+        };
+        client.DefaultRequestHeaders.Add("X-Bifrost-Tenant", tenant);
+        return client;
+    }
+
+    private static ByteArrayContent CreateJsonContent<T>(T value)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireJson);
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
+    private static StateEnvelopeV1 MakeXdomEnvelope(int orderId, int completedSteps)
+    {
+        JsonElement payload = JsonSerializer.SerializeToElement(new XdomFlowState(orderId, completedSteps), WireJson);
+        return new StateEnvelopeV1
+        {
+            SchemaId = "test.xdom.state",
+            SchemaVersion = 1,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+    }
+
+    private static int ReadXdomCompletedSteps(StateEnvelopeV1 envelope)
+    {
+        JsonElement el = envelope.Payload is JsonElement existing
+            ? existing
+            : JsonSerializer.SerializeToElement(envelope.Payload, WireJson);
+        return JsonSerializer.Deserialize<XdomFlowState>(el.GetRawText(), WireJson)!.CompletedSteps;
+    }
+
+    private sealed record XdomFlowState(int OrderId, int CompletedSteps);
+
+    private sealed record XdomStepInput(int Ordinal);
+
+    private sealed record XdomStepOutput(int Ordinal);
 
     private static async Task<WebApplication> StartServerAsync(
         NpgsqlDataSource workflowDb,

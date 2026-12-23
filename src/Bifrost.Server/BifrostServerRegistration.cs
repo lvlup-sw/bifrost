@@ -1082,10 +1082,13 @@ public static class BifrostServerRegistration
         MapProgramRoutes(group);
         MapApprovalRoute(group);
         group.MapDefaultDistributedR14Routes(
+            endpoints as IApplicationBuilder,
+            normalizedPrefix,
             cachedServerOptions,
             endpoints.ServiceProvider.GetRequiredService<NpgsqlDataSource>(),
             endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>(),
-            endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>());
+            endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>(),
+            endpoints.ServiceProvider);
         return root;
     }
 
@@ -1507,18 +1510,24 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider => new ServerDirectClaimSession(dataSourceResolver(provider)));
 
-        services.AddSingleton(provider => new ServerWorkflowRuntime(
-            dataSourceResolver(provider),
-            options,
-            provider.GetRequiredService<HttpStepExecutor>(),
-            provider.GetRequiredService<HttpRemoteContinuationBindings>(),
-            provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
-            provider.GetRequiredService<ServerDeploymentRegistry>(),
-            provider.GetRequiredService<ServerDirectClaimSession>(),
-            provider.GetService<TimeProvider>(),
-            additionalPools.ToDictionary(static pool => pool, pool => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool), StringComparer.Ordinal))
+        services.TryAddSingleton<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>();
+        services.AddSingleton(provider =>
         {
-            Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+            var runtime = new ServerWorkflowRuntime(
+                dataSourceResolver(provider),
+                options,
+                provider.GetRequiredService<HttpStepExecutor>(),
+                provider.GetRequiredService<HttpRemoteContinuationBindings>(),
+                provider.GetRequiredKeyedService<PostgresWorkDispatcher>(options.DefaultPool),
+                provider.GetRequiredService<ServerDeploymentRegistry>(),
+                provider.GetRequiredService<ServerDirectClaimSession>(),
+                provider.GetService<TimeProvider>(),
+                additionalPools.ToDictionary(static pool => pool, pool => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool), StringComparer.Ordinal))
+            {
+                Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+            };
+            runtime.AttachBucketDirectoryCache(provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>());
+            return runtime;
         });
 
         services.AddSingleton<IHostedService>(provider => new ServerRecoverySweeperHostedService(
@@ -1527,7 +1536,6 @@ public static class BifrostServerRegistration
                 provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool),
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
 
-        services.TryAddSingleton<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>();
         services.TryAddSingleton(provider =>
         {
             byte[] key = options.EscrowAuthKey.IsEmpty
@@ -1550,16 +1558,25 @@ public static class BifrostServerRegistration
         });
         if (options.EnableBackgroundR14Relays)
         {
-            services.AddSingleton(provider => new CrossDomainRelayHostedService(
-                dataSourceResolver(provider),
-                options,
-                provider.GetRequiredService<CrossDomainHttpRelayClient>()));
+            services.AddSingleton(provider =>
+            {
+                var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
+                var relay = new CrossDomainRelayHostedService(
+                    dataSourceResolver(provider),
+                    options,
+                    provider.GetRequiredService<CrossDomainHttpRelayClient>(),
+                    runtime);
+                runtime.CrossDomainRelayWake = relay.Pulse;
+                return relay;
+            });
             services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CrossDomainRelayHostedService>());
             services.AddSingleton(provider => new CapacityEscrowOutboxHostedService(
                 dataSourceResolver(provider),
                 options,
                 provider.GetRequiredService<CrossDomainHttpRelayClient>(),
-                provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>()));
+                provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>(),
+                provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>(),
+                provider.GetService<IPoolWakeNotifier>()));
             services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CapacityEscrowOutboxHostedService>());
         }
 

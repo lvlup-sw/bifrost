@@ -37,6 +37,7 @@ public sealed class BifrostServerOptions
     private string tenantClaimType = "tenant";
     private string tenantHeaderName = "X-Bifrost-Tenant";
     private string cellId = Environment.MachineName;
+    private string domainId = "default";
     private byte[] escrowAuthKey = [];
     private TimeSpan r14RelayPollInterval = TimeSpan.FromMilliseconds(250);
 
@@ -415,6 +416,17 @@ public sealed class BifrostServerOptions
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(value);
             this.cellId = value;
+        }
+    }
+
+    /// <summary>Gets or sets the logical execution domain served by this host for automatic cross-domain workflow routing (defaults to <c>"default"</c>).</summary>
+    public string DomainId
+    {
+        get => this.domainId;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.domainId = value;
         }
     }
 
