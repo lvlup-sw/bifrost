@@ -411,17 +411,20 @@ internal static partial class ServiceDeclarationPipeline
 
             if (result.Service is { } compiled)
             {
-                if (result.Diagnostics.IsEmpty && binder.IsPortable(catalog))
+                var portablePref = binder.GetPortablePreference(catalog);
+                if (result.Diagnostics.IsEmpty && portablePref != false)
                 {
-                    var refused = diagnostics.Count;
-                    var lowered = binder.LowerPortable(compiled, diagnostics, location);
-                    portable = diagnostics.Count == refused ? lowered : default;
+                    var targetDiagnostics = portablePref == true ? diagnostics : new List<Diagnostic>();
+                    var refused = targetDiagnostics.Count;
+                    var lowered = binder.LowerPortable(compiled, targetDiagnostics, location);
+                    portable = targetDiagnostics.Count == refused ? lowered : default;
                     if (!portable.IsDefault)
                     {
-                        portableDocument = binder.WritePortableDocument(compiled, portable, diagnostics, location);
-                        if (portableDocument is null)
+                        portableDocument = binder.WritePortableDocument(compiled, portable, targetDiagnostics, location);
+                        if (portableDocument is null || targetDiagnostics.Count != refused)
                         {
                             portable = default;
+                            portableDocument = null;
                         }
                     }
                 }

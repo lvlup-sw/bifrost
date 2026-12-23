@@ -1198,14 +1198,41 @@ internal sealed class PortableFrame
             }
 
             first = false;
-            string name = Encoding.UTF8.GetString(entry.Path[depth]);
-            this.used += PortableText.Quote(name, this.Reserve((name.Length * 6) + 2));
+            byte[] rawName = entry.Path[depth];
+            if (IsPlainAsciiJsonKey(rawName))
+            {
+                Span<byte> dest = this.Reserve(rawName.Length + 2);
+                dest[0] = (byte)'"';
+                rawName.CopyTo(dest[1..]);
+                dest[rawName.Length + 1] = (byte)'"';
+                this.used += rawName.Length + 2;
+            }
+            else
+            {
+                string name = Encoding.UTF8.GetString(rawName);
+                this.used += PortableText.Quote(name, this.Reserve((name.Length * 6) + 2));
+            }
+
             this.Limit(0);
             this.Append((byte)':');
             this.Write(in entry.Value, entry.Shape);
         }
 
         this.Append((byte)'}');
+    }
+
+    private static bool IsPlainAsciiJsonKey(ReadOnlySpan<byte> bytes)
+    {
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            byte b = bytes[i];
+            if (b < 0x20 || b >= 0x7F || b == (byte)'"' || b == (byte)'\\')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Tells whether an entry sets a member of the object that the writer is in, or of an object under it.</summary>
