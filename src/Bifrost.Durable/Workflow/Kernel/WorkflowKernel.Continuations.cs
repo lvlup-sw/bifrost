@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Diagnostics;
 using Bifrost.Durable.Allocation;
 using Npgsql;
 using NpgsqlTypes;
@@ -45,8 +46,10 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Transition continuation,
         Guid? requiredWorkId,
         Guid? requiredLeaseId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isRecovery = false)
     {
+        long nowTicks = Stopwatch.GetTimestamp();
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var item = new PendingContinuationCas(
             tenant,
@@ -55,12 +58,21 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             requiredWorkId,
             requiredLeaseId,
             continuation,
-            tcs);
+            tcs,
+            nowTicks);
         bool leader = false;
         Interlocked.Increment(ref this.laneDepth);
         lock (this.continuationGate)
         {
-            this.continuationQueue.Enqueue(item);
+            if (isRecovery)
+            {
+                this.recoveryContinuationQueue.Enqueue(item);
+            }
+            else
+            {
+                this.ordinaryContinuationQueue.Enqueue(item);
+            }
+
             if (!this.continuationActive)
             {
                 this.continuationActive = true;
@@ -79,70 +91,56 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private async Task DrainContinuationCommitsAsync()
     {
         var batch = new List<PendingContinuationCas>(MaxGroupCommitBatchSize);
-        var deferred = new List<PendingContinuationCas>();
+        var deferredOrd = new List<PendingContinuationCas>();
+        var deferredRec = new List<PendingContinuationCas>();
         var seenKeys = new HashSet<(string, string, int, string)>();
         while (true)
         {
+            if (!this.IsActiveAndQueuedBelowRoundMinimum())
+            {
+                await this.PaceAdaptiveLaneAsync(
+                    Volatile.Read(ref this.lastContinuationBatchCount),
+                    static runtime =>
+                    {
+                        lock (runtime.continuationGate)
+                        {
+                            int depth = runtime.ordinaryContinuationQueue.Count + runtime.recoveryContinuationQueue.Count;
+                            long ordTicks = runtime.ordinaryContinuationQueue.TryPeek(out var ordHead) ? ordHead.EnqueuedTicks : 0;
+                            long recTicks = runtime.recoveryContinuationQueue.TryPeek(out var recHead) ? recHead.EnqueuedTicks : 0;
+                            return (depth, ordTicks, recTicks);
+                        }
+                    });
+            }
+
             batch.Clear();
-            deferred.Clear();
+            deferredOrd.Clear();
+            deferredRec.Clear();
             seenKeys.Clear();
             lock (this.continuationGate)
             {
-                while (batch.Count < MaxGroupCommitBatchSize && this.continuationQueue.TryDequeue(out var next))
-                {
-                    var key = (next.Tenant, next.Run.WorkflowName, next.Run.WorkflowVersion, next.Run.Scope);
-                    if (seenKeys.Add(key))
-                    {
-                        batch.Add(next);
-                    }
-                    else
-                    {
-                        deferred.Add(next);
-                    }
-                }
-
-                for (int i = 0; i < deferred.Count; i++)
-                {
-                    this.continuationQueue.Enqueue(deferred[i]);
-                }
+                _ = SelectDualClassBatch(
+                    this.ordinaryContinuationQueue,
+                    this.recoveryContinuationQueue,
+                    batch,
+                    deferredOrd,
+                    deferredRec,
+                    seenKeys,
+                    static next => (next.Tenant, next.Run.WorkflowName, next.Run.WorkflowVersion, next.Run.Scope));
 
                 Interlocked.Add(ref this.laneDepth, -batch.Count);
                 if (batch.Count == 0)
                 {
-                    this.continuationActive = false;
-                    return;
+                    if (this.ordinaryContinuationQueue.Count == 0 && this.recoveryContinuationQueue.Count == 0)
+                    {
+                        this.continuationActive = false;
+                        return;
+                    }
+
+                    continue;
                 }
             }
 
-            if (batch.Count < 8)
-            {
-                await Task.Yield();
-                lock (this.continuationGate)
-                {
-                    int takenBefore = batch.Count;
-                    deferred.Clear();
-                    while (batch.Count < MaxGroupCommitBatchSize && this.continuationQueue.TryDequeue(out var next))
-                    {
-                        var key = (next.Tenant, next.Run.WorkflowName, next.Run.WorkflowVersion, next.Run.Scope);
-                        if (seenKeys.Add(key))
-                        {
-                            batch.Add(next);
-                        }
-                        else
-                        {
-                            deferred.Add(next);
-                        }
-                    }
-
-                    for (int i = 0; i < deferred.Count; i++)
-                    {
-                        this.continuationQueue.Enqueue(deferred[i]);
-                    }
-
-                    Interlocked.Add(ref this.laneDepth, takenBefore - batch.Count);
-                }
-            }
-
+            Volatile.Write(ref this.lastContinuationBatchCount, batch.Count);
             try
             {
                 await this.FlushContinuationBatchAsync(batch);

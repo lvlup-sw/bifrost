@@ -336,6 +336,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 allocLimits,
                 slotTracker);
             poolKernel.RegisterPool(pool, pendingLimits, allocLimits);
+            await poolKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
             this.poolKernels[pool] = poolKernel;
         }
 
@@ -369,6 +370,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     ctrlLimits,
                     ctrlTracker);
                 ctrlKernel.RegisterPool(ctrlPool, ctrlPending, ctrlLimits);
+                await ctrlKernel.TryHydrateLaneStateAsync(conn, cancellationToken);
                 this.poolKernels[ctrlPool] = ctrlKernel;
                 this.controlPoolName = ctrlPool;
             }

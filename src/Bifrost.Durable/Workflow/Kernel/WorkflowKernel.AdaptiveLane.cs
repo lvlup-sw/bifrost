@@ -283,12 +283,35 @@ internal readonly record struct DurableLaneState(long LaneVersion, string? Ordin
 
 internal abstract partial class WorkflowKernel
 {
-    internal static async Task<DurableLaneState> ReadLaneStateAsync(
-        NpgsqlDataSource dataSource,
+    private DurableLaneBatchCommitter? laneBatchCommitter;
+    private string? ordinaryTenantCursor;
+    private long observedLaneVersion;
+
+    /// <summary>Gets or sets the guaranteed recovery selection floor <c>0 &lt; F &lt; B</c> per 128-item lane drain.</summary>
+    internal static int LaneRecoverySelectionFloor { get; set; } = 16;
+
+    /// <summary>Gets or sets the dedicated recovery admission reserve <c>R</c> per lane.</summary>
+    internal static int LaneRecoveryAdmissionReserve { get; set; } = 32;
+
+    /// <summary>Gets the durable receipt and cursor committer for this kernel's store.</summary>
+    internal DurableLaneBatchCommitter LaneBatchCommitter =>
+        this.laneBatchCommitter ??= new DurableLaneBatchCommitter(this.DataSource);
+
+    /// <summary>Gets or sets the active ordinary tenant rotation cursor for contended multi-tenant intake.</summary>
+    internal string? OrdinaryTenantCursor
+    {
+        get => Volatile.Read(ref this.ordinaryTenantCursor);
+        set => Volatile.Write(ref this.ordinaryTenantCursor, value);
+    }
+
+    /// <summary>Gets the latest durable <c>lane_version</c> observed or committed by this kernel.</summary>
+    internal long ObservedLaneVersion => Volatile.Read(ref this.observedLaneVersion);
+
+    internal static async Task<DurableLaneState> ReadLaneStateOnConnectionAsync(
+        NpgsqlConnection conn,
         string pool,
         CancellationToken cancellationToken = default)
     {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new NpgsqlCommand(
             "SELECT lane_version, ordinary_cursor FROM bifrost_server.workflow_lane_state WHERE pool = $1",
             conn);
@@ -302,6 +325,75 @@ internal abstract partial class WorkflowKernel
         }
 
         return new DurableLaneState(0, null);
+    }
+
+    internal static async Task<DurableLaneState> ReadLaneStateAsync(
+        NpgsqlDataSource dataSource,
+        string pool,
+        CancellationToken cancellationToken = default)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        return await ReadLaneStateOnConnectionAsync(conn, pool, cancellationToken);
+    }
+
+    internal async Task<DurableLaneState> HydrateLaneStateAsync(CancellationToken cancellationToken = default)
+    {
+        var state = await ReadLaneStateAsync(this.DataSource, this.DefaultPool, cancellationToken);
+        this.ApplyObservedLaneState(state);
+        return state;
+    }
+
+    internal async Task TryHydrateLaneStateAsync(NpgsqlConnection conn, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var state = await ReadLaneStateOnConnectionAsync(conn, this.DefaultPool, cancellationToken);
+            this.ApplyObservedLaneState(state);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+        }
+    }
+
+    internal async Task<IReadOnlyList<DurableLaneOperationOutcome>> CommitDurableLaneOperationsAsync(
+        IReadOnlyList<DurableLaneOperation> operations,
+        string? nextOrdinaryCursor = null,
+        CancellationToken cancellationToken = default)
+    {
+        string effectiveCursor = nextOrdinaryCursor ?? this.OrdinaryTenantCursor ?? string.Empty;
+        string? cursorArg = effectiveCursor.Length > 0 ? effectiveCursor : null;
+        long expected = this.ObservedLaneVersion;
+        var outcomes = await this.LaneBatchCommitter.CommitBatchAsync(
+            this.DefaultPool,
+            expected,
+            operations,
+            cursorArg,
+            afterCommitBeforeAck: null,
+            cancellationToken);
+        if (outcomes.Count > 0 && outcomes[0].Status == LaneReceiptStatus.StaleLaneVersion)
+        {
+            outcomes = await this.LaneBatchCommitter.ReconcileAndRetryAsync(
+                this.DefaultPool,
+                operations,
+                cursorArg,
+                cancellationToken);
+        }
+
+        if (outcomes.Count > 0)
+        {
+            this.ApplyObservedLaneState(new DurableLaneState(outcomes[0].LaneVersion, outcomes[0].OrdinaryCursor));
+        }
+
+        return outcomes;
+    }
+
+    private void ApplyObservedLaneState(DurableLaneState state)
+    {
+        Volatile.Write(ref this.observedLaneVersion, state.LaneVersion);
+        if (state.OrdinaryCursor is not null)
+        {
+            Volatile.Write(ref this.ordinaryTenantCursor, state.OrdinaryCursor);
+        }
     }
 
     internal static async Task<IReadOnlyList<DurableLaneOperationOutcome>> CommitLaneBatchAsync(

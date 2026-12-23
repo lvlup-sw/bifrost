@@ -193,6 +193,10 @@ internal abstract partial class WorkflowKernel
     /// <summary><see cref="HandOffLeaseCallSql"/> for a flush that has side records: the twelve side arrays are $18 to $29.</summary>
     internal static readonly string HandOffLeaseWithSideRecordsCallSql = HandOffLeaseCallHead + SideArguments(18) + ")";
 
+    /// <summary>Scalar compact fast path for pure-kernel same-pool step handoffs returning one row when all items apply.</summary>
+    internal const string HandOffLeaseCompactCallSql =
+        "SELECT o_all_applied, o_rotated_at FROM bifrost_server.hand_off_lease_compact_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)";
+
     private const string FinishCarriersCallHead =
         "SELECT o_ord FROM bifrost_server.finish_carriers_v2($1, $2, $3, $4, $5, $6, $7, $8, ";
 
