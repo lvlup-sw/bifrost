@@ -1081,6 +1081,11 @@ public static class BifrostServerRegistration
 
         MapProgramRoutes(group);
         MapApprovalRoute(group);
+        group.MapDefaultDistributedR14Routes(
+            cachedServerOptions,
+            endpoints.ServiceProvider.GetRequiredService<NpgsqlDataSource>(),
+            endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>(),
+            endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>());
         return root;
     }
 
@@ -1520,6 +1525,42 @@ public static class BifrostServerRegistration
                 options,
                 provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool),
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
+
+        services.TryAddSingleton<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>();
+        services.TryAddSingleton(provider =>
+        {
+            byte[] key = options.EscrowAuthKey.IsEmpty
+                ? System.Security.Cryptography.HMACSHA256.HashData(
+                    ResolveValidatedSigningKey(provider, options).Span,
+                    "bifrost-escrow-auth-v1"u8)
+                : options.EscrowAuthKey.ToArray();
+            return new Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator(key);
+        });
+        services.TryAddSingleton(_ =>
+        {
+            HttpMessageHandler handler = options.R14RelayHttpMessageHandlerFactory?.Invoke()
+                ?? new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+            var client = new HttpClient(handler, disposeHandler: true)
+            {
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            };
+            return new CrossDomainHttpRelayClient(client, ownsClient: true);
+        });
+        if (options.EnableBackgroundR14Relays)
+        {
+            services.AddSingleton(provider => new CrossDomainRelayHostedService(
+                dataSourceResolver(provider),
+                options,
+                provider.GetRequiredService<CrossDomainHttpRelayClient>()));
+            services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CrossDomainRelayHostedService>());
+            services.AddSingleton(provider => new CapacityEscrowOutboxHostedService(
+                dataSourceResolver(provider),
+                options,
+                provider.GetRequiredService<CrossDomainHttpRelayClient>(),
+                provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>()));
+            services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CapacityEscrowOutboxHostedService>());
+        }
 
         var existingInspection = services.FirstOrDefault(d => d.ServiceType == typeof(IWorkflowInspectionSource));
         if (existingInspection is not null)

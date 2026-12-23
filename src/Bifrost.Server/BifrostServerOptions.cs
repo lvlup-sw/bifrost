@@ -36,6 +36,9 @@ public sealed class BifrostServerOptions
     private int defaultPoolCapacity = 128;
     private string tenantClaimType = "tenant";
     private string tenantHeaderName = "X-Bifrost-Tenant";
+    private string cellId = Environment.MachineName;
+    private byte[] escrowAuthKey = [];
+    private TimeSpan r14RelayPollInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>The default of <see cref="StepSessionMaxAge"/>.</summary>
     internal static readonly TimeSpan DefaultStepSessionMaxAge = TimeSpan.FromMinutes(5);
@@ -403,6 +406,57 @@ public sealed class BifrostServerOptions
 
     /// <summary>Gets or sets an optional custom HTTP message handler factory used by server-to-handler HTTP/2 clients (for example, in-memory test servers or custom mTLS certificates).</summary>
     public Func<HttpMessageHandler>? HandlerHttpMessageHandlerFactory { get; set; }
+
+    /// <summary>Gets or sets the cell identifier advertised by this server for bucket ownership fencing and capacity escrow transfers.</summary>
+    public string CellId
+    {
+        get => this.cellId;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.cellId = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the optional 16+-byte HMAC-SHA256 authentication key used to sign and verify cross-cell
+    /// capacity escrow transfer certificates. When unset, a deterministic subkey is derived from <see cref="LeaseSigningKey"/>.
+    /// </summary>
+    public ReadOnlyMemory<byte> EscrowAuthKey
+    {
+        get => this.escrowAuthKey;
+        set
+        {
+            if (value.Length > 0 && value.Length < 16)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "EscrowAuthKey must be empty or at least 16 bytes.");
+            }
+
+            this.escrowAuthKey = value.ToArray();
+        }
+    }
+
+    /// <summary>Gets the map of remote peer domain names to base URIs used by the default HTTP/2 cross-domain relay.</summary>
+    public IDictionary<string, Uri> PeerDomainEndpoints { get; } = new Dictionary<string, Uri>(StringComparer.Ordinal);
+
+    /// <summary>Gets the map of remote peer cell IDs to base URIs used for bucket-epoch redirects and capacity escrow transfers.</summary>
+    public IDictionary<string, Uri> PeerCellEndpoints { get; } = new Dictionary<string, Uri>(StringComparer.Ordinal);
+
+    /// <summary>Gets or sets a value indicating whether default R14 background relay services (cross-domain outbox/replies and escrow transfers) run on this host. Defaults to <see langword="true"/>.</summary>
+    public bool EnableBackgroundR14Relays { get; set; } = true;
+
+    /// <summary>Gets or sets the poll interval used by default R14 background relay services when peer endpoints are configured.</summary>
+    public TimeSpan R14RelayPollInterval
+    {
+        get => this.r14RelayPollInterval;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero, nameof(value));
+            this.r14RelayPollInterval = value;
+        }
+    }
+
+    internal Func<HttpMessageHandler>? R14RelayHttpMessageHandlerFactory { get; set; }
 
     /// <summary>
     /// Gets a value indicating whether mutual TLS is configured in both directions: the server presents

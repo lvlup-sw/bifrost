@@ -1279,16 +1279,16 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot,
         bool omitSpeculativeEcho)
     {
-        if (omitSpeculativeEcho &&
-            memoSnapshot is null &&
+        if (memoSnapshot is null &&
             TryWriteFastSessionContinue(
                 bufferWriter,
                 request,
                 effectScope,
                 leaseToken,
                 attemptNumber,
-                continuationContext.CurrentNode,
-                continuationContext.ExpectedRunRevision))
+                continuationContext,
+                preParsedInput,
+                omitSpeculativeEcho))
         {
             Span<byte> fastNl = bufferWriter.GetSpan(1);
             fastNl[0] = (byte)'\n';
@@ -1343,16 +1343,30 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string effectScope,
         string leaseToken,
         int attemptNumber,
-        string currentNode,
-        int expectedRunRevision)
+        StepContinuationContextV1 continuationContext,
+        JsonElement? preParsedInput,
+        bool omitSpeculativeEcho)
     {
         if (string.IsNullOrWhiteSpace(effectScope) ||
             string.IsNullOrWhiteSpace(leaseToken) ||
             string.IsNullOrWhiteSpace(request.Executable.Job.Name) ||
             string.IsNullOrWhiteSpace(request.OperationKey) ||
-            string.IsNullOrWhiteSpace(currentNode))
+            string.IsNullOrWhiteSpace(continuationContext.CurrentNode))
         {
             return false;
+        }
+
+        JsonElement contStatePayload = default;
+        if (!omitSpeculativeEcho)
+        {
+            if (continuationContext.LoopIterations is null ||
+                continuationContext.CurrentState is not { Encoding: "inline", Digest.Length: >= 71, Payload: JsonElement stateEl } ||
+                string.IsNullOrWhiteSpace(continuationContext.CurrentState.SchemaId))
+            {
+                return false;
+            }
+
+            contStatePayload = stateEl;
         }
 
         Utf8JsonWriter? writer = reusableJsonWriter;
@@ -1386,8 +1400,60 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
             writer.WriteString("operationKey"u8, request.OperationKey);
             writer.WriteString("deadlineUtc"u8, request.ExecutionDeadline.UtcDateTime);
-            writer.WriteString("currentNode"u8, currentNode);
-            writer.WriteNumber("expectedRunRevision"u8, expectedRunRevision);
+            writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
+            writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
+
+            if (!omitSpeculativeEcho)
+            {
+                writer.WritePropertyName("input"u8);
+                if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
+                {
+                    existingInput.WriteTo(writer);
+                }
+                else if (!request.InputUtf8.IsEmpty)
+                {
+                    writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
+                }
+                else
+                {
+                    writer.WriteNullValue();
+                }
+
+                var st = continuationContext.CurrentState!;
+                writer.WritePropertyName("currentState"u8);
+                writer.WriteStartObject();
+                writer.WriteString("schemaId"u8, st.SchemaId);
+                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+                writer.WriteString("digest"u8, st.Digest);
+                writer.WriteString("encoding"u8, "inline"u8);
+                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+                writer.WritePropertyName("payload"u8);
+                contStatePayload.WriteTo(writer);
+                writer.WriteEndObject();
+
+                writer.WritePropertyName("loopIterations"u8);
+                writer.WriteStartObject();
+                if (continuationContext.LoopIterations!.Count > 0)
+                {
+                    if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
+                    {
+                        foreach (var kv in concreteLoops)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var kv in continuationContext.LoopIterations)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
+                }
+
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
             writer.Flush();
             return true;
@@ -3816,7 +3882,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             else if (!request.InputUtf8.IsEmpty)
             {
-                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: false);
+                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
             }
             else
             {
