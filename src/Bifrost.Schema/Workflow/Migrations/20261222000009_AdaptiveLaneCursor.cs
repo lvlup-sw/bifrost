@@ -181,6 +181,224 @@ internal sealed class AdaptiveLaneCursor : Microsoft.EntityFrameworkCore.Migrati
                 ORDER BY u.ord;
             END
             $fn$;
+
+            CREATE FUNCTION bifrost_server.hand_off_lease_compact_v1(
+                integer[],
+                text[],
+                text[],
+                integer[],
+                text[],
+                bigint[],
+                integer[],
+                uuid[],
+                uuid[],
+                text[],
+                text[],
+                text[],
+                text[],
+                text[],
+                uuid[],
+                interval,
+                boolean DEFAULT false)
+            RETURNS TABLE (o_all_applied boolean, o_rotated_at timestamptz)
+            LANGUAGE plpgsql
+            SET enable_seqscan = off
+            SET jit = off
+            SET plan_cache_mode = force_generic_plan
+            AS $kernel$
+            #variable_conflict use_column
+            DECLARE
+                v_expected integer := COALESCE(cardinality($1), 0);
+                v_eligible integer := 0;
+                v_now timestamptz;
+            BEGIN
+                IF v_expected = 0 THEN
+                    RETURN QUERY SELECT true, clock_timestamp();
+                    RETURN;
+                END IF;
+
+                IF NOT $17 THEN
+                    WITH input AS MATERIALIZED (
+                        SELECT ord,
+                               tenant COLLATE "C" AS tenant,
+                               wf_name COLLATE "C" AS wf_name,
+                               wf_ver,
+                               scope COLLATE "C" AS scope,
+                               expected_gen, expected_rev, work_id, prev_lease_id,
+                               next_node, state_json, loops_json, next_effect_scope,
+                               staged_json::jsonb AS staged, next_lease_id
+                        FROM unnest(
+                            $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[],
+                            $8::uuid[], $9::uuid[],
+                            $10::text[], $11::text[], $12::text[], $13::text[], $14::text[],
+                            $15::uuid[])
+                            AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, work_id, prev_lease_id,
+                                 next_node, state_json, loops_json, next_effect_scope, staged_json, next_lease_id)
+                    ),
+                    locked_runs AS MATERIALIZED (
+                        SELECT inp.ord, t.tid, t.lease_expires_at
+                        FROM (
+                            SELECT *
+                            FROM input
+                            ORDER BY tenant COLLATE "C", wf_name COLLATE "C", wf_ver, scope COLLATE "C"
+                            OFFSET 0
+                        ) AS inp
+                        CROSS JOIN LATERAL (
+                            SELECT wr0.ctid AS tid, wr0.lease_expires_at
+                            FROM bifrost_server.workflow_run AS wr0
+                            WHERE wr0.tenant = inp.tenant
+                              AND wr0.workflow_name = inp.wf_name
+                              AND wr0.workflow_version = inp.wf_ver
+                              AND wr0.scope >= inp.scope
+                              AND wr0.scope <= inp.scope
+                              AND wr0.generation = inp.expected_gen
+                              AND wr0.revision = inp.expected_rev
+                              AND wr0.status = 'Running'
+                              AND wr0.active_work_id = inp.work_id
+                              AND wr0.lease_id = inp.prev_lease_id
+                            ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
+                            LIMIT 1
+                            FOR NO KEY UPDATE SKIP LOCKED
+                        ) AS t
+                    ),
+                    timing AS MATERIALIZED (
+                        SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
+                        FROM (SELECT count(*) AS held FROM locked_runs) AS locks
+                    ),
+                    gate AS MATERIALIZED (
+                        SELECT t.now,
+                               (SELECT count(*)::integer FROM locked_runs AS lr WHERE lr.lease_expires_at > t.now) AS eligible_count
+                        FROM timing AS t
+                    ),
+                    updated_runs AS MATERIALIZED (
+                        UPDATE bifrost_server.workflow_run AS wr
+                        SET revision = inp.expected_rev + 1,
+                            current_node = inp.next_node,
+                            current_effect_scope = inp.next_effect_scope,
+                            staged_dispatch = inp.staged,
+                            lease_id = inp.next_lease_id,
+                            lease_expires_at = g.now + $16::interval,
+                            attempt = 0,
+                            updated_at = g.now
+                        FROM input AS inp
+                        JOIN locked_runs AS lr ON lr.ord = inp.ord
+                        CROSS JOIN gate AS g
+                        WHERE g.eligible_count = v_expected
+                          AND wr.ctid = lr.tid
+                        RETURNING inp.ord, wr.run_id, g.now AS rotated_at
+                    ),
+                    handoff_checkpoints AS (
+                        INSERT INTO bifrost_server.workflow_checkpoint
+                            (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+                        SELECT ur.run_id, inp.expected_rev + 1, inp.expected_gen, inp.next_node,
+                               inp.next_effect_scope,
+                               inp.state_json::jsonb,
+                               CASE WHEN inp.loops_json = '{}' THEN '{}'::jsonb ELSE inp.loops_json::jsonb END,
+                               inp.staged, ur.rotated_at
+                        FROM input AS inp
+                        JOIN updated_runs AS ur ON ur.ord = inp.ord
+                    )
+                    SELECT g.eligible_count, g.now
+                    INTO v_eligible, v_now
+                    FROM gate AS g;
+                ELSE
+                    WITH input AS MATERIALIZED (
+                        SELECT ord,
+                               tenant COLLATE "C" AS tenant,
+                               wf_name COLLATE "C" AS wf_name,
+                               wf_ver,
+                               scope COLLATE "C" AS scope,
+                               expected_gen, expected_rev, work_id, prev_lease_id,
+                               next_node, state_json, loops_json, next_effect_scope,
+                               staged_json::jsonb AS staged, next_lease_id
+                        FROM unnest(
+                            $1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[],
+                            $8::uuid[], $9::uuid[],
+                            $10::text[], $11::text[], $12::text[], $13::text[], $14::text[],
+                            $15::uuid[])
+                            AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, work_id, prev_lease_id,
+                                 next_node, state_json, loops_json, next_effect_scope, staged_json, next_lease_id)
+                    ),
+                    locked_runs AS MATERIALIZED (
+                        SELECT inp.ord, t.tid, t.lease_expires_at
+                        FROM (
+                            SELECT *
+                            FROM input
+                            ORDER BY tenant COLLATE "C", wf_name COLLATE "C", wf_ver, scope COLLATE "C"
+                            OFFSET 0
+                        ) AS inp
+                        CROSS JOIN LATERAL (
+                            SELECT wr0.ctid AS tid, wr0.lease_expires_at
+                            FROM bifrost_server.workflow_run AS wr0
+                            WHERE wr0.tenant = inp.tenant
+                              AND wr0.workflow_name = inp.wf_name
+                              AND wr0.workflow_version = inp.wf_ver
+                              AND wr0.scope >= inp.scope
+                              AND wr0.scope <= inp.scope
+                              AND wr0.generation = inp.expected_gen
+                              AND wr0.revision = inp.expected_rev
+                              AND wr0.status = 'Running'
+                              AND wr0.active_work_id = inp.work_id
+                              AND wr0.lease_id = inp.prev_lease_id
+                              AND (
+                                  SELECT g.generation
+                                  FROM bifrost_allocation.generation AS g
+                                  WHERE g.tenant = wr0.tenant
+                                    AND g.scope = wr0.scope) = inp.expected_gen
+                            ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
+                            LIMIT 1
+                            FOR NO KEY UPDATE SKIP LOCKED
+                        ) AS t
+                    ),
+                    timing AS MATERIALIZED (
+                        SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
+                        FROM (SELECT count(*) AS held FROM locked_runs) AS locks
+                    ),
+                    gate AS MATERIALIZED (
+                        SELECT t.now,
+                               (SELECT count(*)::integer FROM locked_runs AS lr WHERE lr.lease_expires_at > t.now) AS eligible_count
+                        FROM timing AS t
+                    ),
+                    updated_runs AS MATERIALIZED (
+                        UPDATE bifrost_server.workflow_run AS wr
+                        SET revision = inp.expected_rev + 1,
+                            current_node = inp.next_node,
+                            current_effect_scope = inp.next_effect_scope,
+                            staged_dispatch = inp.staged,
+                            lease_id = inp.next_lease_id,
+                            lease_expires_at = g.now + $16::interval,
+                            attempt = 0,
+                            updated_at = g.now
+                        FROM input AS inp
+                        JOIN locked_runs AS lr ON lr.ord = inp.ord
+                        CROSS JOIN gate AS g
+                        WHERE g.eligible_count = v_expected
+                          AND wr.ctid = lr.tid
+                        RETURNING inp.ord, wr.run_id, g.now AS rotated_at
+                    ),
+                    handoff_checkpoints AS (
+                        INSERT INTO bifrost_server.workflow_checkpoint
+                            (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
+                        SELECT ur.run_id, inp.expected_rev + 1, inp.expected_gen, inp.next_node,
+                               inp.next_effect_scope,
+                               inp.state_json::jsonb,
+                               CASE WHEN inp.loops_json = '{}' THEN '{}'::jsonb ELSE inp.loops_json::jsonb END,
+                               inp.staged, ur.rotated_at
+                        FROM input AS inp
+                        JOIN updated_runs AS ur ON ur.ord = inp.ord
+                    )
+                    SELECT g.eligible_count, g.now
+                    INTO v_eligible, v_now
+                    FROM gate AS g;
+                END IF;
+
+                IF v_eligible = v_expected THEN
+                    RETURN QUERY SELECT true, v_now;
+                ELSE
+                    RETURN QUERY SELECT false, NULL::timestamptz;
+                END IF;
+            END
+            $kernel$;
             """);
     }
 

@@ -316,21 +316,30 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
     private readonly Lock workflowPoolSlotGate = new();
     private readonly Queue<PendingWorkflowStart> workflowStartQueue = new();
-    private readonly Queue<PendingFusedTerminalStep> fusedTerminalQueue = new();
+    private readonly Queue<PendingFusedTerminalStep> ordinaryTerminalQueue = new();
+    private readonly Queue<PendingFusedTerminalStep> recoveryTerminalQueue = new();
+    private readonly CompactHandoffBuffers compactHandoffBuffers = new();
     private bool workflowPoolSlotActive;
     private TaskCompletionSource<bool>? workflowPoolSlotWake;
+    private int lastSlotLaneBatchCount;
 
     private readonly Lock continuationGate = new();
-    private readonly Queue<PendingContinuationCas> continuationQueue = new();
+    private readonly Queue<PendingContinuationCas> ordinaryContinuationQueue = new();
+    private readonly Queue<PendingContinuationCas> recoveryContinuationQueue = new();
     private bool continuationActive;
+    private int lastContinuationBatchCount;
 
     private readonly Lock fusedHandoffGate = new();
-    private readonly Queue<PendingFusedStepHandoff> fusedHandoffQueue = new();
+    private readonly Queue<PendingFusedStepHandoff> ordinaryHandoffQueue = new();
+    private readonly Queue<PendingFusedStepHandoff> recoveryHandoffQueue = new();
     private bool fusedHandoffActive;
+    private int lastHandoffBatchCount;
 
     private readonly Lock crossPoolGate = new();
-    private readonly Queue<PendingCrossPoolHandoff> crossPoolQueue = new();
+    private readonly Queue<PendingCrossPoolHandoff> ordinaryCrossPoolQueue = new();
+    private readonly Queue<PendingCrossPoolHandoff> recoveryCrossPoolQueue = new();
     private bool crossPoolActive;
+    private int lastCrossPoolBatchCount;
 
     /// <summary>
     /// The number of items that wait in the queues of the four lanes (slot, step, cross-pool and continuation). An
@@ -456,7 +465,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Transition Continuation,
         CrossPoolTarget Target,
         object? DirectRunToken,
-        TaskCompletionSource<CrossPoolHandoffOutcome> Tcs)
+        TaskCompletionSource<CrossPoolHandoffOutcome> Tcs,
+        long EnqueuedTicks)
     {
         internal int BusyAttempts { get; set; }
 
@@ -469,14 +479,16 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         string? OperationKey,
         Transition Continuation,
         TaskCompletionSource<TSnapshot> Tcs,
-        CancellationToken CancellationToken);
+        CancellationToken CancellationToken,
+        long EnqueuedTicks);
 
     private sealed record PendingFusedStepHandoff(
         AllocatedWorkGrant CurrentGrant,
         AllocationLease CurrentLease,
         Run Run,
         Transition Continuation,
-        TaskCompletionSource<FusedNextStepGrant?> Tcs)
+        TaskCompletionSource<FusedNextStepGrant?> Tcs,
+        long EnqueuedTicks)
     {
         /// <summary>Gets or sets the number of busy results that this hand-off had.</summary>
         internal int BusyAttempts { get; set; }
@@ -497,6 +509,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Transition Continuation,
         bool FromDispatcherWorker,
         TaskCompletionSource<bool> Tcs,
+        long EnqueuedTicks,
         int SettledAttempt = 0)
     {
         /// <summary>Gets or sets the number of busy results that this finish had.</summary>
@@ -521,7 +534,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Guid? RequiredWorkId,
         Guid? RequiredLeaseId,
         Transition Continuation,
-        TaskCompletionSource<bool> Tcs)
+        TaskCompletionSource<bool> Tcs,
+        long EnqueuedTicks)
     {
         /// <summary>Gets or sets the number of busy results that this continuation had.</summary>
         internal int BusyAttempts { get; set; }
@@ -531,5 +545,83 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         /// committed, and a failure of the flush that found it busy is not its result.
         /// </summary>
         internal bool BusyPending { get; set; }
+    }
+
+    /// <summary>
+    /// Length-indexed reusable parameter array pool for pure-kernel compact handoff flushes,
+    /// eliminating steady-state per-flush parameter array allocations on the single lane leader.
+    /// </summary>
+    private sealed class CompactHandoffBuffers
+    {
+        private readonly Slot?[] slots = new Slot?[MaxGroupCommitBatchSize + 1];
+
+        internal Slot Rent(int count)
+        {
+            Slot? slot = this.slots[count];
+            if (slot is null)
+            {
+                slot = new Slot(count);
+                this.slots[count] = slot;
+            }
+
+            return slot;
+        }
+
+        internal sealed class Slot
+        {
+            internal readonly int[] Ords;
+            internal readonly string[] Tenants;
+            internal readonly string[] WfNames;
+            internal readonly int[] WfVers;
+            internal readonly string[] Scopes;
+            internal readonly long[] ExpectedGens;
+            internal readonly int[] ExpectedRevs;
+            internal readonly Guid[] CarrierWorkIds;
+            internal readonly Guid[] PrevLeaseIds;
+            internal readonly string[] NextNodes;
+            internal readonly string[] StateJsons;
+            internal readonly string[] LoopsJsons;
+            internal readonly string[] NextEffectScopes;
+            internal readonly string[] StagedJsons;
+            internal readonly Guid[] NextLeaseIds;
+            internal readonly TPayload[] NextPayloads;
+
+            internal Slot(int count)
+            {
+                this.Ords = new int[count];
+                this.Tenants = new string[count];
+                this.WfNames = new string[count];
+                this.WfVers = new int[count];
+                this.Scopes = new string[count];
+                this.ExpectedGens = new long[count];
+                this.ExpectedRevs = new int[count];
+                this.CarrierWorkIds = new Guid[count];
+                this.PrevLeaseIds = new Guid[count];
+                this.NextNodes = new string[count];
+                this.StateJsons = new string[count];
+                this.LoopsJsons = new string[count];
+                this.NextEffectScopes = new string[count];
+                this.StagedJsons = new string[count];
+                this.NextLeaseIds = new Guid[count];
+                this.NextPayloads = new TPayload[count];
+                for (int i = 0; i < count; i++)
+                {
+                    this.Ords[i] = i;
+                }
+            }
+
+            internal void ClearReferences()
+            {
+                Array.Clear(this.Tenants);
+                Array.Clear(this.WfNames);
+                Array.Clear(this.Scopes);
+                Array.Clear(this.NextNodes);
+                Array.Clear(this.StateJsons);
+                Array.Clear(this.LoopsJsons);
+                Array.Clear(this.NextEffectScopes);
+                Array.Clear(this.StagedJsons);
+                Array.Clear(this.NextPayloads);
+            }
+        }
     }
 }

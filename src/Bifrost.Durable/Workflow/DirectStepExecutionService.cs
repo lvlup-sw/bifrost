@@ -210,6 +210,8 @@ internal sealed partial class DirectStepExecutionService(
         int refillBatchFloor = Math.Max(1, Math.Min(32, maxInFlight / 4));
         TimeSpan refillCoalesceWait = TimeSpan.FromMilliseconds(1);
         long docIdleReclaimTicks = Math.Clamp(leaseDuration.Ticks / Math.Max(1L, pollInterval.Ticks * 2), 16L, 100L);
+        long reclaimSweepIntervalTicks = (long)(Math.Clamp(leaseDuration.TotalSeconds * 0.25, 0.05, 2.0) * System.Diagnostics.Stopwatch.Frequency);
+        long nextKernelReclaimSweepTicks = 0;
 
         int ReserveSlots(int wanted) => slotTracker.TryReserve(wanted);
 
@@ -305,8 +307,10 @@ internal sealed partial class DirectStepExecutionService(
                     DrainSignal(slotReleased);
                     if (stillIdle)
                     {
-                        if (idleSweepCounter % 16 == 0)
+                        long nowSweepTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (nowSweepTicks >= nextKernelReclaimSweepTicks)
                         {
+                            nextKernelReclaimSweepTicks = nowSweepTicks + reclaimSweepIntervalTicks;
                             await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
                         }
 
@@ -397,8 +401,10 @@ internal sealed partial class DirectStepExecutionService(
                 if (claimed.Count == 0)
                 {
                     lastIdleEpoch = observedEpoch;
-                    if (kernelService is not null && (idleSweepCounter == 0 || idleSweepCounter % 16 == 0))
+                    long nowSweepTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (kernelService is not null && nowSweepTicks >= nextKernelReclaimSweepTicks)
                     {
+                        nextKernelReclaimSweepTicks = nowSweepTicks + reclaimSweepIntervalTicks;
                         await kernelService.SweepPoolAsync(pool, reclaimExpired: true, stoppingToken);
                     }
 

@@ -337,4 +337,74 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             await DropDatabaseAsync(ds, dbName, adminConn);
         }
     }
+
+    [Test]
+    public async Task KernelInstanceHydratesAndReconcilesDurableLaneStateAndCursor(CancellationToken ct)
+    {
+        var (ds, dbName, adminConn) = await CreateIsolatedWorkflowDatabaseAsync(ct);
+        try
+        {
+            const string pool = "kernel-lane-pool";
+            var kernelA = new MinimalLaneKernel(ds, pool);
+            var kernelB = new MinimalLaneKernel(ds, pool);
+
+            var op1 = new DurableLaneOperation(
+                Guid.CreateVersion7(),
+                1,
+                DurableLaneOperation.ComputeInputDigest("start-1"),
+                LaneWorkClass.Ordinary,
+                "tenant-alpha",
+                "{\"ok\":true}");
+            var first = await kernelA.CommitDurableLaneOperationsAsync([op1], nextOrdinaryCursor: "tenant-alpha", ct);
+            await Assert.That(first[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
+            await Assert.That(kernelA.ObservedLaneVersion).IsEqualTo(1L);
+            await Assert.That(kernelA.OrdinaryTenantCursor).IsEqualTo("tenant-alpha");
+
+            var op2 = new DurableLaneOperation(
+                Guid.CreateVersion7(),
+                1,
+                DurableLaneOperation.ComputeInputDigest("start-2"),
+                LaneWorkClass.Ordinary,
+                "tenant-beta",
+                "{\"ok\":true}");
+            var second = await kernelB.CommitDurableLaneOperationsAsync([op2], nextOrdinaryCursor: "tenant-beta", ct);
+            await Assert.That(second[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
+            await Assert.That(kernelB.ObservedLaneVersion).IsEqualTo(2L);
+            await Assert.That(kernelB.OrdinaryTenantCursor).IsEqualTo("tenant-beta");
+
+            var recOp = new DurableLaneOperation(
+                Guid.CreateVersion7(),
+                1,
+                DurableLaneOperation.ComputeInputDigest("rec-1"),
+                LaneWorkClass.Recovery,
+                null,
+                "{\"recovered\":true}");
+            var recovery = await kernelB.CommitDurableLaneOperationsAsync([recOp], nextOrdinaryCursor: "tenant-zeta", ct);
+            await Assert.That(recovery[0].Status).IsEqualTo(LaneReceiptStatus.Applied);
+            await Assert.That(kernelB.ObservedLaneVersion).IsEqualTo(3L);
+            await Assert.That(kernelB.OrdinaryTenantCursor).IsEqualTo("tenant-beta");
+
+            var kernelC = new MinimalLaneKernel(ds, pool);
+            var hydrated = await kernelC.HydrateLaneStateAsync(ct);
+            await Assert.That(hydrated.LaneVersion).IsEqualTo(3L);
+            await Assert.That(hydrated.OrdinaryCursor).IsEqualTo("tenant-beta");
+            await Assert.That(kernelC.ObservedLaneVersion).IsEqualTo(3L);
+            await Assert.That(kernelC.OrdinaryTenantCursor).IsEqualTo("tenant-beta");
+        }
+        finally
+        {
+            await DropDatabaseAsync(ds, dbName, adminConn);
+        }
+    }
+
+    private sealed class MinimalLaneKernel(NpgsqlDataSource dataSource, string pool) : WorkflowKernel
+    {
+        protected override NpgsqlDataSource DataSource => dataSource;
+
+        protected override string DefaultPool => pool;
+
+        protected override TimeSpan StepLeaseDuration => TimeSpan.FromSeconds(10);
+
+        protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) => "{}";
+    }
 }
