@@ -94,6 +94,84 @@ internal sealed class CapacityEscrowCoordinator
         return CryptographicOperations.FixedTimeEquals(expected, cert.AuthMac);
     }
 
+    internal byte[] SignBorrowRequest(Guid transferId, string pool, string requestingCell)
+    {
+        string canonical = $"borrow|{transferId:N}|{pool}|{requestingCell}";
+        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(canonical));
+    }
+
+    internal bool VerifyBorrowRequest(Guid transferId, string pool, string requestingCell, byte[] authMac)
+    {
+        byte[] expected = this.SignBorrowRequest(transferId, pool, requestingCell);
+        return CryptographicOperations.FixedTimeEquals(expected, authMac);
+    }
+
+    internal async Task<(EscrowDebitStatus Status, EscrowTransferCertificate? Certificate)> TryDebitSpareUnitForPeerAsync(
+        NpgsqlDataSource sourceCellDb,
+        string pool,
+        Guid transferId,
+        string sourceCell,
+        string targetCell,
+        int localReserveFloor = 0,
+        CancellationToken ct = default)
+    {
+        await using var conn = await sourceCellDb.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        EscrowTransferCertificate? existing = await WorkflowKernel.ReadEscrowOutboxByTransferIdAsync(tx, transferId, ct);
+        if (existing is not null)
+        {
+            await tx.CommitAsync(ct);
+            return string.Equals(existing.Pool, pool, StringComparison.Ordinal) &&
+                string.Equals(existing.TargetCell, targetCell, StringComparison.Ordinal)
+                ? (EscrowDebitStatus.IdempotentReplay, existing)
+                : (EscrowDebitStatus.Conflict, null);
+        }
+
+        var (found, frozen, rev, protFloor, _, freeUnits, protGranted) =
+            await WorkflowKernel.ReadEscrowLendingCandidateAsync(tx, pool, ct);
+        if (!found)
+        {
+            await tx.CommitAsync(ct);
+            return (EscrowDebitStatus.Unavailable, null);
+        }
+
+        if (frozen)
+        {
+            await tx.CommitAsync(ct);
+            return (EscrowDebitStatus.Frozen, null);
+        }
+
+        int remainingFree = freeUnits.Count - 1;
+        if (remainingFree < Math.Max(0, localReserveFloor) || remainingFree + protGranted < protFloor)
+        {
+            await tx.CommitAsync(ct);
+            return (EscrowDebitStatus.Unavailable, null);
+        }
+
+        string unitId = freeUnits[0];
+        byte[] mac = this.SignCertificate(transferId, pool, unitId, sourceCell, targetCell, rev);
+        (EscrowDebitStatus status, long committedRev) = await WorkflowKernel.EscrowDebitTransferAsync(
+            tx,
+            pool,
+            transferId,
+            sourceCell,
+            targetCell,
+            unitId,
+            mac,
+            ct);
+        await tx.CommitAsync(ct);
+
+        if (status is EscrowDebitStatus.Debited or EscrowDebitStatus.IdempotentReplay)
+        {
+            byte[] actualMac = committedRev == rev
+                ? mac
+                : this.SignCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev);
+            return (status, new EscrowTransferCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev, actualMac));
+        }
+
+        return (status, null);
+    }
+
     internal async Task<(EscrowDebitStatus Status, EscrowTransferCertificate? Certificate)> DebitAsync(
         NpgsqlDataSource sourceCellDb,
         string pool,
@@ -616,6 +694,40 @@ internal abstract partial class WorkflowKernel
         return rows;
     }
 
+    internal static async Task<IReadOnlyList<EscrowTransferCertificate>> ReadAllPendingEscrowOutboxAsync(
+        NpgsqlTransaction tx,
+        int limit,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT transfer_id, pool, unit_id, source_cell, target_cell, policy_revision, auth_mac
+            FROM bifrost_allocation.capacity_transfer_outbox
+            WHERE acked_at IS NULL
+            ORDER BY created_at ASC
+            LIMIT $1
+            """,
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(Math.Max(1, limit));
+
+        var rows = new List<EscrowTransferCertificate>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(new EscrowTransferCertificate(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetInt64(5),
+                await reader.GetFieldValueAsync<byte[]>(6, ct)));
+        }
+
+        return rows;
+    }
+
     internal static async Task EscrowSetFreezeAsync(
         NpgsqlTransaction tx,
         string pool,
@@ -816,5 +928,165 @@ internal abstract partial class WorkflowKernel
         }
 
         return (budget, protFloor, protTenant, units, outbox, receipts);
+    }
+
+    internal static async Task<EscrowTransferCertificate?> ReadEscrowOutboxByTransferIdAsync(
+        NpgsqlTransaction tx,
+        Guid transferId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT transfer_id, pool, unit_id, source_cell, target_cell, policy_revision, auth_mac
+            FROM bifrost_allocation.capacity_transfer_outbox
+            WHERE transfer_id = $1
+            """,
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(transferId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct))
+        {
+            return new EscrowTransferCertificate(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetInt64(5),
+                await reader.GetFieldValueAsync<byte[]>(6, ct));
+        }
+
+        return null;
+    }
+
+    internal static async Task<(bool Found, bool Frozen, long Rev, int ProtFloor, string? ProtTenant, List<string> FreeUnits, int ProtGranted)> ReadEscrowLendingCandidateAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        CancellationToken ct = default)
+    {
+        bool found = false;
+        bool frozen = false;
+        long rev = 0;
+        int protFloor = 0;
+        string? protTenant = null;
+        await using (var pcmd = new NpgsqlCommand(
+            """
+            SELECT frozen, policy_revision, protected_floor, protected_tenant
+            FROM bifrost_allocation.capacity_policy
+            WHERE pool = $1
+            FOR UPDATE
+            """,
+            tx.Connection!,
+            tx))
+        {
+            pcmd.Parameters.AddWithValue(pool);
+            await using var r = await pcmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                found = true;
+                frozen = r.GetBoolean(0);
+                rev = r.GetInt64(1);
+                protFloor = r.GetInt32(2);
+                protTenant = await r.IsDBNullAsync(3, ct) ? null : r.GetString(3);
+            }
+        }
+
+        if (!found || frozen)
+        {
+            return (found, frozen, rev, protFloor, protTenant, [], 0);
+        }
+
+        var freeUnits = new List<string>();
+        int protGranted = 0;
+        await using (var ucmd = new NpgsqlCommand(
+            """
+            SELECT unit_id, state, tenant
+            FROM bifrost_allocation.capacity_unit
+            WHERE pool = $1
+            ORDER BY unit_id ASC
+            FOR UPDATE
+            """,
+            tx.Connection!,
+            tx))
+        {
+            ucmd.Parameters.AddWithValue(pool);
+            await using var r = await ucmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                string uid = r.GetString(0);
+                short state = r.GetInt16(1);
+                string? tenant = await r.IsDBNullAsync(2, ct) ? null : r.GetString(2);
+                if (state == 0)
+                {
+                    freeUnits.Add(uid);
+                }
+                else if (state == 1 && protTenant is not null && string.Equals(tenant, protTenant, StringComparison.Ordinal))
+                {
+                    protGranted++;
+                }
+            }
+        }
+
+        return (true, false, rev, protFloor, protTenant, freeUnits, protGranted);
+    }
+
+    internal static async Task<IReadOnlyList<string>> ReadSaturatedEscrowPoolsAsync(
+        NpgsqlTransaction tx,
+        CancellationToken ct = default)
+    {
+        bool hasWorkflowQueue;
+        await using (var probe = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_server.workflow_queue') IS NOT NULL",
+            tx.Connection!,
+            tx))
+        {
+            hasWorkflowQueue = await probe.ExecuteScalarAsync(ct) is true;
+        }
+
+        string sql = hasWorkflowQueue
+            ? """
+              SELECT cp.pool
+              FROM bifrost_allocation.capacity_policy AS cp
+              WHERE NOT cp.frozen
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM bifrost_allocation.capacity_unit AS cu
+                    WHERE cu.pool = cp.pool AND cu.state = 0)
+                AND (
+                    EXISTS (
+                        SELECT 1
+                        FROM bifrost_allocation.workflow_pending AS wp
+                        WHERE wp.pool = cp.pool)
+                    OR EXISTS (
+                        SELECT 1
+                        FROM bifrost_server.workflow_queue AS wq
+                        WHERE wq.pool = cp.pool))
+              ORDER BY cp.pool ASC
+              """
+            : """
+              SELECT cp.pool
+              FROM bifrost_allocation.capacity_policy AS cp
+              WHERE NOT cp.frozen
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM bifrost_allocation.capacity_unit AS cu
+                    WHERE cu.pool = cp.pool AND cu.state = 0)
+                AND EXISTS (
+                    SELECT 1
+                    FROM bifrost_allocation.workflow_pending AS wp
+                    WHERE wp.pool = cp.pool)
+              ORDER BY cp.pool ASC
+              """;
+
+        var pools = new List<string>();
+        await using var cmd = new NpgsqlCommand(sql, tx.Connection!, tx);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            pools.Add(reader.GetString(0));
+        }
+
+        return pools;
     }
 }

@@ -569,4 +569,194 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(bucketId);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
+
+    internal static async Task<IReadOnlyList<BucketDirectoryEntry>> ReadAllBucketDirectoryEntriesAsync(
+        NpgsqlTransaction tx,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT bucket_id, owner_cell, epoch, phase, target_cell, snapshot_digest, protected_lsn
+            FROM bifrost_recovery_control.bucket_directory
+            ORDER BY bucket_id
+            """,
+            tx.Connection!,
+            tx);
+
+        var entries = new List<BucketDirectoryEntry>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            entries.Add(new BucketDirectoryEntry(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetInt64(2),
+                (BucketMovePhase)reader.GetInt16(3),
+                await reader.IsDBNullAsync(4, ct) ? null : reader.GetString(4),
+                await reader.IsDBNullAsync(5, ct) ? null : reader.GetString(5),
+                await reader.IsDBNullAsync(6, ct) ? null : reader.GetString(6)));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// Derives the canonical execution domain from a workflow scope (<c>"{domain}:{localScope}"</c>),
+    /// falling back to <paramref name="defaultDomain"/> when unprefixed (Revision 14 Section 3.1).
+    /// </summary>
+    internal static string DeriveExecutionDomain(string scope, string defaultDomain = "default")
+    {
+        if (!string.IsNullOrEmpty(scope))
+        {
+            int colon = scope.IndexOf(':', StringComparison.Ordinal);
+            if (colon > 0)
+            {
+                return scope[..colon];
+            }
+        }
+
+        return defaultDomain;
+    }
+
+    /// <summary>
+    /// Derives the canonical logical bucket identifier <c>"bkt-XXXX"</c> from length-prefixed UTF-8 SHA-256
+    /// of <c>(tenant, domain)</c> modulo <paramref name="bucketCount"/> (Revision 14 Section 3.1).
+    /// </summary>
+    internal static string ComputeLogicalBucketId(string tenant, string domain, int bucketCount = 256)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tenant);
+        ArgumentException.ThrowIfNullOrEmpty(domain);
+        ArgumentOutOfRangeException.ThrowIfLessThan(bucketCount, 1);
+
+        int tenantBytes = Encoding.UTF8.GetByteCount(tenant);
+        int domainBytes = Encoding.UTF8.GetByteCount(domain);
+        string canonical = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{tenantBytes}:{tenant}|{domainBytes}:{domain}");
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes(canonical), digest);
+        ulong value = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(digest);
+        ulong bucketIndex = value % (ulong)bucketCount;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"bkt-{bucketIndex:D4}");
+    }
+}
+
+/// <summary>Immutable sorted bucket-epoch claim attached to fenced kernel SQL batches.</summary>
+internal sealed record BucketEpochFenceClaim(
+    string CellId,
+    string[] BucketIds,
+    long[] ExpectedEpochs);
+
+/// <summary>Raised when PostgreSQL <c>require_bucket_epoch_v1</c> rejects a stale or sealed bucket writer (<c>BFR02</c>).</summary>
+internal sealed class BucketEpochFenceException(string message, Exception? innerException = null)
+    : InvalidOperationException(message, innerException);
+
+/// <summary>
+/// Lock-free in-memory cache of active bucket ownership directory entries, allowing HTTP endpoint
+/// and <see cref="WorkflowKernel"/> batch epoch fencing to execute with zero extra database round-trips.
+/// </summary>
+internal sealed class BucketEpochDirectoryCache
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, BucketDirectoryEntry> entries =
+        new(StringComparer.Ordinal);
+    private CachedLocalClaim? cachedLocalClaim;
+
+    internal int Count => this.entries.Count;
+
+    internal bool TryGet(string bucketId, out BucketDirectoryEntry entry) =>
+        this.entries.TryGetValue(bucketId, out entry!);
+
+    internal void Upsert(BucketDirectoryEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        this.entries[entry.BucketId] = entry;
+        Volatile.Write(ref this.cachedLocalClaim, null);
+    }
+
+    internal bool TryRemove(string bucketId)
+    {
+        bool removed = this.entries.TryRemove(bucketId, out _);
+        if (removed)
+        {
+            Volatile.Write(ref this.cachedLocalClaim, null);
+        }
+
+        return removed;
+    }
+
+    internal BucketEpochFenceClaim? GetActiveLocalFenceClaim(string localCellId)
+    {
+        if (this.entries.IsEmpty || string.IsNullOrEmpty(localCellId))
+        {
+            return null;
+        }
+
+        CachedLocalClaim? snapshot = Volatile.Read(ref this.cachedLocalClaim);
+        if (snapshot is not null && string.Equals(snapshot.CellId, localCellId, StringComparison.Ordinal))
+        {
+            return snapshot.Claim;
+        }
+
+        var owned = new List<BucketDirectoryEntry>();
+        foreach (BucketDirectoryEntry entry in this.entries.Values)
+        {
+            if (string.Equals(entry.OwnerCell, localCellId, StringComparison.Ordinal))
+            {
+                owned.Add(entry);
+            }
+        }
+
+        BucketEpochFenceClaim? built = null;
+        if (owned.Count > 0)
+        {
+            owned.Sort(static (a, b) => string.CompareOrdinal(a.BucketId, b.BucketId));
+            var ids = new string[owned.Count];
+            var epochs = new long[owned.Count];
+            for (int i = 0; i < owned.Count; i++)
+            {
+                ids[i] = owned[i].BucketId;
+                epochs[i] = owned[i].Epoch;
+            }
+
+            built = new BucketEpochFenceClaim(localCellId, ids, epochs);
+        }
+
+        Volatile.Write(ref this.cachedLocalClaim, new CachedLocalClaim(localCellId, built));
+        return built;
+    }
+
+    internal async Task RefreshAsync(NpgsqlDataSource controlSource, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(controlSource);
+        try
+        {
+            await using var conn = await controlSource.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+            IReadOnlyList<BucketDirectoryEntry> all = await WorkflowKernel.ReadAllBucketDirectoryEntriesAsync(tx, ct);
+            await tx.CommitAsync(ct);
+
+            var live = new HashSet<string>(all.Count, StringComparer.Ordinal);
+            for (int i = 0; i < all.Count; i++)
+            {
+                BucketDirectoryEntry entry = all[i];
+                live.Add(entry.BucketId);
+                this.entries[entry.BucketId] = entry;
+            }
+
+            foreach (string existing in this.entries.Keys)
+            {
+                if (!live.Contains(existing))
+                {
+                    this.entries.TryRemove(existing, out _);
+                }
+            }
+
+            Volatile.Write(ref this.cachedLocalClaim, null);
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
+        {
+        }
+    }
+
+    private sealed record CachedLocalClaim(string CellId, BucketEpochFenceClaim? Claim);
 }

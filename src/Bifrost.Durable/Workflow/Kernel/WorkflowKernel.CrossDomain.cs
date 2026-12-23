@@ -449,4 +449,77 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(invocationId);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
+
+    internal static async Task<IReadOnlyList<CrossDomainInvocationEnvelope>> ReadPendingCrossDomainOutboxAsync(
+        NpgsqlTransaction tx,
+        int limit,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT invocation_id, source_domain, target_domain, source_run_id, source_visit_id,
+                   source_epoch, contract_digest, request_fingerprint, request_payload::text
+            FROM bifrost_server.domain_invocation_outbox
+            WHERE state = 0
+            ORDER BY created_at ASC
+            LIMIT $1
+            """,
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(Math.Max(1, limit));
+
+        var items = new List<CrossDomainInvocationEnvelope>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new CrossDomainInvocationEnvelope(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetGuid(3),
+                reader.GetGuid(4),
+                reader.GetInt64(5),
+                reader.GetString(6),
+                await reader.GetFieldValueAsync<byte[]>(7, ct),
+                reader.GetString(8)));
+        }
+
+        return items;
+    }
+
+    internal static async Task<IReadOnlyList<CrossDomainReplyEnvelope>> ReadUndeliveredCrossDomainRepliesAsync(
+        NpgsqlTransaction tx,
+        int limit,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT invocation_id, source_domain, target_domain, source_run_id, source_visit_id,
+                   contract_digest, reply_fingerprint, reply_payload::text
+            FROM bifrost_server.domain_invocation_inbox
+            WHERE state = 1 AND reply_delivered_at IS NULL
+            ORDER BY received_at ASC
+            LIMIT $1
+            """,
+            tx.Connection!,
+            tx);
+        cmd.Parameters.AddWithValue(Math.Max(1, limit));
+
+        var items = new List<CrossDomainReplyEnvelope>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            items.Add(new CrossDomainReplyEnvelope(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetGuid(3),
+                reader.GetGuid(4),
+                reader.GetString(5),
+                await reader.GetFieldValueAsync<byte[]>(6, ct),
+                reader.GetString(7)));
+        }
+
+        return items;
+    }
 }
