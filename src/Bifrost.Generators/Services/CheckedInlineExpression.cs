@@ -133,7 +133,9 @@ internal sealed partial class DeclarationInterpreter
             var body = writer.Lower(this.Body);
             if (route is not null)
             {
-                body = PortableWriter.Expression("binary", ("op", "equal"), ("left", body), ("right", PortableWriter.Integer(route)));
+                body = writer.TryFoldRouteSwitch(this.Body, route, out var folded)
+                    ? folded!
+                    : PortableWriter.Expression("binary", ("op", "equal"), ("left", body), ("right", PortableWriter.Integer(route)));
             }
 
             return PortableWriter.Canonical(body);
@@ -236,6 +238,111 @@ internal sealed partial class DeclarationInterpreter
                 {
                     this.at = previous;
                 }
+            }
+
+            internal bool TryFoldRouteSwitch(Node root, object route, out object? folded)
+            {
+                folded = null;
+                var node = UnwrapImplicitConversions(root);
+                if (node.Kind != OperationKind.SwitchExpression || node.Children.Length < 3)
+                {
+                    return false;
+                }
+
+                var targetRoute = Convert.ToDecimal(route, CultureInfo.InvariantCulture);
+                var fallbackArm = node.Children[node.Children.Length - 1];
+                if (fallbackArm.Children[0].Kind != OperationKind.DiscardPattern
+                    || !TryReadRouteConstant(fallbackArm.Children[1], out var fallbackRoute)
+                    || fallbackRoute == targetRoute)
+                {
+                    return false;
+                }
+
+                int matchingArmIndex = -1;
+                for (int armIndex = 1; armIndex < node.Children.Length - 1; armIndex++)
+                {
+                    if (!TryReadRouteConstant(node.Children[armIndex].Children[1], out var armRoute))
+                    {
+                        return false;
+                    }
+
+                    if (armRoute == targetRoute)
+                    {
+                        if (matchingArmIndex >= 0)
+                        {
+                            return false;
+                        }
+
+                        matchingArmIndex = armIndex;
+                    }
+                }
+
+                if (matchingArmIndex < 0)
+                {
+                    return false;
+                }
+
+                var matchingPattern = node.Children[matchingArmIndex].Children[0];
+                if (matchingArmIndex > 1)
+                {
+                    if (!TryReadConstantPatternValue(matchingPattern, out var matchingConstant))
+                    {
+                        return false;
+                    }
+
+                    for (int priorIndex = 1; priorIndex < matchingArmIndex; priorIndex++)
+                    {
+                        if (!TryReadConstantPatternValue(node.Children[priorIndex].Children[0], out var priorConstant)
+                            || Equals(priorConstant, matchingConstant))
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                var subject = this.Lower(node.Children[0]);
+                folded = this.Pattern(subject, matchingPattern);
+                return true;
+            }
+
+            private static Node UnwrapImplicitConversions(Node node)
+            {
+                while (node.Kind == OperationKind.Conversion && (node.Implicit || node.Conversion?.IsIdentity == true))
+                {
+                    node = node.Children[0];
+                }
+
+                return node;
+            }
+
+            private static bool TryReadRouteConstant(Node node, out decimal route)
+            {
+                node = UnwrapImplicitConversions(node);
+                if (node.Kind is OperationKind.FieldReference or OperationKind.Literal
+                    && node.Constant is int or long or short or byte or sbyte or ushort or uint or ulong)
+                {
+                    route = Convert.ToDecimal(node.Constant, CultureInfo.InvariantCulture);
+                    return true;
+                }
+
+                route = default;
+                return false;
+            }
+
+            private static bool TryReadConstantPatternValue(Node pattern, out object? value)
+            {
+                if (pattern.Kind == OperationKind.ConstantPattern)
+                {
+                    var inner = UnwrapImplicitConversions(pattern.Children[0]);
+                    if (inner.Kind is OperationKind.Literal or OperationKind.FieldReference)
+                    {
+                        value = inner.Constant;
+                        return true;
+                    }
+                }
+
+                value = null;
+                return false;
             }
 
             private static Dictionary<string, object?> Literal(string type, object? value = null)

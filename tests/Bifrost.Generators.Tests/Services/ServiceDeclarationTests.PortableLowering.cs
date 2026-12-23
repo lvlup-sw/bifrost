@@ -537,4 +537,13 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(legacy.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(legacy.GeneratedTrees.Any(tree => tree.FilePath.Contains("BifrostPortableExpressions", StringComparison.Ordinal))).IsFalse();
     }
+
+    [Test]
+    public async Task DefaultCatalogLowersToPortableDocumentWithoutExplicitOptIn()
+    {
+        var defaultSource = PortableService.Replace(", Portable = true", string.Empty, StringComparison.Ordinal);
+        var defaultRun = Run(defaultSource);
+        await Assert.That(defaultRun.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        await Assert.That(defaultRun.GeneratedTrees.Any(tree => tree.FilePath.Contains("BifrostPortableExpressions", StringComparison.Ordinal))).IsTrue();
+    }
 }

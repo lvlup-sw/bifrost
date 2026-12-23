@@ -50,10 +50,33 @@ internal sealed partial class DeclarationInterpreter
         return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, expression, ServiceRole.Coordinator, lambda), output, inputs);
     }
 
-    /// <summary>Tells whether a catalog opts in to portable workflows with <c>[Service(..., Portable = true)]</c>.</summary>
-    internal bool IsPortable(INamedTypeSymbol catalog) => catalog.GetAttributes().Any(a =>
-        a.AttributeClass is { } type && this.IsType(type, "Bifrost.Services.ServiceAttribute") &&
-        a.NamedArguments.Any(static pair => pair.Key == "Portable" && pair.Value.Value is true));
+    /// <summary>
+    /// Reads the explicit <c>Portable</c> preference on <c>[Service(...)]</c>: <c>true</c> for strict opt-in,
+    /// <c>false</c> for explicit opt-out, or <c>null</c> when omitted so eligible catalogs lower by default.
+    /// </summary>
+    internal bool? GetPortablePreference(INamedTypeSymbol catalog)
+    {
+        foreach (var attribute in catalog.GetAttributes())
+        {
+            if (attribute.AttributeClass is not { } type || !this.IsType(type, "Bifrost.Services.ServiceAttribute"))
+            {
+                continue;
+            }
+
+            foreach (var pair in attribute.NamedArguments)
+            {
+                if (pair.Key == "Portable" && pair.Value.Value is bool explicitValue)
+                {
+                    return explicitValue;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Tells whether a catalog explicitly requires portable lowering with <c>[Service(..., Portable = true)]</c>.</summary>
+    internal bool IsPortable(INamedTypeSymbol catalog) => this.GetPortablePreference(catalog) == true;
 
     /// <summary>
     /// Lowers every function position of a portable catalog to a portable expression (DR-6). The catalog opts in as a

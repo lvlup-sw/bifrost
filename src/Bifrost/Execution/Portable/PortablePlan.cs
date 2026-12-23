@@ -431,6 +431,11 @@ internal sealed class PortableWorkflowPlan
 /// </summary>
 internal static class PortableInputs
 {
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? reusableBuildBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? reusableBuildWriter;
     /// <summary>Makes the input <c>failure</c>: <c>PortableFailureV1</c>.</summary>
     /// <param name="code">The failure code.</param>
     /// <param name="detail">The detail, or null.</param>
@@ -587,15 +592,47 @@ internal static class PortableInputs
 
     private static JsonElement Build<T>(T value, Action<Utf8JsonWriter, T> members)
     {
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer))
+        ArrayBufferWriter<byte>? buffer = reusableBuildBuffer;
+        reusableBuildBuffer = null;
+        if (buffer is null)
+        {
+            buffer = new ArrayBufferWriter<byte>(256);
+        }
+        else
+        {
+            buffer.ResetWrittenCount();
+        }
+
+        Utf8JsonWriter? writer = reusableBuildWriter;
+        reusableBuildWriter = null;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer);
+        }
+        else
+        {
+            writer.Reset(buffer);
+        }
+
+        try
         {
             writer.WriteStartObject();
             members(writer, value);
             writer.WriteEndObject();
-        }
+            writer.Flush();
 
-        var reader = new Utf8JsonReader(buffer.WrittenSpan);
-        return JsonElement.ParseValue(ref reader);
+            var reader = new Utf8JsonReader(buffer.WrittenSpan);
+            return JsonElement.ParseValue(ref reader);
+        }
+        finally
+        {
+            if (buffer.Capacity <= 16_384)
+            {
+                buffer.ResetWrittenCount();
+                reusableBuildBuffer = buffer;
+            }
+
+            reusableBuildWriter = writer;
+        }
     }
 }
