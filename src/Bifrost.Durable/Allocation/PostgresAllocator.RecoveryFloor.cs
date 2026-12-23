@@ -17,7 +17,9 @@ internal sealed record MixedFloorClaim(
     Guid WorkId,
     Guid LeaseId,
     DateTimeOffset LeaseExpiresAt,
-    string? OrdinaryCursor);
+    string? OrdinaryCursor,
+    DateTimeOffset AdmittedAt = default,
+    string Payload = "");
 
 public sealed partial class PostgresAllocator
 {

@@ -1921,6 +1921,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         }
                     }
                 }
+
                 if (kernelTermApplied < kernelCount)
                 {
                     List<int>? retry = null;
