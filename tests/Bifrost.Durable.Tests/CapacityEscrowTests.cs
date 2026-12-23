@@ -211,6 +211,72 @@ public sealed class CapacityEscrowTests
         }
     }
 
+    [Test]
+    public async Task PeerSpareUnitLendingRespectsProtectedFloorAndReplaysIdempotently(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        string dbLender = $"bifrost_elnd_{Guid.NewGuid():N}"[..31];
+        string dbBorrower = $"bifrost_ebrw_{Guid.NewGuid():N}"[..31];
+        await CreateDatabaseAsync(baseConn, dbLender, ct);
+        await CreateDatabaseAsync(baseConn, dbBorrower, ct);
+
+        await using var dsLender = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbLender }.ConnectionString);
+        await using var dsBorrower = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbBorrower }.ConnectionString);
+
+        try
+        {
+            const string pool = "auto-escrow-pool";
+            byte[] key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var coordinator = new CapacityEscrowCoordinator(key);
+
+            await using (var conn = await dsLender.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, ["u1", "u2"], ct);
+                await tx.CommitAsync(ct);
+            }
+
+            await using (var conn = await dsBorrower.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, [], ct);
+                await tx.CommitAsync(ct);
+            }
+
+            Guid transfer1 = Guid.CreateVersion7();
+            byte[] mac1 = coordinator.SignBorrowRequest(transfer1, pool, "cell-b");
+            await Assert.That(coordinator.VerifyBorrowRequest(transfer1, pool, "cell-b", mac1)).IsTrue();
+
+            var (firstStatus, firstCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer1, "cell-a", "cell-b", localReserveFloor: 0, ct);
+            await Assert.That(firstStatus).IsEqualTo(EscrowDebitStatus.Debited);
+            await Assert.That(firstCert).IsNotNull();
+
+            var (replayStatus, replayCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer1, "cell-a", "cell-b", localReserveFloor: 0, ct);
+            await Assert.That(replayStatus).IsEqualTo(EscrowDebitStatus.IdempotentReplay);
+            await Assert.That(replayCert!.UnitId).IsEqualTo(firstCert!.UnitId);
+
+            Guid transfer2 = Guid.CreateVersion7();
+            var (floorProtectedStatus, floorProtectedCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer2, "cell-a", "cell-b", localReserveFloor: 0, ct);
+            await Assert.That(floorProtectedStatus).IsEqualTo(EscrowDebitStatus.Unavailable);
+            await Assert.That(floorProtectedCert).IsNull();
+
+            EscrowCreditStatus credit = await coordinator.CreditAsync(dsBorrower, firstCert, ct);
+            await Assert.That(credit).IsEqualTo(EscrowCreditStatus.Credited);
+        }
+        finally
+        {
+            await DropDatabaseAsync(baseConn, dbLender);
+            await DropDatabaseAsync(baseConn, dbBorrower);
+        }
+    }
+
     private static async Task<HashSet<string>> ReadActiveUnitSetAsync(
         IReadOnlyDictionary<string, NpgsqlDataSource> cells,
         string pool,

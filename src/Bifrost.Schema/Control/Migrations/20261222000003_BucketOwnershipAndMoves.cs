@@ -129,6 +129,45 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
                 RETURN QUERY SELECT false, v_dir.epoch, v_dir.owner_cell;
             END
             $fn$;
+
+            CREATE FUNCTION bifrost_recovery_control.require_bucket_epoch_v1(
+                p_cell_id text,
+                p_bucket_ids text[],
+                p_expected_epochs bigint[])
+            RETURNS void
+            LANGUAGE plpgsql
+            AS $fn$
+            DECLARE
+                v_item record;
+                v_gate bifrost_recovery_control.local_bucket_gate%ROWTYPE;
+            BEGIN
+                IF p_bucket_ids IS NULL OR cardinality(p_bucket_ids) = 0 THEN
+                    RETURN;
+                END IF;
+
+                FOR v_item IN
+                    SELECT u.bucket_id COLLATE "C" AS bucket_id, MAX(u.expected_epoch) AS expected_epoch
+                    FROM unnest(p_bucket_ids, p_expected_epochs) AS u(bucket_id, expected_epoch)
+                    GROUP BY u.bucket_id COLLATE "C"
+                    ORDER BY u.bucket_id COLLATE "C"
+                LOOP
+                    SELECT * INTO v_gate
+                    FROM bifrost_recovery_control.local_bucket_gate
+                    WHERE cell_id = p_cell_id AND bucket_id = v_item.bucket_id
+                    FOR SHARE;
+
+                    IF NOT FOUND OR NOT v_gate.accepting_writes OR v_gate.epoch <> v_item.expected_epoch THEN
+                        RAISE EXCEPTION 'Stale or sealed bucket epoch gate for cell % bucket % (expected %, current %, accepting %)',
+                            p_cell_id,
+                            v_item.bucket_id,
+                            v_item.expected_epoch,
+                            COALESCE(v_gate.epoch, 0::bigint),
+                            COALESCE(v_gate.accepting_writes, false)
+                            USING ERRCODE = 'BFR02';
+                    END IF;
+                END LOOP;
+            END
+            $fn$;
             """);
     }
 
