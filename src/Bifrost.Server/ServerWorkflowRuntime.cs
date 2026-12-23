@@ -87,6 +87,8 @@ public sealed partial class ServerWorkflowRuntime
 
     internal static long NonFusedStagedCheckpointEpoch => Volatile.Read(ref nonFusedStagedCheckpointEpoch);
 
+    internal Action? CrossDomainRelayWake { get; set; }
+
     /// <summary>Initializes a new instance of the <see cref="ServerWorkflowRuntime"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL workload data source.</param>
     /// <param name="options">The configured server options.</param>
@@ -809,13 +811,136 @@ public sealed partial class ServerWorkflowRuntime
         return this.StartWorkflowPreValidatedAsync(tenant, request, validatedInitial, cancellationToken);
     }
 
+    internal ValueTask<ServerWorkflowSnapshot> StartLocalWorkflowAsync(
+        string tenant,
+        ServerWorkflowStartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentNullException.ThrowIfNull(request);
+        var validatedInitial = this.ValidateAndPrepareStateEnvelope(request.InitialState);
+        return this.StartWorkflowPreValidatedAsync(tenant, request, validatedInitial, cancellationToken, allowCrossDomainForwarding: false);
+    }
+
+    private bool TryResolvePeerTargetDomain(string scope, out string targetDomain)
+    {
+        if (this.options.PeerDomainEndpoints.Count > 0)
+        {
+            string derived = WorkflowKernel.DeriveExecutionDomain(scope, this.options.DomainId);
+            if (!string.Equals(derived, this.options.DomainId, StringComparison.Ordinal) &&
+                this.options.PeerDomainEndpoints.ContainsKey(derived))
+            {
+                targetDomain = derived;
+                return true;
+            }
+        }
+
+        targetDomain = string.Empty;
+        return false;
+    }
+
+    internal static Guid DeriveCrossDomainSourceRunId(
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope)
+    {
+        string canonical = string.Create(
+            CultureInfo.InvariantCulture,
+            $"xdom|{tenant.Length}:{tenant}|{workflowName.Length}:{workflowName}|{workflowVersion}|{scope.Length}:{scope}");
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes(canonical), hash);
+        Span<byte> guidBytes = stackalloc byte[16];
+        hash[..16].CopyTo(guidBytes);
+        guidBytes[6] = (byte)((guidBytes[6] & 0x0F) | 0x50);
+        guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
+        return new Guid(guidBytes, bigEndian: true);
+    }
+
+    private async ValueTask<ServerWorkflowSnapshot> BeginCrossDomainWorkflowStartAsync(
+        string tenant,
+        string targetDomain,
+        ServerWorkflowStartRequest request,
+        CancellationToken cancellationToken)
+    {
+        Guid sourceRunId = DeriveCrossDomainSourceRunId(tenant, request.WorkflowName, request.WorkflowVersion, request.Scope);
+        var payload = new CrossDomainWorkflowStartPayload(
+            tenant,
+            request.WorkflowName,
+            request.WorkflowVersion,
+            request.Scope,
+            request.DeploymentId,
+            request.OperationKey,
+            request.InitialState);
+        string payloadJson = JsonSerializer.Serialize(payload, WireOptions);
+        string contractDigest = string.Create(CultureInfo.InvariantCulture, $"{request.WorkflowName}:{request.WorkflowVersion}");
+        try
+        {
+            _ = await CrossDomainRelayAndEpochRouting.BeginCrossDomainInvocationAsync(
+                this.dataSource,
+                this.options.DomainId,
+                targetDomain,
+                sourceRunId,
+                sourceRunId,
+                sourceEpoch: 1,
+                contractDigest,
+                payloadJson,
+                cancellationToken);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("Conflicting cross-domain invocation", StringComparison.Ordinal))
+        {
+            throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
+        }
+
+        this.CrossDomainRelayWake?.Invoke();
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        var stored = await TryReadCrossDomainForwardedRunOnConnectionAsync(
+            connection,
+            tenant,
+            request.WorkflowName,
+            request.WorkflowVersion,
+            request.Scope,
+            checkKey: request.OperationKey is not null,
+            request.OperationKey,
+            cancellationToken);
+        if (stored is not null)
+        {
+            return stored;
+        }
+
+        DateTimeOffset now = this.clock.GetUtcNow();
+        return new ServerWorkflowSnapshot
+        {
+            RunId = sourceRunId,
+            Tenant = tenant,
+            WorkflowName = request.WorkflowName,
+            WorkflowVersion = request.WorkflowVersion,
+            Scope = request.Scope,
+            DeploymentId = request.DeploymentId ?? "default",
+            GraphDigest = EmptyGraphDigest,
+            Generation = 1,
+            Revision = 1,
+            Status = ServerWorkflowRunStatus.Running,
+            CurrentNode = null,
+            State = request.InitialState,
+            StartedAtUtc = now,
+            UpdatedAtUtc = now,
+        };
+    }
+
     private async ValueTask<ServerWorkflowSnapshot> StartWorkflowPreValidatedAsync(
         string tenant,
         ServerWorkflowStartRequest request,
         ValidatedStateEnvelope validatedInitial,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowCrossDomainForwarding = true)
     {
         request = BindStartContent(request);
+        if (allowCrossDomainForwarding && this.TryResolvePeerTargetDomain(request.Scope, out string targetDomain))
+        {
+            return await this.BeginCrossDomainWorkflowStartAsync(tenant, targetDomain, request, cancellationToken);
+        }
+
         if (this.knownStartedRuns.ContainsKey((tenant, request.WorkflowName, request.WorkflowVersion, request.Scope)))
         {
             var existing = await this.QueryStartedRunAsync(
@@ -954,6 +1079,11 @@ public sealed partial class ServerWorkflowRuntime
             SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request, WireOptions)));
         var snapshot = await this.StartWorkflowAsync(
             tenant, request with { OperationKey = identity, AdmissionDeadline = deadline }, cancellationToken);
+        if (this.TryResolvePeerTargetDomain(request.Scope, out _))
+        {
+            return snapshot;
+        }
+
         await using var command = this.dataSource.CreateCommand("""
             SELECT operation_key FROM bifrost_server.workflow_run WHERE tenant = $1 AND run_id = $2
             """);
@@ -1240,6 +1370,20 @@ public sealed partial class ServerWorkflowRuntime
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
+            await reader.CloseAsync();
+            if (this.TryResolvePeerTargetDomain(scope, out _))
+            {
+                return await TryReadCrossDomainForwardedRunOnConnectionAsync(
+                    connection,
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    checkKey,
+                    operationKey,
+                    cancellationToken);
+            }
+
             return null;
         }
 
@@ -1277,6 +1421,80 @@ public sealed partial class ServerWorkflowRuntime
             CurrentNode = currentNode,
             State = envelope,
             StartedAtUtc = startedAt,
+            UpdatedAtUtc = updatedAt,
+        };
+    }
+
+    private static async ValueTask<ServerWorkflowSnapshot?> TryReadCrossDomainForwardedRunOnConnectionAsync(
+        NpgsqlConnection connection,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        bool checkKey,
+        string? operationKey,
+        CancellationToken cancellationToken)
+    {
+        Guid sourceRunId = DeriveCrossDomainSourceRunId(tenant, workflowName, workflowVersion, scope);
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT state, request_payload::text, reply_payload::text, created_at, COALESCE(reply_applied_at, created_at)
+            FROM bifrost_server.domain_invocation_outbox
+            WHERE source_run_id = $1 AND source_visit_id = $1
+            """,
+            connection);
+        cmd.Parameters.AddWithValue(sourceRunId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        short state = reader.GetInt16(0);
+        string reqJson = reader.GetString(1);
+        string? replyJson = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
+        DateTimeOffset createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
+        DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
+
+        CrossDomainRelayAndEpochRouting.TryParseWorkflowStartPayload(reqJson, out CrossDomainWorkflowStartPayload? startPayload);
+        if (checkKey &&
+            !string.Equals(startPayload?.OperationKey, operationKey, StringComparison.Ordinal))
+        {
+            throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
+        }
+
+        if (state == 1 && !string.IsNullOrEmpty(replyJson))
+        {
+            ServerWorkflowSnapshot? settled = JsonSerializer.Deserialize<ServerWorkflowSnapshot>(replyJson, WireOptions);
+            if (settled is not null)
+            {
+                return settled;
+            }
+        }
+
+        return new ServerWorkflowSnapshot
+        {
+            RunId = sourceRunId,
+            Tenant = tenant,
+            WorkflowName = workflowName,
+            WorkflowVersion = workflowVersion,
+            Scope = scope,
+            DeploymentId = startPayload?.DeploymentId ?? "default",
+            GraphDigest = EmptyGraphDigest,
+            Generation = 1,
+            Revision = 1,
+            Status = ServerWorkflowRunStatus.Running,
+            CurrentNode = null,
+            State = startPayload?.InitialState ?? new StateEnvelopeV1
+            {
+                SchemaVersion = 1,
+                SchemaId = "bifrost/cross-domain-pending",
+                Encoding = "application/json",
+                MaxInlineBytes = 262144,
+                Payload = default,
+            },
+            StartedAtUtc = createdAt,
             UpdatedAtUtc = updatedAt,
         };
     }
@@ -2167,7 +2385,7 @@ public sealed partial class ServerWorkflowRuntime
     private static bool IsTerminal(ServerWorkflowRunStatus status) =>
         status is ServerWorkflowRunStatus.Succeeded or ServerWorkflowRunStatus.Failed or ServerWorkflowRunStatus.Cancelled;
 
-    private static bool IsSettledForAttach(ServerWorkflowRunStatus status) =>
+    internal static bool IsSettledForAttach(ServerWorkflowRunStatus status) =>
         IsTerminal(status) || status == ServerWorkflowRunStatus.ReviewRequired;
 
     internal static string FormatWorkflowAllocatorScope(string workflowName, int workflowVersion, string scope) =>
@@ -3120,13 +3338,14 @@ public sealed partial class ServerWorkflowRuntime
 
     internal void CacheResidentGrantPayload(Guid invocationId, DispatchedGrantPayload hydratedPayload)
     {
+        Interlocked.Increment(ref this.residentPayloadCount);
         if (!this.residentPayloadsByInvocation.TryAdd(invocationId, hydratedPayload))
         {
+            Interlocked.Decrement(ref this.residentPayloadCount);
             this.residentPayloadsByInvocation[invocationId] = hydratedPayload;
             return;
         }
 
-        Interlocked.Increment(ref this.residentPayloadCount);
         int slot = Interlocked.Increment(ref this.residentPayloadCursor) & ResidentPayloadRingMask;
         Guid displaced;
         lock (this.residentRingLocks[slot & 63])
@@ -3143,12 +3362,14 @@ public sealed partial class ServerWorkflowRuntime
 
     private bool TryTakeResidentGrantPayload(Guid invocationId, out DispatchedGrantPayload? hydratedPayload)
     {
-        if (this.residentPayloadsByInvocation.TryRemove(invocationId, out hydratedPayload))
+        if (Volatile.Read(ref this.residentPayloadCount) > 0 &&
+            this.residentPayloadsByInvocation.TryRemove(invocationId, out hydratedPayload))
         {
             Interlocked.Decrement(ref this.residentPayloadCount);
             return true;
         }
 
+        hydratedPayload = null;
         return false;
     }
 

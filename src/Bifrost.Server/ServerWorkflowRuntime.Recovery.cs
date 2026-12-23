@@ -457,6 +457,8 @@ public sealed partial class ServerWorkflowRuntime
     internal Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken) =>
         this.RecoverInFlightWorkflowsAsync(cancellationToken, pageSize: 64);
 
+    private long lastIdleQueueDrainTicks = Stopwatch.GetTimestamp();
+
     internal async Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken, int pageSize)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -468,10 +470,18 @@ public sealed partial class ServerWorkflowRuntime
             await this.DrainDueTimedWaitsAsync(cancellationToken, refreshHorizon: true);
         }
 
+        TimeSpan idleQueueInterval = TimeSpan.FromMilliseconds(
+            Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds * 0.5, 100.0, 2500.0));
+        bool idleQueueDue = Stopwatch.GetElapsedTime(Volatile.Read(ref this.lastIdleQueueDrainTicks)) >= idleQueueInterval;
+        if (idleQueueDue)
+        {
+            Volatile.Write(ref this.lastIdleQueueDrainTicks, Stopwatch.GetTimestamp());
+        }
+
         foreach (var lane in this.lanes)
         {
             await this.RecoverKernelLeasesAsync(lane, cancellationToken, effectivePageSize);
-            if (lane.Kernel.QueueDeniedStarts || lane.Kernel.HasPotentialQueuedWaiters)
+            if (lane.Kernel.HasPotentialQueuedWaiters || (lane.Kernel.QueueDeniedStarts && (explicitSweep || idleQueueDue)))
             {
                 await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
             }
@@ -843,7 +853,7 @@ public sealed partial class ServerWorkflowRuntime
                     foreach (var lane in this.lanes)
                     {
                         await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
-                        if (lane.Kernel.QueueDeniedStarts || lane.Kernel.HasPotentialQueuedWaiters)
+                        if (lane.Kernel.HasPotentialQueuedWaiters)
                         {
                             await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
                         }

@@ -78,6 +78,24 @@ public sealed partial class ServerWorkflowRuntime
 
     internal static int ServerRoundCouplingMinimumStarts { get; set; } = 32;
 
+    internal void AttachBucketDirectoryCache(BucketEpochDirectoryCache directoryCache)
+    {
+        ArgumentNullException.ThrowIfNull(directoryCache);
+        for (int i = 0; i < this.lanes.Length; i++)
+        {
+            this.lanes[i].Kernel.BucketDirectoryCache = directoryCache;
+            this.lanes[i].Kernel.LocalCellId = this.options.CellId;
+        }
+    }
+
+    internal void NotifyCrossDomainAttachWaiter(string tenant, string workflowName, int workflowVersion, string scope)
+    {
+        if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var waiter))
+        {
+            waiter.TrySetResult(true);
+        }
+    }
+
     /// <summary>
     /// One pool that the server serves (DR-12): its name, its dispatcher, its kernel with its own lanes, and its limits.
     /// The default pool is one lane, and each pool of <see cref="BifrostServerOptions.AdditionalPools"/> is one more.
@@ -94,7 +112,11 @@ public sealed partial class ServerWorkflowRuntime
             this.Name = name;
             this.Dispatcher = dispatcher;
             this.limits = new LaneLimits(pendingLimits, allocationLimits);
-            this.Kernel = new ServerKernel(runtime, this);
+            this.Kernel = new ServerKernel(runtime, this)
+            {
+                QueueDeniedStarts = SupportsKernelStartQueue(allocationLimits),
+                LocalCellId = runtime.options.CellId,
+            };
         }
 
         private LaneLimits limits;
@@ -115,8 +137,17 @@ public sealed partial class ServerWorkflowRuntime
         internal AllocationLimits AllocationLimits => this.limits.Allocation;
 
         /// <summary>Replaces both limits of the pool at once, so that no reader sees one old and one new limit.</summary>
-        internal void UseLimits(WorkflowPendingLimits pending, AllocationLimits allocation) =>
+        internal void UseLimits(WorkflowPendingLimits pending, AllocationLimits allocation)
+        {
             Volatile.Write(ref this.limits, new LaneLimits(pending, allocation));
+            this.Kernel.QueueDeniedStarts = SupportsKernelStartQueue(allocation);
+        }
+
+        private static bool SupportsKernelStartQueue(AllocationLimits allocation) =>
+            allocation.RelaxedPriority is null &&
+            allocation.FairnessKey is null &&
+            allocation.MaximumAdmissionWindow is null &&
+            allocation.Capacity is null;
 
         /// <summary>Gets the options of a wait input whose successor runs in this pool, with the limits of this pool.</summary>
         internal WorkflowKernel.WaitInputBatchOptions WaitInputOptions(bool waitForLock = false)

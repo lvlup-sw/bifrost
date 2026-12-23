@@ -66,6 +66,8 @@ Bifrost.Server.ServerWorkflowRuntime.MigrateWorkflowAsync(string! tenant, string
 Bifrost.Server.ServerWorkflowRuntime.AbandonWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunAbandonRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>
 Bifrost.Server.BifrostServerOptions.CellId.get -> string!
 Bifrost.Server.BifrostServerOptions.CellId.set -> void
+Bifrost.Server.BifrostServerOptions.DomainId.get -> string!
+Bifrost.Server.BifrostServerOptions.DomainId.set -> void
 Bifrost.Server.BifrostServerOptions.EnableBackgroundR14Relays.get -> bool
 Bifrost.Server.BifrostServerOptions.EnableBackgroundR14Relays.set -> void
 Bifrost.Server.BifrostServerOptions.EscrowAuthKey.get -> System.ReadOnlyMemory<byte>

@@ -1619,7 +1619,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 return (true, default!, false);
             }
 
-            this.owner.activeStreams[this.streamHandle] = 0;
             try
             {
                 using var outerCancelReg = cancellationToken.CanBeCanceled
@@ -2161,35 +2160,33 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        public async ValueTask ReleaseToPoolOrDisposeAsync()
+        public ValueTask ReleaseToPoolOrDisposeAsync()
         {
             if (this.pool is null ||
                 Volatile.Read(ref this.owner.executorDisposed) != 0 ||
                 !this.IsHealthyForCheckout)
             {
-                await this.DisposeAsync();
-                return;
+                return this.DisposeAsync();
             }
 
             this.ClearCurrentHeartbeat();
-            this.owner.activeStreams.TryRemove(this.streamHandle, out _);
             this.streamHandle.Deactivate();
             if (this.streamHandle.Cts.IsCancellationRequested || Volatile.Read(ref this.aborted) != 0)
             {
-                await this.DisposeAsync();
-                return;
+                return this.DisposeAsync();
             }
 
             if (!this.pool.TryReturn(this, MaxPooledSessionsPerEndpoint))
             {
-                await this.DisposeAsync();
-                return;
+                return this.DisposeAsync();
             }
 
             if (Volatile.Read(ref this.owner.executorDisposed) != 0)
             {
                 this.pool.DrainAndDisposeAll();
             }
+
+            return ValueTask.CompletedTask;
         }
 
         private static readonly byte[] DrainScratchBuffer = new byte[128];
