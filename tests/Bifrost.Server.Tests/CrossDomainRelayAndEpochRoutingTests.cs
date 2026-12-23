@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Net;
+using System.Net.Http.Json;
 using Bifrost.Schema;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -150,6 +151,110 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await dsTarget.DisposeAsync();
             await DropDatabaseAsync(baseConn, dbSource);
             await DropDatabaseAsync(baseConn, dbTarget);
+        }
+    }
+
+    [Test]
+    public async Task AddBifrostServerAndMapBifrostServerOperationalizeR14RoutesFencingAndRelaysByDefault(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        string dbName = $"bifrost_r14def_{Guid.NewGuid():N}"[..31];
+        await CreateDatabaseAsync(baseConn, dbName, ct);
+        string connStr = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
+        var ds = NpgsqlDataSource.Create(connStr);
+        WebApplication? app = null;
+
+        try
+        {
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
+                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            await CrossDomainRelayAndEpochRouting.InitializeBucketAsync(ds, "bucket-default-1", "cell-alpha", ct);
+
+            byte[] sharedKey = new byte[32];
+            for (int i = 0; i < sharedKey.Length; i++)
+            {
+                sharedKey[i] = (byte)(i + 7);
+            }
+
+            WebApplicationBuilder builder = WebApplication.CreateBuilder(
+                new WebApplicationOptions { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development });
+            builder.WebHost.ConfigureKestrel(kestrel =>
+            {
+                kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+            });
+            builder.Services.AddBifrostServer(ds, opts =>
+            {
+                opts.AllowEphemeralSigningKey = false;
+                opts.LeaseSigningKey = sharedKey;
+                opts.AllowTenantHeaderFallback = true;
+                opts.RequireAuthenticatedCalls = false;
+                opts.CellId = "cell-alpha";
+                opts.PeerCellEndpoints["cell-beta"] = new Uri("http://cell-beta.internal:8080");
+                opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(50);
+            });
+
+            app = builder.Build();
+            app.MapBifrostServer();
+            await app.StartAsync(ct);
+
+            string baseUrl = app.Urls.First();
+            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+            using var client = new HttpClient(handler) { BaseAddress = new Uri(baseUrl) };
+
+            using HttpResponseMessage dirResp = await client.GetAsync("/bifrost/v1/buckets/bucket-default-1/directory", ct);
+            await Assert.That(dirResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+            using HttpResponseMessage moveResp = await client.PostAsJsonAsync(
+                "/bifrost/v1/buckets/bucket-default-1/move",
+                new BucketMoveHttpRequest("cell-alpha", "cell-beta", 1),
+                ct);
+            await Assert.That(moveResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+            using var staleReq = new HttpRequestMessage(HttpMethod.Get, "/bifrost/v1/buckets/bucket-default-1/directory");
+            staleReq.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-default-1");
+            staleReq.Headers.Add(CrossDomainRelayAndEpochRouting.BucketEpochHeader, "1");
+            using HttpResponseMessage fencedResp = await client.SendAsync(staleReq, ct);
+            await Assert.That(fencedResp.StatusCode).IsEqualTo(HttpStatusCode.TemporaryRedirect);
+            await Assert.That(fencedResp.Headers.GetValues(CrossDomainRelayAndEpochRouting.CurrentEpochHeader).Single()).IsEqualTo("2");
+            await Assert.That(fencedResp.Headers.GetValues(CrossDomainRelayAndEpochRouting.CurrentOwnerHeader).Single()).IsEqualTo("cell-beta");
+
+            var invDto = await CrossDomainRelayAndEpochRouting.BeginCrossDomainInvocationAsync(
+                ds,
+                "domain-default",
+                "domain-default",
+                Guid.CreateVersion7(),
+                Guid.CreateVersion7(),
+                1,
+                "sha256:default-r14",
+                "{\"ok\":true}",
+                ct);
+            using HttpResponseMessage invResp = await client.PostAsJsonAsync(CrossDomainRelayAndEpochRouting.InvocationsRoute, invDto, ct);
+            await Assert.That(invResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+            using HttpResponseMessage auditResp = await client.GetAsync("/bifrost/v1/escrow/audit/default", ct);
+            await Assert.That(auditResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        }
+        finally
+        {
+            if (app is not null)
+            {
+                await app.DisposeAsync();
+            }
+
+            await ds.DisposeAsync();
+            await DropDatabaseAsync(baseConn, dbName);
         }
     }
 

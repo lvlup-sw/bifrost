@@ -64,3 +64,13 @@ Bifrost.Server.BifrostServerOptions.AdditionalPools.get -> System.Collections.Ge
 Bifrost.Server.BifrostServerOptions.AddPool(string! pool, int capacity) -> Bifrost.Server.BifrostServerOptions!
 Bifrost.Server.ServerWorkflowRuntime.MigrateWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunMigrateRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>
 Bifrost.Server.ServerWorkflowRuntime.AbandonWorkflowAsync(string! tenant, string! actor, Bifrost.Contracts.Generated.RunAbandonRequestV1! request, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Durable.Workflow.DurableReviewResolution!>
+Bifrost.Server.BifrostServerOptions.CellId.get -> string!
+Bifrost.Server.BifrostServerOptions.CellId.set -> void
+Bifrost.Server.BifrostServerOptions.EnableBackgroundR14Relays.get -> bool
+Bifrost.Server.BifrostServerOptions.EnableBackgroundR14Relays.set -> void
+Bifrost.Server.BifrostServerOptions.EscrowAuthKey.get -> System.ReadOnlyMemory<byte>
+Bifrost.Server.BifrostServerOptions.EscrowAuthKey.set -> void
+Bifrost.Server.BifrostServerOptions.PeerCellEndpoints.get -> System.Collections.Generic.IDictionary<string!, System.Uri!>!
+Bifrost.Server.BifrostServerOptions.PeerDomainEndpoints.get -> System.Collections.Generic.IDictionary<string!, System.Uri!>!
+Bifrost.Server.BifrostServerOptions.R14RelayPollInterval.get -> System.TimeSpan
+Bifrost.Server.BifrostServerOptions.R14RelayPollInterval.set -> void
