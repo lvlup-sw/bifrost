@@ -3989,6 +3989,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_custom_plan
         AS $kernel$
         #variable_conflict use_column
         DECLARE
@@ -5127,10 +5128,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_custom_plan
         AS $kernel$
         #variable_conflict use_column
-        DECLARE
-            v_now timestamptz := clock_timestamp();
         BEGIN
             IF p_recovery_installation IS NOT NULL THEN
                 PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
@@ -5142,21 +5142,26 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 FROM bifrost_server.workflow_emission_receipt AS e
                 WHERE e.service_schema = p_service_schema
                   AND e.relay_state = 0
-                  AND (e.relay_claimed_until IS NULL OR e.relay_claimed_until <= v_now)
+                  AND (e.relay_claimed_until IS NULL OR e.relay_claimed_until <= clock_timestamp())
                 ORDER BY e.recorded_at, e.emission_id
                 LIMIT p_limit
                 FOR UPDATE SKIP LOCKED
             ),
+            timing AS MATERIALIZED (
+                SELECT clock_timestamp() AS now
+                FROM (SELECT count(*) FROM locked) AS _
+            ),
             claimed AS (
                 UPDATE bifrost_server.workflow_emission_receipt AS e
                 SET relay_owner = p_owner,
-                    relay_claimed_until = v_now + p_lease,
+                    relay_claimed_until = t.now + p_lease,
                     relay_attempts = e.relay_attempts + 1
                 FROM locked AS l
+                CROSS JOIN timing AS t
                 WHERE e.service_schema = p_service_schema
                   AND e.emission_id = l.emission_id
                   AND e.relay_state = 0
-                  AND (e.relay_claimed_until IS NULL OR e.relay_claimed_until <= v_now)
+                  AND (e.relay_claimed_until IS NULL OR e.relay_claimed_until <= t.now)
                 RETURNING e.emission_id, e.tenant, e.scope, e.generation, e.revision, e.payload::text, e.relay_attempts,
                           e.relay_claimed_until, e.recorded_at
             )

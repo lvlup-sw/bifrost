@@ -227,13 +227,18 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         var run = arrival.Run;
         var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End, arrival.Arm);
         var ticket = arrival.Approval;
+        var decidedAt = ticket?.DecidedAt is { } rawDecidedAt && bindings is Execution.Portable.PortableFunctions
+            ? new DateTimeOffset(rawDecidedAt.UtcTicks - (rawDecidedAt.UtcTicks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero)
+            : ticket?.DecidedAt;
         var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, arrival.Grant!, ticket.DecisionId!.Value,
-            ticket.Outcome!.Value.ToString(), ticket.Actor, ticket.DecidedAt!.Value);
+            ticket.Outcome!.Value.ToString(), ticket.Actor, decidedAt!.Value);
         var completion = new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
             run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
             arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
-        var projected = bindings.Invoke(emission.Projection,
-            [run.State, JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt)]);
+        var receiptArgument = bindings is Execution.Portable.PortableFunctions
+            ? Execution.Portable.PortableInputs.Receipt(completion)
+            : JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt);
+        var projected = bindings.Invoke(emission.Projection, [run.State, receiptArgument]);
         if (projected.Deserialize(codec.Json) is not IWorkflowTerminalMessage message || message.GetType() != codec.Json.Type || message.EmissionId != id)
         {
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");

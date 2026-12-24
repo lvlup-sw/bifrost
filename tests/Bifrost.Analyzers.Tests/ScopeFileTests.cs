@@ -190,9 +190,9 @@ public sealed class ScopeFileTests
         }
 
         var tables = RepositoryTables();
+        await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).IsEquivalentTo(WorkflowOwners);
         foreach (var owner in WorkflowOwners)
         {
-            await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).Contains(owner);
             await Assert.That(tables[owner]).IsNotEmpty().Because(owner + " owns named workflow tables");
         }
     }
@@ -527,6 +527,7 @@ public sealed class ScopeFileTests
     {
         var owners = OwnerFiles(sources);
         var problems = new List<string>();
+        var observedIntentWriters = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (file, text) in sources.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             string relative = Relative(file);
@@ -539,11 +540,17 @@ public sealed class ScopeFileTests
             {
                 if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
                 {
+                    observedIntentWriters.Add(relative);
                     continue;
                 }
 
                 problems.Add(relative + " writes " + table + " and declares no owner");
             }
+        }
+
+        foreach (string stale in IntentWriterFiles.Except(observedIntentWriters, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            problems.Add(stale + " is listed in IntentWriterFiles, and writes no bifrost_allocation.intent");
         }
 
         return problems;

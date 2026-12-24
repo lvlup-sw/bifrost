@@ -267,21 +267,29 @@ public sealed class TerminalMessageRelayTests
 
             var database = new RelayDatabase(admin.ConnectionString, name,
                 new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
-            await using var migrate = await database.DataSource.OpenConnectionAsync();
-            await using (var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            try
             {
-                await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
-                await transaction.CommitAsync();
-            }
+                await using var migrate = await database.DataSource.OpenConnectionAsync();
+                await using (var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await new PostgresAllocator().InitializeAsync(transaction, CancellationToken.None);
+                    await transaction.CommitAsync();
+                }
 
-            foreach (string store in new[] { "effects", "workflow" })
+                foreach (string store in new[] { "effects", "workflow" })
+                {
+                    await using var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
+                    await transaction.CommitAsync();
+                }
+
+                return database;
+            }
+            catch
             {
-                await using var transaction = await migrate.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), transaction, CancellationToken.None);
-                await transaction.CommitAsync();
+                await database.DisposeAsync();
+                throw;
             }
-
-            return database;
         }
 
         public async ValueTask DisposeAsync()

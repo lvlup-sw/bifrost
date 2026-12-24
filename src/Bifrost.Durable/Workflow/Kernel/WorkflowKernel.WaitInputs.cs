@@ -999,7 +999,7 @@ internal abstract partial class WorkflowKernel
                 }
 
                 WaitTarget? next = successor?.Wait;
-                DateTimeOffset? nextDeadline = next?.Deadline is { } due ? due.Instant ?? now + due.Delay : null;
+                DateTimeOffset? nextDeadline = next?.Deadline is { } due ? due.Instant ?? AddDelayClamped(now, due.Delay) : null;
                 BufferedSignal? ready = next?.Kind == WaitKindSignal ? signal : null;
                 return new StoredWaitInputResult(
                     code, facts, new WaitApplied(appliedGeneration, appliedRevision, now, lease, next?.Visit, nextDeadline, ready), null, null, null)
@@ -1347,12 +1347,21 @@ internal abstract partial class WorkflowKernel
     /// <param name="Epoch">The epoch that the caller saw.</param>
     internal readonly record struct RecoveryEpochClaim(string Installation, long Epoch);
 
+    private static DateTimeOffset? AddDelayClamped(DateTimeOffset origin, TimeSpan? delay) =>
+        delay is not { } span
+            ? null
+            : span >= DateTimeOffset.MaxValue - origin
+                ? DateTimeOffset.MaxValue
+                : origin + span;
+
     /// <summary>
     /// The deadline of a wait: a duration that the function adds to its clock sample, or an instant that the state of
     /// the run recorded. The host never sends its current time (U-16).
     /// </summary>
     internal readonly record struct WaitDeadline
     {
+        private static readonly TimeSpan MaxDelay = TimeSpan.FromDays(2_500_000);
+
         private WaitDeadline(TimeSpan? delay, DateTimeOffset? instant)
         {
             this.Delay = delay;
@@ -1369,7 +1378,7 @@ internal abstract partial class WorkflowKernel
         internal static WaitDeadline After(TimeSpan delay)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
-            return new(delay, null);
+            return new(delay > MaxDelay ? MaxDelay : delay, null);
         }
 
         /// <summary>A deadline that the state of the run recorded.</summary>

@@ -256,7 +256,10 @@ public sealed partial class WorkflowCoordinatorTests
         {
             if (text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) && Interlocked.Exchange(ref won, 1) == 0)
             {
-                var result = winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller").GetAwaiter().GetResult();
+                var result = Task.Run(() => winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller"))
+                    .WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)))
+                    .GetAwaiter()
+                    .GetResult();
                 if (result.Status != DurableSignalDeliveryStatus.Consumed)
                 {
                     throw new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);

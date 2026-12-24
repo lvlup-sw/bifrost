@@ -72,16 +72,18 @@ internal sealed class AdaptiveLaneCursor : Microsoft.EntityFrameworkCore.Migrati
                 v_has_fresh_ordinary boolean := false;
                 v_new_version bigint;
                 v_new_cursor text;
-                v_now timestamptz := clock_timestamp();
+                v_now timestamptz;
             BEGIN
                 INSERT INTO bifrost_server.workflow_lane_state (pool, lane_version, ordinary_cursor, updated_at)
-                VALUES (p_pool, 0, NULL, v_now)
+                VALUES (p_pool, 0, NULL, clock_timestamp())
                 ON CONFLICT (pool) DO NOTHING;
 
                 SELECT * INTO v_state
                 FROM bifrost_server.workflow_lane_state
                 WHERE pool = p_pool
                 FOR UPDATE;
+
+                v_now := clock_timestamp();
 
                 SELECT EXISTS (
                            SELECT 1

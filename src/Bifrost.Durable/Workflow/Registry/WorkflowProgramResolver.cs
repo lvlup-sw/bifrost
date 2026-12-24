@@ -378,7 +378,8 @@ internal sealed class WorkflowProgramResolver
                 this.pointers[key] = view;
                 if (this.ReadInvalidationStamp(tenant) != stamp)
                 {
-                    this.pointers.TryRemove(key, out _);
+                    ((ICollection<KeyValuePair<(string Tenant, ProgramService Service), StartView>>)this.pointers)
+                        .Remove(KeyValuePair.Create(key, view));
                 }
             }
         }
@@ -417,7 +418,8 @@ internal sealed class WorkflowProgramResolver
                 this.retirements[key] = view;
                 if (this.ReadInvalidationStamp(tenant) != stamp)
                 {
-                    this.retirements.TryRemove(key, out _);
+                    ((ICollection<KeyValuePair<(string Tenant, string Digest), StartView>>)this.retirements)
+                        .Remove(KeyValuePair.Create(key, view));
                 }
             }
         }
@@ -464,7 +466,7 @@ internal sealed class WorkflowProgramResolver
     private static bool IsDigest(string value) =>
         value is { Length: 64 } && value.All(static c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
-    private (long All, long Tenant) ReadInvalidationStamp(string tenant) =>
+    internal (long All, long Tenant) ReadInvalidationStamp(string tenant) =>
         (Volatile.Read(ref this.allInvalidations), this.tenantInvalidations.GetValueOrDefault(tenant));
 
     private ProgramStartResolution Ready(string tenant, StartView view, string? activationIdOverride = null)

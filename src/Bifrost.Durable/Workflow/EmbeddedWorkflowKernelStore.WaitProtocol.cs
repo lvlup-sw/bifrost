@@ -340,20 +340,54 @@ internal static partial class EmbeddedWorkflowKernelStore
         IReadOnlyList<IOutboxFlushHandle> carriedWakes = [];
         if (transition.Failure is null && EntersComposition(transition))
         {
-            var composition = PlanKernelComposition(
-                host.Activations, host.Routes, host.TerminalMessages, host.Pool, expectedRevision, runOriginJson, transition,
-                host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow(), composesFromRevision: expectedRevision + 1);
-            if (composition is KernelCompositionPlan.Folded folded)
+            DateTimeOffset planNow = host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow();
+            try
             {
-                transition = folded.Transition;
-                carriedWakes = folded.Wakes;
-            }
-            else
-            {
-                children = composition as KernelCompositionPlan.Start;
-                if (children is null)
+                var composition = PlanKernelComposition(
+                    host.Activations, host.Routes, host.TerminalMessages, host.Pool, expectedRevision, runOriginJson, transition,
+                    planNow, composesFromRevision: expectedRevision + 1);
+                if (composition is KernelCompositionPlan.Folded folded)
                 {
-                    return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null);
+                    transition = folded.Transition;
+                    carriedWakes = folded.Wakes;
+                }
+                else
+                {
+                    children = composition as KernelCompositionPlan.Start;
+                    if (children is null)
+                    {
+                        return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null);
+                    }
+                }
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                var inputKind = input.Kind switch
+                {
+                    1 => WorkflowKernel.DecisionInputKind.Approval,
+                    2 => WorkflowKernel.DecisionInputKind.Signal,
+                    3 => WorkflowKernel.DecisionInputKind.Timer,
+                    4 => WorkflowKernel.DecisionInputKind.Child,
+                    5 => WorkflowKernel.DecisionInputKind.Arm,
+                    _ => WorkflowKernel.DecisionInputKind.Position,
+                };
+                var compositionFailure = WorkflowKernel.DecisionFailure.Of(
+                    error,
+                    inputKind,
+                    transition.NextNode ?? string.Empty,
+                    input.InputId ?? input.Visit?.Value.ToString("D") ?? expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var priorSides = transition.SideRecords;
+                transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                    expectedRevision,
+                    transition.RunIdentity,
+                    runOriginJson,
+                    transition.StateElement,
+                    transition.LoopIterations,
+                    compositionFailure,
+                    planNow);
+                if (priorSides is { Count: > 0 })
+                {
+                    transition.Carry(priorSides);
                 }
             }
         }

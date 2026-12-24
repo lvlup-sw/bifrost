@@ -755,6 +755,11 @@ public sealed partial class DurableCoordinator(
         var table = execution.Table;
         if (node is null)
         {
+            if (stateAlreadyCloned)
+            {
+                CheckIngestedInput(execution.Bindings, table.StateSchema, state);
+            }
+
             return new Cursor(null, stateAlreadyCloned ? state : state.Clone(), iterations);
         }
 
@@ -767,6 +772,11 @@ public sealed partial class DurableCoordinator(
         var kind = table.SlotAt(index).Definition.Kind;
         if (kind is not (NodeKind.Step or NodeKind.Branch or NodeKind.Loop))
         {
+            if (stateAlreadyCloned)
+            {
+                CheckIngestedInput(execution.Bindings, table.StateSchema, state);
+            }
+
             return kind == NodeKind.End
                 ? new Cursor(null, stateAlreadyCloned ? state : state.Clone(), iterations, End: node)
                 : new Cursor(node, stateAlreadyCloned ? state : state.Clone(), iterations);
@@ -798,6 +808,7 @@ public sealed partial class DurableCoordinator(
         }
 
         JsonElement resolved = stateAlreadyCloned || !SharesDocument(cursor.State, state) ? cursor.State : cursor.State.Clone();
+        CheckIngestedInput(execution.Bindings, table.StateSchema, resolved);
         if (cursor.Node < 0)
         {
             return new Cursor(null, resolved, iterations);

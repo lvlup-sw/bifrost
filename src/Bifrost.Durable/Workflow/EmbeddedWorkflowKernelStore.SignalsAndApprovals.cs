@@ -229,11 +229,50 @@ internal static partial class EmbeddedWorkflowKernelStore
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
-        var composition = EntersComposition(transition)
-            ? PlanKernelComposition(activations, routes, transactions?.TerminalMessages, pool, expectedRevision, runOriginJson, transition, nowUtc)
-            : null;
+        KernelCompositionPlan? composition = null;
+        if (transition.Failure is null && EntersComposition(transition))
+        {
+            try
+            {
+                composition = PlanKernelComposition(
+                    activations, routes, transactions?.TerminalMessages, pool, expectedRevision, runOriginJson, transition, nowUtc);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                var failure = WorkflowKernel.DecisionFailure.Of(
+                    error,
+                    WorkflowKernel.DecisionInputKind.Position,
+                    transition.NextNode ?? string.Empty,
+                    expectedRevision.ToString(CultureInfo.InvariantCulture));
+                var priorSides = transition.SideRecords;
+                transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                    expectedRevision,
+                    transition.RunIdentity,
+                    runOriginJson,
+                    transition.StateElement,
+                    transition.LoopIterations,
+                    failure,
+                    nowUtc);
+                if (priorSides is { Count: > 0 })
+                {
+                    transition.Carry(priorSides);
+                }
+            }
+        }
+
         var effective = composition is KernelCompositionPlan.Folded folded ? folded.Transition : transition;
         var message = ProjectKernelTerminalMessage(transactions?.TerminalMessages, activations, effective, runOriginJson, expectedRevision + 1);
+        List<WorkflowKernel.KernelSideRecord> commitSides = [];
+        if (message is { } projected)
+        {
+            commitSides.Add(projected.Record);
+        }
+
+        if (effective.Failure is { } decisionFailure)
+        {
+            commitSides.Add(WorkflowKernel.KernelSideRecord.DecisionFailed(decisionFailure));
+        }
+
         var applied = await CommitKernelTransitionAsync(
             ControlKernelFor(dataSource, serviceSchema, pool),
             pool,
@@ -242,7 +281,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             expectedRevision,
             claim: null,
             transition,
-            message is { } projected ? [projected.Record] : [],
+            commitSides,
             callerTransaction: null,
             cancellationToken,
             plannedComposition: composition);

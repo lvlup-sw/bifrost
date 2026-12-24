@@ -446,7 +446,11 @@ public sealed partial class DurableCoordinator
             {
                 writer.WriteStartObject();
                 writer.WriteString("arm"u8, arm.Label);
-                writer.WriteString("outcome"u8, arm.Terminal);
+                writer.WriteString(
+                    "outcome"u8,
+                    arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
+                        ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
+                        : arm.Terminal);
                 writer.WritePropertyName("state"u8);
                 writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
                 writer.WriteEndObject();

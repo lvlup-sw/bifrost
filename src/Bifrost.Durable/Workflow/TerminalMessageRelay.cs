@@ -455,7 +455,8 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
                 return;
             }
 
-            var dueAt = this.clock.GetUtcNow() + delay;
+            var clamped = delay > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : delay;
+            var dueAt = this.clock.GetUtcNow() + clamped;
             if (this.recoveryTimer is not null && this.recoveryDueAt <= dueAt)
             {
                 return;
@@ -464,7 +465,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             this.recoveryTimer?.Dispose();
             this.recoveryDueAt = dueAt;
             this.recoveryTimer = this.clock.CreateTimer(
-                static state => ((TerminalMessageRelay)state!).FireRecovery(), this, delay, Timeout.InfiniteTimeSpan);
+                static state => ((TerminalMessageRelay)state!).FireRecovery(), this, clamped, Timeout.InfiniteTimeSpan);
         }
     }
 
