@@ -4,7 +4,7 @@ namespace Bifrost.Durable.Workflow;
 
 internal sealed record WorkflowTerminalArrival(
     WorkflowRunDocument Run, string End, WorkflowApprovalDocument? Approval, string? Grant,
-    OutcomeNotification? Dispatch, Guid? ChildCall);
+    OutcomeNotification? Dispatch, Guid? ChildCall, string? Arm = null);
 
 public sealed partial class DurableCoordinator
 {
@@ -16,9 +16,9 @@ public sealed partial class DurableCoordinator
         {
             foreach (var arm in entry.ArmTerminals)
             {
-                if (arm.End is { } armEnd)
+                if (arm.Cursor.End is { } armEnd)
                 {
-                    await this.StageEndAsync(context, execution, run with { State = arm.State }, armEnd, cancellationToken, dispatch: dispatch);
+                    await this.StageEndAsync(context, execution, run with { State = arm.Cursor.State }, armEnd, cancellationToken, dispatch: dispatch, arm: arm.Label);
                 }
             }
         }
@@ -31,14 +31,14 @@ public sealed partial class DurableCoordinator
 
     private Task StageEndAsync(WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunDocument run, string end,
         CancellationToken cancellationToken, WorkflowApprovalDocument? approval = null, string? grant = null,
-        OutcomeNotification? dispatch = null, Guid? childCall = null)
+        OutcomeNotification? dispatch = null, Guid? childCall = null, string? arm = null)
     {
         if (execution.Table.Nodes[end].Emit is not { } emission)
         {
             return Task.CompletedTask;
         }
 
-        var arrival = new WorkflowTerminalArrival(run, end, approval, grant, dispatch, childCall);
+        var arrival = new WorkflowTerminalArrival(run, end, approval, grant, dispatch, childCall, arm);
         return transactions.TerminalMessages.StageAsync(context, execution.Activation, execution.Bindings, emission, arrival, cancellationToken);
     }
 }

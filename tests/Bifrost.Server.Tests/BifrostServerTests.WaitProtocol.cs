@@ -324,13 +324,22 @@ public sealed partial class BifrostServerTests
             "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server. A wait protocol case that does not run is a failure.");
 
     private static Task<RunningApp> StartWaitWorkerAsync(Func<BindingEvaluateItemV1, BindingEvaluateResultV1> script) =>
+        StartWaitWorkerAsync((item, _) => Task.FromResult(script(item)));
+
+    private static Task<RunningApp> StartWaitWorkerAsync(Func<BindingEvaluateItemV1, CancellationToken, Task<BindingEvaluateResultV1>> script) =>
         StartLoopbackHttp2AppAsync(endpoints =>
         {
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
                 var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var results = new BindingEvaluateResultV1[batch.Items.Count];
+                for (int i = 0; i < batch.Items.Count; i++)
+                {
+                    results[i] = await script(batch.Items[i], http.RequestAborted);
+                }
+
                 return Results.Json(
-                    new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = [.. batch.Items.Select(script)] },
+                    new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = results },
                     WireOptions);
             });
         });

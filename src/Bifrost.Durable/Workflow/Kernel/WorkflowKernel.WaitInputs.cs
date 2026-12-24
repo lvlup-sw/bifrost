@@ -878,9 +878,20 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Boolean, options.WaitForLock || (options.CallerTransaction is not null && !options.InternallyOwnedTransaction));
         AddArray(cmd, NpgsqlDbType.Text, options.HeldDigests.Count == 0 ? null : options.HeldDigests.ToArray());
         AddScalar(cmd, NpgsqlDbType.Integer, options.ByteLimit);
+        string?[] expectedDeployment = new string?[count];
+        string?[] expectedGraphDigest = new string?[count];
+        for (int position = 0; position < count; position++)
+        {
+            WaitInput item = inputs[chunk[position]];
+            expectedDeployment[position] = item.ExpectedDeployment;
+            expectedGraphDigest[position] = item.ExpectedGraphDigest;
+        }
+
         sides.AddTo(cmd);
         AddScalar(cmd, NpgsqlDbType.Text, options.RecoveryEpoch?.Installation);
         AddScalar(cmd, NpgsqlDbType.Bigint, options.RecoveryEpoch?.Epoch);
+        AddArray(cmd, NpgsqlDbType.Text, expectedDeployment);
+        AddArray(cmd, NpgsqlDbType.Text, expectedGraphDigest);
 
         StoredWaitInputResult?[] chunkResults = await this.CallAsync(
             cmd,
@@ -1712,6 +1723,8 @@ internal abstract partial class WorkflowKernel
             this.PayloadJson = source.PayloadJson;
             this.Actor = source.Actor;
             this.AdapterDigest = source.AdapterDigest;
+            this.ExpectedDeployment = source.ExpectedDeployment;
+            this.ExpectedGraphDigest = source.ExpectedGraphDigest;
             this.Grants = source.Grants;
             this.Proposal = proposal;
             this.Store = store;
@@ -1749,6 +1762,12 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>Gets the digest of the adapter that the host applied to the payload.</summary>
         internal string? AdapterDigest { get; private init; }
+
+        /// <summary>Gets the deployment or activation pin that the caller expects on the stored run, or null.</summary>
+        internal string? ExpectedDeployment { get; private init; }
+
+        /// <summary>Gets the graph digest that the caller expects on the stored run, or null.</summary>
+        internal string? ExpectedGraphDigest { get; private init; }
 
         /// <summary>Gets the grants of the actor of an approval decision.</summary>
         internal IReadOnlyList<string> Grants { get; private init; } = [];
@@ -1802,7 +1821,9 @@ internal abstract partial class WorkflowKernel
             RunGeneration? expectedGeneration,
             string? payloadSchema = null,
             string? actor = null,
-            string? adapterDigest = null)
+            string? adapterDigest = null,
+            string? expectedDeployment = null,
+            string? expectedGraphDigest = null)
         {
             ArgumentException.ThrowIfNullOrEmpty(signalName);
             ArgumentNullException.ThrowIfNull(payloadJson);
@@ -1817,6 +1838,8 @@ internal abstract partial class WorkflowKernel
                 Actor = actor,
                 AdapterDigest = adapterDigest,
                 ExpectedGeneration = expectedGeneration,
+                ExpectedDeployment = expectedDeployment,
+                ExpectedGraphDigest = expectedGraphDigest,
             };
         }
 

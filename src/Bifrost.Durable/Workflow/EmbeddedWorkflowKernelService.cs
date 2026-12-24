@@ -1265,6 +1265,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         AllocatedWorkGrant grant,
         AllocationLease lease,
         WorkflowKernel.RecoveredStep step,
+        Action onEndedOnLane,
         CancellationToken cancellationToken)
     {
         if (this.activations is null || this.dataSource is null || this.documentStore is null)
@@ -1429,6 +1430,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             return RestingEntry.Stayed;
         }
+
+        onEndedOnLane();
 
         if (foldedWakes is { Count: > 0 })
         {
@@ -1643,7 +1646,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 if (currentGrant.ResidentPayload is KernelRestingRun resting)
                 {
-                    switch (await this.EnterRestingKernelRunAsync(poolKernel, currentGrant, currentLease, resting.Step, stoppingToken))
+                    switch (await this.EnterRestingKernelRunAsync(poolKernel, currentGrant, currentLease, resting.Step, () => localSlotOwned = false, stoppingToken))
                     {
                         case RestingEntry.Left:
                             localSlotOwned = false;
@@ -1946,6 +1949,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     ? (cachedRunEligibility ??= this.EvaluateGraphEligibility(currentRunActivation, payload.RunIdentity.Workflow))
                     : null;
                 bool runHasCompensations = currentRunEligibility is { HasCompensations: true };
+                bool jobSucceeded = finalOutcome.Kind == AllocationOutcomeKind.Succeeded;
 
                 (var transition, finalOutcome) = DurableCoordinator.PlanEmbeddedKernelContinuationOrReview(
                     this.activations!,
@@ -1956,7 +1960,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     typedResult,
                     clock.GetUtcNow(),
                     resultAlreadyCloned: stepExecutorAlreadyClonesResult);
-                bool recordCompensation = finalOutcome.Kind == AllocationOutcomeKind.Succeeded &&
+                bool recordCompensation = jobSucceeded &&
                     runHasCompensations &&
                     currentRunActivation!.FindWorkflow(payload.RunIdentity.Workflow) is { } completedTable &&
                     completedTable.Nodes.TryGetValue(payload.Intent.Node, out var completedNodeDef) &&

@@ -1480,10 +1480,14 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (status == "Waiting" && currentNode is not null && execution.Table.Nodes.TryGetValue(currentNode, out var curDef)
             && curDef.Kind == NodeKind.Fork
             && (string.IsNullOrWhiteSpace(stagedJson) ? null : JsonSerializer.Deserialize(stagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch))
-                is { CursorId: var forkId }
-            && await TryQuiesceKernelForkAsync(conn, serviceSchema, runId, pinnedRun, currentRev, forkId, request, cancellationToken) is { } quiesced)
+                is { CursorId: var forkId })
         {
-            return quiesced;
+            if (await TryQuiesceKernelForkAsync(conn, serviceSchema, runId, pinnedRun, currentRev, forkId, request, cancellationToken) is { } quiesced)
+            {
+                return quiesced;
+            }
+
+            pending = await ReadPendingKernelLedgerAsync(dataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
         }
 
         string defaultPool = ResolveDefaultKernelPool(transactions, activations, pinnedRun);

@@ -5,6 +5,8 @@
 // =============================================================================
 
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow.Registry;
@@ -24,7 +26,7 @@ namespace Bifrost.Durable.Workflow.Registry;
 /// The resolver then reads the catalog again after its refresh window.
 /// </para>
 /// </remarks>
-internal sealed class WorkflowCatalogChangeListener : BackgroundService
+internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
 {
     /// <summary>The channel that <c>raise_catalog_epoch_v1</c> notifies. The payload is the tenant.</summary>
     internal const string ChannelName = "bifrost_catalog_changed";
@@ -33,17 +35,23 @@ internal sealed class WorkflowCatalogChangeListener : BackgroundService
 
     private readonly WorkflowProgramResolver resolver;
     private readonly NpgsqlDataSource dataSource;
+    private readonly ILogger<WorkflowCatalogChangeListener> logger;
     private TaskCompletionSource listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Initializes a new instance of the <see cref="WorkflowCatalogChangeListener"/> class.</summary>
     /// <param name="resolver">The resolver whose start views a notification drops.</param>
     /// <param name="dataSource">The data source of the workflow store.</param>
-    internal WorkflowCatalogChangeListener(WorkflowProgramResolver resolver, NpgsqlDataSource dataSource)
+    /// <param name="logger">The logger used to report connection failures.</param>
+    internal WorkflowCatalogChangeListener(
+        WorkflowProgramResolver resolver,
+        NpgsqlDataSource dataSource,
+        ILogger<WorkflowCatalogChangeListener>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(dataSource);
         this.resolver = resolver;
         this.dataSource = dataSource;
+        this.logger = logger ?? NullLogger<WorkflowCatalogChangeListener>.Instance;
     }
 
     /// <summary>Occurs after the listener dropped the start views of a tenant for a notification.</summary>
@@ -72,12 +80,16 @@ internal sealed class WorkflowCatalogChangeListener : BackgroundService
             {
                 return;
             }
-            catch (NpgsqlException)
+            catch (NpgsqlException exception)
             {
+                LogListenConnectionFailed(this.logger, exception);
                 await DelayAsync(stoppingToken);
             }
         }
     }
+
+    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Failed to maintain catalog change LISTEN session; retrying after delay.")]
+    private static partial void LogListenConnectionFailed(ILogger logger, Exception exception);
 
     private static async Task DelayAsync(CancellationToken stoppingToken)
     {

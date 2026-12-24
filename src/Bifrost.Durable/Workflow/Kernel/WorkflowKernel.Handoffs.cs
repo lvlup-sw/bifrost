@@ -156,6 +156,18 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
+    private static (int Depth, long OldestOrdinaryTicks, long OldestRecoveryTicks) SampleHandoffLane(
+        WorkflowKernel<TPayload, TSnapshot> runtime)
+    {
+        lock (runtime.fusedHandoffGate)
+        {
+            int depth = runtime.ordinaryHandoffQueue.Count + runtime.recoveryHandoffQueue.Count;
+            long ordTicks = runtime.ordinaryHandoffQueue.TryPeek(out var ordHead) ? ordHead.EnqueuedTicks : 0;
+            long recTicks = runtime.recoveryHandoffQueue.TryPeek(out var recHead) ? recHead.EnqueuedTicks : 0;
+            return (depth, ordTicks, recTicks);
+        }
+    }
+
     private async Task DrainFusedStepHandoffsAsync()
     {
         var batch = new List<PendingFusedStepHandoff>(MaxGroupCommitBatchSize);
@@ -164,29 +176,26 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var seenKeys = new HashSet<(string, string, int, string)>();
         while (true)
         {
+            if (!this.IsActiveAndQueuedBelowRoundMinimum())
+            {
+                await this.PaceAdaptiveLaneAsync(
+                    Volatile.Read(ref this.lastHandoffBatchCount),
+                    SampleHandoffLane);
+            }
+
             if (!this.IsActiveAndQueuedBelowRoundCoupling())
             {
                 Task? roundTask = Volatile.Read(ref this.slotRound)?.Task;
                 if (roundTask is { IsCompleted: false } && this.HasQueuedHandoffs())
                 {
                     await Task.WhenAny(roundTask, Task.Delay(LaneRoundCapMilliseconds));
-                }
-            }
-
-            if (!this.IsActiveAndQueuedBelowRoundMinimum())
-            {
-                await this.PaceAdaptiveLaneAsync(
-                    Volatile.Read(ref this.lastHandoffBatchCount),
-                    static runtime =>
+                    if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasQueuedHandoffs())
                     {
-                        lock (runtime.fusedHandoffGate)
-                        {
-                            int depth = runtime.ordinaryHandoffQueue.Count + runtime.recoveryHandoffQueue.Count;
-                            long ordTicks = runtime.ordinaryHandoffQueue.TryPeek(out var ordHead) ? ordHead.EnqueuedTicks : 0;
-                            long recTicks = runtime.recoveryHandoffQueue.TryPeek(out var recHead) ? recHead.EnqueuedTicks : 0;
-                            return (depth, ordTicks, recTicks);
-                        }
-                    });
+                        await this.PaceAdaptiveLaneAsync(
+                            Volatile.Read(ref this.lastHandoffBatchCount),
+                            SampleHandoffLane);
+                    }
+                }
             }
 
             batch.Clear();
@@ -222,6 +231,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
 
             Volatile.Write(ref this.lastHandoffBatchCount, batch.Count);
+            var attempts = new (PendingFusedStepHandoff Item, int Attempt)[batch.Count];
+            for (int i = 0; i < batch.Count; i++)
+            {
+                attempts[i] = (batch[i], batch[i].BusyAttempts);
+            }
+
+            int roundMinimum = this.EffectiveRoundCouplingMinimumStarts;
+            var round = roundMinimum > 0 && batch.Count >= roundMinimum
+                ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            Volatile.Write(ref this.handoffRound, round);
             try
             {
                 if (!await this.TryFlushCompactStepHandoffBatchAsync(batch))
@@ -231,13 +251,18 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
             catch (Exception error)
             {
-                for (int i = 0; i < batch.Count; i++)
+                for (int i = 0; i < attempts.Length; i++)
                 {
-                    if (!batch[i].BusyPending)
+                    var (item, attempt) = attempts[i];
+                    if (!item.BusyPending && item.BusyAttempts == attempt)
                     {
-                        batch[i].Tcs.TrySetException(error);
+                        item.Tcs.TrySetException(error);
                     }
                 }
+            }
+            finally
+            {
+                round?.TrySetResult(true);
             }
         }
     }

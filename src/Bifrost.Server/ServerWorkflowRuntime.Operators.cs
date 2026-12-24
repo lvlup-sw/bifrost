@@ -534,7 +534,7 @@ public sealed partial class ServerWorkflowRuntime
             ? ServerWorkflowRunStatus.Running
             : ServerWorkflowRunStatus.Waiting;
 
-        if (nextStatus == ServerWorkflowRunStatus.Waiting && restoredSleepMs is null)
+        if (!crossDeployment && nextStatus == ServerWorkflowRunStatus.Waiting && restoredSleepMs is null)
         {
             restoredSleepMs = checkpoint.SleepDurationMs ?? TryParseStoredSleepDurationMs(checkpoint.RawStagedJson);
         }

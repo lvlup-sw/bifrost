@@ -40,6 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly string[] FinishFunctions =
     [
         "hand_off_lease_v2(",
+        "hand_off_lease_compact_v1(",
         "hand_off_v2(",
         "advance_leases_v2(",
         "finish_carriers_v2(",
@@ -50,6 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
     [
         "claim_queued_leases_v2(",
         "hand_off_lease_v2(",
+        "hand_off_lease_compact_v1(",
         "hand_off_v2(",
         "advance_leases_v2(",
         "finish_carriers_v2(",
@@ -805,58 +807,79 @@ public sealed partial class WorkflowCoordinatorTests
             };
 
             var database = await CountDatabase.CreateAsync();
-            var counted = ExchangeCounter.Open(database.ConnectionString);
-            var observer = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Options = "-c enable_seqscan=off" }.ConnectionString);
-            string prefix = "kcg" + Guid.NewGuid().ToString("N")[..12];
-            string tenant = "tenant-" + prefix;
-            var service = CompileCountGatesService();
-            var host = BuildKernelCompositionHost(
-                counted.DataSource,
-                service,
-                prefix,
-                tenant,
-                "kcg-pool-" + prefix,
-                useWorkflowKernel: true,
-                InvokeCompositionProtocolBindings,
-                [
-                    ("work", work),
-                    ("other", async (_, input, _, token) =>
-                    {
-                        if (input == HeldOtherInput && self is { } held)
-                        {
-                            held.enteredOther.TrySetResult();
-                            await held.releaseOther.Task.WaitAsync(token);
-                        }
-
-                        return input + 1;
-                    }),
-                ],
-                maxInFlight,
-                evidence: evidence ? new ReadingEvidence() : null,
-                history: false,
-                jobPool: name => name == "other" ? ("kcg-other-" + prefix, otherPoolCapacity) : null,
-                pollInterval: pollInterval);
-            var bench = new CountBench(database, prefix, counted, observer, host) { Tenant = tenant };
-            self = bench;
-            bench.Operations = ExchangeCounter.Open(database.ConnectionString);
-            bench.Coordinator = new DurableCoordinator(
-                new WorkflowTransactions(
-                    bench.Operations.DataSource,
-                    host.Services.GetRequiredService<DurableRecordStore>(),
-                    new WithoutThePoolKernel(host.Services),
-                    host.Services.GetRequiredService<ILogger<WorkflowTransactions>>()),
-                host.Services.GetRequiredService<PostgresAllocator>(),
-                host.Services.GetRequiredService<WorkflowActivationCatalog>(),
-                host.Services.GetRequiredService<DurableDispatchRoutes>());
+            ExchangeCounter.CountedSource? counted = null;
+            NpgsqlDataSource? observer = null;
+            CountBench? bench = null;
             try
             {
+                counted = ExchangeCounter.Open(database.ConnectionString);
+                observer = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Options = "-c enable_seqscan=off" }.ConnectionString);
+                string prefix = "kcg" + Guid.NewGuid().ToString("N")[..12];
+                string tenant = "tenant-" + prefix;
+                var service = CompileCountGatesService();
+                var host = BuildKernelCompositionHost(
+                    counted.DataSource,
+                    service,
+                    prefix,
+                    tenant,
+                    "kcg-pool-" + prefix,
+                    useWorkflowKernel: true,
+                    InvokeCompositionProtocolBindings,
+                    [
+                        ("work", work),
+                        ("other", async (_, input, _, token) =>
+                        {
+                            if (input == HeldOtherInput && self is { } held)
+                            {
+                                held.enteredOther.TrySetResult();
+                                await held.releaseOther.Task.WaitAsync(token);
+                            }
+
+                            return input + 1;
+                        }),
+                    ],
+                    maxInFlight,
+                    evidence: evidence ? new ReadingEvidence() : null,
+                    history: false,
+                    jobPool: name => name == "other" ? ("kcg-other-" + prefix, otherPoolCapacity) : null,
+                    pollInterval: pollInterval);
+                bench = new CountBench(database, prefix, counted, observer, host) { Tenant = tenant };
+                self = bench;
+                bench.Operations = ExchangeCounter.Open(database.ConnectionString);
+                bench.Coordinator = new DurableCoordinator(
+                    new WorkflowTransactions(
+                        bench.Operations.DataSource,
+                        host.Services.GetRequiredService<DurableRecordStore>(),
+                        new WithoutThePoolKernel(host.Services),
+                        host.Services.GetRequiredService<ILogger<WorkflowTransactions>>()),
+                    host.Services.GetRequiredService<PostgresAllocator>(),
+                    host.Services.GetRequiredService<WorkflowActivationCatalog>(),
+                    host.Services.GetRequiredService<DurableDispatchRoutes>());
                 await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
                 await host.StartAsync(bench.Token);
                 return bench;
             }
             catch
             {
-                await bench.DisposeAsync();
+                if (bench is not null)
+                {
+                    await bench.DisposeAsync();
+                }
+                else
+                {
+                    if (observer is not null)
+                    {
+                        await observer.DisposeAsync();
+                    }
+
+                    if (counted is not null)
+                    {
+                        await counted.DisposeAsync();
+                    }
+
+                    await database.DisposeAsync();
+                }
+
                 throw;
             }
         }
@@ -1035,7 +1058,11 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 this.host.Dispose();
                 await this.Exchanges.DisposeAsync();
-                await this.Operations.DisposeAsync();
+                if (this.Operations is not null)
+                {
+                    await this.Operations.DisposeAsync();
+                }
+
                 await this.Observer.DisposeAsync();
                 await this.database.DisposeAsync();
                 this.timeout.Dispose();

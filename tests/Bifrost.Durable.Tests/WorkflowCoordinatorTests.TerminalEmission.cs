@@ -212,6 +212,8 @@ public sealed partial class WorkflowCoordinatorTests
         }
         else
         {
+            using var scope = fixture.OpenEffectScope();
+            await scope.ServiceProvider.GetRequiredService<DurableTerminalMessages>().Relay.StopAsync();
             await fixture.Coordinator.DecideApprovalAsync(request.Run, request.Cursor,
                 new(request.Decision, "maintainer", true, PatchGrants));
         }

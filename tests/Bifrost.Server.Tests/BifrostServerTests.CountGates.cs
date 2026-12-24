@@ -286,7 +286,7 @@ public sealed partial class BifrostServerTests
         var counter = new ExchangeCounter();
         ServerWorkflowRuntime? runtime = null;
         int raced = 0;
-        await using var workerApp = await StartWaitWorkerAsync(item =>
+        await using var workerApp = await StartWaitWorkerAsync(async (item, ct) =>
         {
             if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
             {
@@ -297,7 +297,7 @@ public sealed partial class BifrostServerTests
             if (item.CurrentNode == "gate-one" && amount == 2 && Interlocked.Exchange(ref raced, 1) == 0)
             {
                 using var quiet = counter.Mute();
-                _ = runtime!.SignalWorkflowAsync("tenant-count", TwoGateFlow, 1, "raced", SignalOf(PaymentSignal, "winner", 1)).GetAwaiter().GetResult();
+                _ = await runtime!.SignalWorkflowAsync("tenant-count", TwoGateFlow, 1, "raced", SignalOf(PaymentSignal, "winner", 1), ct);
             }
 
             return item.CurrentNode == "gate-one" ? WaitStep(item, "gate-two", new { stage = "one" }) : WaitStep(item, null, new { stage = "done" });
@@ -353,14 +353,9 @@ public sealed partial class BifrostServerTests
         await runtime.StartWorkflowAsync("tenant-count", StartOf("server-approval-flow", "approval", "dep-count-approvals"), deadline.Token);
         var visit = await ReadApprovalVisitAsync(db.ConnectionString, "tenant-count", "approval");
         _ = await runtime.DecideServerApprovalAsync(visit.ApprovalId, Guid.CreateVersion7(), "manager-1", true, new HashSet<string>(StringComparer.Ordinal) { "orders.approve" }, deadline.Token);
-        try
-        {
-            await runtime.StartWorkflowAsync("tenant-count", StartOf("refused-wf", "failure"), deadline.Token);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            _ = counter.Log;
-        }
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => runtime.StartWorkflowAsync("tenant-count", StartOf("refused-wf", "failure"), deadline.Token).AsTask());
+        await Assert.That(refused?.Message).Contains("Workflow start binding evaluation failed");
 
         long after = await IntentInsertsAsync(db.ConnectionString);
         for (long previous = -1; after != previous;)

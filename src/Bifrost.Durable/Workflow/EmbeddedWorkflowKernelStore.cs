@@ -136,6 +136,29 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND NOT EXISTS (SELECT 1 FROM upserted)
         """;
 
+    private const string LockKernelLeasesForRenewalSql = """
+        WITH input AS (
+            SELECT DISTINCT tenant COLLATE "C" AS tenant, wf_name COLLATE "C" AS wf_name, wf_ver, scope COLLATE "C" AS scope, work_id, lease_id
+            FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::uuid[], $6::uuid[])
+                AS u(tenant, wf_name, wf_ver, scope, work_id, lease_id)
+            ORDER BY 1, 2, 3, 4
+        )
+        SELECT 1
+        FROM input AS inp
+        CROSS JOIN LATERAL (
+            SELECT 1
+            FROM bifrost_server.workflow_run AS wr
+            WHERE wr.tenant = inp.tenant
+              AND wr.workflow_name = inp.wf_name
+              AND wr.workflow_version = inp.wf_ver
+              AND wr.scope = inp.scope
+              AND wr.status = 'Running'
+              AND wr.active_work_id = inp.work_id
+              AND wr.lease_id = inp.lease_id
+            FOR NO KEY UPDATE
+        ) AS locked
+        """;
+
     private const string RenewKernelLeasesSql = """
         WITH input AS (
             SELECT tenant, wf_name, wf_ver, scope, work_id, lease_id
@@ -2449,15 +2472,25 @@ internal static partial class EmbeddedWorkflowKernelStore
         ArgumentNullException.ThrowIfNull(dataSource);
         var renewed = new HashSet<Guid>(tenants.Length);
         await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(RenewKernelLeasesSql, conn);
-        AddLeaseArrays(cmd, tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
-        cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+        await using (var lockCmd = new NpgsqlCommand(LockKernelLeasesForRenewalSql, conn, tx))
         {
-            renewed.Add(reader.GetGuid(0));
+            AddLeaseArrays(lockCmd, tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
+            await lockCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        await using (var cmd = new NpgsqlCommand(RenewKernelLeasesSql, conn, tx))
+        {
+            AddLeaseArrays(cmd, tenants, workflowNames, workflowVersions, scopes, workIds, leaseIds);
+            cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                renewed.Add(reader.GetGuid(0));
+            }
+        }
+
+        await tx.CommitAsync(cancellationToken);
         return renewed;
     }
 

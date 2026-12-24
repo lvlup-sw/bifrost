@@ -53,7 +53,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowApprovalDocument? terminalApproval,
         string? terminalApprovalGrant,
         OutcomeNotification? terminalDispatch,
-        Guid? terminalChildCall)
+        Guid? terminalChildCall,
+        string? arm = null)
     {
         var pinnedRun = runIdentity with { ActivationId = execution.Activation.Manifest.Identity };
         var runSnapshot = new WorkflowRunDocument(
@@ -80,7 +81,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             terminalApproval,
             terminalApprovalGrant,
             terminalDispatch,
-            terminalChildCall ?? runSnapshot.ParentCallId);
+            terminalChildCall ?? runSnapshot.ParentCallId,
+            arm);
     }
 
     /// <summary>

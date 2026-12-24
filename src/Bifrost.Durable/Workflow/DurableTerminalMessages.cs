@@ -19,14 +19,23 @@ namespace Bifrost.Durable.Workflow;
 public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completion, string Schema, int MessageVersion,
     string CodecDigest, string PayloadDigest, string Payload)
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? Arm { get; init; }
+
     /// <summary>Computes the stable receipt key for a committed terminal run revision.</summary>
-    public static Guid Key(WorkflowRunIdentity run, long revision, string end)
+    public static Guid Key(WorkflowRunIdentity run, long revision, string end) =>
+        Key(run, revision, end, arm: null);
+
+    internal static Guid Key(WorkflowRunIdentity run, long revision, string end, string? arm)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.ActivationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(end);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
-        var identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
+        var identity = string.IsNullOrEmpty(arm)
+            ? FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}")
+            : FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}:{arm}");
         using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
         Encoding.UTF8.GetBytes(identity, utf8.Span);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
@@ -216,7 +225,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
     {
         var (codec, _) = this.Resolve(activation, emission);
         var run = arrival.Run;
-        var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End);
+        var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End, arrival.Arm);
         var ticket = arrival.Approval;
         var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, arrival.Grant!, ticket.DecisionId!.Value,
             ticket.Outcome!.Value.ToString(), ticket.Actor, ticket.DecidedAt!.Value);
@@ -248,7 +257,10 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(writtenBytes, payloadDigest);
         var receipt = new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
-            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes));
+            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes))
+        {
+            Arm = arrival.Arm,
+        };
         return (codec, receipt);
     }
 

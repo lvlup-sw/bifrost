@@ -36,15 +36,20 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
 
         var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
         var ds = NpgsqlDataSource.Create(testBuilder.ConnectionString);
-        await using (var conn = await ds.OpenConnectionAsync(ct))
-        await using (var tx = await conn.BeginTransactionAsync(ct))
+        try
         {
+            await using var conn = await ds.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
             await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
             await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
             await tx.CommitAsync(ct);
+            return (ds, dbName, adminBuilder.ConnectionString);
         }
-
-        return (ds, dbName, adminBuilder.ConnectionString);
+        catch
+        {
+            await DropDatabaseAsync(ds, dbName, adminBuilder.ConnectionString);
+            throw;
+        }
     }
 
     private static async Task DropDatabaseAsync(NpgsqlDataSource ds, string dbName, string adminConn)

@@ -784,10 +784,11 @@ public sealed partial class ServerWorkflowRuntime
         var key = KeyOf(tenant, workflowName, workflowVersion, scope);
         var tried = new HashSet<string>(StringComparer.Ordinal);
         int observedRevision = -1;
+        long afterSequence = 0;
         int lostRaces = 0;
         while (lostRaces < WaitRaceLimit)
         {
-            var wait = await this.ReadSignalWaitAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
+            var wait = await this.ReadSignalWaitAsync(tenant, workflowName, workflowVersion, scope, afterSequence, cancellationToken);
             if (wait is null)
             {
                 return;
@@ -795,6 +796,14 @@ public sealed partial class ServerWorkflowRuntime
 
             if (wait.Revision != observedRevision)
             {
+                if (afterSequence > 0)
+                {
+                    observedRevision = wait.Revision;
+                    tried.Clear();
+                    afterSequence = 0;
+                    continue;
+                }
+
                 observedRevision = wait.Revision;
                 tried.Clear();
             }
@@ -811,6 +820,12 @@ public sealed partial class ServerWorkflowRuntime
 
             if (next is null)
             {
+                if (wait.Signals.Count == 64)
+                {
+                    afterSequence = wait.Signals[^1].Sequence;
+                    continue;
+                }
+
                 return;
             }
 
@@ -843,6 +858,7 @@ public sealed partial class ServerWorkflowRuntime
                 else
                 {
                     tried.Add(next.DeliveryId);
+                    afterSequence = next.Sequence;
                 }
 
                 continue;
@@ -887,6 +903,7 @@ public sealed partial class ServerWorkflowRuntime
                 if (result.Code is WorkflowKernel.WaitInputCode.Conflict or WorkflowKernel.WaitInputCode.Invalid or WorkflowKernel.WaitInputCode.Expired)
                 {
                     tried.Add(next.DeliveryId);
+                    afterSequence = next.Sequence;
                 }
             }
         }
@@ -901,6 +918,7 @@ public sealed partial class ServerWorkflowRuntime
         string workflowName,
         int workflowVersion,
         string scope,
+        long afterSequence,
         CancellationToken cancellationToken)
     {
         await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
@@ -909,7 +927,7 @@ public sealed partial class ServerWorkflowRuntime
             SELECT wr.generation, wr.revision, wr.current_node, wr.deployment_id, wr.graph_digest,
                    COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'),
                    sc.signal_name,
-                   s.deduplication_id, s.signal_name, s.payload::text, COALESCE(s.payload_sha256, ''), s.awakeable_generation
+                   s.deduplication_id, s.signal_name, s.payload::text, COALESCE(s.payload_sha256, ''), s.awakeable_generation, s.signal_sequence
             FROM bifrost_server.workflow_run AS wr
             JOIN LATERAL (
                 SELECT c.cursor_id, c.signal_name
@@ -930,7 +948,7 @@ public sealed partial class ServerWorkflowRuntime
                 SELECT g.deduplication_id, g.signal_name, g.payload, g.payload_sha256, g.awakeable_generation, g.signal_sequence
                 FROM bifrost_server.workflow_signal AS g
                 WHERE g.tenant = wr.tenant AND g.workflow_name = wr.workflow_name AND g.workflow_version = wr.workflow_version
-                  AND g.scope = wr.scope AND NOT g.consumed
+                  AND g.scope = wr.scope AND NOT g.consumed AND g.signal_sequence > $6
                   AND (sc.signal_name = $5 OR g.signal_name = sc.signal_name)
                 ORDER BY g.signal_sequence
                 LIMIT 64
@@ -945,6 +963,7 @@ public sealed partial class ServerWorkflowRuntime
         cmd.Parameters.AddWithValue(workflowVersion);
         cmd.Parameters.AddWithValue(scope);
         cmd.Parameters.AddWithValue(UntypedSignalWaitName);
+        cmd.Parameters.AddWithValue(afterSequence);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         SignalWait? wait = null;
         while (await reader.ReadAsync(cancellationToken))
@@ -966,7 +985,8 @@ public sealed partial class ServerWorkflowRuntime
                     reader.GetString(9),
                     reader.GetString(10),
                     reader.GetString(11),
-                    await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetInt64(12)));
+                    await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetInt64(12),
+                    reader.GetInt64(13)));
             }
         }
 
@@ -1266,7 +1286,7 @@ public sealed partial class ServerWorkflowRuntime
         ContinueSaved,
     }
 
-    private sealed record StoredSignal(string DeliveryId, string Name, string PayloadJson, string PayloadSha256, long? AwakeableGeneration);
+    private sealed record StoredSignal(string DeliveryId, string Name, string PayloadJson, string PayloadSha256, long? AwakeableGeneration, long Sequence);
 
     private sealed record SignalWait(
         long Generation,

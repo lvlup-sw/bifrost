@@ -685,7 +685,7 @@ public sealed partial class BifrostServerTests
         await using var db = await PrivateDatabase.CreateAsync(RequireWaitProtocolDatabase());
         var evaluating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int arrivals = 0;
-        await using var workerApp = await StartWaitWorkerAsync(item =>
+        await using var workerApp = await StartWaitWorkerAsync(async (item, ct) =>
         {
             if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
             {
@@ -699,11 +699,7 @@ public sealed partial class BifrostServerTests
                     evaluating.TrySetResult();
                 }
 
-                if (!evaluating.Task.Wait(TimeSpan.FromSeconds(5)))
-                {
-                    throw new TimeoutException("Timed out waiting for both concurrent approval decisions to reach the evaluation barrier.");
-                }
-
+                await evaluating.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
                 string outcome = JsonSerializer.SerializeToElement(item.Arguments[0], WireOptions).GetProperty("outcome").GetString()!;
                 return WaitStep(item, null, new { decisionOutcome = outcome });
             }

@@ -337,7 +337,7 @@ internal abstract partial class WorkflowKernel
         "SELECT o_ord, o_code, o_generation, o_revision, o_now, o_admitted, o_lease_expires_at, o_status, o_node, o_effect_scope, " +
         "o_state, o_loops, o_staged, o_origin, o_deployment_id, o_graph_digest, o_format, o_visit_id, o_visit_deadline, " +
         "o_visit_wake_token, o_input_id, o_input_name, o_input_payload, o_input_actor, o_input_at, o_program, o_visit_opened_at " +
-        "FROM bifrost_server.apply_wait_inputs_v1(" + Placeholders(65) + ")";
+        "FROM bifrost_server.apply_wait_inputs_v1(" + Placeholders(67) + ")";
 
     internal const short QueueKindStart = 0;
 

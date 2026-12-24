@@ -64,6 +64,7 @@ internal sealed class AdaptiveLaneCursor : Microsoft.EntityFrameworkCore.Migrati
             LANGUAGE plpgsql
             SET enable_seqscan = off
             SET jit = off
+            SET plan_cache_mode = force_generic_plan
             AS $fn$
             DECLARE
                 v_state bifrost_server.workflow_lane_state%ROWTYPE;
