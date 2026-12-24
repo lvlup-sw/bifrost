@@ -245,12 +245,36 @@ internal sealed class SerializedContractWalker(Compilation compilation)
             }
         }
 
+        if (type.GetAttributes().Any(static a =>
+            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"))
+        {
+            return $"'{type.Name}' declares a converter";
+        }
+
         if (type.TypeKind == TypeKind.Enum)
         {
-            var values = type.GetMembers().OfType<IFieldSymbol>().Where(static f => f.HasConstantValue)
-                .Select(static f => Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture)).ToArray();
+            var enumType = (INamedTypeSymbol)type;
+            var isFlags = enumType.GetAttributes().Any(static a =>
+                a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
+            var values = new List<long>();
+            foreach (var field in enumType.GetMembers().OfType<IFieldSymbol>().Where(static f => f.HasConstantValue))
+            {
+                if (!TryPortableEnumConstant(field.ConstantValue, out var constantValue))
+                {
+                    return $"'{type.Name}.{field.Name}' is outside the portable integer range";
+                }
+
+                values.Add(constantValue);
+            }
+
             Start("integer");
-            if (values.Length > 0)
+            if (isFlags)
+            {
+                var (minimum, maximum) = IntegerRange(enumType.EnumUnderlyingType?.SpecialType ?? SpecialType.System_Int32);
+                writer.WriteNumber("minimum", minimum);
+                writer.WriteNumber("maximum", maximum);
+            }
+            else if (values.Count > 0)
             {
                 writer.WriteNumber("minimum", values.Min());
                 writer.WriteNumber("maximum", values.Max());
@@ -361,16 +385,25 @@ internal sealed class SerializedContractWalker(Compilation compilation)
                 }
 
                 var included = attributes.Any(a => AuthoringSymbols.Is(a.AttributeClass, include));
-                switch (member)
+                var memberType = member switch
                 {
-                    case IFieldSymbol field when included:
-                        members.Add((JsonName(field), field.Type));
-                        break;
-                    case IPropertySymbol { IsIndexer: false } property when included ||
-                        property.GetMethod?.DeclaredAccessibility == Accessibility.Public:
-                        members.Add((JsonName(property), property.Type));
-                        break;
+                    IFieldSymbol field when included => field.Type,
+                    IPropertySymbol { IsIndexer: false } property when included ||
+                        property.GetMethod?.DeclaredAccessibility == Accessibility.Public => property.Type,
+                    _ => null,
+                };
+                if (memberType is null)
+                {
+                    continue;
                 }
+
+                if (attributes.Any(static a =>
+                    a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"))
+                {
+                    return $"'{type.Name}.{member.Name}' declares a converter";
+                }
+
+                members.Add((JsonName(member), memberType));
             }
         }
 
@@ -431,6 +464,28 @@ internal sealed class SerializedContractWalker(Compilation compilation)
         }
 
         return null;
+    }
+
+    private static bool TryPortableEnumConstant(object? constant, out long value)
+    {
+        switch (constant)
+        {
+            case ulong unsignedValue when unsignedValue <= (ulong)MaximumSafeInteger:
+                value = (long)unsignedValue;
+                return true;
+            case ulong:
+                value = 0;
+                return false;
+            case long signedValue:
+                value = signedValue;
+                return signedValue is >= -MaximumSafeInteger and <= MaximumSafeInteger;
+            case int or short or sbyte or byte or ushort or uint:
+                value = Convert.ToInt64(constant, CultureInfo.InvariantCulture);
+                return true;
+            default:
+                value = 0;
+                return false;
+        }
     }
 
     private static (long Minimum, long Maximum) IntegerRange(SpecialType type) => type switch

@@ -37,17 +37,20 @@ internal sealed class PortableFunctions : IContinuationBindings
     private readonly ConcurrentDictionary<WorkflowTransitionTable, PortableWorkflowCost> costs = new(ReferenceEqualityComparer.Instance);
     private readonly IContinuationBindings? host;
     private readonly CompiledService service;
+    private readonly Func<string, string?>? sourcePrograms;
     private FrozenDictionary<VersionedKey, WorkflowPlanner>? planners;
 
     /// <summary>Compiles every expression of a program.</summary>
     /// <param name="service">A compiled format 4 service.</param>
     /// <param name="host">The functions of the host for a position that carries no expression, or null when the host has none.</param>
+    /// <param name="sourcePrograms">Optional lookup returning canonical source program JSON by graph digest for cross-program migrations.</param>
     /// <exception cref="PortablePlanException">An expression is not in the contract, or it names an input that its position does not have.</exception>
-    public PortableFunctions(CompiledService service, IContinuationBindings? host = null)
+    public PortableFunctions(CompiledService service, IContinuationBindings? host = null, Func<string, string?>? sourcePrograms = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         this.host = host;
         this.service = service;
+        this.sourcePrograms = sourcePrograms;
         var graph = service.Graph;
         foreach (var schema in graph.Schemas.IsDefault ? [] : graph.Schemas)
         {
@@ -301,8 +304,37 @@ internal sealed class PortableFunctions : IContinuationBindings
         {
             using var expression = JsonDocument.Parse(migration.State);
             this.migrations[migration] = PortableProgram.Compile(
-                $"migration of {workflow.Key.Name}@{workflow.Key.Version}", expression.RootElement, StateOnly, [null], state);
+                $"migration of {workflow.Key.Name}@{workflow.Key.Version}",
+                expression.RootElement,
+                StateOnly,
+                [this.ResolveMigrationSourceShape(migration)],
+                state);
         }
+    }
+
+    private PortableShape? ResolveMigrationSourceShape(WorkflowMigration migration)
+    {
+        if (StringComparer.Ordinal.Equals(migration.SourceGraphDigest, this.service.Digest))
+        {
+            var sameProgramWorkflow = this.service.Graph.Workflows.FirstOrDefault(candidate => candidate.Key == migration.SourceWorkflow);
+            return sameProgramWorkflow is null ? null : this.Shape(sameProgramWorkflow.StateSchema);
+        }
+
+        if (PortableServiceReader.TryGetMigrationSourceShape(migration, out var recordedShapeJson) && recordedShapeJson is not null)
+        {
+            using var recordedShape = JsonDocument.Parse(recordedShapeJson);
+            return PortableShape.Read(recordedShape.RootElement);
+        }
+
+        if (this.sourcePrograms?.Invoke(migration.SourceGraphDigest) is { } sourceProgramJson
+            && PortableServiceReader.TryExtractWorkflowStateShape(sourceProgramJson, migration.SourceWorkflow, out var extractedShapeJson)
+            && extractedShapeJson is not null)
+        {
+            using var extractedShape = JsonDocument.Parse(extractedShapeJson);
+            return PortableShape.Read(extractedShape.RootElement);
+        }
+
+        return null;
     }
 
     /// <summary>Compiles the expression of one position. A position without an expression belongs to the host.</summary>
@@ -357,7 +389,8 @@ internal sealed class PortableFunctions : IContinuationBindings
             PlatformSchemas.Boolean => PortableShape.Truth,
             PlatformSchemas.Instant => PortableShape.InstantText,
             PlatformSchemas.Duration => PortableShape.DurationText,
-            PlatformSchemas.OperationKey or PlatformSchemas.Tenant or PlatformSchemas.FairnessKey => PortableShape.PlainText,
+            PlatformSchemas.OperationKey => PortableShape.IdentifierText,
+            PlatformSchemas.Tenant or PlatformSchemas.FairnessKey => PortableShape.PlainText,
             _ => null,
         };
     }

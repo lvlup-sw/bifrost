@@ -15,7 +15,12 @@ public static class TraceStateModel
     private const long Modulus = 1_000_000_007;
 
     /// <summary>Runs the whole trace and returns the expected terminal outcome, final state and node visits.</summary>
-    public static TraceModelResult Run(TraceDocument document)
+    public static TraceModelResult Run(TraceDocument document) => ExecuteModel(document).Result;
+
+    /// <summary>Runs the trace and returns only the coverage tags actually exercised during execution.</summary>
+    public static IReadOnlySet<string> Coverage(TraceDocument document) => ExecuteModel(document).Tags;
+
+    private static (TraceModelResult Result, HashSet<string> Tags) ExecuteModel(TraceDocument document)
     {
         var run = new ModelRun(document);
         var (terminal, state) = run.Execute(document.Workflow, document.Initial);
@@ -32,9 +37,13 @@ public static class TraceStateModel
             }
 
             rolledBack = true;
+            if (run.Compensable.Count > 1 && document.Golden.Values.Any(o => o.RolledBack))
+            {
+                run.Tags.Add("compensation:reverse");
+            }
         }
 
-        return new TraceModelResult(terminal, state, rolledBack, run.Visits);
+        return (new TraceModelResult(terminal, state, rolledBack, run.Visits), run.Tags);
     }
 
     private static long Wrap(long value) => ((value % Modulus) + Modulus) % Modulus;
@@ -78,8 +87,11 @@ public static class TraceStateModel
     {
         private readonly Dictionary<string, int> scriptCursor = [];
         private int approvalCursor;
+        private int expiredStreak;
 
         public List<string> Visits { get; } = [];
+
+        public HashSet<string> Tags { get; } = new(StringComparer.Ordinal);
 
         public List<(string Workflow, string Node, long Sequence)> Compensable { get; } = [];
 
@@ -103,6 +115,7 @@ public static class TraceStateModel
             while (current is not null)
             {
                 var node = definition.Nodes.Single(n => n.Key == current);
+                Tags.Add("node:" + node.Kind);
                 switch (node.Kind)
                 {
                     case "end":
@@ -117,15 +130,18 @@ public static class TraceStateModel
                     case "branch":
                         Visit(workflow, node.Key);
                         current = node.Otherwise;
+                        bool matchedCase = false;
                         foreach (var branchCase in node.Cases)
                         {
                             if (Holds(branchCase.Guard, state))
                             {
                                 current = branchCase.Next;
+                                matchedCase = true;
                                 break;
                             }
                         }
 
+                        Tags.Add(matchedCase ? "edge:case" : "edge:otherwise");
                         break;
 
                     case "loop":
@@ -137,11 +153,13 @@ public static class TraceStateModel
 
                         if (count < node.Max && Holds(node.Guard!.Value, state))
                         {
+                            Tags.Add("edge:iterate");
                             loops[node.Key] = count + 1;
                             current = node.Body;
                         }
                         else
                         {
+                            Tags.Add("edge:exit");
                             loops[node.Key] = 0;
                             current = node.Exit;
                         }
@@ -159,11 +177,19 @@ public static class TraceStateModel
                         break;
 
                     case "approval":
+                        expiredStreak = 0;
                         string decision = document.Approvals[approvalCursor++];
+                        Tags.Add(decision == "approved" ? "edge:approved" : "edge:rejected");
+                        if (decision == "timeout")
+                        {
+                            Tags.Add("timeout:approval");
+                        }
+
                         current = decision == "approved" ? node.Approved : node.Rejected;
                         break;
 
                     case "subworkflow":
+                        expiredStreak = 0;
                         Visit(workflow, node.Key);
                         long childInput = Eval(node.Input!.Value, state, 0, 0);
                         var (childTerminal, childState) = Execute(node.Child!, childInput);
@@ -178,21 +204,27 @@ public static class TraceStateModel
                         break;
 
                     case "sleep":
+                        expiredStreak = 0;
                         Visit(workflow, node.Key);
                         current = node.Next;
                         break;
 
                     case "signal":
+                        expiredStreak = 0;
                         Visit(workflow, node.Key);
-                        string signal = document.Signals[node.Key];
+                        string signal = document.Signals.TryGetValue(workflow + "." + node.Key, out var scopedSignal)
+                            ? scopedSignal
+                            : document.Signals[node.Key];
                         if (signal.StartsWith("deliver:", StringComparison.Ordinal))
                         {
+                            Tags.Add("edge:signaled");
                             long payload = long.Parse(signal.AsSpan(8), System.Globalization.CultureInfo.InvariantCulture);
                             state = node.OnSignal?.Expr is { } onSignal ? Eval(onSignal, state, payload, 0) : state;
                             current = node.OnSignal?.Next;
                         }
                         else
                         {
+                            Tags.Add("timeout:signal");
                             state = node.OnTimeout?.Expr is { } onTimeout ? Eval(onTimeout, state, 0, 0) : state;
                             current = node.OnTimeout?.Next;
                         }
@@ -200,6 +232,7 @@ public static class TraceStateModel
                         break;
 
                     case "fork":
+                        expiredStreak = 0;
                         var armStates = new List<long>();
                         string join = node.Next!;
                         foreach (string arm in node.Arms)
@@ -214,6 +247,7 @@ public static class TraceStateModel
                         }
 
                         var joinNode = definition.Nodes.Single(n => n.Key == join);
+                        Tags.Add("node:" + joinNode.Kind);
                         Visit(workflow, joinNode.Key);
                         long sum = armStates.Aggregate(0L, (acc, v) => (acc + v) % Modulus);
                         state = joinNode.Merge == "seed-plus-sum" ? (state + sum) % Modulus : sum;
@@ -221,6 +255,7 @@ public static class TraceStateModel
                         break;
 
                     case "firstchild":
+                        expiredStreak = 0;
                         state = FirstChild(workflow, node, state);
                         current = node.Next;
                         break;
@@ -240,6 +275,7 @@ public static class TraceStateModel
             while (current is not null && current != stopAt)
             {
                 var node = definition.Nodes.Single(n => n.Key == current);
+                Tags.Add("node:" + node.Kind);
                 switch (node.Kind)
                 {
                     case "step":
@@ -269,24 +305,52 @@ public static class TraceStateModel
             Visit(workflow, node.Key);
             if (node.Deadline == "expired")
             {
+                expiredStreak++;
+                Tags.Add("timeout:deadline");
+                Tags.Add("edge:failure");
+                if (node.Failure?.Next is not null || expiredStreak >= 2)
+                {
+                    Tags.Add("fold:expired-dispatch");
+                }
+
+                if (expiredStreak > 64)
+                {
+                    Tags.Add("fold:expired-chain-limit");
+                }
+
                 return Route(node.Failure, "Failure", ref state);
             }
 
-            string[] script = document.Script[node.Key];
+            expiredStreak = 0;
+            string scriptKey = document.Script.ContainsKey(workflow + "." + node.Key) ? workflow + "." + node.Key : node.Key;
+            string[] script = document.Script[scriptKey];
             int attempts = node.Retry ?? 1;
             long request = Eval(node.Expr!.Value, state, 0, 0);
-            int cursor = scriptCursor.GetValueOrDefault(node.Key);
+            int cursor = scriptCursor.GetValueOrDefault(scriptKey);
             string outcome = "fail";
             for (int attempt = 1; attempt <= attempts; attempt++)
             {
                 outcome = script[cursor++];
+                if (attempt >= 2 && node.Operation is { } retryKey)
+                {
+                    Tags.Add(retryKey.Length + ":attempt-2".Length > 128 ? "retry:key-digest" : "retry:key-suffix");
+                }
+
+                Tags.Add(outcome switch
+                {
+                    "ok" => "edge:success",
+                    "fail" => "edge:failure",
+                    "cancel" => "edge:cancelled",
+                    "supersede" => "edge:superseded",
+                    _ => "edge:review",
+                });
                 if (outcome != "fail")
                 {
                     break;
                 }
             }
 
-            scriptCursor[node.Key] = cursor;
+            scriptCursor[scriptKey] = cursor;
 
             switch (outcome)
             {
@@ -323,11 +387,18 @@ public static class TraceStateModel
         private long FirstChild(string workflow, TraceNode node, long state)
         {
             var active = new List<(string Key, int Gate, int Order, long Result)>();
+            var visitedRows = new HashSet<TraceSelectionRow>(ReferenceEqualityComparer.Instance);
             int order = 0;
             while (true)
             {
                 Visit(workflow, node.Key);
                 var row = node.Selection.FirstOrDefault(r => r.When == state) ?? node.Selection.First(r => r.When is null);
+                visitedRows.Add(row);
+                if (visitedRows.Count > 1)
+                {
+                    Tags.Add("firstchild:selection");
+                }
+
                 if (row.Complete)
                 {
                     return state;

@@ -244,7 +244,19 @@ internal sealed partial class DeclarationInterpreter
             shapes[schema] = shape;
         }
 
-        return PortableServiceWriter.Write(graph, expressions.ToDictionary(static e => e.Id, static e => e.Expression, StringComparer.Ordinal), shapes);
+        try
+        {
+            return PortableServiceWriter.Write(graph, expressions.ToDictionary(static e => e.Id, static e => e.Expression, StringComparer.Ordinal), shapes);
+        }
+        catch (InvalidOperationException error)
+        {
+            var span = fallback.GetLineSpan();
+            var where = FormattableString.Invariant(
+                $"{System.IO.Path.GetFileName(span.Path)}({span.StartLinePosition.Line + 1},{span.StartLinePosition.Character + 1})");
+            diagnostics.Add(Diagnostic.Create(
+                WorkflowDiagnostics.BindingNotPortable, fallback, graph.ServiceKey, graph.ServiceKey, error.Message, where));
+            return null;
+        }
     }
 
     /// <summary>Lists every function position of a graph.</summary>

@@ -337,6 +337,10 @@ internal static class PortableInputCheck
                     return PortableInputFaultKind.Nul;
                 }
             }
+            else if (!System.Text.Unicode.Utf8.IsValid(reader.ValueSpan))
+            {
+                return PortableInputFaultKind.Syntax;
+            }
 
             if (type == PortableShapeType.Any)
             {

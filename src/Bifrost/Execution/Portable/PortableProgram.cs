@@ -53,6 +53,9 @@ internal enum PortableStringFormat : byte
 
     /// <summary>An instant.</summary>
     Instant,
+
+    /// <summary>A portable identifier, such as an operation key.</summary>
+    Identifier,
 }
 
 /// <summary>
@@ -61,8 +64,14 @@ internal enum PortableStringFormat : byte
 /// </summary>
 internal sealed class PortableShape
 {
+    /// <summary>A null literal whose concrete member formats are unconstrained until merged with another branch.</summary>
+    internal static readonly PortableShape NullValue = new() { Type = PortableShapeType.Any, Nullable = true };
+
     /// <summary>A plain string.</summary>
     internal static readonly PortableShape PlainText = new() { Type = PortableShapeType.String };
+
+    /// <summary>A portable identifier string.</summary>
+    internal static readonly PortableShape IdentifierText = new() { Type = PortableShapeType.String, Format = PortableStringFormat.Identifier };
 
     /// <summary>A Boolean.</summary>
     internal static readonly PortableShape Truth = new() { Type = PortableShapeType.Boolean };
@@ -854,6 +863,7 @@ internal sealed class PortableProgram
                 case "literal":
                     return expression.GetProperty("value").GetProperty("type").GetString() switch
                     {
+                        "null" => PortableShape.NullValue,
                         "boolean" => PortableShape.Truth,
                         "integer" => new PortableShape { Type = PortableShapeType.Integer },
                         "integer-string" => new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Integer },
@@ -886,8 +896,7 @@ internal sealed class PortableProgram
                 case "all" or "any":
                     return PortableShape.Truth;
                 case "if":
-                    var then = this.ShapeOf(expression.GetProperty("then"));
-                    return ReferenceEquals(then, this.ShapeOf(expression.GetProperty("else"))) ? then : null;
+                    return MergeShapes(this.ShapeOf(expression.GetProperty("then")), this.ShapeOf(expression.GetProperty("else")));
                 case "object":
                     var members = new List<(string Name, PortableShape? Shape)>();
                     foreach (var member in expression.GetProperty("members").EnumerateObject())
@@ -902,12 +911,7 @@ internal sealed class PortableProgram
                     foreach (var element in expression.GetProperty("items").EnumerateArray())
                     {
                         var nextItem = this.ShapeOf(element);
-                        arrayItem = firstItem
-                            ? nextItem
-                            : (ReferenceEquals(arrayItem, nextItem) ||
-                               (arrayItem is not null && nextItem is not null && arrayItem.Type == nextItem.Type && arrayItem.Format == nextItem.Format)
-                                ? arrayItem
-                                : null);
+                        arrayItem = firstItem ? nextItem : MergeShapes(arrayItem, nextItem);
                         firstItem = false;
                     }
 
@@ -920,6 +924,103 @@ internal sealed class PortableProgram
                     return null;
             }
         }
+
+        private static PortableShape? MergeShapes(PortableShape? left, PortableShape? right)
+        {
+            if (ReferenceEquals(left, right))
+            {
+                return left;
+            }
+
+            if (left is null || right is null)
+            {
+                return null;
+            }
+
+            if (ReferenceEquals(left, PortableShape.NullValue))
+            {
+                return WithNullable(right);
+            }
+
+            if (ReferenceEquals(right, PortableShape.NullValue))
+            {
+                return WithNullable(left);
+            }
+
+            if (left.Type != right.Type || left.Format != right.Format)
+            {
+                return null;
+            }
+
+            return left.Type switch
+            {
+                PortableShapeType.Array => new PortableShape
+                {
+                    Type = PortableShapeType.Array,
+                    Nullable = left.Nullable || right.Nullable,
+                    Items = MergeShapes(left.Items, right.Items),
+                },
+                PortableShapeType.Object => MergeObjectShapes(left, right),
+                _ => left.Nullable == right.Nullable
+                    ? left
+                    : new PortableShape
+                    {
+                        Type = left.Type,
+                        Format = left.Format,
+                        Nullable = true,
+                    },
+            };
+        }
+
+        private static PortableShape MergeObjectShapes(PortableShape left, PortableShape right)
+        {
+            var properties = new Dictionary<string, PortableShape>(StringComparer.Ordinal);
+            if (left.Properties is not null && right.Properties is not null)
+            {
+                foreach (var (name, leftMember) in left.Properties)
+                {
+                    if (right.Properties.TryGetValue(name, out var rightMember) && MergeShapes(leftMember, rightMember) is { } merged)
+                    {
+                        properties[name] = merged;
+                    }
+                }
+            }
+
+            HashSet<string>? required = null;
+            if (left.Required is not null && right.Required is not null)
+            {
+                required = new HashSet<string>(left.Required, StringComparer.Ordinal);
+                required.IntersectWith(right.Required);
+            }
+
+            return new PortableShape
+            {
+                Type = PortableShapeType.Object,
+                Properties = properties,
+                Required = required,
+                Nullable = left.Nullable || right.Nullable,
+                Closed = left.Closed && right.Closed,
+            };
+        }
+
+        private static PortableShape WithNullable(PortableShape shape) =>
+            shape.Nullable
+                ? shape
+                : new PortableShape
+                {
+                    Type = shape.Type,
+                    Format = shape.Format,
+                    Properties = shape.Properties,
+                    Required = shape.Required,
+                    Items = shape.Items,
+                    Nullable = true,
+                    Closed = shape.Closed,
+                    Values = shape.Values,
+                    MinimumLength = shape.MinimumLength,
+                    MaximumLength = shape.MaximumLength,
+                    Minimum = shape.Minimum,
+                    Maximum = shape.Maximum,
+                };
 
         /// <summary>Gives the schema of a sum or difference: two instants give a duration, and other operands keep the form of the left one.</summary>
         private PortableShape? Sum(JsonElement expression)

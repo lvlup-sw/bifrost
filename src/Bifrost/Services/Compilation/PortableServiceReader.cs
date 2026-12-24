@@ -6,6 +6,9 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+#if !BIFROST_ANALYZER
+using System.Runtime.CompilerServices;
+#endif
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -480,6 +483,60 @@ internal static class PortableServiceReader
         return builder.ToImmutable();
     }
 
+#if !BIFROST_ANALYZER
+    private static readonly ConditionalWeakTable<WorkflowMigration, string> MigrationSourceShapes = [];
+
+    internal static bool TryGetMigrationSourceShape(WorkflowMigration migration, out string? shapeJson) =>
+        MigrationSourceShapes.TryGetValue(migration, out shapeJson);
+
+    internal static bool TryExtractWorkflowStateShape(string? sourceProgramJson, VersionedKey sourceWorkflow, out string? shapeJson)
+    {
+        shapeJson = null;
+        if (string.IsNullOrEmpty(sourceProgramJson))
+        {
+            return false;
+        }
+
+        using var document = JsonDocument.Parse(sourceProgramJson, DocumentOptions);
+        var root = document.RootElement;
+        if (!root.TryGetProperty("workflows", out var workflows) || workflows.ValueKind != JsonValueKind.Array
+            || !root.TryGetProperty("schemas", out var schemas) || schemas.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        string? stateSchemaId = null;
+        foreach (var candidate in workflows.EnumerateArray())
+        {
+            if (candidate.TryGetProperty("key", out var key)
+                && key.TryGetProperty("name", out var name) && name.GetString() == sourceWorkflow.Name
+                && key.TryGetProperty("version", out var version) && version.TryGetInt32(out var versionValue) && versionValue == sourceWorkflow.Version
+                && candidate.TryGetProperty("stateSchema", out var stateSchema))
+            {
+                stateSchemaId = stateSchema.GetString();
+                break;
+            }
+        }
+
+        if (stateSchemaId is null)
+        {
+            return false;
+        }
+
+        foreach (var schema in schemas.EnumerateArray())
+        {
+            if (schema.TryGetProperty("id", out var id) && id.GetString() == stateSchemaId
+                && schema.TryGetProperty("shape", out var shape))
+            {
+                shapeJson = shape.GetRawText();
+                return true;
+            }
+        }
+
+        return false;
+    }
+#endif
+
     /// <summary>Reads a service document.</summary>
     /// <param name="canonical">The RFC 8785 canonical text of the document.</param>
     /// <param name="diagnostic">The first fault of the document, when the result is null.</param>
@@ -508,6 +565,22 @@ internal static class PortableServiceReader
         var builder = new ModelBuilder(root);
         var definition = builder.Build(canonical);
         diagnostic = builder.Fault;
+#if !BIFROST_ANALYZER
+        if (diagnostic is null && programs is not null)
+        {
+            foreach (var workflow in definition.Workflows)
+            {
+                foreach (var migration in workflow.Migrations.IsDefault ? [] : workflow.Migrations)
+                {
+                    if (TryExtractWorkflowStateShape(programs(migration.SourceGraphDigest), migration.SourceWorkflow, out var shapeJson)
+                        && shapeJson is not null)
+                    {
+                        MigrationSourceShapes.AddOrUpdate(migration, shapeJson);
+                    }
+                }
+            }
+        }
+#endif
         return diagnostic is null ? definition : null;
     }
 

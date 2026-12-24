@@ -212,10 +212,10 @@ public sealed class UnifiedFlowParityTests
 
     [Test]
     [Arguments(true, "Coordinator", "9a2d3855bff400279ada8b379bd076dcb4682e360726e999d179cf4677a680b6")]
-    [Arguments(true, "Dispatcher", "37da8e5906e68154f05c092081fe0c31807721d3c92693fc353ea67273cb0b24")]
+    [Arguments(true, "Dispatcher", "4db376279a4fdcb6a3222829566aab34c5a64e21c5f1fcadc0522fd2f7d4c665")]
     [Arguments(true, "Worker", "b754a08f26c375da0f18844ffa46d3e2d00dd472db2d449c09058a238bfafdd4")]
     [Arguments(false, "Coordinator", "f4d77179b295a758c2d2b2481c9d7a1f873b6c1a5ff4c73ce90558360922dd40")]
-    [Arguments(false, "Dispatcher", "38f7e5e6fd85ba20d49d89b8d15e640571d3e27ac77b27404ee8977808ad30a6")]
+    [Arguments(false, "Dispatcher", "8a2b484877dcac9249ba0f458338b5be5b3ca44d7d9a54a7fb6697767f81ecaa")]
     [Arguments(false, "Worker", "20263816dcfd7ac62a94926b6826b2a10c12d72a2a2a95c90688bab8ec964ef2")]
     public async Task ExplicitControlsPreserveRoleArtifactsAndTransitions(bool invoice, string role, string manifestHash)
     {

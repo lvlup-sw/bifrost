@@ -146,6 +146,7 @@ internal sealed class PortableFrame
     private readonly byte[][] trail = new byte[PortableProgram.MaximumDepth + 1][];
     private readonly Entry[] entries = new Entry[MaximumEntries];
     private readonly Entry[] local = new Entry[MaximumEntries];
+    private readonly Entry[] saved = new Entry[MaximumEntries];
     private PortableValue[] stack = new PortableValue[16];
     private byte[] buffer = new byte[1024];
     private StringBuilder? text;
@@ -972,20 +973,26 @@ internal sealed class PortableFrame
     {
         var current = target;
         int held = 0;
-        for (int index = 0; index < values.Length; index++)
+        try
         {
-            if (held == MaximumEntries)
+            for (int index = 0; index < values.Length; index++)
             {
-                current = this.Updated(in current, this.local.AsSpan(0, held), 0);
-                held = 0;
+                if (held == MaximumEntries)
+                {
+                    current = this.Updated(in current, this.local.AsSpan(0, held), 0);
+                    Array.Clear(this.local, 0, held);
+                    held = 0;
+                }
+
+                this.Set(this.local, ref held, assignments.Paths[index], in values[index], assignments.Shapes[index]);
             }
 
-            this.Set(this.local, ref held, assignments.Paths[index], in values[index], assignments.Shapes[index]);
+            return this.Updated(in current, this.local.AsSpan(0, held), 0);
         }
-
-        current = this.Updated(in current, this.local.AsSpan(0, held), 0);
-        Array.Clear(this.local, 0, held);
-        return current;
+        finally
+        {
+            Array.Clear(this.local, 0, held);
+        }
     }
 
     private PortableValue Updated(in PortableValue target, ReadOnlySpan<Entry> list, int floor)
@@ -997,7 +1004,7 @@ internal sealed class PortableFrame
 
     /// <summary>
     /// Sets members of the state. Every value was evaluated against the state from before this update.
-    /// It checks every member before it sets the first, so a failed update changes nothing.
+    /// Each parent is checked after earlier assignments in the batch, and a failed update rolls back the overlay.
     /// </summary>
     private void Assign(PortableAssignments assignments, ReadOnlySpan<PortableValue> values)
     {
@@ -1009,24 +1016,45 @@ internal sealed class PortableFrame
         for (int index = 0; index < values.Length; index++)
         {
             this.Check(in values[index], assignments.Shapes[index]);
-            var path = assignments.Paths[index];
-            if (path.Length > 1 && !this.HasParent(path))
-            {
-                throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
-            }
         }
 
-        for (int index = 0; index < values.Length; index++)
+        var savedRoot = this.root;
+        bool savedReplaced = this.replaced;
+        int savedCount = this.count;
+        Array.Copy(this.entries, 0, this.saved, 0, savedCount);
+        try
         {
-            if (this.count == MaximumEntries)
+            for (int index = 0; index < values.Length; index++)
             {
-                this.root = this.Updated(in this.root, this.entries.AsSpan(0, this.count), 0);
-                Array.Clear(this.entries, 0, this.count);
-                this.count = 0;
-                this.replaced = true;
-            }
+                var path = assignments.Paths[index];
+                if (path.Length > 1 && !this.HasParent(path))
+                {
+                    throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
+                }
 
-            this.Set(this.entries, ref this.count, assignments.Paths[index], in values[index], assignments.Shapes[index]);
+                if (this.count == MaximumEntries)
+                {
+                    this.root = this.Updated(in this.root, this.entries.AsSpan(0, this.count), 0);
+                    Array.Clear(this.entries, 0, this.count);
+                    this.count = 0;
+                    this.replaced = true;
+                }
+
+                this.Set(this.entries, ref this.count, path, in values[index], assignments.Shapes[index]);
+            }
+        }
+        catch
+        {
+            Array.Clear(this.entries, 0, this.count);
+            Array.Copy(this.saved, 0, this.entries, 0, savedCount);
+            this.root = savedRoot;
+            this.replaced = savedReplaced;
+            this.count = savedCount;
+            throw;
+        }
+        finally
+        {
+            Array.Clear(this.saved, 0, savedCount);
         }
     }
 
@@ -1341,6 +1369,11 @@ internal sealed class PortableFrame
                 break;
             case PortableValueKind.Text:
                 Require(type is PortableShapeType.Any or PortableShapeType.String, in value, type);
+                if (format == PortableStringFormat.Identifier)
+                {
+                    RequireIdentifier(Characters(in value));
+                }
+
                 if (!write)
                 {
                     return;
@@ -1368,6 +1401,12 @@ internal sealed class PortableFrame
                 length = PortableText.WriteInstant(value.Milliseconds, digits);
                 break;
             case PortableValueKind.Json:
+                if (format == PortableStringFormat.Identifier)
+                {
+                    Require(value.Element.ValueKind == JsonValueKind.String, in value, type);
+                    RequireIdentifier(value.Element.GetString() ?? string.Empty);
+                }
+
                 if (write)
                 {
                     this.Append(JsonMarshal.GetRawUtf8Value(value.Element));
@@ -1388,6 +1427,23 @@ internal sealed class PortableFrame
         if (write)
         {
             this.AppendScalar(digits[..length], quoted);
+        }
+    }
+
+    private static void RequireIdentifier(string value)
+    {
+        if (value.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(value[0]))
+        {
+            throw Fault(PortableFaultKind.Type, "An identifier must start with an ASCII letter or digit and contain at most 128 characters.");
+        }
+
+        for (int index = 0; index < value.Length; index++)
+        {
+            char character = value[index];
+            if (!char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or ':' or '-'))
+            {
+                throw Fault(PortableFaultKind.Type, "An identifier permits ASCII letters, digits, periods, underscores, colons, and hyphens.");
+            }
         }
     }
 
@@ -1429,12 +1485,16 @@ internal sealed class PortableFrame
     {
         switch (value.Kind)
         {
-            case PortableValueKind.Null:
+            case PortableValueKind.Null when shape is null || shape.Type == PortableShapeType.Any || shape.Nullable:
                 return NullElement;
             case PortableValueKind.Boolean when shape is null || shape.Type is PortableShapeType.Any or PortableShapeType.Boolean:
                 return value.Truth ? TrueElement : FalseElement;
-            case PortableValueKind.Json:
-            case PortableValueKind.Text when value.Characters is null && (shape is null || shape.Type is PortableShapeType.Any or PortableShapeType.String):
+            case PortableValueKind.Json when shape?.Format != PortableStringFormat.Identifier:
+            case PortableValueKind.Text when value.Characters is null
+                && (shape is null || (shape.Type is PortableShapeType.Any or PortableShapeType.String && shape.Format != PortableStringFormat.Identifier)):
+                return value.Element;
+            case PortableValueKind.Text when value.Characters is null && shape?.Format == PortableStringFormat.Identifier:
+                RequireIdentifier(Characters(in value));
                 return value.Element;
             default:
                 int start = this.used;

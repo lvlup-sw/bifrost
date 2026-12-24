@@ -304,7 +304,7 @@ internal sealed partial class DeclarationInterpreter
                 }
 
                 var subject = this.Lower(node.Children[0]);
-                folded = this.Pattern(subject, matchingPattern);
+                folded = this.Pattern(subject, CanBeNull(node.Children[0].Type), matchingPattern);
                 return true;
             }
 
@@ -473,14 +473,14 @@ internal sealed partial class DeclarationInterpreter
                         return this.Parameter(node);
                     case OperationKind.PropertyReference when node.Symbol is IPropertySymbol { Name: "Length" } && IsSequence(parts[0].Type):
                         return Unary("length", this.Lower(parts[0]));
-                    case OperationKind.PropertyReference:
-                        return Member(this.Lower(parts[0]), JsonName((IPropertySymbol)node.Symbol!));
+                    case OperationKind.PropertyReference when node.Symbol is IPropertySymbol property:
+                        return Member(this.Lower(parts[0]), JsonName(this.RequireSerializedProperty(property)));
                     case OperationKind.ArrayElementReference:
                         return Binary("index", this.Lower(parts[0]), this.Lower(parts[1]));
                     case OperationKind.Literal:
                         return this.Constant(node.Constant);
                     case OperationKind.FieldReference when node.Type?.TypeKind == TypeKind.Enum:
-                        return Integer(node.Constant!);
+                        return Integer(node.Constant ?? throw new InvalidOperationException("Enum field constant is missing."));
                     case OperationKind.FieldReference:
                         return this.Constant(node.Constant);
                     case OperationKind.DefaultValue:
@@ -499,13 +499,14 @@ internal sealed partial class DeclarationInterpreter
                     case OperationKind.Conditional:
                         return Expression("if", ("condition", this.Lower(parts[0])), ("then", this.Lower(parts[1], checkedWidth)), ("else", this.Lower(parts[2], checkedWidth)));
                     case OperationKind.IsPattern:
-                        return this.Pattern(this.Lower(parts[0]), parts[1]);
+                        return this.Pattern(this.Lower(parts[0]), CanBeNull(parts[0].Type), parts[1]);
                     case OperationKind.SwitchExpression:
                         var subject = this.Lower(parts[0]);
+                        var subjectCanBeNull = CanBeNull(parts[0].Type);
                         object choice = this.Lower(parts[parts.Length - 1].Children[1], checkedWidth);
                         for (int arm = parts.Length - 2; arm >= 1; arm--)
                         {
-                            choice = Expression("if", ("condition", this.Pattern(subject, parts[arm].Children[0])),
+                            choice = Expression("if", ("condition", this.Pattern(subject, subjectCanBeNull, parts[arm].Children[0])),
                                 ("then", this.Lower(parts[arm].Children[1], checkedWidth)), ("else", choice));
                         }
 
@@ -518,7 +519,12 @@ internal sealed partial class DeclarationInterpreter
                         var set = new List<object?>();
                         foreach (var assignment in parts[1].Children)
                         {
-                            var property = (IPropertySymbol)assignment.Children[0].Symbol!;
+                            if (assignment.Children[0].Symbol is not IPropertySymbol assignedProperty)
+                            {
+                                throw this.Refuse("a member assignment that is not a property");
+                            }
+
+                            var property = this.RequireSerializedProperty(assignedProperty);
                             set.Add(new Dictionary<string, object?>(StringComparer.Ordinal)
                             {
                                 ["path"] = new List<object?> { JsonName(property) },
@@ -725,11 +731,35 @@ internal sealed partial class DeclarationInterpreter
                 return Expression("text", ("parts", pieces));
             }
 
+            private static bool CanBeNull(ITypeSymbol? type) =>
+                type is null
+                || type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
+                || type.NullableAnnotation == NullableAnnotation.Annotated;
+
+            private IPropertySymbol RequireSerializedProperty(IPropertySymbol property)
+            {
+                var ignore = property.GetAttributes().FirstOrDefault(static a =>
+                    a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute");
+                if (ignore is null || ignore.NamedArguments.Any(static pair => pair.Key == "Condition" && pair.Value.Value is 0))
+                {
+                    return property;
+                }
+
+                if (ignore.NamedArguments.Any(static pair => pair.Key == "Condition" && pair.Value.Value is not 1))
+                {
+                    throw this.Refuse("a member that the serializer writes only under a condition");
+                }
+
+                throw this.Refuse("a member excluded by JsonIgnore");
+            }
+
             private object UnaryNode(Node node, SpecialType checkedWidth)
             {
                 var operand = node.Children[0];
                 switch (node.Token)
                 {
+                    case SyntaxKind.ExclamationToken when node.Lifted:
+                        throw this.Refuse("negation of a value that can be null");
                     case SyntaxKind.ExclamationToken:
                         return Unary("not", this.Lower(operand));
                     case SyntaxKind.PlusToken:
@@ -744,9 +774,10 @@ internal sealed partial class DeclarationInterpreter
                 }
             }
 
-            private object Pattern(object subject, Node pattern) => pattern.Kind switch
+            private object Pattern(object subject, bool subjectCanBeNull, Node pattern) => pattern.Kind switch
             {
                 OperationKind.ConstantPattern => Binary("equal", subject, this.Lower(pattern.Children[0])),
+                OperationKind.RelationalPattern when subjectCanBeNull => throw this.Refuse("an order of a value that can be null"),
                 OperationKind.RelationalPattern => Binary(Order(pattern.Token), subject, this.Lower(pattern.Children[0])),
                 OperationKind.DiscardPattern => Literal("boolean", true),
                 _ => throw new PortableRefusal("a type pattern", pattern.Location ?? this.at, false),
@@ -768,7 +799,15 @@ internal sealed partial class DeclarationInterpreter
                         throw this.Refuse("a duration computed from data");
                     }
 
-                    var unit = (argument.Symbol!.Name == "value" ? node.Symbol!.Name.Substring(4) : argument.Symbol.Name).ToLowerInvariant() switch
+                    if ((value.Constant is double doubleConstant && (double.IsNaN(doubleConstant) || double.IsInfinity(doubleConstant)))
+                        || (value.Constant is float floatConstant && (float.IsNaN(floatConstant) || float.IsInfinity(floatConstant))))
+                    {
+                        throw this.Refuse("a duration that is negative, finer than a millisecond or too long");
+                    }
+
+                    var argumentName = argument.Symbol?.Name ?? string.Empty;
+                    var methodName = node.Symbol?.Name ?? string.Empty;
+                    var unit = (argumentName == "value" && methodName.Length >= 4 ? methodName.Substring(4) : argumentName).ToLowerInvariant() switch
                     {
                         "days" => 864_000_000_000m,
                         "hours" => 36_000_000_000m,
@@ -778,7 +817,14 @@ internal sealed partial class DeclarationInterpreter
                         "microseconds" => 10m,
                         _ => 1m,
                     };
-                    ticks += Convert.ToDecimal(value.Constant, CultureInfo.InvariantCulture) * unit;
+                    try
+                    {
+                        ticks += Convert.ToDecimal(value.Constant, CultureInfo.InvariantCulture) * unit;
+                    }
+                    catch (OverflowException)
+                    {
+                        throw this.Refuse("a duration that is negative, finer than a millisecond or too long");
+                    }
                 }
 
                 if (ticks < 0 || ticks % TicksPerMillisecond != 0 || ticks / TicksPerMillisecond > MaximumDurationMilliseconds)
@@ -796,7 +842,7 @@ internal sealed partial class DeclarationInterpreter
             /// </summary>
             private object Construct(Node node)
             {
-                var type = (INamedTypeSymbol)node.Type!;
+                var type = node.Type as INamedTypeSymbol ?? throw new InvalidOperationException("Object creation requires a named type.");
                 if (type.ToDisplayString() == "Bifrost.Services.OperationKey"
                     && node.Children.Count() == 1 && node.Children.First().Kind == OperationKind.Argument)
                 {
@@ -828,7 +874,8 @@ internal sealed partial class DeclarationInterpreter
                 {
                     if (part.Kind == OperationKind.Argument)
                     {
-                        var property = serialized.FirstOrDefault(p => p.Name == part.Symbol!.Name)
+                        var parameterName = part.Symbol?.Name;
+                        var property = serialized.FirstOrDefault(p => p.Name == parameterName)
                             ?? throw this.Refuse("a constructor argument that is not a serialized member");
                         members[JsonName(property)] = this.Lower(part, IntegralWidth(property.Type));
                         continue;
@@ -836,7 +883,17 @@ internal sealed partial class DeclarationInterpreter
 
                     foreach (var assignment in part.Children)
                     {
-                        var property = (IPropertySymbol)assignment.Children[0].Symbol!;
+                        if (assignment.Children[0].Symbol is not IPropertySymbol assignedProperty)
+                        {
+                            throw this.Refuse("a member assignment that is not a property");
+                        }
+
+                        var property = this.RequireSerializedProperty(assignedProperty);
+                        if (!serialized.Any(p => SymbolEqualityComparer.Default.Equals(p, property)))
+                        {
+                            throw this.Refuse("an initializer assignment that is not a serialized member");
+                        }
+
                         members[JsonName(property)] = this.Lower(assignment.Children[1], IntegralWidth(property.Type));
                     }
                 }
