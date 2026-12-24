@@ -600,6 +600,34 @@ public sealed class PortableEvaluatorTests
         await Assert.That(() => Evaluate(deep, ["state"], [Counter])).Throws<PortablePlanException>();
     }
 
+    [Test]
+    public async Task SumShapeInferenceMakeUpdateParentCheckAndWriterDurationBoundsMatchContract()
+    {
+        const string InputShape =
+            """{"closed":true,"properties":{"b":{"maximum":255,"minimum":0,"type":"integer"},"d":{"format":"duration","type":"string"},"nested":{"nullable":true,"properties":{"x":{"type":"integer"}},"required":["x"],"type":"object"},"t":{"format":"instant","type":"string"}},"required":["b","d","t"],"type":"object"}""";
+        const string InputArg = """{"b":200,"d":"PT5S","nested":null,"t":"2026-03-01T10:00:00.000Z"}""";
+
+        string durationPlusInstantMember =
+            "{\"kind\":\"member\",\"operand\":{\"kind\":\"object\",\"members\":{\"when\":"
+            + Binary("add", Field("state", "d"), Field("state", "t"))
+            + "}},\"path\":[\"when\"]}";
+        await Assert.That(Evaluate(durationPlusInstantMember, ["state"], [InputArg], [InputShape]))
+            .IsEqualTo("\"2026-03-01T10:00:05.000Z\"");
+
+        string byteSumArray = "{\"kind\":\"array\",\"items\":[" + Binary("add", Field("state", "b"), Literal("integer", "100")) + "]}";
+        await Assert.That(Evaluate(byteSumArray, ["state"], [InputArg], [InputShape]))
+            .IsEqualTo("[300]");
+
+        string makeUpdateMissingParent = Update(
+            "{\"kind\":\"object\",\"members\":{\"nested\":" + Field("state", "nested") + "}}",
+            ("nested.x", Literal("integer", "1")));
+        await Assert.That(Fault(() => Evaluate(makeUpdateMissingParent, ["state"], [InputArg], [InputShape])))
+            .IsEqualTo(PortableFaultKind.Missing);
+
+        await Assert.That(() => PortableServiceWriter.Duration(TimeSpan.FromMilliseconds(PortableText.MaximumDuration + 1)))
+            .Throws<InvalidOperationException>();
+    }
+
     private static JsonElement None() => default;
 
     private static JsonElement Json(string json)

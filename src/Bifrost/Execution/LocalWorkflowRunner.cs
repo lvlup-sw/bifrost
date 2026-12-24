@@ -1552,11 +1552,20 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         }
     }
 
+    private static readonly TimeSpan MaximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     private async Task ExecuteSleepNodeAsync(TimeSpan duration, CancellationToken cancellationToken)
     {
         if (duration > TimeSpan.Zero)
         {
-            await Task.Delay(duration, this.clock, cancellationToken);
+            var remaining = duration;
+            while (remaining > TimeSpan.Zero)
+            {
+                var slice = remaining > MaximumTimerDelay ? MaximumTimerDelay : remaining;
+                await Task.Delay(slice, this.clock, cancellationToken);
+                remaining -= slice;
+            }
+
             return;
         }
 
@@ -1803,15 +1812,24 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 return (false, await completion.Task);
             }
 
-            if (limit == TimeSpan.Zero)
+            if (limit <= TimeSpan.Zero && limit != Timeout.InfiniteTimeSpan)
             {
                 waiter.Expire();
             }
 
-            using var timer = completion.Task.IsCompleted || limit == Timeout.InfiniteTimeSpan
-                ? null
-                : clock.CreateTimer(static state => ((SignalWaiter)state!).Expire(), waiter, limit, Timeout.InfiniteTimeSpan);
-            return (false, await completion.Task);
+            if (!completion.Task.IsCompleted && limit != Timeout.InfiniteTimeSpan)
+            {
+                waiter.ArmDeadline(clock, limit);
+            }
+
+            try
+            {
+                return (false, await completion.Task);
+            }
+            finally
+            {
+                waiter.DisposeDeadline();
+            }
         }
     }
 
@@ -1823,6 +1841,11 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         TaskCompletionSource<SignalEntry?> completion,
         CancellationToken cancellationToken)
     {
+        private readonly Lock timerGate = new();
+        private ITimer? timer;
+        private TimeSpan remaining;
+        private bool timerDisposed;
+
         public SignalMailbox Owner { get; } = owner;
 
         public string ExpectedPayloadSchema { get; } = expectedPayloadSchema;
@@ -1834,6 +1857,55 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         public SignalEntry? Delivered { get; set; }
 
         public bool Expired { get; set; }
+
+        public void ArmDeadline(TimeProvider clock, TimeSpan limit)
+        {
+            lock (this.timerGate)
+            {
+                if (this.timerDisposed || this.Completion.Task.IsCompleted)
+                {
+                    return;
+                }
+
+                var slice = limit > MaximumTimerDelay ? MaximumTimerDelay : limit;
+                this.remaining = limit - slice;
+                this.timer = clock.CreateTimer(static state => ((SignalWaiter)state!).OnDeadlineSlice(), this, slice, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void DisposeDeadline()
+        {
+            ITimer? active;
+            lock (this.timerGate)
+            {
+                this.timerDisposed = true;
+                active = this.timer;
+                this.timer = null;
+            }
+
+            active?.Dispose();
+        }
+
+        private void OnDeadlineSlice()
+        {
+            lock (this.timerGate)
+            {
+                if (this.timerDisposed || this.Completion.Task.IsCompleted)
+                {
+                    return;
+                }
+
+                if (this.remaining > TimeSpan.Zero && this.timer is { } active)
+                {
+                    var slice = this.remaining > MaximumTimerDelay ? MaximumTimerDelay : this.remaining;
+                    this.remaining -= slice;
+                    active.Change(slice, Timeout.InfiniteTimeSpan);
+                    return;
+                }
+            }
+
+            this.Expire();
+        }
 
         public void Expire()
         {

@@ -460,13 +460,40 @@ internal sealed partial class DeclarationInterpreter
                 _ => false,
             });
 
-    private bool IsDataRecord(INamedTypeSymbol type) =>
-        (this.IsFrameworkValueRecord(type) && this.CanName(type)) ||
-        (type is { IsRecord: true, IsSealed: true } && (type.IsValueType || type.BaseType?.SpecialType == SpecialType.System_Object)
-            && this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly)
-            && type.DeclaringSyntaxReferences.Length != 0
-            && type.DeclaringSyntaxReferences.All(r => r.GetSyntax() is RecordDeclarationSyntax declaration &&
-                declaration.Members.All(member => member is MethodDeclarationSyntax ||
-                    member is PropertyDeclarationSyntax { Initializer: null, AccessorList: { } list } &&
-                    list.Accessors.All(a => a.Body is null && a.ExpressionBody is null))));
+    private bool IsDataRecord(INamedTypeSymbol type)
+    {
+        if (this.IsFrameworkValueRecord(type) && this.CanName(type))
+        {
+            return true;
+        }
+
+        if (type is not { IsRecord: true, IsSealed: true })
+        {
+            return false;
+        }
+
+        if (type.IsValueType)
+        {
+            return this.HasPureRecordDeclarations(type);
+        }
+
+        for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            if (!this.HasPureRecordDeclarations(current))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool HasPureRecordDeclarations(INamedTypeSymbol type) =>
+        type.IsRecord
+        && this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly)
+        && type.DeclaringSyntaxReferences.Length != 0
+        && type.DeclaringSyntaxReferences.All(static r => r.GetSyntax() is RecordDeclarationSyntax declaration &&
+            declaration.Members.All(static member => member is MethodDeclarationSyntax ||
+                member is PropertyDeclarationSyntax { Initializer: null, AccessorList: { } list } &&
+                list.Accessors.All(static a => a.Body is null && a.ExpressionBody is null)));
 }

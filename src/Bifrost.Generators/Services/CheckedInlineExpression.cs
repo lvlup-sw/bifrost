@@ -764,8 +764,8 @@ internal sealed partial class DeclarationInterpreter
                         return Unary("not", this.Lower(operand));
                     case SyntaxKind.PlusToken:
                         return this.Lower(operand, checkedWidth);
-                    case SyntaxKind.MinusToken when operand.Kind == OperationKind.Literal && operand.Constant is int or long or short or sbyte or decimal:
-                        return this.Constant(operand.Constant is decimal number ? -number : (object)(-Convert.ToInt64(operand.Constant, CultureInfo.InvariantCulture)));
+                    case SyntaxKind.MinusToken when operand.Kind == OperationKind.Literal && node.Constant is int or long or short or sbyte or decimal:
+                        return this.Constant(node.Constant);
                     case SyntaxKind.MinusToken:
                         this.RequireArithmetic(node, checkedWidth);
                         return Binary("subtract", Literal("integer", 0L), this.Lower(operand));
@@ -849,23 +849,69 @@ internal sealed partial class DeclarationInterpreter
                     return this.Lower(node.Children.First());
                 }
 
-                var serialized = new List<IPropertySymbol>();
-                foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
+                var serialized = new List<(string Name, string JsonName, ITypeSymbol Type, ISymbol Symbol)>();
+                var overridden = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+                var seenJsonNames = new HashSet<string>(StringComparer.Ordinal);
+                for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
                 {
-                    if (property.IsStatic || property.IsIndexer || property.DeclaredAccessibility != Accessibility.Public || property.GetMethod is null)
+                    foreach (var member in current.GetMembers())
                     {
-                        continue;
-                    }
+                        if (member.IsStatic || member.IsImplicitlyDeclared)
+                        {
+                            continue;
+                        }
 
-                    var ignore = property.GetAttributes().FirstOrDefault(static a =>
-                        a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute");
-                    if (ignore is null || ignore.NamedArguments.Any(static pair => pair.Key == "Condition" && pair.Value.Value is 0))
-                    {
-                        serialized.Add(property);
-                    }
-                    else if (ignore.NamedArguments.Any(static pair => pair.Key == "Condition" && pair.Value.Value is not 1))
-                    {
-                        throw this.Refuse("a member that the serializer writes only under a condition");
+                        if (member is IPropertySymbol { OverriddenProperty: { } overriddenBase })
+                        {
+                            for (var ancestor = overriddenBase; ancestor is not null; ancestor = ancestor.OverriddenProperty)
+                            {
+                                overridden.Add(ancestor);
+                            }
+                        }
+
+                        if (overridden.Contains(member))
+                        {
+                            continue;
+                        }
+
+                        var attributes = member.GetAttributes();
+                        var included = attributes.Any(static a =>
+                            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIncludeAttribute");
+                        ITypeSymbol? memberType = member switch
+                        {
+                            IFieldSymbol field when included => field.Type,
+                            IPropertySymbol { IsIndexer: false } property when included ||
+                                property.GetMethod?.DeclaredAccessibility == Accessibility.Public => property.Type,
+                            _ => null,
+                        };
+                        if (memberType is null)
+                        {
+                            continue;
+                        }
+
+                        var ignore = attributes.FirstOrDefault(static a =>
+                            a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute");
+                        if (ignore is not null)
+                        {
+                            var conditionArg = ignore.NamedArguments.FirstOrDefault(static pair => pair.Key == "Condition");
+                            if (conditionArg.Key is null || conditionArg.Value.Value is 1)
+                            {
+                                continue;
+                            }
+
+                            if (conditionArg.Value.Value is not 0)
+                            {
+                                throw this.Refuse("a member that the serializer writes only under a condition");
+                            }
+                        }
+
+                        var jsonName = SerializedContractWalker.JsonName(member);
+                        if (!seenJsonNames.Add(jsonName))
+                        {
+                            throw this.Refuse("duplicate serialized member names");
+                        }
+
+                        serialized.Add((member.Name, jsonName, memberType, member));
                     }
                 }
 
@@ -875,9 +921,13 @@ internal sealed partial class DeclarationInterpreter
                     if (part.Kind == OperationKind.Argument)
                     {
                         var parameterName = part.Symbol?.Name;
-                        var property = serialized.FirstOrDefault(p => p.Name == parameterName)
-                            ?? throw this.Refuse("a constructor argument that is not a serialized member");
-                        members[JsonName(property)] = this.Lower(part, IntegralWidth(property.Type));
+                        var matched = serialized.FirstOrDefault(p => p.Name == parameterName);
+                        if (matched.Symbol is null)
+                        {
+                            throw this.Refuse("a constructor argument that is not a serialized member");
+                        }
+
+                        members[matched.JsonName] = this.Lower(part, IntegralWidth(matched.Type));
                         continue;
                     }
 
@@ -889,25 +939,40 @@ internal sealed partial class DeclarationInterpreter
                         }
 
                         var property = this.RequireSerializedProperty(assignedProperty);
-                        if (!serialized.Any(p => SymbolEqualityComparer.Default.Equals(p, property)))
+                        var matched = serialized.FirstOrDefault(p =>
+                            SymbolEqualityComparer.Default.Equals(p.Symbol, property)
+                            || (p.Symbol is IPropertySymbol candidate && OverridesOrMatches(candidate, property)));
+                        if (matched.Symbol is null)
                         {
                             throw this.Refuse("an initializer assignment that is not a serialized member");
                         }
 
-                        members[JsonName(property)] = this.Lower(assignment.Children[1], IntegralWidth(property.Type));
+                        members[matched.JsonName] = this.Lower(assignment.Children[1], IntegralWidth(matched.Type));
                     }
                 }
 
-                foreach (var property in serialized)
+                foreach (var item in serialized)
                 {
-                    var name = JsonName(property);
-                    if (!members.ContainsKey(name))
+                    if (!members.ContainsKey(item.JsonName))
                     {
-                        members[name] = this.Default(property.Type);
+                        members[item.JsonName] = this.Default(item.Type);
                     }
                 }
 
                 return Expression("object", ("members", members));
+            }
+
+            private static bool OverridesOrMatches(IPropertySymbol derived, IPropertySymbol target)
+            {
+                for (var current = derived; current is not null; current = current.OverriddenProperty)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(current, target))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
             }
         }
     }
@@ -1046,8 +1111,9 @@ internal sealed partial class DeclarationInterpreter
                 return new(kind, result, [left, right], binary.OperatorMethod, Token: syntax.OperatorToken.Kind(), Checked: binary.IsChecked,
                     Lifted: binary.IsLifted);
             case IUnaryOperation unary when unary.OperatorMethod is null && unary.Syntax is PrefixUnaryExpressionSyntax prefix:
-                return new(kind, result, [Lower(unary.Operand)], Token: prefix.OperatorToken.Kind(), Checked: unary.IsChecked,
-                    Lifted: unary.IsLifted);
+                return new(kind, result, [Lower(unary.Operand)], Token: prefix.OperatorToken.Kind(),
+                    Constant: unary.Operand is ILiteralOperation && unary.ConstantValue.HasValue ? unary.ConstantValue.Value : null,
+                    Checked: unary.IsChecked, Lifted: unary.IsLifted);
             case IConditionalOperation { WhenFalse: { } otherwise, IsRef: false } conditional:
                 return new(kind, result, [Lower(conditional.Condition), Lower(conditional.WhenTrue), Lower(otherwise)]);
             case IIsPatternOperation test:

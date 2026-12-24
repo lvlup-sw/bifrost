@@ -1022,13 +1022,56 @@ internal sealed class PortableProgram
                     Maximum = shape.Maximum,
                 };
 
-        /// <summary>Gives the schema of a sum or difference: two instants give a duration, and other operands keep the form of the left one.</summary>
+        /// <summary>Gives the schema of a sum or difference without inheriting range or nullability facets from its operands.</summary>
         private PortableShape? Sum(JsonElement expression)
         {
+            bool subtract = expression.GetProperty("op").GetString() == "subtract";
             var left = this.ShapeOf(expression.GetProperty("left"));
-            return left?.Format == PortableStringFormat.Instant && this.ShapeOf(expression.GetProperty("right"))?.Format == PortableStringFormat.Instant
-                ? PortableShape.DurationText
-                : left;
+            var right = this.ShapeOf(expression.GetProperty("right"));
+            if (!subtract && (left?.Format == PortableStringFormat.Instant || right?.Format == PortableStringFormat.Instant))
+            {
+                return PortableShape.InstantText;
+            }
+
+            if (left is null || right is null)
+            {
+                return null;
+            }
+
+            if (left.Format == PortableStringFormat.Duration && right.Format == PortableStringFormat.Duration)
+            {
+                return PortableShape.DurationText;
+            }
+
+            if (left.Format == PortableStringFormat.Instant && right.Format == PortableStringFormat.Duration)
+            {
+                return PortableShape.InstantText;
+            }
+
+            if (subtract && left.Format == PortableStringFormat.Instant && right.Format == PortableStringFormat.Instant)
+            {
+                return PortableShape.DurationText;
+            }
+
+            bool leftDecimal = left.Type == PortableShapeType.Number || left.Format == PortableStringFormat.Decimal;
+            bool rightDecimal = right.Type == PortableShapeType.Number || right.Format == PortableStringFormat.Decimal;
+            bool leftInteger = left.Type == PortableShapeType.Integer || left.Format == PortableStringFormat.Integer;
+            bool rightInteger = right.Type == PortableShapeType.Integer || right.Format == PortableStringFormat.Integer;
+            if ((leftInteger || leftDecimal) && (rightInteger || rightDecimal))
+            {
+                if (leftDecimal || rightDecimal)
+                {
+                    return left.Format == PortableStringFormat.Decimal || right.Format == PortableStringFormat.Decimal
+                        ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Decimal }
+                        : new PortableShape { Type = PortableShapeType.Number };
+                }
+
+                return left.Format == PortableStringFormat.Integer || right.Format == PortableStringFormat.Integer
+                    ? new PortableShape { Type = PortableShapeType.String, Format = PortableStringFormat.Integer }
+                    : new PortableShape { Type = PortableShapeType.Integer };
+            }
+
+            return null;
         }
 
         private static PortableShape? Walk(PortableShape? shape, JsonElement path)

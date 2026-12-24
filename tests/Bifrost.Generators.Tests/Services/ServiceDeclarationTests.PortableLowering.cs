@@ -546,4 +546,48 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(defaultRun.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(defaultRun.GeneratedTrees.Any(tree => tree.FilePath.Contains("BifrostPortableExpressions", StringComparison.Ordinal))).IsTrue();
     }
+
+    [Test]
+    public async Task PortableCatalogLowersInheritedRecordsPortableConvertersAndMinValueLiterals()
+    {
+        const string Source = """
+            using System;
+            using System.Text.Json.Serialization;
+            using Bifrost.Services;
+            using Bifrost.Services.Compilation;
+            using Bifrost.Services.Routes;
+
+            namespace Domain
+            {
+                public abstract record BaseEntry(int Floor);
+
+                public sealed record ChildEntry(
+                    int Floor,
+                    long WideFloor,
+                    [property: JsonConverter(typeof(PortableInstantConverter))] DateTimeOffset Stamp,
+                    [property: JsonConverter(typeof(PortableDurationConverter))] TimeSpan Span) : BaseEntry(Floor);
+
+                [Workflow("inh", 1, "inh.state")]
+                public sealed class InheritedFlow : Workflow<ChildEntry>
+                {
+                    public override WorkflowPlan<ChildEntry> Flow =>
+                    [
+                        Step("reset", static s => new ChildEntry(-2147483648, -9223372036854775808L, s.Stamp, s.Span)),
+                        Finish("done"),
+                    ];
+                }
+            }
+
+            [Service("inh", Portable = true), IncludesWorkflow(typeof(Domain.InheritedFlow))]
+            public static partial class InheritedCatalog
+            {
+            }
+            """;
+
+        var run = Run(Source);
+        await Assert.That(run.Diagnostics.ExceptReviewReducers()).IsEmpty();
+        var compiled = ServiceCompiler.CompileJson(PortableJson(run));
+        await Assert.That(compiled.Diagnostics).IsEmpty();
+        await Assert.That(compiled.Service).IsNotNull();
+    }
 }

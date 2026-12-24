@@ -364,10 +364,25 @@ internal sealed class SerializedContractWalker(Compilation compilation)
         }
 
         var members = new List<(string Name, ITypeSymbol Type)>();
+        var overridden = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
         for (var current = named; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
         {
             foreach (var member in current.GetMembers().Where(static m => !m.IsStatic && !m.IsImplicitlyDeclared))
             {
+                if (member is IPropertySymbol { OverriddenProperty: { } overriddenBase })
+                {
+                    for (var ancestor = overriddenBase; ancestor is not null; ancestor = ancestor.OverriddenProperty)
+                    {
+                        overridden.Add(ancestor);
+                    }
+                }
+
+                if (overridden.Contains(member))
+                {
+                    continue;
+                }
+
                 var attributes = member.GetAttributes();
                 var ignored = attributes.FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, ignore));
                 if (ignored is not null)
@@ -397,13 +412,20 @@ internal sealed class SerializedContractWalker(Compilation compilation)
                     continue;
                 }
 
-                if (attributes.Any(static a =>
-                    a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute"))
+                if (attributes.Any(a =>
+                    a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonConverterAttribute" &&
+                    !IsAllowedMemberConverter(a, memberType)))
                 {
                     return $"'{type.Name}.{member.Name}' declares a converter";
                 }
 
-                members.Add((JsonName(member), memberType));
+                var jsonName = JsonName(member);
+                if (!seenNames.Add(jsonName))
+                {
+                    return $"'{type.Name}' declares duplicate JSON member '{jsonName}'";
+                }
+
+                members.Add((jsonName, memberType));
             }
         }
 
@@ -486,6 +508,24 @@ internal sealed class SerializedContractWalker(Compilation compilation)
                 value = 0;
                 return false;
         }
+    }
+
+    private static bool IsAllowedMemberConverter(AttributeData attribute, ITypeSymbol memberType)
+    {
+        if (attribute.ConstructorArguments.Length != 1 || attribute.ConstructorArguments[0].Value is not ITypeSymbol converterType)
+        {
+            return false;
+        }
+
+        var underlying = memberType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } wrapped
+            ? wrapped.TypeArguments[0]
+            : memberType;
+        return (converterType.ToDisplayString(), underlying.ToDisplayString()) switch
+        {
+            ("Bifrost.Services.Compilation.PortableInstantConverter", "System.DateTimeOffset") => true,
+            ("Bifrost.Services.Compilation.PortableDurationConverter", "System.TimeSpan") => true,
+            _ => false,
+        };
     }
 
     private static (long Minimum, long Maximum) IntegerRange(SpecialType type) => type switch
