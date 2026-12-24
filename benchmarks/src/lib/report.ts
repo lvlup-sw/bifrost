@@ -59,7 +59,7 @@ const specs = [
     id: 'workflows',
     title: 'Three-step workflows',
     description:
-      'Each workflow runs three sequential steps. Bifrost includes live submission. Restate and DBOS drain a parked backlog. Embedded Bifrost used the shared kernel.',
+      'Each workflow runs three sequential durable steps from live submission through terminal completion. HTTP/2 server and embedded in-process topologies are grouped separately. Embedded Bifrost used the shared kernel.',
     metrics: [
       metric('completed_workflows_per_s', 'Workflow throughput', 'workflows/s', 1, true),
       metric('steps_per_s', 'Step throughput', 'steps/s', 1, true),
@@ -67,14 +67,12 @@ const specs = [
     ],
     groups: [
       {
-        label: 'All engines',
-        arms: [
-          'bifrost-workflow',
-          'bifrost-server-workflow',
-          'restate-workflow',
-          'restate-go-workflow',
-          'dbos-workflow',
-        ],
+        label: 'Server (HTTP/2)',
+        arms: ['bifrost-server-workflow', 'restate-go-workflow'],
+      },
+      {
+        label: 'Embedded (in-process)',
+        arms: ['bifrost-workflow', 'dbos-workflow'],
       },
     ],
   },
@@ -82,23 +80,24 @@ const specs = [
     id: 'jobs',
     title: 'Durable job throughput',
     description:
-      'Workers clear a fixed backlog of single jobs. Compare unrestricted dispatch and per-key limits separately. DBOS enforces keyed limits locally.',
+      'Workers clear a fixed backlog of single jobs. HTTP/2 server topologies and embedded in-process topologies are grouped separately, as are unkeyed and per-key limits. DBOS enforces keyed limits locally.',
     metrics: [metric('drain_per_s', 'Job throughput', 'jobs/s', 1, true), ...costs('job')],
     groups: [
       {
-        label: 'Unkeyed',
-        arms: [
-          'Bifrost Fifo',
-          'Bifrost Relaxed',
-          'bifrost-server',
-          'restate-go-default',
-          'restate-default',
-          'dbos-default',
-        ],
+        label: 'Server (HTTP/2) · unkeyed',
+        arms: ['bifrost-server', 'restate-go-default', 'restate-default'],
       },
       {
-        label: 'Keyed',
-        arms: ['Bifrost KeyedRelaxed', 'bifrost-server-keyed', 'dbos-keyed-local', 'restate-keyed-rules'],
+        label: 'Embedded (in-process) · unkeyed',
+        arms: ['Bifrost Fifo', 'Bifrost Relaxed', 'dbos-default'],
+      },
+      {
+        label: 'Server (HTTP/2) · keyed',
+        arms: ['bifrost-server-keyed', 'restate-keyed-rules'],
+      },
+      {
+        label: 'Embedded (in-process) · keyed',
+        arms: ['Bifrost KeyedRelaxed', 'dbos-keyed-local'],
       },
     ],
   },
@@ -106,7 +105,7 @@ const specs = [
     id: 'latency',
     title: 'Latency under steady arrivals',
     description:
-      'Elapsed time from the scheduled arrival to durable completion. The harness offered 100, 1,000 and 4,000 jobs/s independently of completion speed.',
+      'Elapsed time from the scheduled arrival to durable completion. The harness offered 100, 1,000 and 4,000 jobs/s independently of completion speed. HTTP/2 server and embedded topologies are separated.',
     metrics: [
       metric('complete_p99_ms', 'p99 completion', 'ms', 3),
       metric('complete_p50_ms', 'p50 completion', 'ms', 3),
@@ -117,15 +116,12 @@ const specs = [
     ],
     groups: [
       {
-        label: 'All engines',
-        arms: [
-          'bifrost-server',
-          'restate-latency',
-          'dbos-latency',
-          'Bifrost Fifo',
-          'Bifrost Relaxed',
-          'Bifrost KeyedRelaxed',
-        ],
+        label: 'Server (HTTP/2)',
+        arms: ['bifrost-server', 'restate-latency'],
+      },
+      {
+        label: 'Embedded (in-process)',
+        arms: ['Bifrost Fifo', 'Bifrost Relaxed', 'Bifrost KeyedRelaxed', 'dbos-latency'],
       },
     ],
   },

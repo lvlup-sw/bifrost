@@ -24,6 +24,13 @@ def check_session(host, revision):
     for r in host["rounds"]:
         if r.get("failed_blocks") or any(r["order"].count(mode) != 1 for mode in MODES):
             raise ValueError(f"Incomplete round {r['round']}")
+    preflight = host.get("parity_preflight")
+    if not isinstance(preflight, dict) or preflight.get("passed") is not True:
+        raise ValueError("Missing or failed parity_preflight verdict in host.json")
+    arms = preflight.get("arms", {})
+    for wf in ("bifrost-workflow", "bifrost-server-workflow", "dbos-workflow", "restate-go-workflow", "inngest-workflow"):
+        if not arms.get(wf, {}).get("step_barrier_verified"):
+            raise ValueError(f"Workflow arm {wf} lacks verified step durability barrier in host.json")
     return count
 
 

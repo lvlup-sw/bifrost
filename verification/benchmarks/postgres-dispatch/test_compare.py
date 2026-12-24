@@ -20,14 +20,27 @@ class Reports(unittest.TestCase):
         self.out = Path(directory.name)
 
     def test_qualification_requires_all_modes_and_successful_rounds_at_one_commit(self):
+        preflight = {
+            "passed": True,
+            "arms": {
+                wf: {"step_barrier_verified": True}
+                for wf in ("bifrost-workflow", "bifrost-server-workflow", "dbos-workflow", "restate-go-workflow", "inngest-workflow")
+            },
+        }
         host = dict(bifrost_commit="abc", finished_utc="today", repeats=5,
                     inngest_modes=",".join(qualify.MODES),
+                    parity_preflight=preflight,
                     rounds=[dict(round=n, order=list(qualify.MODES)) for n in range(1, 6)])
         self.assertEqual(qualify.check_session(host, "abc"), 5)
         with self.assertRaises(ValueError):
             qualify.check_session(host, "old")
         with self.assertRaises(ValueError):
             qualify.check_session(dict(host, inngest_modes="inngest-live"), "abc")
+        with self.assertRaises(ValueError):
+            qualify.check_session(dict(host, parity_preflight={"passed": False, "arms": preflight["arms"]}), "abc")
+        broken_arms = dict(preflight["arms"], **{"restate-go-workflow": {"step_barrier_verified": False}})
+        with self.assertRaises(ValueError):
+            qualify.check_session(dict(host, parity_preflight={"passed": True, "arms": broken_arms}), "abc")
         host["rounds"][2]["failed_blocks"] = ["external"]
         with self.assertRaises(ValueError):
             qualify.check_session(host, "abc")
@@ -104,12 +117,12 @@ class Reports(unittest.TestCase):
         path.write_text("mode\nbifrost-server-keyed\n")
         compare.verify_keyed_server_output(path)
 
-    def summary(self, counts, *, arm="bifrost-workflow", windows=None):
+    def summary(self, counts, *, arm="bifrost-workflow", mode="workflow", windows=None):
         with (self.out / "unified.csv").open("w", newline="") as stream:
             writer = csv.writer(stream)
             writer.writerow("family,arm,mode,jobs,drain_s,completed_workflows,inflight,run".split(","))
             for i, count in enumerate(counts):
-                writer.writerow(["Bifrost", arm, "workflow", 100, i + 1, count, windows[i] if windows else 128, i + 1])
+                writer.writerow(["Bifrost", arm, mode, 100, i + 1, count, windows[i] if windows else 128, i + 1])
         compare.write_summary_csv(self.out)
         with (self.out / "summary.csv").open() as stream:
             return next(csv.DictReader(stream))
@@ -123,6 +136,18 @@ class Reports(unittest.TestCase):
 
     def test_historical_step_counts_remain_unverified(self):
         self.assertEqual("", self.summary(["", "", ""])["completed_workflows_per_s_median"])
+
+    def test_portable_workflows_count_completions_and_dispatched_steps(self):
+        for name in compare.PORTABLE_SERVER_ARMS:
+            with self.subTest(name=name):
+                arm = f"bifrost-server-{name}"
+                mode = f"Bifrost-server-{name}"
+                row = self.summary([100] * 3, arm=arm, mode=mode)
+                self.assertEqual("50.0", row["completed_workflows_per_s_median"])
+                expected = "150.0" if name in ("portable", "tsworker", "mtls") else "100.0"
+                self.assertEqual(expected, row["steps_per_s_median"])
+                with self.assertRaises(ValueError):
+                    self.summary([100, 99], arm=arm, mode=mode)
 
     def test_rejects_missing_excess_partial_and_mislabelled_terminal_counts(self):
         for counts in ([100, ""], [100, 101], [100, 99], [0]):
@@ -281,6 +306,120 @@ class PortableArms(unittest.TestCase):
         for tokens, expected in (({"approval"}, ["approval"]), ({"portable-all"}, list(self.ARMS)), ({"default", "workflow"}, [])):
             chosen = [arm for arm in compare.PORTABLE_SERVER_ARMS if arm in tokens or "portable-all" in tokens]
             self.assertEqual(chosen, expected)
+
+
+class ParityInvariants(unittest.TestCase):
+    """Structural parity guards across all postgres-dispatch arms, preflight probes, and publication gates."""
+
+    HERE = Path(__file__).parent
+
+    def test_all_endpoints_suppress_steady_state_logging(self):
+        checks = {
+            "BifrostBench/Program.cs": ("ClearProviders()",),
+            "BifrostWorkflowBench/Program.cs": ("ClearProviders()",),
+            "BifrostServerBench/Program.cs": ("ClearProviders()",),
+            "ExternalSchedulersBench/Program.cs": ("ClearProviders()",),
+            "ExternalSchedulersBench/RestateBenchRunner.cs": ("ClearProviders()",),
+            "RestateGoBench/main.go": ("slog.DiscardHandler",),
+            "DbosBench/main.go": ("slog.LevelError",),
+        }
+        for rel, tokens in checks.items():
+            text = (self.HERE / rel).read_text(encoding="utf-8")
+            self.assertTrue(any(t in text for t in tokens), f"{rel} must suppress steady-state logging ({tokens})")
+
+    def test_restate_dotnet_and_go_share_http2_stream_limit_contract(self):
+        self.assertEqual(compare.DEFAULT_HTTP2_MAX_STREAMS, 1024)
+        for rel in ("ExternalSchedulersBench/RestateBenchRunner.cs", "RestateGoBench/main.go"):
+            text = (self.HERE / rel).read_text(encoding="utf-8")
+            self.assertIn("BENCH_HTTP2_MAX_STREAMS", text, f"{rel} must read BENCH_HTTP2_MAX_STREAMS")
+            self.assertIn("1024", text, f"{rel} must default BENCH_HTTP2_MAX_STREAMS to 1024")
+        go_text = (self.HERE / "RestateGoBench/main.go").read_text(encoding="utf-8")
+        self.assertIn("MaxConcurrentStreams", go_text)
+
+    def test_all_workflow_engines_expose_barrier_probe(self):
+        probes = {
+            "RestateGoBench/main.go": "BarrierProbe",
+            "ExternalSchedulersBench/RestateBenchJobs.cs": "BarrierProbe",
+            "DbosBench/main.go": "--barrier-probe",
+            "BifrostWorkflowBench/Program.cs": "--barrier-probe",
+            "BifrostServerBench/Program.cs": "barrier-probe",
+            "InngestBench/bench.mjs": "barrier-probe",
+        }
+        for rel, marker in probes.items():
+            text = (self.HERE / rel).read_text(encoding="utf-8")
+            self.assertIn(marker, text, f"{rel} must implement sequential step durability barrier probe ({marker})")
+
+    def test_non_barrier_restate_dotnet_workflow_is_excluded_from_defaults_and_site(self):
+        default_modes = {m.strip() for m in compare.DEFAULT_RESTATE_MODES.split(",") if m.strip()}
+        self.assertNotIn("restate-workflow", default_modes)
+        self.assertIn("restate-go-workflow", default_modes)
+        site_globals = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))
+        self.assertNotIn("restate-workflow", site_globals["WORKFLOWS"])
+        self.assertIn("restate-go-workflow", site_globals["WORKFLOWS"])
+        report_ts = (compare.ROOT / "benchmarks/src/lib/report.ts").read_text(encoding="utf-8")
+        wf_section = report_ts.split("id: 'workflows'")[1].split("id: 'jobs'")[0]
+        self.assertNotIn("'restate-workflow'", wf_section)
+        self.assertIn("'restate-go-workflow'", wf_section)
+
+    def test_cross_sdk_work_equivalence_rejects_divergence(self):
+        matching = [
+            {"arm": "restate-default", "jobs": "20000", "stmts_per_job_median": "3.100", "wal_b_per_job_median": "800.0"},
+            {"arm": "restate-go-default", "jobs": "20000", "stmts_per_job_median": "3.050", "wal_b_per_job_median": "781.0"},
+        ]
+        compare.verify_cross_sdk_work_equivalence(matching)
+        divergent = [
+            {"arm": "restate-default", "jobs": "20000", "stmts_per_job_median": "3.100", "wal_b_per_job_median": "800.0"},
+            {"arm": "restate-go-default", "jobs": "20000", "stmts_per_job_median": "4.500", "wal_b_per_job_median": "800.0"},
+        ]
+        with self.assertRaisesRegex(ValueError, "Cross-SDK work divergence"):
+            compare.verify_cross_sdk_work_equivalence(divergent)
+
+    def test_publication_gate_requires_passing_parity_preflight_and_step_barriers(self):
+        site_globals = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))
+        validate_parity = site_globals["validate_parity_preflight"]
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            (session / "host.json").write_text(json.dumps({"parity_preflight": {"passed": True, "arms": {"bifrost-workflow": {"step_barrier_verified": True}}}}))
+            validate_parity(session, {"bifrost-workflow"})
+            (session / "host.json").write_text(json.dumps({"parity_preflight": {"passed": True, "arms": {"bifrost-workflow": {"step_barrier_verified": False}}}}))
+            with self.assertRaisesRegex(ValueError, "step_barrier_verified"):
+                validate_parity(session, {"bifrost-workflow"})
+            (session / "host.json").write_text(json.dumps({}))
+            with self.assertRaisesRegex(ValueError, "parity_preflight"):
+                validate_parity(session, {"bifrost-workflow"})
+
+    def test_report_separates_embedded_and_server_topologies(self):
+        report_ts = (compare.ROOT / "benchmarks/src/lib/report.ts").read_text(encoding="utf-8")
+        embedded = {
+            "Bifrost Fifo", "Bifrost Relaxed", "Bifrost KeyedRelaxed", "bifrost-workflow",
+            "dbos-default", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-workflow", "dbos-latency",
+            "warp-dispatcher-default", "warp-dispatcher-prefetch-default", "warp-dispatcher-prefetch-w10",
+            "tickerq-default", "tickerq-live", "tickerq-latency",
+            "hangfire-default", "hangfire-w32", "hangfire-latency",
+        }
+        server = {
+            "bifrost-server", "bifrost-server-keyed", "bifrost-server-workflow",
+            "restate-default", "restate-go-default", "restate-keyed-rules", "restate-go-keyed-rules",
+            "restate-go-workflow", "restate-latency", "restate-go-latency",
+            "inngest-live", "inngest-workflow", "inngest-latency",
+        }
+        groups = re.findall(r"arms:\s*\[([^\]]+)\]", report_ts)
+        self.assertGreaterEqual(len(groups), 6)
+        for block in groups:
+            arms = set(re.findall(r"'([^']+)'", block))
+            unknown = arms - (embedded | server)
+            self.assertFalse(unknown, f"Unclassified benchmark arm(s) in report.ts: {sorted(unknown)}")
+            self.assertFalse(arms & embedded and arms & server, f"Comparison group mixes embedded and HTTP/2 server arms: {sorted(arms)}")
+
+    def test_all_workflow_engines_use_live_submission(self):
+        restate_src = (self.HERE / "ExternalSchedulersBench/RestateBenchRunner.cs").read_text(encoding="utf-8")
+        self.assertIn('mode.EndsWith("-workflow", StringComparison.Ordinal)', restate_src)
+        self.assertRegex(restate_src, r'isLiveSend\s*=\s*mode\s*==\s*"restate-live-send"\s*\|\|\s*mode\.EndsWith\("-workflow"')
+        dbos_src = (self.HERE / "DbosBench/main.go").read_text(encoding="utf-8")
+        self.assertIn('liveWorkflow := mode == "dbos-workflow"', dbos_src)
+        self.assertIn('live workflow submit', dbos_src)
+        inngest_src = (self.HERE / "InngestBench/bench.mjs").read_text(encoding="utf-8")
+        self.assertIn("client.send(", inngest_src)
 
 
 if __name__ == "__main__":

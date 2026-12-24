@@ -91,6 +91,12 @@ internal static partial class Program
         string? outputPath = args.Length > 3 ? args[3] : null;
         string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
 
+        if (string.Equals(mode, "barrier-probe", StringComparison.OrdinalIgnoreCase))
+        {
+            await RunWorkflowBarrierProbeAsync(host, monitorConn);
+            return;
+        }
+
         if (string.Equals(mode, "latency", StringComparison.OrdinalIgnoreCase))
         {
             foreach (int rate in BenchLatency.Rates())
@@ -230,6 +236,70 @@ internal static partial class Program
     /// <see cref="ServerWorkflowRuntime.StartWorkflowAsync"/> directly with a precomputed start, and each step runs through
     /// <see cref="HttpStepExecutor.InProcessHandler"/>: the same persistence kernel with no HTTP hop (#533 T-00).
     /// </summary>
+    private static Func<string, ValueTask>? workflowStepBarrierCheck;
+
+    private static async Task RunWorkflowBarrierProbeAsync(string host, string monitorConn)
+    {
+        int seq = Interlocked.Increment(ref databaseSequence);
+        string dbName = string.Create(CultureInfo.InvariantCulture, $"bsrv_probe_{seq}");
+        await RecreateDatabaseAsync(monitorConn, dbName);
+        try
+        {
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+
+            long step1DurableCount = -1;
+            workflowStepBarrierCheck = async node =>
+            {
+                if (string.Equals(node, "step2", StringComparison.Ordinal))
+                {
+                    await using var conn = new NpgsqlConnection(harnessConn);
+                    await conn.OpenAsync();
+                    await using var cmd = new NpgsqlCommand(
+                        CommentPrefix + "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2",
+                        conn);
+                    Volatile.Write(ref step1DurableCount, Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+                }
+            };
+            try
+            {
+                await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
+                await using var server = await StartServerAsync(serverConn, pendingCapacity: 1024);
+                using var http = CreateHttp2Client(server.BaseUri);
+
+                await RegisterDeploymentAsync(http, worker.BaseUri);
+                await ApplyWhatIfAsync(harnessConn);
+                await StartWorkflowRunsOverHttp2Async(http, "probe", 1);
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+                await WaitWorkflowsSucceededAsync(harnessConn, 1, cts.Token);
+            }
+            finally
+            {
+                workflowStepBarrierCheck = null;
+            }
+
+            long observed = Volatile.Read(ref step1DurableCount);
+            bool verified = observed >= 1;
+            int cpus = int.TryParse(Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT"), CultureInfo.InvariantCulture, out int c) && c > 0 ? c : Environment.ProcessorCount;
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                arm = "bifrost-server-workflow",
+                step_barrier_verified = verified,
+                worker_cpus = cpus,
+                log_mode = "clear",
+                detail = $"bifrost_server.workflow_run revision>=2 count at step2 entry={observed}",
+            }));
+            if (!verified)
+            {
+                throw new InvalidOperationException($"Bifrost.Server step1 was not durably committed before step2 ran (observed={observed}).");
+            }
+        }
+        finally
+        {
+            await DropDatabaseAsync(monitorConn, dbName);
+        }
+    }
+
     private static async Task<string> RunWorkflowCellAsync(string host, string monitorConn, int runs, bool inProcess = false)
     {
         int seq = Interlocked.Increment(ref databaseSequence);
@@ -699,10 +769,15 @@ internal static partial class Program
                     .AddJobHandler<BenchStepRequest, BenchStepOutput>(
                         "wf-step-job",
                         1,
-                        (ctx, req, _) =>
+                        async (ctx, req, _) =>
                         {
                             if (ctx.ContinuationContext is { } cont)
                             {
+                                if (workflowStepBarrierCheck is { } check)
+                                {
+                                    await check(cont.CurrentNode).ConfigureAwait(false);
+                                }
+
                                 var current = cont.CurrentState.Payload is JsonElement el
                                     ? JsonSerializer.Deserialize<BenchFlowState>(el.GetRawText(), WireOptions)!
                                     : new BenchFlowState(0, 0);
@@ -748,7 +823,7 @@ internal static partial class Program
                                 });
                             }
 
-                            return ValueTask.FromResult(new BenchStepOutput(req.StepOrdinal));
+                            return new BenchStepOutput(req.StepOrdinal);
                         });
             });
         var app = builder.Build();

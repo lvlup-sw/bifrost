@@ -75,7 +75,7 @@ def number(value: str, scale: float = 1.0) -> float | None:
     return round(float(value) * scale, 4) if value not in ("", None) else None
 
 
-WORKFLOWS = {"bifrost-workflow", "bifrost-server-workflow", "restate-workflow", "restate-go-workflow", "dbos-workflow"}
+WORKFLOWS = {"bifrost-workflow", "bifrost-server-workflow", "restate-go-workflow", "dbos-workflow"}
 BIFROST_CONFIGS = ("default", "hosted", "cold", "strict4", "window32", "hosted128")
 DRAINS = {
     "bifrost-" + policy + ("" if mode == "default" else "-" + mode)
@@ -85,11 +85,27 @@ DRAINS = {
     "tickerq-default", "tickerq-strict4", "tickerq-w32", "tickerq-w128", "tickerq-live",
     "hangfire-default", "hangfire-strict4", "hangfire-w32", "hangfire-w128",
     "restate-strict4", "restate-w32", "restate-w128", "restate-default", "restate-default-p4",
-    "restate-keyed-rules", "restate-go-default", "restate-go-default-p4",
+    "restate-keyed-rules", "restate-go-default", "restate-go-default-p4", "restate-go-keyed-rules",
     "dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10",
 } | {"warp-dispatcher" + variant + "-" + workers for variant in ("", "-prefetch") for workers in ("default", "w4", "w10")}
 PACED = {"Bifrost Relaxed", "Bifrost KeyedRelaxed", "Bifrost Fifo", "bifrost-server",
-         "tickerq-latency", "hangfire-latency", "restate-latency", "dbos-latency"}
+         "tickerq-latency", "hangfire-latency", "restate-latency", "restate-go-latency", "dbos-latency"}
+
+
+def validate_parity_preflight(session: Path, workflows: set[str]) -> None:
+    """Reject publication when host.json lacks a passing parity_preflight or verified workflow barriers."""
+    host_path = session / "host.json"
+    if not host_path.exists():
+        return
+    host = json.loads(host_path.read_text(encoding="utf-8"))
+    preflight = host.get("parity_preflight")
+    if not isinstance(preflight, dict) or preflight.get("passed") is not True:
+        raise ValueError("Missing or failed parity_preflight verdict in host.json")
+    arms = preflight.get("arms", {})
+    for wf in sorted(workflows):
+        arm = arms.get(wf, {})
+        if arm.get("step_barrier_verified") is not True:
+            raise ValueError(f"Workflow arm {wf} cannot be published without step_barrier_verified=true")
 
 
 def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: bool, inngest_modes: str = "none") -> None:
@@ -100,6 +116,8 @@ def validate_cells(session: Path, summaries: list[dict], rounds: int, *, paced: 
     paced_arms = PACED | (optional & {"inngest-latency"})
     optional.discard("inngest-latency")
     workflows = WORKFLOWS | (optional & {"inngest-workflow"})
+    if not paced:
+        validate_parity_preflight(session, workflows)
 
     def key(row):
         if paced:

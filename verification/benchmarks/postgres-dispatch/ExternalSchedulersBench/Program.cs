@@ -66,6 +66,19 @@ internal static class Program
             return;
         }
 
+        if (args.Length > 4 && args[0] == "--restate-preflight")
+        {
+            bool allowUnverified = args.Length > 5 && string.Equals(args[5], "--allow-unverified-barrier", StringComparison.Ordinal);
+            string verdict = await RestateBenchRunner.RunPreflightAsync(
+                args[1],
+                args[2],
+                args[3],
+                args[4],
+                allowUnverified);
+            Console.WriteLine(verdict);
+            return;
+        }
+
         if (args.Length > 0 && args[0] == "--restate")
         {
             await RunRestateSuiteAsync(
