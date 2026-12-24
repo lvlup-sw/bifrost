@@ -114,6 +114,29 @@ public sealed class ExemptionTests
     }
 
     [Test]
+    public async Task NamedAndComputedSuppressMessageArgumentsAreReportedAsBfi000()
+    {
+        var result = await AnalyzerHarness.RunAsync(Executor + """
+            namespace Fixture.Other
+            {
+                public sealed class Planner
+                {
+                    private const string RulePrefix = "BFI";
+
+                    [System.Diagnostics.CodeAnalysis.SuppressMessage(checkId: RulePrefix + "001:Raw persistence", category: "Bifrost.Conventions")]
+                    public int Plan(Fixture.Persistence.RawExecutor executor) => executor.Execute("update");
+                }
+            }
+            """, Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        var unsuppressed = result.Diagnostics.Where(d => !d.IsSuppressed).ToList();
+        await Assert.That(unsuppressed.Select(d => d.Id)).Contains(BfiCatalog.Bfi000);
+        await Assert.That(unsuppressed.Where(d => d.Id == BfiCatalog.Bfi000).Select(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)))
+            .Contains(m => m.Contains("suppresses " + BfiCatalog.Bfi001, StringComparison.Ordinal));
+    }
+
+    [Test]
     public async Task AnOwnerNameInAnotherNamespaceOrAnOwnersDirectoryGrantsNothing()
     {
         var result = await AnalyzerHarness.RunAsync(

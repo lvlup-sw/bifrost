@@ -42,7 +42,7 @@ internal static class ClosedOutcomeRule
         var closed = new HashSet<string>(scope.ClosedOutcomes, StringComparer.Ordinal);
         foreach (var name in scope.ClosedOutcomes)
         {
-            if (start.Compilation.GetTypesByMetadataName(name).IsEmpty && !BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
+            if (start.Compilation.GetTypesByMetadataName(name).IsEmpty && !TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
             {
                 problems.Add("rule '" + scope.Id + "' names closed outcome '" + name + "', which does not resolve in this project");
             }
@@ -51,12 +51,6 @@ internal static class ClosedOutcomeRule
         start.RegisterOperationAction(context => CheckExpression(context, closed, scope.EntryPoint, reporter), OperationKind.SwitchExpression);
         start.RegisterOperationAction(context => CheckStatement(context, closed, scope.EntryPoint, reporter), OperationKind.Switch);
     }
-
-    private static bool BelongsToUnreferencedScopedProject(Compilation compilation, RuleScope scope, string metadataName) =>
-        scope.Projects.Any(project =>
-            !string.Equals(project, compilation.AssemblyName, StringComparison.Ordinal)
-            && !compilation.ReferencedAssemblyNames.Any(reference => string.Equals(reference.Name, project, StringComparison.Ordinal))
-            && metadataName.StartsWith(project + ".", StringComparison.Ordinal));
 
     private static void CheckExpression(OperationAnalysisContext context, HashSet<string> closed, string entryPoint, RuleReporter reporter)
     {

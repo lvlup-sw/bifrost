@@ -26,9 +26,9 @@ internal static class SuppressionGuard
     /// <param name="start">The compilation start context.</param>
     /// <param name="found">Receives one description for each suppression.</param>
     public static void Register(CompilationStartAnalysisContext start, ConcurrentQueue<string> found) =>
-        start.RegisterSyntaxTreeAction(context => Scan(context, found));
+        start.RegisterSyntaxTreeAction(context => Scan(context, start.Compilation, found));
 
-    private static void Scan(SyntaxTreeAnalysisContext context, ConcurrentQueue<string> found)
+    private static void Scan(SyntaxTreeAnalysisContext context, Compilation compilation, ConcurrentQueue<string> found)
     {
         var root = context.Tree.GetRoot(context.CancellationToken);
         var line = (SyntaxNodeOrToken node) => context.Tree.GetLineSpan(node.Span, context.CancellationToken).StartLinePosition.Line + 1;
@@ -51,6 +51,7 @@ internal static class SuppressionGuard
             }
         }
 
+        SemanticModel? model = null;
         foreach (var attribute in root.DescendantNodes().OfType<AttributeSyntax>())
         {
             var name = attribute.Name.ToString();
@@ -59,8 +60,35 @@ internal static class SuppressionGuard
                 continue;
             }
 
-            var checkId = attribute.ArgumentList?.Arguments.Skip(1).FirstOrDefault()?.Expression as LiteralExpressionSyntax;
-            var text = checkId?.Token.ValueText ?? string.Empty;
+            var argumentList = attribute.ArgumentList;
+            if (argumentList is null)
+            {
+                continue;
+            }
+
+            var checkIdArgument = argumentList.Arguments
+                .FirstOrDefault(arg => string.Equals(arg.NameColon?.Name.Identifier.ValueText, "checkId", System.StringComparison.Ordinal))
+                ?? argumentList.Arguments
+                    .Where(arg => arg.NameColon is null && arg.NameEquals is null)
+                    .Skip(1)
+                    .FirstOrDefault();
+            if (checkIdArgument is null)
+            {
+                continue;
+            }
+
+            string text;
+            if (checkIdArgument.Expression is LiteralExpressionSyntax literal)
+            {
+                text = literal.Token.ValueText;
+            }
+            else
+            {
+                model ??= compilation.GetSemanticModel(context.Tree);
+                var constant = model.GetConstantValue(checkIdArgument.Expression, context.CancellationToken);
+                text = constant.HasValue && constant.Value is string value ? value : string.Empty;
+            }
+
             var id = text.Split(':')[0].Trim();
             if (IsBfi(id))
             {

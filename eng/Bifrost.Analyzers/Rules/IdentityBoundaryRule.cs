@@ -41,9 +41,36 @@ internal static class IdentityBoundaryRule
     {
         var boundaries = new HashSet<string>(scope.Boundaries, StringComparer.Ordinal);
         var identities = new HashSet<string>(scope.IdentityTypes, StringComparer.Ordinal);
-        if (boundaries.Count == 0 || boundaries.All(name => start.Compilation.GetTypesByMetadataName(name).IsEmpty))
+        if (boundaries.Count == 0)
         {
-            problems.Add("rule '" + scope.Id + "' is active but none of its boundary types resolves in this project");
+            problems.Add("rule '" + scope.Id + "' is active but lists no boundary types");
+            return;
+        }
+
+        bool anyLocalBoundary = false;
+        foreach (var name in scope.Boundaries)
+        {
+            if (!start.Compilation.GetTypesByMetadataName(name).IsEmpty)
+            {
+                anyLocalBoundary = true;
+            }
+            else if (!TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
+            {
+                problems.Add("rule '" + scope.Id + "' names boundary type '" + name + "', which does not resolve in this project");
+            }
+        }
+
+        foreach (var name in scope.IdentityTypes)
+        {
+            if (start.Compilation.GetTypesByMetadataName(name).IsEmpty
+                && !TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
+            {
+                problems.Add("rule '" + scope.Id + "' names identity type '" + name + "', which does not resolve in this project");
+            }
+        }
+
+        if (!anyLocalBoundary)
+        {
             return;
         }
 

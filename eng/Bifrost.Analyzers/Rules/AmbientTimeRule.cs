@@ -33,16 +33,48 @@ internal static class AmbientTimeRule
     public static void Register(CompilationStartAnalysisContext start, RuleScope scope, RuleReporter reporter, List<string> problems)
     {
         var deterministic = new HashSet<string>(scope.Deterministic, StringComparer.Ordinal);
-        var patterns = SymbolPattern.ResolveAll(start.Compilation, scope.Symbols);
-        if (deterministic.Count == 0 || deterministic.All(name => start.Compilation.GetTypesByMetadataName(name).IsEmpty))
+        if (deterministic.Count == 0)
         {
-            problems.Add("rule '" + scope.Id + "' is active but none of its deterministic types resolves in this project");
+            problems.Add("rule '" + scope.Id + "' is active but lists no deterministic types");
             return;
         }
 
-        if (patterns.IsEmpty)
+        bool anyLocalDeterministic = false;
+        foreach (var name in scope.Deterministic)
         {
-            problems.Add("rule '" + scope.Id + "' is active but none of its ambient symbols resolves in this project");
+            if (!start.Compilation.GetTypesByMetadataName(name).IsEmpty)
+            {
+                anyLocalDeterministic = true;
+            }
+            else if (!TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
+            {
+                problems.Add("rule '" + scope.Id + "' names deterministic type '" + name + "', which does not resolve in this project");
+            }
+        }
+
+        if (scope.Symbols.IsEmpty)
+        {
+            problems.Add("rule '" + scope.Id + "' is active but lists no ambient symbols");
+            return;
+        }
+
+        var patternBuilder = ImmutableArray.CreateBuilder<SymbolPattern>(scope.Symbols.Length);
+        foreach (var symbolText in scope.Symbols)
+        {
+            var resolved = SymbolPattern.Resolve(start.Compilation, symbolText);
+            if (resolved is null)
+            {
+                problems.Add("rule '" + scope.Id + "' names ambient symbol '" + symbolText + "', which does not resolve in this project");
+            }
+            else
+            {
+                patternBuilder.Add(resolved);
+            }
+        }
+
+        var patterns = patternBuilder.ToImmutable();
+        if (!anyLocalDeterministic || patterns.IsEmpty)
+        {
             return;
         }
 

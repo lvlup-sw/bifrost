@@ -61,4 +61,31 @@ internal static class TypeNames
     /// <returns>The attribute, or <see langword="null"/>.</returns>
     public static AttributeData? Attribute(ISymbol symbol, string attributeName) =>
         symbol.GetAttributes().FirstOrDefault(attribute => attribute.AttributeClass is { } type && FullName(type) == attributeName);
+
+    /// <summary>
+    /// Tells whether <paramref name="metadataName"/> belongs to another project in <paramref name="scope"/> that
+    /// <paramref name="compilation"/> neither builds nor references, matching the longest scoped project prefix so
+    /// overlapping assembly names such as <c>Bifrost</c> and <c>Bifrost.Durable</c> never shadow each other.
+    /// </summary>
+    /// <param name="compilation">The active compilation.</param>
+    /// <param name="scope">The rule scope.</param>
+    /// <param name="metadataName">The fully qualified metadata name.</param>
+    /// <returns><see langword="true"/> when the type belongs to an unreferenced sibling project in the scope.</returns>
+    public static bool BelongsToUnreferencedScopedProject(
+        Compilation compilation,
+        Bifrost.Analyzers.Configuration.RuleScope scope,
+        string metadataName)
+    {
+        var ownerProject = scope.Projects
+            .Where(project => metadataName.StartsWith(project + ".", System.StringComparison.Ordinal))
+            .OrderByDescending(project => project.Length)
+            .FirstOrDefault();
+        if (ownerProject is null)
+        {
+            return false;
+        }
+
+        return !string.Equals(ownerProject, compilation.AssemblyName, System.StringComparison.Ordinal)
+            && !compilation.ReferencedAssemblyNames.Any(reference => string.Equals(reference.Name, ownerProject, System.StringComparison.Ordinal));
+    }
 }

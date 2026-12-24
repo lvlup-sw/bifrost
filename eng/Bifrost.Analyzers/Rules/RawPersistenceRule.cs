@@ -30,17 +30,53 @@ internal static class RawPersistenceRule
     /// <param name="problems">Receives configuration problems.</param>
     public static void Register(CompilationStartAnalysisContext start, RuleScope scope, RuleReporter reporter, List<string> problems)
     {
-        var restrictions = scope.Restrictions
-            .Select(restriction => new Resolved(
-                SymbolPattern.ResolveAll(start.Compilation, restriction.Symbols),
+        if (scope.Restrictions.IsEmpty)
+        {
+            problems.Add("rule '" + scope.Id + "' is active but lists no restrictions");
+            return;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<Resolved>(scope.Restrictions.Length);
+        foreach (var restriction in scope.Restrictions)
+        {
+            if (restriction.Symbols.IsEmpty)
+            {
+                problems.Add("rule '" + scope.Id + "' has a restriction that lists no symbols");
+            }
+
+            var patternBuilder = ImmutableArray.CreateBuilder<SymbolPattern>(restriction.Symbols.Length);
+            foreach (var symbolText in restriction.Symbols)
+            {
+                var resolved = SymbolPattern.Resolve(start.Compilation, symbolText);
+                if (resolved is null)
+                {
+                    problems.Add("rule '" + scope.Id + "' names restricted symbol '" + symbolText + "', which does not resolve in this project");
+                }
+                else
+                {
+                    patternBuilder.Add(resolved);
+                }
+            }
+
+            foreach (var owner in restriction.Owners)
+            {
+                if (start.Compilation.GetTypesByMetadataName(owner).IsEmpty
+                    && !TypeNames.BelongsToUnreferencedScopedProject(start.Compilation, scope, owner))
+                {
+                    problems.Add("rule '" + scope.Id + "' names owner type '" + owner + "', which does not resolve in this project");
+                }
+            }
+
+            builder.Add(new Resolved(
+                patternBuilder.ToImmutable(),
                 new HashSet<string>(restriction.Owners, StringComparer.Ordinal),
                 restriction.Owners.IsEmpty ? "no type" : string.Join(" or ", restriction.Owners),
-                restriction.EntryPoint))
-            .ToImmutableArray();
+                restriction.EntryPoint));
+        }
 
-        if (restrictions.IsEmpty || restrictions.All(restriction => restriction.Patterns.IsEmpty))
+        var restrictions = builder.ToImmutable();
+        if (restrictions.All(restriction => restriction.Patterns.IsEmpty))
         {
-            problems.Add("rule '" + scope.Id + "' is active but none of its restricted symbols resolves in this project");
             return;
         }
 

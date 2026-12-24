@@ -308,6 +308,28 @@ public class NpgsqlBoundaryInventoryTests
         await Assert.That(problems.Any(p => p.Contains("appears 2 times", StringComparison.Ordinal))).IsTrue();
         await Assert.That(problems.Any(p => p.Contains("empty reason", StringComparison.Ordinal))).IsTrue();
         await Assert.That(problems.Any(p => p.Contains("no rules", StringComparison.Ordinal))).IsTrue();
+
+        var duplicateBoundaryRule = new[]
+        {
+            template with { Id = "EX-910", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Rules = ["BFI001"] },
+            template with { Id = "EX-911", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Rules = ["BFI001"] },
+        };
+        await Assert.That(ConventionExceptions.Malformed(duplicateBoundaryRule).Any(p => p.Contains("repeats rule BFI001", StringComparison.Ordinal))).IsTrue();
+
+        var distinctModuleRule = new[]
+        {
+            template with { Id = "EX-910", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Module = "Bifrost.Durable.Workflow.FirstType", Rules = ["BFI001"] },
+            template with { Id = "EX-911", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Module = "Bifrost.Durable.Workflow.SecondType", Rules = ["BFI001"] },
+        };
+        await Assert.That(ConventionExceptions.Malformed(distinctModuleRule)).IsEmpty();
+
+        var staleFileProblems = ConventionExceptions.Stale(
+            [template with { Id = "EX-912", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Rules = ["BFI001"] }],
+            exists: _ => true,
+            ownerResolves: (_, _) => true,
+            fileUsesPersistence: _ => false);
+        await Assert.That(staleFileProblems).HasCount().EqualTo(1);
+        await Assert.That(staleFileProblems[0]).Contains("EX-912");
     }
 
     private static bool Exists(string path) =>

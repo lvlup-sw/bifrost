@@ -193,19 +193,21 @@ internal static class ConventionExceptions
     }
 
     /// <summary>
-    /// Lists each exception whose boundary no longer exists, or whose accountable module does not resolve inside the
-    /// boundary, so its owner is stale. A module resolves when it is the name of a project file in the boundary, or a
-    /// namespace-qualified type that a source file in the boundary declares.
+    /// Lists each exception whose boundary no longer exists, whose accountable module does not resolve inside the
+    /// boundary, or whose file-scoped <c>BFI001</c> exemption covers a source file with no persistence symbols.
     /// </summary>
     /// <param name="exceptions">The exception list.</param>
     /// <param name="exists">Tells whether a repo-relative path exists.</param>
     /// <param name="ownerResolves">Tells whether a module resolves inside a boundary.</param>
+    /// <param name="fileUsesPersistence">Optional predicate checking whether a file-scoped boundary uses persistence symbols.</param>
     /// <returns>One message per stale exception.</returns>
     public static IReadOnlyList<string> Stale(
         IReadOnlyList<ConventionException> exceptions,
         Func<string, bool> exists,
-        Func<string, string, bool> ownerResolves)
+        Func<string, string, bool> ownerResolves,
+        Func<string, bool>? fileUsesPersistence = null)
     {
+        var checkPersistence = fileUsesPersistence ?? FileUsesPersistenceInRepository;
         var problems = new List<string>();
         foreach (var e in exceptions)
         {
@@ -217,9 +219,35 @@ internal static class ConventionExceptions
             {
                 problems.Add($"{e.Id} names module '{e.Module}', which is not a project or a declared type in '{e.Boundary}'");
             }
+            else if (e.Boundary.EndsWith(".cs", StringComparison.Ordinal)
+                && e.Rules.Count == 1
+                && string.Equals(e.Rules[0], "BFI001", StringComparison.Ordinal)
+                && !checkPersistence(e.Boundary))
+            {
+                problems.Add($"{e.Id} exempts '{e.Boundary}' from BFI001, but the file uses no persistence symbol");
+            }
         }
 
         return problems;
+    }
+
+    /// <summary>Tells whether a repository source file names an Npgsql or ADO.NET persistence symbol.</summary>
+    /// <param name="boundary">The repo-relative source file path.</param>
+    /// <returns><see langword="true"/> when the file is not a local C# file or mentions a persistence symbol.</returns>
+    public static bool FileUsesPersistenceInRepository(string boundary)
+    {
+        var absolute = RepoTree.Absolute(boundary);
+        if (!File.Exists(absolute))
+        {
+            return true;
+        }
+
+        var text = File.ReadAllText(absolute);
+        return NpgsqlToken.IsMatch(text)
+            || Regex.IsMatch(
+                text,
+                @"\b(DbCommand|DbBatch|DbConnection|DbDataSource|CreateCommand|CreateBatch|OpenConnection|OpenConnectionAsync|ExecuteNonQuery|ExecuteNonQueryAsync|ExecuteReader|ExecuteReaderAsync|ExecuteScalar|ExecuteScalarAsync|BeginTransaction|BeginTransactionAsync|BeginBinaryImport|BeginBinaryExport)\b",
+                RegexOptions.CultureInvariant);
     }
 
     /// <summary>Tells whether a module is a project or a namespace-qualified type declared inside a repository boundary.</summary>
@@ -367,6 +395,15 @@ internal static class ConventionExceptions
         foreach (var group in exceptions.GroupBy(e => e.Id, StringComparer.Ordinal).Where(g => g.Count() > 1))
         {
             problems.Add($"id {group.Key} appears {group.Count()} times");
+        }
+
+        foreach (var group in exceptions
+            .Where(e => !string.IsNullOrWhiteSpace(e.Boundary) && !string.IsNullOrWhiteSpace(e.Module))
+            .SelectMany(e => e.Rules.Distinct(StringComparer.Ordinal).Select(rule => (e.Boundary, e.Module, Rule: rule, e.Id)))
+            .GroupBy(item => (item.Boundary, item.Module, item.Rule))
+            .Where(g => g.Count() > 1))
+        {
+            problems.Add($"boundary '{group.Key.Boundary}' (module '{group.Key.Module}') repeats rule {group.Key.Rule} across {string.Join(", ", group.Select(item => item.Id))}");
         }
 
         foreach (var e in exceptions)

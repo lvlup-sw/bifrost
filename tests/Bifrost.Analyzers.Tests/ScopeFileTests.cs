@@ -116,4 +116,40 @@ public sealed class ScopeFileTests
         await Assert.That(problems).IsEmpty();
         await Assert.That(file!.Exceptions).IsNotEmpty();
     }
+
+    [Test]
+    public async Task PartiallyUnresolvedSymbolsAndOverlappingProjectPrefixesReportBfi000()
+    {
+        const string source = """
+            namespace Fixture.Product
+            {
+                public readonly record struct RunId(System.Guid Value);
+                public sealed class KernelStore { }
+                public sealed class Planner { }
+            }
+            """;
+
+        var bfi001OwnerMissing = AnalyzerHarness.Scope(BfiCatalog.Bfi001, """
+            "restrictions": [ { "symbols": ["System.DateTime.UtcNow"], "owners": ["Fixture.Product.KernelStore", "Fixture.Product.MissingOwner"] } ]
+            """);
+        var bfi004IdentityMissing = AnalyzerHarness.Scope(BfiCatalog.Bfi004, """
+            "boundaries": ["Fixture.Product.KernelStore"], "identityTypes": ["Fixture.Product.RunId", "Fixture.Product.MissingIdentity"]
+            """);
+        var bfi005PartialMissing = AnalyzerHarness.Scope(BfiCatalog.Bfi005, """
+            "deterministic": ["Fixture.Product.Planner", "Fixture.Product.MissingPlanner"], "symbols": ["System.DateTime.UtcNow"]
+            """);
+        var overlappingPrefix = $$"""
+            { "rules": { "{{BfiCatalog.Bfi009}}": { "projects": ["Fixture", "Fixture.Product"], "closedOutcomes": ["Fixture.Product.MissingOutcome"] } } }
+            """;
+
+        var r1 = await AnalyzerHarness.RunAsync(source, bfi001OwnerMissing);
+        var r4 = await AnalyzerHarness.RunAsync(source, bfi004IdentityMissing);
+        var r5 = await AnalyzerHarness.RunAsync(source, bfi005PartialMissing);
+        var r9 = await AnalyzerHarness.RunAsync(source, overlappingPrefix);
+
+        await Assert.That(r1.Ids).Contains(BfiCatalog.Bfi000);
+        await Assert.That(r4.Ids).Contains(BfiCatalog.Bfi000);
+        await Assert.That(r5.Ids).Contains(BfiCatalog.Bfi000);
+        await Assert.That(r9.Ids).Contains(BfiCatalog.Bfi000);
+    }
 }
