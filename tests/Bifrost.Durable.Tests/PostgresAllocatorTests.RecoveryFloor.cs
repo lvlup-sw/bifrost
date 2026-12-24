@@ -49,6 +49,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             var allocator = new PostgresAllocator();
 
             var expectedRecoveryOrder = new List<Guid>(7);
+            var seededOrdinaryOrder = new List<Guid>(40);
             await using (var conn = await ds.OpenConnectionAsync(ct))
             await using (var tx = await conn.BeginTransactionAsync(ct))
             {
@@ -78,11 +79,11 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         """
                         INSERT INTO bifrost_allocation.intent
                             (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
-                             deadline, work_id, admitted_at, lease_id, lease_expires_at, ever_leased)
+                             deadline, work_id, admitted_at, lease_id, fast_lease_id, fast_claim, lease_expires_at, ever_leased)
                         VALUES ($1, $2, $3, 1, $4, $5, $6, '{}',
                                 clock_timestamp() + interval '1 hour', $7,
                                 clock_timestamp() - make_interval(secs => 60 - $8),
-                                $9,
+                                $9, $9, true,
                                 clock_timestamp() - make_interval(secs => 30 - $8),
                                 true)
                         """,
@@ -103,6 +104,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 for (int j = 0; j < 40; j++)
                 {
                     Guid invId = Guid.CreateVersion7();
+                    seededOrdinaryOrder.Add(invId);
                     string tenant = $"ord-t-{j % 4}";
                     string scope = $"ord-scope-{j}";
                     await using (var gen = new NpgsqlCommand(
@@ -151,6 +153,8 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             }
 
             var reclaimedOrder = new List<Guid>();
+            var reclaimedLeases = new List<(string Tenant, Guid WorkId, Guid LeaseId)>();
+            var claimedOrdinaryOrder = new List<Guid>();
             var drainObserved = new Dictionary<Guid, int>();
             var capturedFrames = new List<int[]>();
             int totalOrdinary = 0;
@@ -171,15 +175,41 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 remainingOrdinary -= ord.Count;
                 remainingRecovery -= rec.Count;
                 totalOrdinary += ord.Count;
+                foreach (var item in ord)
+                {
+                    claimedOrdinaryOrder.Add(item.InvocationId);
+                }
+
                 foreach (var item in rec)
                 {
                     reclaimedOrder.Add(item.WorkId);
+                    reclaimedLeases.Add((item.Tenant, item.WorkId, item.LeaseId));
                     drainObserved[item.WorkId] = drain;
                 }
             }
 
-            await Assert.That(reclaimedOrder).IsEquivalentTo(expectedRecoveryOrder);
+            await Assert.That(reclaimedOrder).IsEquivalentTo(expectedRecoveryOrder, TUnit.Assertions.Enums.CollectionOrdering.Matching);
             await Assert.That(totalOrdinary).IsEqualTo(17);
+            await Assert.That(claimedOrdinaryOrder).IsEquivalentTo(seededOrdinaryOrder.Take(17), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            await using (var verifyConn = await ds.OpenConnectionAsync(ct))
+            {
+                foreach (var (recTenant, recWorkId, recLeaseId) in reclaimedLeases)
+                {
+                    await using var journalCmd = new NpgsqlCommand(
+                        """
+                        SELECT string_agg(sequence || ':' || attempt || ':' || kind || ':' || COALESCE((lease_fingerprint = sha256(uuid_send($3)))::text, ''), ',' ORDER BY sequence)
+                        FROM bifrost_allocation.attempt_event
+                        WHERE tenant = $1 AND work_id = $2
+                        """,
+                        verifyConn);
+                    journalCmd.Parameters.AddWithValue(recTenant);
+                    journalCmd.Parameters.AddWithValue(recWorkId);
+                    journalCmd.Parameters.AddWithValue(recLeaseId);
+                    string? journal = (string?)await journalCmd.ExecuteScalarAsync(ct);
+                    await Assert.That(journal).IsEqualTo("1:1:1:false,2:1:2:,3:2:1:true");
+                }
+            }
+
             for (int k = 0; k < expectedRecoveryOrder.Count; k++)
             {
                 int bound = (k / recoveryFloor) + 1;

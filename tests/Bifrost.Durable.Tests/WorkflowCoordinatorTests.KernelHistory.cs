@@ -841,22 +841,22 @@ public sealed partial class WorkflowCoordinatorTests
     {
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         Guid runId;
+        await using (var lookupConn = await source.OpenConnectionAsync(ct))
         await using (var lookup = new NpgsqlCommand(
-            "SELECT run_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2", await source.OpenConnectionAsync(ct)))
+            "SELECT run_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2", lookupConn))
         {
             lookup.Parameters.AddWithValue(tenant);
             lookup.Parameters.AddWithValue(scope);
             runId = (Guid)(await lookup.ExecuteScalarAsync(ct))!;
-            await lookup.Connection!.DisposeAsync();
         }
 
         long legacy;
+        await using (var countConn = await source.OpenConnectionAsync(ct))
         await using (var count = new NpgsqlCommand(
-            "SELECT count(*) FROM bifrost_server.workflow_history WHERE run_id = $1", await source.OpenConnectionAsync(ct)))
+            "SELECT count(*) FROM bifrost_server.workflow_history WHERE run_id = $1", countConn))
         {
             count.Parameters.AddWithValue(runId);
             legacy = (long)(await count.ExecuteScalarAsync(ct))!;
-            await count.Connection!.DisposeAsync();
         }
 
         await using var counted = ExchangeCounter.Open(baseConn);

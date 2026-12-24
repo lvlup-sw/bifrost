@@ -120,6 +120,12 @@ internal static partial class RecoveryPostgresSnapshot
                 SELECT p.tenant, p.graph_digest FROM bifrost_server.portable_program_pointer AS p WHERE p.service_schema = $1
                 UNION
                 SELECT r.tenant, r.graph_digest FROM bifrost_server.workflow_run AS r WHERE r.service_schema = $1 AND r.format = 4
+                UNION
+                SELECT r.tenant, r.graph_digest
+                FROM bifrost_server.workflow_run AS r
+                JOIN bifrost_server.portable_program AS pp0 ON pp0.tenant = r.tenant AND pp0.graph_digest = r.graph_digest
+                WHERE r.service_schema = $1
+                  AND r.status NOT IN ('Completed', 'Succeeded', 'Failed', 'Cancelled')
             )
             SELECT n.tenant, n.graph_digest, pp.program
             FROM needed AS n

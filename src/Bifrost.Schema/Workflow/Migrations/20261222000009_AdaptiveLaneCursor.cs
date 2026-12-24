@@ -202,7 +202,9 @@ internal sealed class AdaptiveLaneCursor : Microsoft.EntityFrameworkCore.Migrati
                 text[],
                 uuid[],
                 interval,
-                boolean DEFAULT false)
+                boolean DEFAULT false,
+                p_recovery_installation text DEFAULT NULL,
+                p_recovery_epoch bigint DEFAULT NULL)
             RETURNS TABLE (o_all_applied boolean, o_rotated_at timestamptz)
             LANGUAGE plpgsql
             SET enable_seqscan = off
@@ -215,6 +217,10 @@ internal sealed class AdaptiveLaneCursor : Microsoft.EntityFrameworkCore.Migrati
                 v_eligible integer := 0;
                 v_now timestamptz;
             BEGIN
+                IF p_recovery_installation IS NOT NULL THEN
+                    PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+                END IF;
+
                 IF v_expected = 0 THEN
                     RETURN QUERY SELECT true, clock_timestamp();
                     RETURN;

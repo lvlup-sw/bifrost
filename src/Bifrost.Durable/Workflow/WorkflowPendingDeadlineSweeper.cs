@@ -382,7 +382,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
             if (planned.LeaveAlone || planned.Transition is not { } transition || activations is null ||
                 (transition.NextIntent is { } next && routes?.Find(carried.GraphDigest, next.Job) is { } nextRoute &&
-                    EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits)))
+                    EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
+                    (transactions?.EmbeddedKernel is not { } embedded ||
+                        !embedded.TryGetPoolKernel(transition.TargetPool ?? carrier.Pool, out _))))
             {
                 continue;
             }

@@ -47,14 +47,17 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
             SET jit = off
             AS $fn$
             DECLARE
-                v_now timestamptz := clock_timestamp();
-                v_replica_id smallint := bifrost_allocation.intern_claim_replica(nullif(current_setting('application_name', true), ''));
+                v_now timestamptz;
+                v_app_name text := nullif(current_setting('application_name', true), '');
+                v_replica_id bigint := bifrost_allocation.intern_claim_replica(v_app_name);
+                v_rec_tids tid[];
+                v_ord_intent_tids tid[];
+                v_ord_pending_tids tid[];
                 v_rec_avail integer := 0;
                 v_ord_avail integer := 0;
                 v_ord_take integer := 0;
                 v_rec_take integer := 0;
                 v_cursor text;
-                v_last_ord_tenant text;
             BEGIN
                 IF p_recovery_floor <= 0 OR p_recovery_floor >= p_batch_cap THEN
                     RAISE EXCEPTION 'Recovery selection floor F (%) must satisfy 0 < F < B (%)', p_recovery_floor, p_batch_cap
@@ -70,6 +73,7 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 ON CONFLICT (pool) DO NOTHING;
 
                 PERFORM 1 FROM bifrost_allocation.pool WHERE pool = p_pool FOR NO KEY UPDATE;
+                v_now := clock_timestamp();
 
                 INSERT INTO bifrost_allocation.pool_ordinary_cursor (pool, last_tenant, updated_at)
                 VALUES (p_pool, NULL, v_now)
@@ -80,30 +84,51 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 WHERE pool = p_pool
                 FOR UPDATE;
 
-                SELECT count(*)::integer INTO v_rec_avail
+                SELECT array_agg(rc.tid ORDER BY rc.ord)
+                INTO v_rec_tids
                 FROM (
-                    SELECT 1
-                    FROM bifrost_allocation.intent AS i
-                    WHERE i.pool = p_pool
-                      AND i.work_id IS NOT NULL
-                      AND i.outcome_kind IS NULL
-                      AND i.lease_expires_at IS NOT NULL
-                      AND i.lease_expires_at <= v_now
-                    LIMIT p_batch_cap
-                ) AS rec_cap;
+                    SELECT i.ctid AS tid,
+                           row_number() OVER (ORDER BY i.lease_expires_at ASC, i.admitted_at ASC, i.work_id ASC) AS ord
+                    FROM (
+                        SELECT i0.ctid, i0.lease_expires_at, i0.admitted_at, i0.work_id
+                        FROM bifrost_allocation.intent AS i0
+                        WHERE i0.pool = p_pool
+                          AND i0.work_id IS NOT NULL
+                          AND i0.outcome_kind IS NULL
+                          AND i0.lease_expires_at IS NOT NULL
+                          AND i0.lease_expires_at <= v_now
+                        ORDER BY i0.lease_expires_at ASC, i0.admitted_at ASC, i0.work_id ASC
+                        LIMIT p_batch_cap
+                        FOR UPDATE OF i0 SKIP LOCKED
+                    ) AS i
+                ) AS rc;
+                v_rec_avail := COALESCE(cardinality(v_rec_tids), 0);
 
-                SELECT count(*)::integer INTO v_ord_avail
+                SELECT array_agg(oc.intent_tid ORDER BY oc.ord),
+                       array_agg(oc.pending_tid ORDER BY oc.ord)
+                INTO v_ord_intent_tids, v_ord_pending_tids
                 FROM (
-                    SELECT 1
-                    FROM bifrost_allocation.workflow_pending AS wp
-                    JOIN bifrost_allocation.intent AS i
-                      ON i.tenant = wp.tenant AND i.invocation_id = wp.invocation_id
-                    WHERE wp.pool = p_pool
-                      AND i.work_id IS NULL
-                      AND i.outcome_kind IS NULL
-                      AND i.deadline > v_now
-                    LIMIT p_batch_cap
-                ) AS ord_cap;
+                    SELECT o.intent_tid,
+                           o.pending_tid,
+                           row_number() OVER (ORDER BY o.pending_pos ASC) AS ord
+                    FROM (
+                        SELECT i0.ctid AS intent_tid,
+                               wp0.ctid AS pending_tid,
+                               wp0.position AS pending_pos
+                        FROM bifrost_allocation.workflow_pending AS wp0
+                        JOIN bifrost_allocation.intent AS i0
+                          ON i0.tenant = wp0.tenant AND i0.invocation_id = wp0.invocation_id
+                        WHERE wp0.pool = p_pool
+                          AND i0.work_id IS NULL
+                          AND i0.outcome_kind IS NULL
+                          AND i0.deadline > v_now
+                          AND (i0.first_grant_after IS NULL OR i0.first_grant_after <= v_now)
+                        ORDER BY wp0.position ASC
+                        LIMIT p_batch_cap
+                        FOR UPDATE OF i0, wp0 SKIP LOCKED
+                    ) AS o
+                ) AS oc;
+                v_ord_avail := COALESCE(cardinality(v_ord_intent_tids), 0);
 
                 v_ord_take := least(v_ord_avail, p_batch_cap - least(p_recovery_floor, v_rec_avail));
                 v_rec_take := least(v_rec_avail, p_batch_cap - v_ord_take);
@@ -114,37 +139,64 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
 
                 IF v_rec_take > 0 THEN
                     RETURN QUERY
-                    WITH rec_lock AS MATERIALIZED (
-                        SELECT i.ctid AS tid,
-                               i.lease_expires_at,
-                               i.admitted_at,
-                               i.work_id
-                        FROM bifrost_allocation.intent AS i
-                        WHERE i.pool = p_pool
-                          AND i.work_id IS NOT NULL
-                          AND i.outcome_kind IS NULL
-                          AND i.lease_expires_at IS NOT NULL
-                          AND i.lease_expires_at <= v_now
-                        ORDER BY i.lease_expires_at ASC, i.admitted_at ASC, i.work_id ASC
-                        LIMIT v_rec_take
-                        FOR UPDATE OF i SKIP LOCKED
+                    WITH rec_pick AS MATERIALIZED (
+                        SELECT u.tid,
+                               u.ord,
+                               i0.tenant,
+                               i0.work_id,
+                               i0.lease_id AS prior_lease,
+                               i0.fast_lease_id,
+                               i0.admitted_at AS granted_at,
+                               gen_random_uuid() AS new_lid
+                        FROM unnest(v_rec_tids[1:v_rec_take]) WITH ORDINALITY AS u(tid, ord)
+                        JOIN bifrost_allocation.intent AS i0 ON i0.ctid = u.tid
                     ),
-                    rec_pick AS MATERIALIZED (
-                        SELECT rl.tid,
-                               gen_random_uuid() AS new_lid,
-                               row_number() OVER (ORDER BY rl.lease_expires_at ASC, rl.admitted_at ASC, rl.work_id ASC) AS ord
-                        FROM rec_lock AS rl
+                    tracked AS MATERIALIZED (
+                        SELECT rp.tid,
+                               rp.ord,
+                               rp.tenant,
+                               rp.work_id,
+                               rp.prior_lease,
+                               rp.fast_lease_id,
+                               rp.granted_at,
+                               rp.new_lid,
+                               (rp.prior_lease IS NOT NULL AND a.lease_fingerprint IS NOT NULL AND a.lease_fingerprint = sha256(uuid_send(rp.prior_lease))) AS observed_expiration,
+                               COALESCE(a.sequence, 0) AS seq,
+                               COALESCE(a.attempt, 0) AS att,
+                               (rp.fast_lease_id IS NOT NULL AND NOT EXISTS (
+                                   SELECT 1 FROM bifrost_allocation.attempt_event AS ae WHERE ae.tenant = rp.tenant AND ae.work_id = rp.work_id)) AS virtual_head
+                        FROM rec_pick AS rp
+                        LEFT JOIN LATERAL (
+                            SELECT rj.sequence, rj.attempt, rj.lease_fingerprint
+                            FROM bifrost_allocation.read_attempt_journal(rp.tenant, rp.work_id) AS rj
+                            ORDER BY rj.sequence DESC
+                            LIMIT 1
+                        ) AS a ON true
                     ),
-                    rec_upd AS (
+                    rec_upd AS MATERIALIZED (
                         UPDATE bifrost_allocation.intent AS i
-                        SET lease_id = rp.new_lid,
+                        SET fast_claim = false,
+                            lease_id = t.new_lid,
                             lease_expires_at = v_now + p_lease_duration,
                             ever_leased = true,
                             last_claim_at = v_now,
                             last_claim_replica_id = v_replica_id
-                        FROM rec_pick AS rp
-                        WHERE i.ctid = rp.tid
-                        RETURNING i.tenant, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, i.admitted_at, i.payload, rp.ord
+                        FROM tracked AS t
+                        WHERE i.ctid = t.tid
+                        RETURNING i.tenant, i.invocation_id, i.work_id, i.lease_id, i.lease_expires_at, i.admitted_at, i.payload, t.ord
+                    ),
+                    rec_journal AS (
+                        INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, replica)
+                        SELECT t.tenant, t.work_id, 1, 1, 1::smallint, t.granted_at, sha256(uuid_send(t.fast_lease_id)), NULL::text
+                        FROM tracked AS t
+                        WHERE t.virtual_head
+                        UNION ALL
+                        SELECT t.tenant, t.work_id, t.seq + 1, t.att, 2::smallint, v_now, NULL::bytea, NULL::text
+                        FROM tracked AS t
+                        WHERE t.observed_expiration
+                        UNION ALL
+                        SELECT t.tenant, t.work_id, t.seq + CASE WHEN t.observed_expiration THEN 2 ELSE 1 END, t.att + 1, 1::smallint, v_now, sha256(uuid_send(t.new_lid)), v_app_name
+                        FROM tracked AS t
                     )
                     SELECT 1::smallint, ru.tenant, ru.invocation_id, ru.work_id, ru.lease_id, ru.lease_expires_at, v_cursor, ru.admitted_at, ru.payload
                     FROM rec_upd AS ru
@@ -153,28 +205,14 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
 
                 IF v_ord_take > 0 THEN
                     RETURN QUERY
-                    WITH ord_lock AS MATERIALIZED (
-                        SELECT i.ctid AS intent_tid,
-                               wp.ctid AS pending_tid,
-                               wp.position AS pending_pos
-                        FROM bifrost_allocation.workflow_pending AS wp
-                        JOIN bifrost_allocation.intent AS i
-                          ON i.tenant = wp.tenant AND i.invocation_id = wp.invocation_id
-                        WHERE wp.pool = p_pool
-                          AND i.work_id IS NULL
-                          AND i.outcome_kind IS NULL
-                          AND i.deadline > v_now
-                        ORDER BY wp.position ASC
-                        LIMIT v_ord_take
-                        FOR UPDATE OF i, wp SKIP LOCKED
-                    ),
-                    ord_pick AS MATERIALIZED (
-                        SELECT ol.intent_tid,
-                               ol.pending_tid,
-                               bifrost_allocation.work_uuid_v7(v_now, (row_number() OVER (ORDER BY ol.pending_pos ASC))::integer) AS wid,
+                    WITH ord_pick AS MATERIALIZED (
+                        SELECT u.intent_tid,
+                               u.pending_tid,
+                               bifrost_allocation.work_uuid_v7(v_now, u.ord::integer) AS wid,
                                gen_random_uuid() AS lid,
-                               row_number() OVER (ORDER BY ol.pending_pos ASC) AS ord
-                        FROM ord_lock AS ol
+                               u.ord
+                        FROM unnest(v_ord_intent_tids[1:v_ord_take], v_ord_pending_tids[1:v_ord_take])
+                             WITH ORDINALITY AS u(intent_tid, pending_tid, ord)
                     ),
                     ord_upd AS MATERIALIZED (
                         UPDATE bifrost_allocation.intent AS i

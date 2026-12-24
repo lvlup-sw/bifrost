@@ -952,6 +952,11 @@ public sealed class WorkflowKernelLaneProtocolTests
 
         await Assert.That(db.Exchanges - exchanges).IsEqualTo(0);
         await Assert.That(await db.TextAsync(Census)).IsEqualTo(before);
+        await Assert.That(CarrierIntent.TryReadKernelPayload(
+            "{\"bifrost.kernel.run\":{\"w\":\"flow\",\"v\":\"bad\",\"s\":\"a\"}}",
+            out _,
+            out _,
+            out _)).IsFalse();
         await Assert.That(Describe(await kernel.CrossPoolPreparedAsync(new LeasedRun("a", 1, 1, U(102), U(103)), target, U(110))))
             .IsEqualTo("carried").Because("the same intent with the prepared invocation is carried");
     }

@@ -262,7 +262,7 @@ internal sealed class CarrierIntent
             if (!document.RootElement.TryGetProperty("bifrost.kernel.run", out var key) ||
                 key.ValueKind != System.Text.Json.JsonValueKind.Object ||
                 !key.TryGetProperty("w", out var name) || name.ValueKind != System.Text.Json.JsonValueKind.String ||
-                !key.TryGetProperty("v", out var version) || !version.TryGetInt32(out workflowVersion) ||
+                !key.TryGetProperty("v", out var version) || version.ValueKind != System.Text.Json.JsonValueKind.Number || !version.TryGetInt32(out workflowVersion) ||
                 !key.TryGetProperty("s", out var runScope) || runScope.ValueKind != System.Text.Json.JsonValueKind.String)
             {
                 workflowVersion = 0;

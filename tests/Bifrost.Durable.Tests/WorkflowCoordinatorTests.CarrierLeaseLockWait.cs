@@ -1997,7 +1997,7 @@ public sealed partial class WorkflowCoordinatorTests
             await host.WaitForAsync("the deadline of the pending row of " + runB.Scope, async () =>
                 await ScalarTextAsync(
                     connection,
-                    "SELECT bool_and(dispatch_deadline <= clock_timestamp()) FROM bifrost_allocation.workflow_pending WHERE pool = $1",
+                    "SELECT COALESCE(bool_and(dispatch_deadline <= clock_timestamp()), true) FROM bifrost_allocation.workflow_pending WHERE pool = $1",
                     ct,
                     carrierPool) == bool.TrueString
                     ? Guid.Empty
@@ -2588,7 +2588,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "caller" => (EdgeKind.Success, 35, "1/2/0"),
                 "fork" => (EdgeKind.Success, 2525, "3/3/0"),
                 "subworkflow" => (EdgeKind.Success, 26015, "2/2/0"),
-                "compensation" => (EdgeKind.Failure, settled.State.GetInt32(), "1/2/0"),
+                "compensation" => (EdgeKind.Failure, 161, "1/2/0"),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind)),
             };
             await Assert.That(settled.TerminalOutcome).IsEqualTo(outcome).Because(kind);
@@ -2610,6 +2610,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (kind == "compensation")
             {
                 await Assert.That(completed.Keys.Count(input => input < 5)).IsEqualTo(1).Because("the compensation of the first step ran once");
+                await Assert.That(completed.GetValueOrDefault(1)).IsEqualTo(1).Because("the compensation input 1 executed once");
                 await Assert.That(completed.GetValueOrDefault(15)).IsEqualTo(1).Because("the failed step ran once");
             }
             else

@@ -76,8 +76,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private readonly ConcurrentDictionary<string, EmbeddedPoolKernel> poolKernels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ActivationId, VersionedKey Workflow), KernelGraphEligibility> eligibilityCache = new();
     private readonly ConcurrentDictionary<VersionedKey, ScopeModeTracker> scopeModeTrackers = new();
+    private sealed record CarriedGrantAddress(DispatchAddress Address, AllocatedWorkGrant OwnerGrant);
+
     private readonly ConcurrentDictionary<Guid, ActiveKernelLease> activeLeases = new();
-    private readonly ConcurrentDictionary<Guid, DispatchAddress> carriedAddresses = new();
+    private readonly ConcurrentDictionary<Guid, CarriedGrantAddress> carriedAddresses = new();
     private readonly ConcurrentDictionary<long, Task> runningTasks = new();
     private readonly ConcurrentDictionary<string, (bool Timed, bool Reclaim)> pendingResweepPools = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim sweepGate = new(1, 1);
@@ -493,14 +495,56 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    private readonly TaskCompletionSource startupSweepDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal async Task WaitForIdleAsync(CancellationToken cancellationToken)
+    {
+        if (this.ExecuteTask is not null && this.isReady && this.dataSource is not null)
+        {
+            await this.startupSweepDone.Task.WaitAsync(cancellationToken);
+        }
+
+        while (true)
+        {
+            await this.sweepGate.WaitAsync(cancellationToken);
+            this.sweepGate.Release();
+
+            var active = this.runningTasks.Values.ToArray();
+            if (active.Length > 0)
+            {
+                await Task.WhenAll(active).WaitAsync(cancellationToken);
+                continue;
+            }
+
+            if (this.CurrentGeneration is { DetachedCount: > 0 } current)
+            {
+                await current.DrainAsync().WaitAsync(cancellationToken);
+                continue;
+            }
+
+            if (this.pendingResweepPools.IsEmpty && this.runningTasks.IsEmpty)
+            {
+                return;
+            }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!this.isReady || this.dataSource is null)
         {
+            this.startupSweepDone.TrySetResult();
             return;
         }
 
-        await this.SweepAllPoolsAsync(reclaimExpired: true, stoppingToken);
+        try
+        {
+            await this.SweepAllPoolsAsync(reclaimExpired: true, stoppingToken);
+        }
+        finally
+        {
+            this.startupSweepDone.TrySetResult();
+        }
 
         TimeSpan interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, this.leaseDuration.Ticks / 3));
         using var timer = new PeriodicTimer(interval, clock);
@@ -1128,9 +1172,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 await this.RefreshCarrierPoolTimedWakeAsync(poolKernel, cancellationToken);
             }
 
+            if (poolKernel.HasQueuedCarrierStarts)
+            {
+                _ = await this.DrainQueuedCarrierStartsOnPoolAsync(poolKernel, cancellationToken);
+            }
+
             if (!poolKernel.Supervised)
             {
                 await this.TakeCarriedStepsAsync(poolKernel, refreshTimedHorizon, cancellationToken);
+                if (poolKernel.HasQueuedCarrierStarts &&
+                    await this.DrainQueuedCarrierStartsOnPoolAsync(poolKernel, cancellationToken) > 0)
+                {
+                    await this.TakeCarriedStepsAsync(poolKernel, refreshTimedHorizon, cancellationToken);
+                }
             }
 
             return;
@@ -1334,14 +1388,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 }
 
                 step.Grant.ResidentPayload = hydrated;
-                this.carriedAddresses[step.Grant.WorkId] = carried.Address;
+                var addressEntry = new CarriedGrantAddress(carried.Address, step.Grant);
+                this.carriedAddresses[step.Grant.WorkId] = addressEntry;
                 if (poolKernel.DispatchWithAlreadyReservedSlot(step.Grant))
                 {
                     dispatched++;
                 }
                 else
                 {
-                    this.carriedAddresses.TryRemove(step.Grant.WorkId, out _);
+                    this.carriedAddresses.TryRemove(new KeyValuePair<Guid, CarriedGrantAddress>(step.Grant.WorkId, addressEntry));
                 }
             }
         }
@@ -1353,6 +1408,81 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 poolKernel.SlotTracker.Release(unused);
             }
         }
+    }
+
+    private async Task<int> DrainQueuedCarrierStartsOnPoolAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
+    {
+        if (!poolKernel.HasQueuedCarrierStarts)
+        {
+            return 0;
+        }
+
+        var candidates = await poolKernel.ReadQueuedCarrierStartsAsync(poolKernel.PoolName, 32, cancellationToken);
+        if (candidates.Count == 0)
+        {
+            poolKernel.ClearQueuedCarrierStarts();
+            return 0;
+        }
+
+        int admitted = 0;
+        bool stillBlocked = false;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var candidate = candidates[i];
+            if (this.TryReconstructRecoveredStepPayload(candidate, out var payload) != PayloadReconstructionStatus.Success ||
+                payload is null)
+            {
+                continue;
+            }
+
+            EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)
+                ? null
+                : JsonSerializer.Deserialize(candidate.StagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+            var carrier = this.CarrierFor(
+                poolKernel,
+                candidate.Grant.Tenant,
+                candidate.Run,
+                payload.Intent,
+                staged?.InheritedEffectId,
+                continuation: false);
+            if (carrier is null)
+            {
+                continue;
+            }
+
+            short code = await poolKernel.TryAdmitQueuedCarrierStartAsync(
+                poolKernel.PoolName,
+                candidate.Grant.Tenant,
+                candidate.Run,
+                candidate.Revision,
+                candidate.Grant.InvocationId,
+                carrier,
+                cancellationToken);
+            if (code == 1)
+            {
+                admitted++;
+            }
+            else if (code == 17)
+            {
+                stillBlocked = true;
+            }
+        }
+
+        if (!stillBlocked && candidates.Count < 32)
+        {
+            poolKernel.ClearQueuedCarrierStarts();
+        }
+        else if (stillBlocked && poolKernel.Supervised)
+        {
+            poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddMilliseconds(25), notifyPeers: false);
+        }
+
+        if (admitted > 0 && !poolKernel.Supervised)
+        {
+            poolKernel.CarrierHint = true;
+        }
+
+        return admitted;
     }
 
     private async Task DrainDueSleepsOnPoolAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
@@ -2174,12 +2304,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return;
                 }
 
-                if (!currentGrant.KernelLease && this.carriedAddresses.TryGetValue(currentGrant.WorkId, out var carriedAddress))
+                if (!currentGrant.KernelLease && this.carriedAddresses.TryGetValue(currentGrant.WorkId, out var carriedEntry))
                 {
                     var settleClaim = new WorkflowKernel.CarrierStepClaim(
                         kernelRun,
                         payload.ExpectedRunRevision,
-                        carriedAddress,
+                        carriedEntry.Address,
                         new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(currentGrant.WorkId), WorkflowKernel.LeaseId.From(currentLease.LeaseId)));
                     var settlement = await this.SettleCarriedOutcomeCoreAsync(
                         poolKernel,
@@ -2594,16 +2724,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (trackedLease is not null)
             {
                 this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveKernelLease>(trackedLease.WorkId, trackedLease));
-                if (!this.carriedAddresses.IsEmpty)
-                {
-                    this.carriedAddresses.TryRemove(trackedLease.WorkId, out _);
-                }
+                this.RemoveOwnedCarriedAddress(trackedLease.WorkId, initialRootGrant);
             }
 
-            if (!this.carriedAddresses.IsEmpty)
-            {
-                this.carriedAddresses.TryRemove(initialRootGrant.WorkId, out _);
-            }
+            this.RemoveOwnedCarriedAddress(initialRootGrant.WorkId, initialRootGrant);
 
             if (localSlotOwned)
             {
@@ -2907,7 +3031,21 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             string nextPoolName = transition.TargetPool ?? poolKernel.PoolName;
             bool samePool = string.Equals(nextPoolName, poolKernel.PoolName, StringComparison.Ordinal);
-            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached))
+            bool fairnessKeyChanged = false;
+            if (samePool &&
+                poolKernel.ConfiguredAllocationLimits.FairnessKey is not null &&
+                transition.NextIntent is { } nextIntent &&
+                this.routes is not null)
+            {
+                string currentFairnessKey = (CarrierIntent.TryReadKernelSelection(lease.Payload, out var pinned) ? pinned.FairnessKey : null)
+                    ?? this.routes.ProjectFairnessKey(run.GraphDigest, payload.Intent.Job, payload.Intent.InputBytes.AsSpan())
+                    ?? string.Empty;
+                string nextFairnessKey = this.routes.ProjectFairnessKey(run.GraphDigest, nextIntent.Job, nextIntent.InputBytes.AsSpan())
+                    ?? string.Empty;
+                fairnessKeyChanged = !string.Equals(currentFairnessKey, nextFairnessKey, StringComparison.Ordinal);
+            }
+
+            if (this.TryGetPoolKernel(nextPoolName, out var targetPoolKernel) && (!samePool || detached || fairnessKeyChanged))
             {
                 holder?.Tracked.InTransition = true;
                 var (crossApplied, crossNext, crossCarried) = await this.TryTransferStepHandoffAsync(
@@ -3593,13 +3731,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         TimeSpan? grantDelay = firstGrantDelay is { Ticks: > 0 } least
             ? (pinnedDelay is { } pinned && pinned > least ? pinned : least)
             : pinnedDelay;
+        var route = dispatchRoutes.Find(run.GraphDigest, next.Job);
+        var effectivePending = route is { } foundRoute
+            ? target.ConfiguredPendingLimits with
+            {
+                RoutePerTenant = foundRoute.Pending.RoutePerTenant ?? target.ConfiguredPendingLimits.RoutePerTenant,
+                ClassWatermarks = foundRoute.Pending.ClassWatermarks ?? target.ConfiguredPendingLimits.ClassWatermarks,
+                TenantClassWatermarks = foundRoute.Pending.TenantClassWatermarks ?? target.ConfiguredPendingLimits.TenantClassWatermarks,
+            }
+            : target.ConfiguredPendingLimits;
         return CarrierIntent.For(
             request,
-            target.ConfiguredPendingLimits,
+            effectivePending,
             limits,
             window,
             grantDelay,
-            dispatchRoutes.Find(run.GraphDigest, next.Job)?.Priority ?? 0);
+            route?.Priority ?? 0);
     }
 
     /// <summary>
@@ -3747,17 +3894,27 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// that holds a kernel lease. It is also null when a test set the broken control
     /// <see cref="WorkflowKernel.CarrierRetryOnRunRow"/>, so the step sends the forms of a kernel lease as before.
     /// </summary>
+    private void RemoveOwnedCarriedAddress(Guid workId, AllocatedWorkGrant ownerGrant)
+    {
+        if (!this.carriedAddresses.IsEmpty &&
+            this.carriedAddresses.TryGetValue(workId, out var current) &&
+            ReferenceEquals(current.OwnerGrant, ownerGrant))
+        {
+            this.carriedAddresses.TryRemove(new KeyValuePair<Guid, CarriedGrantAddress>(workId, current));
+        }
+    }
+
     private WorkflowKernel.CarrierStepClaim? CarrierClaimOf(
         EmbeddedPoolKernel poolKernel,
         AllocatedWorkGrant grant,
         AllocationLease lease,
         WorkflowKernel.Run run,
         int expectedRevision) =>
-        !grant.KernelLease && !poolKernel.CarrierRetryOnRunRow && this.carriedAddresses.TryGetValue(grant.WorkId, out var address)
+        !grant.KernelLease && !poolKernel.CarrierRetryOnRunRow && this.carriedAddresses.TryGetValue(grant.WorkId, out var carriedEntry)
             ? new WorkflowKernel.CarrierStepClaim(
                 run,
                 expectedRevision,
-                address,
+                carriedEntry.Address,
                 new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))
             : null;
 
@@ -3774,10 +3931,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return;
         }
 
-        if (this.carriedAddresses.TryGetValue(grant.WorkId, out var address))
+        if (this.carriedAddresses.TryGetValue(grant.WorkId, out var carriedEntry))
         {
             _ = await poolKernel.ReleaseCarriersAsync(
-                [(address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
+                [(carriedEntry.Address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
             poolKernel.CarrierHint = true;
         }
     }
@@ -3788,10 +3945,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// </summary>
     private async Task ExpireOwnedLeaseAsync(EmbeddedPoolKernel poolKernel, ActiveKernelLease lease)
     {
-        if (this.carriedAddresses.TryGetValue(lease.WorkId, out var address))
+        if (this.carriedAddresses.TryGetValue(lease.WorkId, out var carriedEntry))
         {
             _ = await poolKernel.ReleaseCarriersAsync(
-                [(address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(lease.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
+                [(carriedEntry.Address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(lease.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
             return;
         }
 
@@ -3832,9 +3989,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             List<SupervisedClaim>? carriers = null;
             for (int i = 0; i < count; i++)
             {
-                if (this.carriedAddresses.TryGetValue(workIds[i], out var address))
+                if (this.carriedAddresses.TryGetValue(workIds[i], out var carriedEntry))
                 {
-                    (carriers ??= []).Add(new SupervisedClaim(address, workIds[i], leaseIds[i]));
+                    (carriers ??= []).Add(new SupervisedClaim(carriedEntry.Address, workIds[i], leaseIds[i]));
                 }
             }
 
@@ -3958,6 +4115,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private bool timersDisposed;
         private long carrierIntakes;
         private bool carrierHint = true;
+        private bool hasQueuedCarrierStarts;
 
         public EmbeddedPoolKernel(
             EmbeddedWorkflowKernelService host,
@@ -3985,6 +4143,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.QueueDeniedStarts = true;
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
+            this.hasQueuedCarrierStarts = poolCeiling > 0 || supervised;
         }
 
         internal string PoolName => this.pool;
@@ -4006,6 +4165,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         /// grants, claims and launches each step, and gives its outcome to <see cref="SettleSupervisedOutcomeAsync"/>.
         /// </summary>
         internal bool Supervised { get; }
+
+        internal bool HasQueuedCarrierStarts => Volatile.Read(ref this.hasQueuedCarrierStarts);
+
+        internal void MarkQueuedCarrierStarts() => Volatile.Write(ref this.hasQueuedCarrierStarts, true);
+
+        internal void ClearQueuedCarrierStarts() => Volatile.Write(ref this.hasQueuedCarrierStarts, false);
 
         /// <summary>
         /// Gets or sets a value indicating whether the last intake left a hint of more carried work: an intent that waited
@@ -4033,6 +4198,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             if (this.Supervised)
             {
+                if (this.HasQueuedCarrierStarts)
+                {
+                    this.ArmLocalWakeTimer(this.host.Clock.GetUtcNow(), notifyPeers: true);
+                }
+
                 return;
             }
 

@@ -7,6 +7,7 @@
 using Bifrost.Durable.Allocation;
 using Bifrost.Execution.Continuation;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Bifrost.Durable.Workflow.Kernel;
 
@@ -1532,4 +1533,103 @@ internal abstract partial class WorkflowKernel
             transaction,
             [new CompleteLeaseBatchEntry(address, workId, leaseId, AllocationOutcomeKind.Superseded, null, "RunSettled")],
             cancellationToken);
+
+    private const string QueuedCarrierStartsSql = """
+        SELECT q.tenant, q.workflow_name, q.workflow_version, q.scope, q.invocation_id, q.queued_at,
+               wr.deployment_id, wr.graph_digest, wr.generation, wr.revision, wr.current_node, wr.current_effect_scope,
+               cp.state_envelope::text, cp.loop_iterations::text, cp.staged_dispatch::text, wr.run_origin::text
+        FROM bifrost_server.workflow_queue AS q
+        JOIN bifrost_server.workflow_run AS wr
+          ON wr.tenant = q.tenant AND wr.workflow_name = q.workflow_name
+         AND wr.workflow_version = q.workflow_version AND wr.scope = q.scope
+        JOIN bifrost_server.workflow_checkpoint AS cp
+          ON cp.run_id = wr.run_id AND cp.revision = wr.revision
+        WHERE q.pool = $1
+          AND q.queue_kind = 0
+          AND wr.service_schema = $2
+          AND wr.status = 'Running'
+          AND wr.active_work_id IS NULL
+          AND wr.lease_id IS NULL
+          AND wr.current_node IS NOT NULL
+          AND wr.current_effect_scope IS NOT NULL
+        ORDER BY q.queued_seq ASC
+        LIMIT $3
+        """;
+
+    internal async Task<List<RecoveredStep>> ReadQueuedCarrierStartsAsync(string pool, int limit, CancellationToken cancellationToken)
+    {
+        var list = new List<RecoveredStep>();
+        if (limit <= 0)
+        {
+            return list;
+        }
+
+        await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand(QueuedCarrierStartsSql, conn);
+        cmd.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pool });
+        cmd.Parameters.Add(new NpgsqlParameter<string> { TypedValue = this.ServiceSchema });
+        cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            string tenant = reader.GetString(0);
+            string wfName = reader.GetString(1);
+            int wfVer = reader.GetInt32(2);
+            string scope = reader.GetString(3);
+            Guid invocationId = reader.GetGuid(4);
+            DateTimeOffset queuedAt = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken);
+            string deploymentId = reader.GetString(6);
+            string graphDigest = reader.GetString(7);
+            long generation = reader.GetInt64(8);
+            int revision = reader.GetInt32(9);
+            string currentNode = reader.GetString(10);
+            string effectScope = reader.GetString(11);
+            string stateJson = reader.GetString(12);
+            string loopsJson = reader.GetString(13);
+            string? stagedJson = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
+            string? originJson = await reader.IsDBNullAsync(15, cancellationToken) ? null : reader.GetString(15);
+
+            var grant = new AllocatedWorkGrant(tenant, invocationId, Guid.Empty, queuedAt, null)
+            {
+                KernelLease = false,
+            };
+            var run = new Run(wfName, wfVer, scope, deploymentId, graphDigest, generation);
+            list.Add(new RecoveredStep(grant, run, 0, revision, currentNode, effectScope, stateJson, loopsJson, stagedJson, originJson));
+        }
+
+        return list;
+    }
+
+    internal async ValueTask<short> TryAdmitQueuedCarrierStartAsync(
+        string pool,
+        string tenant,
+        Run run,
+        int expectedRevision,
+        Guid invocationId,
+        CarrierIntent carrier,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(carrier);
+        await using var cmd = new NpgsqlCommand(AdmitQueuedCarrierCallSql);
+        AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
+        AddScalar(cmd, NpgsqlDbType.Text, pool);
+        AddScalar(cmd, NpgsqlDbType.Text, tenant);
+        AddScalar(cmd, NpgsqlDbType.Text, run.WorkflowName);
+        AddScalar(cmd, NpgsqlDbType.Integer, run.WorkflowVersion);
+        AddScalar(cmd, NpgsqlDbType.Text, run.Scope);
+        AddScalar(cmd, NpgsqlDbType.Bigint, run.Generation);
+        AddScalar(cmd, NpgsqlDbType.Integer, expectedRevision);
+        AddScalar(cmd, NpgsqlDbType.Uuid, invocationId);
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Jsonb,
+            Value = carrier.Json,
+        });
+        AddRecoveryEpoch(cmd, null);
+        return await this.CallAsync(
+            cmd,
+            callerTransaction: null,
+            static async (reader, ct) => await reader.ReadAsync(ct) ? reader.GetInt16(0) : (short)0,
+            cancellationToken);
+    }
 }

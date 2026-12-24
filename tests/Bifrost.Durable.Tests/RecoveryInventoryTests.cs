@@ -118,19 +118,24 @@ public sealed class RecoveryInventoryTests
         await using (var run = source.CreateCommand("""
             INSERT INTO bifrost_server.workflow_run
                 (run_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, deployment_id, graph_digest, status, revision, format)
-            VALUES (gen_random_uuid(), 'svc', 't', 'flow', 1, 'pinned', 1, 'a0', $1, 'Waiting', 1, 4)
+            VALUES (gen_random_uuid(), 'svc', 't', 'flow', 1, 'pinned', 1, 'a0', $1, 'Waiting', 1, 4),
+                   (gen_random_uuid(), 'svc', 't', 'flow', 1, 'kernel-pinned', 1, 'a0', encode(sha256($2), 'hex'), 'Running', 1, 0),
+                   (gen_random_uuid(), 'svc', 't', 'compiled', 1, 'compiled-only', 1, 'a-compiled', repeat('f', 64), 'Running', 1, 0)
             """))
         {
             run.Parameters.AddWithValue(pinnedKey);
+            run.Parameters.AddWithValue(other);
             await run.ExecuteNonQueryAsync(token);
         }
 
+        string otherKey = Convert.ToHexStringLower(SHA256.HashData(other));
         var listed = await ReadProgramsAsync(source, token);
         await Assert.That(listed.Select(program => (program.Scope, program.Kind, program.Component, program.Sha256))).IsEquivalentTo(
             new[]
             {
                 ("t", RecoveryReferenceKind.PublishedProgram, "program:" + selectedKey, selectedKey),
                 ("t", RecoveryReferenceKind.PublishedProgram, "program:" + pinnedKey, pinnedKey),
+                ("t", RecoveryReferenceKind.PublishedProgram, "program:" + otherKey, otherKey),
             });
 
         var reader = new FixtureReader();

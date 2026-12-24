@@ -295,7 +295,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 await using var call = await this.EnterFenceAsync(CancellationToken.None);
                 await using var cmd = new NpgsqlCommand(HandOffLeaseCompactCallSql, connection);
                 slot = this.PopulateCompactHandoffParameters(batch, cmd.Parameters);
-                await using (var fenced = await call.ReadStatementAsync(cmd, CancellationToken.None))
+                await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
                 {
                     var reader = fenced.Reader;
                     if (await reader.ReadAsync(CancellationToken.None))

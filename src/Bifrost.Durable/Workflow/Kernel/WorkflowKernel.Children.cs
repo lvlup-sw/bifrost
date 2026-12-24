@@ -154,6 +154,7 @@ internal abstract partial class WorkflowKernel
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb,
             Value = anyCarrier ? carriers : DBNull.Value,
         });
+        AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
 
         try
         {
@@ -389,6 +390,9 @@ internal abstract partial class WorkflowKernel
         /// </summary>
         internal CarrierLeaseClaim? CarrierClaim { get; init; }
 
+        /// <summary>Gets the lapsed carrier invocation settled atomically with this composition start, or null.</summary>
+        internal InvocationId? LapsedCarrier { get; init; }
+
         /// <summary>Gets what the parent waits for.</summary>
         internal required Composition Composition { get; init; }
 
@@ -443,9 +447,19 @@ internal abstract partial class WorkflowKernel
                 throw new ArgumentException("A start of children needs a parent key, a generation and a revision.");
             }
 
-            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null || this.CarrierClaim is not null))
+            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null || this.CarrierClaim is not null || this.LapsedCarrier is not null))
             {
                 throw new ArgumentException("Only the transaction that seeded a run starts its first children, and it holds no lease.");
+            }
+
+            if (this.LapsedCarrier is { } lapsed)
+            {
+                if (this.Claim is not null || this.CarrierClaim is not null || this.Consumed is not null)
+                {
+                    throw new ArgumentException("A lapsed carrier holds no active lease claim and consumes no open child.");
+                }
+
+                RequireId(lapsed.Value, nameof(this.LapsedCarrier));
             }
 
             if (this.CarrierClaim is { } carrier)

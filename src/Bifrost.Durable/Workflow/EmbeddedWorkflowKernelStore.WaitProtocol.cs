@@ -259,7 +259,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableCoordinator.EmbeddedKernelTransition transition,
         NpgsqlTransaction? callerTransaction,
         CancellationToken cancellationToken,
-        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null)
+        WorkflowKernel.CarrierLeaseClaim? carrierClaim = null,
+        WorkflowKernel.InvocationId? lapsedCarrier = null)
     {
         if (ToWaitTarget(transition) is not { } wait || transition.NextNode is not { } node)
         {
@@ -273,6 +274,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             Revision = expectedRevision == 0 ? WorkflowKernel.RunRevision.Seeded : WorkflowKernel.RunRevision.From(expectedRevision),
             Claim = claim,
             CarrierClaim = carrierClaim,
+            LapsedCarrier = lapsedCarrier,
             Wait = wait,
             Node = node,
             StateJson = transition.StateJson,
