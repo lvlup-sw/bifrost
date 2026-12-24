@@ -31,6 +31,7 @@
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
               "bifrost_allocation.capacity_policy",
+              "bifrost_allocation.capacity_resize_decision",
               "bifrost_allocation.capacity_transfer_outbox",
               "bifrost_allocation.capacity_transfer_receipt",
               "bifrost_allocation.capacity_unit",

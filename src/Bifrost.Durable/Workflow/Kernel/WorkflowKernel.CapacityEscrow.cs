@@ -300,13 +300,29 @@ internal sealed class CapacityEscrowCoordinator
         IReadOnlyList<string> unitsToAdd,
         CancellationToken ct = default)
     {
+        if (cellsByName.Count == 0)
+        {
+            return new EscrowResizeOutcome(false, 0, "At least one cell is required for online resize.");
+        }
+
         SemaphoreSlim gate = ResizeGates.GetOrAdd(pool, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
-        var frozenCells = new List<(string CellName, NpgsqlDataSource DataSource)>();
+        var orderedCells = cellsByName.OrderBy(static kv => kv.Key, StringComparer.Ordinal).ToList();
+        var frozenCells = new List<(string CellName, NpgsqlDataSource DataSource)>(orderedCells.Count);
+        bool resizeDecided = false;
         Exception? primaryError = null;
         try
         {
-            foreach ((string cellName, NpgsqlDataSource cellDb) in cellsByName.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            EscrowRecoveredDecision? recovered = await RollForwardDecidedResizeCoreAsync(orderedCells, pool, ct);
+            if (recovered is not null
+                && recovered.Decision.NewTotalBudget == newTotalBudget
+                && recovered.Decision.NewProtectedFloor == newProtectedFloor
+                && unitsToAdd.SequenceEqual(recovered.AddedUnits, StringComparer.Ordinal))
+            {
+                return new EscrowResizeOutcome(true, recovered.Decision.TargetRevision, null);
+            }
+
+            foreach ((string cellName, NpgsqlDataSource cellDb) in orderedCells)
             {
                 await using var conn = await cellDb.OpenConnectionAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
@@ -323,24 +339,25 @@ internal sealed class CapacityEscrowCoordinator
                 frozenCells.Add((cellName, cellDb));
             }
 
-            foreach (NpgsqlDataSource cellDb in cellsByName.Values)
+            foreach ((_, NpgsqlDataSource cellDb) in orderedCells)
             {
                 await this.DrainOutboxAsync(cellDb, cellsByName, pool, ct);
             }
 
             var freeByCell = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             var revisionsByCell = new Dictionary<string, long>(StringComparer.Ordinal);
+            var existingUnits = new HashSet<string>(StringComparer.Ordinal);
             int totalUnits = 0;
             int totalGranted = 0;
             int protectedGranted = 0;
             long currentRevision = 1;
             string? protectedTenant = null;
 
-            foreach ((string cellName, NpgsqlDataSource cellDb) in cellsByName)
+            foreach ((string cellName, NpgsqlDataSource cellDb) in orderedCells)
             {
                 await using var conn = await cellDb.OpenConnectionAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
-                (long rev, string? protTenant, int pendingOutbox, List<string> freeUnits, int granted, int protGr) =
+                (long rev, string? protTenant, int pendingOutbox, List<string> freeUnits, List<string> allUnits, int granted, int protGr) =
                     await WorkflowKernel.ReadEscrowCellStateAsync(tx, pool, ct);
                 await tx.CommitAsync(ct);
 
@@ -353,9 +370,19 @@ internal sealed class CapacityEscrowCoordinator
                 currentRevision = Math.Max(currentRevision, rev);
                 protectedTenant ??= protTenant;
                 freeByCell[cellName] = freeUnits;
+                foreach (string uid in allUnits)
+                {
+                    existingUnits.Add(uid);
+                }
+
                 totalUnits += freeUnits.Count + granted;
                 totalGranted += granted;
                 protectedGranted += protGr;
+            }
+
+            if (revisionsByCell.Values.Distinct().Count() > 1)
+            {
+                return new EscrowResizeOutcome(false, currentRevision, "Cells hold mismatched policy revisions; recover pending resize first.");
             }
 
             if (newProtectedFloor < 0 || newTotalBudget < newProtectedFloor)
@@ -378,7 +405,7 @@ internal sealed class CapacityEscrowCoordinator
             if (newTotalBudget < totalUnits)
             {
                 int needToRetire = totalUnits - newTotalBudget;
-                foreach ((string cellName, List<string> freeUnits) in freeByCell.OrderBy(k => k.Key, StringComparer.Ordinal))
+                foreach ((string cellName, List<string> freeUnits) in freeByCell.OrderBy(static k => k.Key, StringComparer.Ordinal))
                 {
                     if (needToRetire == 0)
                     {
@@ -405,49 +432,53 @@ internal sealed class CapacityEscrowCoordinator
                 return new EscrowResizeOutcome(false, currentRevision, "Resize requires exact count of new unit IDs.");
             }
 
+            if (unitsToAdd.Count > 0 && (string.IsNullOrEmpty(targetCellForDelta) || !cellsByName.ContainsKey(targetCellForDelta)))
+            {
+                return new EscrowResizeOutcome(
+                    false,
+                    currentRevision,
+                    $"Target cell '{targetCellForDelta}' does not exist in pool '{pool}' for unit additions.");
+            }
+
+            var seenAdditions = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string uid in unitsToAdd)
+            {
+                if (string.IsNullOrWhiteSpace(uid))
+                {
+                    return new EscrowResizeOutcome(false, currentRevision, "Added unit IDs must be non-empty.");
+                }
+
+                if (!seenAdditions.Add(uid))
+                {
+                    return new EscrowResizeOutcome(false, currentRevision, $"Duplicate unit ID '{uid}' in resize additions.");
+                }
+
+                if (existingUnits.Contains(uid))
+                {
+                    return new EscrowResizeOutcome(false, currentRevision, $"Unit ID '{uid}' already exists in pool '{pool}'.");
+                }
+            }
+
             long nextRevision = currentRevision + 1;
-            var openedApply = new List<(string CellName, NpgsqlConnection Connection, NpgsqlTransaction Transaction)>(cellsByName.Count);
-            try
+            for (int index = orderedCells.Count - 1; index >= 0; index--)
             {
-                foreach ((string cellName, NpgsqlDataSource cellDb) in cellsByName.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                {
-                    IReadOnlyList<string> retire = retirementsByCell.TryGetValue(cellName, out List<string>? list)
-                        ? list
-                        : Array.Empty<string>();
-                    IReadOnlyList<string> add = string.Equals(cellName, targetCellForDelta, StringComparison.Ordinal)
-                        ? unitsToAdd
-                        : Array.Empty<string>();
-
-                    NpgsqlConnection conn = await cellDb.OpenConnectionAsync(ct);
-                    NpgsqlTransaction tx = await conn.BeginTransactionAsync(ct);
-                    openedApply.Add((cellName, conn, tx));
-                    await WorkflowKernel.EscrowApplyResizeCellAsync(
-                        tx,
-                        pool,
-                        revisionsByCell[cellName],
-                        nextRevision,
-                        newTotalBudget,
-                        newProtectedFloor,
-                        retire,
-                        add,
-                        ct);
-                }
-
-                foreach ((string cellName, _, NpgsqlTransaction tx) in openedApply)
-                {
-                    await tx.CommitAsync(ct);
-                    frozenCells.RemoveAll(item => string.Equals(item.CellName, cellName, StringComparison.Ordinal));
-                }
-            }
-            finally
-            {
-                for (int i = openedApply.Count - 1; i >= 0; i--)
-                {
-                    await openedApply[i].Transaction.DisposeAsync();
-                    await openedApply[i].Connection.DisposeAsync();
-                }
+                (string cellName, NpgsqlDataSource cellDb) = orderedCells[index];
+                string[] retire = retirementsByCell.TryGetValue(cellName, out List<string>? list)
+                    ? [.. list]
+                    : [];
+                string[] add = string.Equals(cellName, targetCellForDelta, StringComparison.Ordinal)
+                    ? [.. unitsToAdd]
+                    : [];
+                var decision = new WorkflowKernel.EscrowResizeDecisionRow(nextRevision, newTotalBudget, newProtectedFloor, retire, add);
+                await using var conn = await cellDb.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await WorkflowKernel.EscrowUpsertResizeDecisionAsync(tx, pool, decision, ct);
+                await tx.CommitAsync(ct);
             }
 
+            resizeDecided = true;
+            await ApplyAndUnfreezeDecidedResizeAsync(orderedCells, pool, nextRevision, ct);
+            frozenCells.Clear();
             return new EscrowResizeOutcome(true, nextRevision, null);
         }
         catch (Exception ex)
@@ -461,20 +492,34 @@ internal sealed class CapacityEscrowCoordinator
             if (frozenCells.Count > 0)
             {
                 using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                foreach ((string cellName, NpgsqlDataSource cellDb) in frozenCells)
+                if (resizeDecided)
                 {
                     try
                     {
-                        await using var conn = await cellDb.OpenConnectionAsync(cleanupCts.Token);
-                        await using var tx = await conn.BeginTransactionAsync(cleanupCts.Token);
-                        await WorkflowKernel.EscrowSetFreezeAsync(tx, pool, frozen: false, cleanupCts.Token);
-                        await tx.CommitAsync(cleanupCts.Token);
+                        _ = await RollForwardDecidedResizeCoreAsync(orderedCells, pool, cleanupCts.Token);
                     }
-                    catch (Exception cleanupEx)
+                    catch (Exception cleanupEx) when (primaryError is null)
                     {
-                        cleanupErrors.Add(new InvalidOperationException(
-                            $"Failed to unfreeze pool '{pool}' on cell '{cellName}'; manual unfreeze recovery may be required.",
-                            cleanupEx));
+                        cleanupErrors.Add(cleanupEx);
+                    }
+                }
+                else
+                {
+                    foreach ((string cellName, NpgsqlDataSource cellDb) in frozenCells)
+                    {
+                        try
+                        {
+                            await using var conn = await cellDb.OpenConnectionAsync(cleanupCts.Token);
+                            await using var tx = await conn.BeginTransactionAsync(cleanupCts.Token);
+                            await WorkflowKernel.EscrowClearResizeDecisionAndUnfreezeAsync(tx, pool, cleanupCts.Token);
+                            await tx.CommitAsync(cleanupCts.Token);
+                        }
+                        catch (Exception cleanupEx)
+                        {
+                            cleanupErrors.Add(new InvalidOperationException(
+                                $"Failed to unfreeze pool '{pool}' on cell '{cellName}'; manual unfreeze recovery may be required.",
+                                cleanupEx));
+                        }
                     }
                 }
             }
@@ -495,6 +540,105 @@ internal sealed class CapacityEscrowCoordinator
             }
         }
     }
+
+    internal async Task<bool> RecoverPendingResizeAsync(
+        IReadOnlyDictionary<string, NpgsqlDataSource> cellsByName,
+        string pool,
+        CancellationToken ct = default)
+    {
+        if (cellsByName.Count == 0)
+        {
+            return false;
+        }
+
+        SemaphoreSlim gate = ResizeGates.GetOrAdd(pool, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var orderedCells = cellsByName.OrderBy(static kv => kv.Key, StringComparer.Ordinal).ToList();
+            EscrowRecoveredDecision? recovered = await RollForwardDecidedResizeCoreAsync(orderedCells, pool, ct);
+            return recovered is not null;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task<EscrowRecoveredDecision?> RollForwardDecidedResizeCoreAsync(
+        IReadOnlyList<KeyValuePair<string, NpgsqlDataSource>> orderedCells,
+        string pool,
+        CancellationToken ct)
+    {
+        NpgsqlDataSource coordinatorDb = orderedCells[0].Value;
+        WorkflowKernel.EscrowResizeDecisionRow? coordinatorDecision;
+        await using (var conn = await coordinatorDb.OpenConnectionAsync(ct))
+        await using (var tx = await conn.BeginTransactionAsync(ct))
+        {
+            coordinatorDecision = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        if (coordinatorDecision is null)
+        {
+            for (int index = 1; index < orderedCells.Count; index++)
+            {
+                await using var conn = await orderedCells[index].Value.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                WorkflowKernel.EscrowResizeDecisionRow? orphan = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
+                if (orphan is not null)
+                {
+                    await WorkflowKernel.EscrowClearResizeDecisionAndUnfreezeAsync(tx, pool, ct);
+                }
+
+                await tx.CommitAsync(ct);
+            }
+
+            return null;
+        }
+
+        var addedUnits = new List<string>();
+        foreach ((_, NpgsqlDataSource cellDb) in orderedCells)
+        {
+            await using var conn = await cellDb.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+            WorkflowKernel.EscrowResizeDecisionRow? cellDecision = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
+            if (cellDecision is not null && cellDecision.TargetRevision == coordinatorDecision.TargetRevision)
+            {
+                addedUnits.AddRange(cellDecision.AddUnits);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+
+        await ApplyAndUnfreezeDecidedResizeAsync(orderedCells, pool, coordinatorDecision.TargetRevision, ct);
+        return new EscrowRecoveredDecision(coordinatorDecision, addedUnits);
+    }
+
+    private static async Task ApplyAndUnfreezeDecidedResizeAsync(
+        IReadOnlyList<KeyValuePair<string, NpgsqlDataSource>> orderedCells,
+        string pool,
+        long targetRevision,
+        CancellationToken ct)
+    {
+        foreach ((string cellName, NpgsqlDataSource cellDb) in orderedCells)
+        {
+            await using var conn = await cellDb.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+            await WorkflowKernel.EscrowApplyDecidedResizeCellAsync(tx, pool, cellName, targetRevision, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        for (int index = orderedCells.Count - 1; index >= 0; index--)
+        {
+            await using var conn = await orderedCells[index].Value.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+            await WorkflowKernel.EscrowFinalizeResizeDecisionCellAsync(tx, pool, targetRevision, ct);
+            await tx.CommitAsync(ct);
+        }
+    }
+
+    private sealed record EscrowRecoveredDecision(WorkflowKernel.EscrowResizeDecisionRow Decision, IReadOnlyList<string> AddedUnits);
 
     internal static async Task<EscrowConservationSnapshot> AuditConservationAsync(
         IReadOnlyDictionary<string, NpgsqlDataSource> cellsByName,
@@ -882,7 +1026,7 @@ internal abstract partial class WorkflowKernel
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    internal static async Task<(long Rev, string? ProtTenant, int PendingOutbox, List<string> FreeUnits, int Granted, int ProtGranted)> ReadEscrowCellStateAsync(
+    internal static async Task<(long Rev, string? ProtTenant, int PendingOutbox, List<string> FreeUnits, List<string> AllUnits, int Granted, int ProtGranted)> ReadEscrowCellStateAsync(
         NpgsqlTransaction tx,
         string pool,
         CancellationToken ct = default)
@@ -915,6 +1059,7 @@ internal abstract partial class WorkflowKernel
         }
 
         var freeUnits = new List<string>();
+        var allUnits = new List<string>();
         int granted = 0;
         int protGranted = 0;
         await using (var ucmd = new NpgsqlCommand(
@@ -927,6 +1072,7 @@ internal abstract partial class WorkflowKernel
             while (await r.ReadAsync(ct))
             {
                 string uid = r.GetString(0);
+                allUnits.Add(uid);
                 short state = r.GetInt16(1);
                 string? tenant = await r.IsDBNullAsync(2, ct) ? null : r.GetString(2);
                 if (state == 0)
@@ -944,47 +1090,157 @@ internal abstract partial class WorkflowKernel
             }
         }
 
-        return (rev, protTenant, pendingOutbox, freeUnits, granted, protGranted);
+        return (rev, protTenant, pendingOutbox, freeUnits, allUnits, granted, protGranted);
     }
 
-    internal static async Task EscrowApplyResizeCellAsync(
+    internal static async Task<EscrowResizeDecisionRow?> EscrowReadResizeDecisionAsync(
         NpgsqlTransaction tx,
         string pool,
-        long expectedRevision,
-        long nextRevision,
-        int newTotalBudget,
-        int newProtectedFloor,
-        IReadOnlyList<string> retireUnits,
-        IReadOnlyList<string> addUnits,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT target_revision, new_total_budget, new_protected_floor, retire_units, add_units
+            FROM bifrost_allocation.capacity_resize_decision
+            WHERE pool = $1
+            """,
+            RequireOpenConnection(tx),
+            tx);
+        cmd.Parameters.AddWithValue(pool);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new EscrowResizeDecisionRow(
+            reader.GetInt64(0),
+            reader.GetInt32(1),
+            reader.GetInt32(2),
+            await reader.GetFieldValueAsync<string[]>(3, ct),
+            await reader.GetFieldValueAsync<string[]>(4, ct));
+    }
+
+    internal static async Task EscrowUpsertResizeDecisionAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        EscrowResizeDecisionRow decision,
         CancellationToken ct = default)
     {
         NpgsqlConnection conn = RequireOpenConnection(tx);
+        await using (var ensureFrozen = new NpgsqlCommand(
+            "SELECT frozen FROM bifrost_allocation.capacity_policy WHERE pool = $1 FOR UPDATE",
+            conn,
+            tx))
+        {
+            ensureFrozen.Parameters.AddWithValue(pool);
+            if (await ensureFrozen.ExecuteScalarAsync(ct) is not true)
+            {
+                throw new InvalidOperationException($"Cannot stage resize decision for unfrozen pool '{pool}'.");
+            }
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.capacity_resize_decision
+                (pool, target_revision, new_total_budget, new_protected_floor, retire_units, add_units, decided_at)
+            VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+            ON CONFLICT (pool) DO UPDATE
+                SET target_revision = EXCLUDED.target_revision,
+                    new_total_budget = EXCLUDED.new_total_budget,
+                    new_protected_floor = EXCLUDED.new_protected_floor,
+                    retire_units = EXCLUDED.retire_units,
+                    add_units = EXCLUDED.add_units,
+                    decided_at = clock_timestamp()
+            """,
+            conn,
+            tx);
+        cmd.Parameters.AddWithValue(pool);
+        cmd.Parameters.AddWithValue(decision.TargetRevision);
+        cmd.Parameters.AddWithValue(decision.NewTotalBudget);
+        cmd.Parameters.AddWithValue(decision.NewProtectedFloor);
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = decision.RetireUnits });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = decision.AddUnits });
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task EscrowClearResizeDecisionAndUnfreezeAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        CancellationToken ct = default)
+    {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
+        await using (var del = new NpgsqlCommand(
+            "DELETE FROM bifrost_allocation.capacity_resize_decision WHERE pool = $1",
+            conn,
+            tx))
+        {
+            del.Parameters.AddWithValue(pool);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        await EscrowSetFreezeAsync(tx, pool, frozen: false, ct);
+    }
+
+    internal static async Task EscrowApplyDecidedResizeCellAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        string cellName,
+        long targetRevision,
+        CancellationToken ct = default)
+    {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
+        long currentRevision;
+        await using (var lockPolicy = new NpgsqlCommand(
+            "SELECT policy_revision FROM bifrost_allocation.capacity_policy WHERE pool = $1 FOR UPDATE",
+            conn,
+            tx))
+        {
+            lockPolicy.Parameters.AddWithValue(pool);
+            object? scalar = await lockPolicy.ExecuteScalarAsync(ct)
+                ?? throw new InvalidOperationException($"Missing capacity policy for pool '{pool}' on cell '{cellName}'.");
+            currentRevision = Convert.ToInt64(scalar, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (currentRevision >= targetRevision)
+        {
+            return;
+        }
+
+        EscrowResizeDecisionRow decision = await EscrowReadResizeDecisionAsync(tx, pool, ct)
+            ?? throw new InvalidOperationException($"Missing resize decision for pool '{pool}' on cell '{cellName}' at revision {targetRevision}.");
+        if (decision.TargetRevision != targetRevision)
+        {
+            throw new InvalidOperationException(
+                $"Mismatched resize decision revision {decision.TargetRevision} (expected {targetRevision}) for pool '{pool}' on cell '{cellName}'.");
+        }
+
         await using (var upd = new NpgsqlCommand(
             """
             UPDATE bifrost_allocation.capacity_policy
             SET policy_revision = $2,
                 total_budget = $3,
                 protected_floor = $4,
-                frozen = false,
+                frozen = true,
                 updated_at = clock_timestamp()
-            WHERE pool = $1 AND policy_revision = $5 AND frozen
+            WHERE pool = $1 AND policy_revision = $5
             """,
             conn,
             tx))
         {
             upd.Parameters.AddWithValue(pool);
-            upd.Parameters.AddWithValue(nextRevision);
-            upd.Parameters.AddWithValue(newTotalBudget);
-            upd.Parameters.AddWithValue(newProtectedFloor);
-            upd.Parameters.AddWithValue(expectedRevision);
+            upd.Parameters.AddWithValue(targetRevision);
+            upd.Parameters.AddWithValue(decision.NewTotalBudget);
+            upd.Parameters.AddWithValue(decision.NewProtectedFloor);
+            upd.Parameters.AddWithValue(currentRevision);
             if (await upd.ExecuteNonQueryAsync(ct) != 1)
             {
                 throw new InvalidOperationException(
-                    $"Stale capacity snapshot or lost freeze for pool '{pool}' (expected revision {expectedRevision}).");
+                    $"Failed to advance capacity policy for pool '{pool}' on cell '{cellName}' to revision {targetRevision}.");
             }
         }
 
-        foreach (string uid in retireUnits)
+        foreach (string uid in decision.RetireUnits)
         {
             await using var del = new NpgsqlCommand(
                 "DELETE FROM bifrost_allocation.capacity_unit WHERE pool = $1 AND unit_id = $2 AND state = 0",
@@ -999,7 +1255,7 @@ internal abstract partial class WorkflowKernel
             }
         }
 
-        foreach (string uid in addUnits)
+        foreach (string uid in decision.AddUnits)
         {
             await using var ins = new NpgsqlCommand(
                 "INSERT INTO bifrost_allocation.capacity_unit (pool, unit_id, state) VALUES ($1, $2, 0)",
@@ -1010,6 +1266,43 @@ internal abstract partial class WorkflowKernel
             await ins.ExecuteNonQueryAsync(ct);
         }
     }
+
+    internal static async Task EscrowFinalizeResizeDecisionCellAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        long targetRevision,
+        CancellationToken ct = default)
+    {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
+        await using (var del = new NpgsqlCommand(
+            "DELETE FROM bifrost_allocation.capacity_resize_decision WHERE pool = $1 AND target_revision = $2",
+            conn,
+            tx))
+        {
+            del.Parameters.AddWithValue(pool);
+            del.Parameters.AddWithValue(targetRevision);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var unfreeze = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.capacity_policy
+            SET frozen = false, updated_at = clock_timestamp()
+            WHERE pool = $1 AND policy_revision >= $2
+            """,
+            conn,
+            tx);
+        unfreeze.Parameters.AddWithValue(pool);
+        unfreeze.Parameters.AddWithValue(targetRevision);
+        await unfreeze.ExecuteNonQueryAsync(ct);
+    }
+
+    internal sealed record EscrowResizeDecisionRow(
+        long TargetRevision,
+        int NewTotalBudget,
+        int NewProtectedFloor,
+        string[] RetireUnits,
+        string[] AddUnits);
 
     internal static async Task<(int Budget, int ProtFloor, string? ProtTenant, List<(string UnitId, short State, string? Tenant)> Units, List<(Guid TransferId, string UnitId, bool Acked)> Outbox, List<Guid> Receipts)> ReadEscrowAuditDataAsync(
         NpgsqlTransaction tx,

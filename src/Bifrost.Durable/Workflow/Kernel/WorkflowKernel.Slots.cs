@@ -488,7 +488,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = carrier.Json });
         int code;
         DateTimeOffset? startedAt = null;
-        await using (var call = await this.EnterFenceAsync(cancellationToken))
+        await using (var call = await this.EnterFenceAsync(cancellationToken, tenant, run.Scope))
         await using (var fenced = await call.ReadFunctionAsync(cmd, cancellationToken))
         {
             if (!await fenced.Reader.ReadAsync(cancellationToken))
@@ -1114,8 +1114,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     }
 
     /// <summary>Runs the carrier finishes that <paramref name="indexes"/> names and marks the applied ones.</summary>
-    private static async Task FinishCarriersAsync(
-        KernelRecoveryFence? fence,
+    private async Task FinishCarriersAsync(
         NpgsqlConnection connection,
         List<PendingFusedTerminalStep> terminalBatch,
         List<int> indexes,
@@ -1142,14 +1141,16 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             invocationIds[i] = terminalBatch[indexes[i]].CurrentGrant.InvocationId;
         }
 
+        string[] pickedTenants = Pick(tenants, indexes);
+        string[] pickedScopes = Pick(scopes, indexes);
         await using var cmd = new NpgsqlCommand { Connection = connection };
         PopulateTerminalBatchParameters(
             cmd.Parameters,
             [.. indexes],
-            Pick(tenants, indexes),
+            pickedTenants,
             Pick(wfNames, indexes),
             Pick(wfVers, indexes),
-            Pick(scopes, indexes),
+            pickedScopes,
             Pick(expectedGens, indexes),
             Pick(expectedRevs, indexes),
             Pick(workIds, indexes),
@@ -1162,7 +1163,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         cmd.CommandText = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, indexes)
             ? FinishCarriersWithSideRecordsCallSql
             : FinishCarriersCallSql;
-        await using var call = await EnterFenceAsync(fence, CancellationToken.None);
+        await using var call = await this.EnterFenceAsync(CancellationToken.None, pickedTenants, pickedScopes);
         var (tx, held) = await LockCarriersAsync(cmd, FinishCarriersInvocationsIndex, skipHeld);
         await using var carrierTransaction = tx;
         if (held.Count > 0)
@@ -1184,8 +1185,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
 
             if (free.Count > 0)
             {
-                await FinishCarriersAsync(
-                    fence, connection, terminalBatch, free, tenants, wfNames, wfVers, scopes, expectedGens, expectedRevs, workIds, prevLeaseIds,
+                await this.FinishCarriersAsync(
+                    connection, terminalBatch, free, tenants, wfNames, wfVers, scopes, expectedGens, expectedRevs, workIds, prevLeaseIds,
                     prevResults, statusTexts, stateJsons, loopsJsons, applied, busy, sideRecords, skipHeld);
             }
 
@@ -1710,8 +1711,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             {
                 if (carrierTerminals is { Count: > 0 })
                 {
-                    await FinishCarriersAsync(
-                        this.RecoveryFence,
+                    await this.FinishCarriersAsync(
                         connection,
                         terminalBatch,
                         carrierTerminals,
@@ -1754,8 +1754,34 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                         }
                     }
 
+                    HashSet<string>? targetBuckets = null;
+                    if (this.IsBucketFencingActive)
+                    {
+                        targetBuckets = new HashSet<string>(kernelCount + startCount, StringComparer.Ordinal);
+                        if (allKernel)
+                        {
+                            for (int j = 0; j < termCount; j++)
+                            {
+                                targetBuckets.Add(this.BucketIdFor(termTenants[j], termScopes[j]));
+                            }
+                        }
+                        else
+                        {
+                            for (int j = 0; j < kernelTerminals!.Count; j++)
+                            {
+                                int idx = kernelTerminals[j];
+                                targetBuckets.Add(this.BucketIdFor(termTenants[idx], termScopes[idx]));
+                            }
+                        }
+
+                        for (int i = 0; i < startCount; i++)
+                        {
+                            targetBuckets.Add(this.BucketIdFor(tenants[i], scopes[i]));
+                        }
+                    }
+
                     var deadline = startCount == 1 ? startBatch[0].Continuation.AdmissionDeadline : null;
-                    await using var call = await this.EnterFenceAsync(CancellationToken.None);
+                    await using var call = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
                     await using NpgsqlTransaction? advanceTx = needsSettledAttemptTx || deadline.HasValue
                         ? await connection.BeginTransactionAsync(CancellationToken.None)
                         : null;
@@ -1937,8 +1963,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                     {
                         try
                         {
-                            await FinishCarriersAsync(
-                                this.RecoveryFence,
+                            await this.FinishCarriersAsync(
                                 connection,
                                 terminalBatch,
                                 retry,

@@ -156,9 +156,22 @@ internal abstract partial class WorkflowKernel
         });
         AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
 
+        HashSet<string>? targetBuckets = null;
+        if (this.IsBucketFencingActive)
+        {
+            targetBuckets = new HashSet<string>(count + 1, StringComparer.Ordinal)
+            {
+                this.BucketIdFor(start.Parent.Tenant, start.Parent.Scope),
+            };
+            for (int index = 0; index < count; index++)
+            {
+                targetBuckets.Add(this.BucketIdFor(start.Parent.Tenant, scopes[index]));
+            }
+        }
+
         try
         {
-            return await this.CallAsync(cmd, start.CallerTransaction, ReadChildrenStartAsync, cancellationToken);
+            return await this.CallAsync(cmd, start.CallerTransaction, ReadChildrenStartAsync, cancellationToken, targetBuckets);
         }
         catch (PostgresException exception) when (exception.SqlState == ChildExistsSqlState)
         {
