@@ -1425,6 +1425,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         int dispatched = 0;
         try
         {
+            long hintSnapshot = poolKernel.ReadCarrierHintSequence();
             var intake = await poolKernel.ClaimCarriedStepsAsync(
                 poolKernel.PoolName,
                 poolKernel.ConfiguredAllocationLimits,
@@ -1433,7 +1434,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 reserved,
                 cancellationToken);
             poolKernel.RecordCarrierIntake();
-            poolKernel.CarrierHint = intake.Waiting || intake.Steps.Count > 0;
+            poolKernel.CompleteCarrierHintObservation(hintSnapshot, intake.Waiting || intake.Steps.Count > 0);
             if (intake.EarliestLiveExpiry is { } expiry)
             {
                 poolKernel.ReclaimAtWake = true;
@@ -1577,7 +1578,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
             else
             {
-                poolKernel.CarrierHint = true;
+                poolKernel.MarkCarrierHint();
             }
         }
 
@@ -2622,11 +2623,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         }
 
                         var releasedPool = poolKernel;
-                        releasedPool.SlotTracker.Release(1);
-                        this.TriggerTimedPoolSweep(releasedPool.PoolName);
                         if (crossNext is null)
                         {
                             localSlotOwned = false;
+                            releasedPool.SlotTracker.Release(1);
+                            this.TriggerTimedPoolSweep(releasedPool.PoolName);
                             if (crossCarried)
                             {
                                 targetPoolKernel.WakeCarrierIntake();
@@ -2641,6 +2642,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         }
 
                         poolKernel = targetPoolKernel;
+                        releasedPool.SlotTracker.Release(1);
+                        this.TriggerTimedPoolSweep(releasedPool.PoolName);
                         rootGrant = crossNext.NextGrant;
                         currentGrant = crossNext.NextGrant;
                         currentLease = crossNext.NextLease;
@@ -4039,7 +4042,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         {
             _ = await poolKernel.ReleaseCarriersAsync(
                 [(carriedEntry.Address, new WorkflowKernel.CarrierLeaseClaim(WorkflowKernel.CarrierWorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)))]);
-            poolKernel.CarrierHint = true;
+            poolKernel.MarkCarrierHint();
         }
     }
 
@@ -4218,7 +4221,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private volatile bool reclaimAtWake;
         private bool timersDisposed;
         private long carrierIntakes;
-        private bool carrierHint = true;
+        private long carrierHintSequence = 1;
+        private long observedCarrierHintSequence;
         private bool hasQueuedCarrierStarts;
         private long observedQueuedCarrierWakeEpoch;
 
@@ -4300,13 +4304,32 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
 
         /// <summary>
-        /// Gets or sets a value indicating whether the last intake left a hint of more carried work: an intent that waited
-        /// or a step that it took. A sweep that is not a wake probes the pool only while it is set. It starts set.
+        /// Gets a value indicating whether an intake hint has been marked since the last intake that saw no remaining carried work.
+        /// A sweep that is not a wake probes the pool only while it is set. It starts set.
         /// </summary>
-        internal bool CarrierHint
+        internal bool CarrierHint => Volatile.Read(ref this.observedCarrierHintSequence) < Volatile.Read(ref this.carrierHintSequence);
+
+        internal long ReadCarrierHintSequence() => Volatile.Read(ref this.carrierHintSequence);
+
+        internal void MarkCarrierHint() => Interlocked.Increment(ref this.carrierHintSequence);
+
+        internal void CompleteCarrierHintObservation(long before, bool moreWork)
         {
-            get => Volatile.Read(ref this.carrierHint);
-            set => Volatile.Write(ref this.carrierHint, value);
+            if (moreWork)
+            {
+                this.MarkCarrierHint();
+                return;
+            }
+
+            while (true)
+            {
+                long observed = Volatile.Read(ref this.observedCarrierHintSequence);
+                if (observed >= before ||
+                    Interlocked.CompareExchange(ref this.observedCarrierHintSequence, before, observed) == observed)
+                {
+                    return;
+                }
+            }
         }
 
         /// <summary>Gets the number of intakes that this pool kernel finished, so a test can wait for an observed sweep.</summary>
@@ -4333,7 +4356,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 return;
             }
 
-            this.CarrierHint = true;
+            this.MarkCarrierHint();
             this.ArmLocalWakeTimer(this.host.Clock.GetUtcNow(), notifyPeers: true);
         }
 

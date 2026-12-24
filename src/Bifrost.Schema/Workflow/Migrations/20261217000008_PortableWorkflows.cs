@@ -1059,6 +1059,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_custom_plan
         AS $kernel$
         DECLARE
             v_parent record;
@@ -1136,7 +1137,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_gscope text,
             p_pool text,
             p_carrier jsonb,
-            p_exclude_pending uuid DEFAULT NULL)
+            p_exclude_pending uuid DEFAULT NULL,
+            p_check_pending boolean DEFAULT true)
         RETURNS smallint
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -1162,6 +1164,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                OR NOT pg_input_is_valid(COALESCE(p_carrier->>'rn', ''), 'integer')
                OR NOT pg_input_is_valid(COALESCE(p_carrier->>'wc', ''), 'integer')
                OR NOT pg_input_is_valid(COALESCE(p_carrier->>'tc', ''), 'integer')
+               OR (p_carrier ? 'lp' AND NOT pg_input_is_valid(COALESCE(p_carrier->>'lp', ''), 'integer'))
+               OR (p_carrier ? 'lt' AND NOT pg_input_is_valid(COALESCE(p_carrier->>'lt', ''), 'integer'))
                OR (p_carrier->>'vp') IS NULL
                OR (p_carrier->>'d')::bigint <= 0
                OR (p_carrier ? 'a' AND (p_carrier->>'a')::bigint < 0)
@@ -1183,7 +1187,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 RETURN 16;
             END IF;
 
-            IF (SELECT count(*) FROM (
+            IF p_check_pending AND ((SELECT count(*) FROM (
                     (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = p_pool AND wp.dispatch_stripe = -2 AND (p_exclude_pending IS NULL OR wp.invocation_id <> p_exclude_pending OR wp.tenant <> p_tenant) LIMIT (p_carrier->>'cp')::integer)
                     UNION ALL
                     (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = p_pool AND wp.dispatch_stripe = -1 AND (p_exclude_pending IS NULL OR wp.invocation_id <> p_exclude_pending OR wp.tenant <> p_tenant) LIMIT (p_carrier->>'cp')::integer)
@@ -1200,7 +1204,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     UNION ALL
                     (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = p_pool AND wp.tenant = p_tenant AND wp.dispatch_key = COALESCE(p_carrier->>'k', '') AND wp.dispatch_stripe = -1 AND (p_exclude_pending IS NULL OR wp.invocation_id <> p_exclude_pending) LIMIT (p_carrier->>'fp')::integer)
                     UNION ALL
-                    (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = p_pool AND wp.tenant = p_tenant AND wp.dispatch_key = COALESCE(p_carrier->>'k', '') AND wp.dispatch_stripe >= 0 AND (p_exclude_pending IS NULL OR wp.invocation_id <> p_exclude_pending) LIMIT (p_carrier->>'fp')::integer)) AS c3) >= (p_carrier->>'fp')::integer) THEN
+                    (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = p_pool AND wp.tenant = p_tenant AND wp.dispatch_key = COALESCE(p_carrier->>'k', '') AND wp.dispatch_stripe >= 0 AND (p_exclude_pending IS NULL OR wp.invocation_id <> p_exclude_pending) LIMIT (p_carrier->>'fp')::integer)) AS c3) >= (p_carrier->>'fp')::integer)) THEN
                 RETURN 17;
             END IF;
 
@@ -1350,25 +1354,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     RETURN 8;
                 END IF;
             ELSE
-                IF NOT EXISTS (
-                    SELECT 1 FROM bifrost_allocation.pool AS p
-                    WHERE p.pool = p_pool
-                      AND p.relaxed_version = (p_carrier->>'rv')::integer
-                      AND p.relaxed_sizing = (p_carrier->>'rs')::integer
-                      AND p.relaxed_explicit = (p_carrier->>'re')::boolean
-                      AND p.relaxed_stripes = (p_carrier->>'rn')::integer
-                      AND p.virtual_policy = p_carrier->>'vp'
-                      AND p.fairness_pending = (p_carrier->>'fp')::integer
-                      AND p.fairness_concurrency = (p_carrier->>'fc')::integer
-                      AND p.workflow_pending_ceiling = (p_carrier->>'wc')::integer
-                      AND p.workflow_pending_tenant_ceiling = (p_carrier->>'tc')::integer) THEN
-                    RETURN 16;
-                END IF;
-
-                IF EXISTS (
-                    SELECT 1 FROM bifrost_allocation.intent AS i
-                    WHERE i.tenant = p_tenant AND i.pool = p_pool AND i.scope = v_gscope AND i.operation_key = p_carrier->>'o') THEN
-                    RETURN 8;
+                v_refusal := bifrost_server.kernel_carrier_refusal_v1(p_tenant, v_gscope, p_pool, p_carrier, NULL, false);
+                IF v_refusal IS NOT NULL THEN
+                    RETURN v_refusal;
                 END IF;
 
                 v_deadline := v_now + (p_carrier->>'d')::bigint * interval '1 microsecond';
