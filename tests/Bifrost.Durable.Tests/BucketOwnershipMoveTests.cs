@@ -132,6 +132,7 @@ public sealed class BucketOwnershipMoveTests
 
                 BucketRecoveryResult refusedSplit = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
                     txTarget,
+                    txDir,
                     bucket,
                     "cell-c",
                     authorityPromotedReplica: false,
@@ -141,6 +142,12 @@ public sealed class BucketOwnershipMoveTests
 
                 int afterReconcile = await WorkflowKernel.ReconcileUncertainBucketWorkAsync(txTarget, cellB, bucket, 2, ct);
                 await Assert.That(afterReconcile).IsEqualTo(0);
+
+                await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTarget, txDir, cellB, snapshot, ct);
+                int stillReconciled = await WorkflowKernel.ReadBucketUncertainChargesAsync(txTarget, cellB, bucket, ct);
+                await Assert.That(stillReconciled).IsEqualTo(0);
+                BucketFencedWriteResult stillOpen = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 2, Guid.CreateVersion7(), "ack-4", ct);
+                await Assert.That(stillOpen.Accepted).IsTrue();
 
                 await txTarget.CommitAsync(ct);
                 await txDir.CommitAsync(ct);
@@ -176,7 +183,7 @@ public sealed class BucketOwnershipMoveTests
     {
         if (!await IsDockerAvailableAsync(ct))
         {
-            return;
+            Skip.Test("Docker daemon is unavailable for streaming-replication failover verification.");
         }
 
         string suffix = Guid.NewGuid().ToString("N")[..8];
@@ -185,6 +192,7 @@ public sealed class BucketOwnershipMoveTests
         string standbyName = $"bifrost_repl_stb_{suffix}";
         int primaryPort = 15441 + (Math.Abs(suffix.GetHashCode(StringComparison.Ordinal)) % 400);
         int standbyPort = primaryPort + 1;
+        Exception? primaryFailure = null;
 
         try
         {
@@ -230,6 +238,7 @@ public sealed class BucketOwnershipMoveTests
             }
 
             string stbConn = $"Host=127.0.0.1;Port={standbyPort};Database=postgres;Username=postgres;Password=postgres";
+            bool standbyCaughtUp = false;
             for (int i = 0; i < 40; i++)
             {
                 await using var conn = new NpgsqlConnection(stbConn);
@@ -241,10 +250,16 @@ public sealed class BucketOwnershipMoveTests
                 int count = r.GetInt32(1);
                 if (inRecovery && count == 2)
                 {
+                    standbyCaughtUp = true;
                     break;
                 }
 
                 await Task.Delay(200, ct);
+            }
+
+            if (!standbyCaughtUp)
+            {
+                throw new TimeoutException("Standby did not replay the streamed write within the wait budget.");
             }
 
             await using (var conn = new NpgsqlConnection(stbConn))
@@ -260,18 +275,25 @@ public sealed class BucketOwnershipMoveTests
             await RunDockerAsync($"stop -t 2 {primaryName}", ct);
             await RunDockerAsync($"exec -u postgres {standbyName} /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/data promote", ct);
 
+            bool promotionObserved = false;
             for (int i = 0; i < 40; i++)
             {
                 await using var conn = new NpgsqlConnection(stbConn);
                 await conn.OpenAsync(ct);
                 await using var cmd = new NpgsqlCommand("SELECT pg_is_in_recovery()", conn);
-                bool inRecovery = (bool)(await cmd.ExecuteScalarAsync(ct))!;
+                bool inRecovery = await cmd.ExecuteScalarAsync(ct) is not false;
                 if (!inRecovery)
                 {
+                    promotionObserved = true;
                     break;
                 }
 
                 await Task.Delay(200, ct);
+            }
+
+            if (!promotionObserved)
+            {
+                throw new TimeoutException("Standby did not leave recovery within the wait budget.");
             }
 
             await using (var conn = new NpgsqlConnection(stbConn))
@@ -284,6 +306,17 @@ public sealed class BucketOwnershipMoveTests
                 await Assert.That(promoted.ActiveEpoch).IsEqualTo(2L);
                 await Assert.That(promoted.UncertainWorkChargesRemaining).IsEqualTo(3);
 
+                BucketRecoveryResult replayedPromotion = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
+                    tx, "repl-bucket", "cell-standby", authorityPromotedReplica: true, uncertainPhysicalWorkCount: 3, ct);
+                await Assert.That(replayedPromotion.Promoted).IsTrue();
+                await Assert.That(replayedPromotion.ActiveEpoch).IsEqualTo(2L);
+                await Assert.That(replayedPromotion.UncertainWorkChargesRemaining).IsEqualTo(3);
+
+                string promotedState = await WorkflowKernel.ReadBucketGateStatePayloadAsync(tx, "cell-standby", "repl-bucket", ct)
+                    ?? throw new InvalidOperationException("Promoted bucket gate state_payload was null.");
+                using var stateDoc = JsonDocument.Parse(promotedState);
+                await Assert.That(JsonSerializer.Serialize(stateDoc.RootElement)).IsEqualTo("""{"v":1}""");
+
                 int preservedWrites = await WorkflowKernel.ReadBucketWriteCountAsync(tx, "repl-bucket", ct);
                 await Assert.That(preservedWrites).IsEqualTo(2);
 
@@ -294,10 +327,25 @@ public sealed class BucketOwnershipMoveTests
                 await tx.CommitAsync(ct);
             }
         }
+        catch (Exception ex)
+        {
+            primaryFailure = ex;
+            throw;
+        }
         finally
         {
-            await TryRunDockerAsync($"rm -f {standbyName} {primaryName}");
-            await TryRunDockerAsync($"network rm {netName}");
+            var cleanupFailures = new List<string>();
+            await CleanupDockerResourceAsync($"rm -f {standbyName} {primaryName}", cleanupFailures);
+            await CleanupDockerResourceAsync($"network rm {netName}", cleanupFailures);
+            if (cleanupFailures.Count > 0)
+            {
+                string summary = string.Join("; ", cleanupFailures);
+                await Console.Error.WriteLineAsync($"Docker cleanup diagnostics: {summary}");
+                if (primaryFailure is null)
+                {
+                    throw new InvalidOperationException($"Docker cleanup failed: {summary}");
+                }
+            }
         }
     }
 
@@ -387,6 +435,10 @@ public sealed class BucketOwnershipMoveTests
             await proc.WaitForExitAsync(ct);
             return proc.ExitCode == 0;
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch
         {
             return false;
@@ -410,8 +462,9 @@ public sealed class BucketOwnershipMoveTests
         }
     }
 
-    private static async Task TryRunDockerAsync(string args)
+    private static async Task CleanupDockerResourceAsync(string args, List<string> failures)
     {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
             var psi = new ProcessStartInfo("docker", args)
@@ -420,13 +473,23 @@ public sealed class BucketOwnershipMoveTests
                 RedirectStandardError = true,
             };
             using Process? proc = Process.Start(psi);
-            if (proc is not null)
+            if (proc is null)
             {
-                await proc.WaitForExitAsync();
+                failures.Add($"docker {args}: failed to start process");
+                return;
+            }
+
+            string stdout = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+            string stderr = await proc.StandardError.ReadToEndAsync(cts.Token);
+            await proc.WaitForExitAsync(cts.Token);
+            if (proc.ExitCode != 0)
+            {
+                failures.Add($"docker {args} exited with {proc.ExitCode}: {stderr.Trim()} {stdout.Trim()}".Trim());
             }
         }
-        catch
+        catch (Exception ex)
         {
+            failures.Add($"docker {args} threw {ex.GetType().Name}: {ex.Message}");
         }
     }
 

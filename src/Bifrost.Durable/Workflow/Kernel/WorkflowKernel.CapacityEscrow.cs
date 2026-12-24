@@ -106,6 +106,9 @@ internal sealed class CapacityEscrowCoordinator
         return CryptographicOperations.FixedTimeEquals(expected, authMac);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ResizeGates =
+        new(StringComparer.Ordinal);
+
     internal async Task<(EscrowDebitStatus Status, EscrowTransferCertificate? Certificate)> TryDebitSpareUnitForPeerAsync(
         NpgsqlDataSource sourceCellDb,
         string pool,
@@ -117,11 +120,13 @@ internal sealed class CapacityEscrowCoordinator
     {
         await using var conn = await sourceCellDb.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
+        await WorkflowKernel.LockEscrowTransferKeyAsync(tx, transferId, ct);
         EscrowTransferCertificate? existing = await WorkflowKernel.ReadEscrowOutboxByTransferIdAsync(tx, transferId, ct);
         if (existing is not null)
         {
             await tx.CommitAsync(ct);
             return string.Equals(existing.Pool, pool, StringComparison.Ordinal) &&
+                string.Equals(existing.SourceCell, sourceCell, StringComparison.Ordinal) &&
                 string.Equals(existing.TargetCell, targetCell, StringComparison.Ordinal)
                 ? (EscrowDebitStatus.IdempotentReplay, existing)
                 : (EscrowDebitStatus.Conflict, null);
@@ -159,14 +164,16 @@ internal sealed class CapacityEscrowCoordinator
             unitId,
             mac,
             ct);
+        if (status is EscrowDebitStatus.Debited && committedRev != rev)
+        {
+            throw new InvalidOperationException("Escrow policy revision changed while policy lock was held.");
+        }
+
         await tx.CommitAsync(ct);
 
         if (status is EscrowDebitStatus.Debited or EscrowDebitStatus.IdempotentReplay)
         {
-            byte[] actualMac = committedRev == rev
-                ? mac
-                : this.SignCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev);
-            return (status, new EscrowTransferCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev, actualMac));
+            return (status, new EscrowTransferCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev, mac));
         }
 
         return (status, null);
@@ -183,6 +190,19 @@ internal sealed class CapacityEscrowCoordinator
     {
         await using var conn = await sourceCellDb.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
+        await WorkflowKernel.LockEscrowTransferKeyAsync(tx, transferId, ct);
+        EscrowTransferCertificate? existing = await WorkflowKernel.ReadEscrowOutboxByTransferIdAsync(tx, transferId, ct);
+        if (existing is not null)
+        {
+            await tx.CommitAsync(ct);
+            return string.Equals(existing.Pool, pool, StringComparison.Ordinal) &&
+                string.Equals(existing.UnitId, unitId, StringComparison.Ordinal) &&
+                string.Equals(existing.SourceCell, sourceCell, StringComparison.Ordinal) &&
+                string.Equals(existing.TargetCell, targetCell, StringComparison.Ordinal)
+                ? (EscrowDebitStatus.IdempotentReplay, existing)
+                : (EscrowDebitStatus.Conflict, null);
+        }
+
         long rev = await WorkflowKernel.ReadEscrowPolicyRevisionAsync(tx, pool, ct);
         byte[] mac = this.SignCertificate(transferId, pool, unitId, sourceCell, targetCell, rev);
         (EscrowDebitStatus status, long committedRev) = await WorkflowKernel.EscrowDebitTransferAsync(
@@ -194,14 +214,16 @@ internal sealed class CapacityEscrowCoordinator
             unitId,
             mac,
             ct);
+        if (status is EscrowDebitStatus.Debited && committedRev != rev)
+        {
+            throw new InvalidOperationException("Escrow policy revision changed while policy share lock was held.");
+        }
+
         await tx.CommitAsync(ct);
 
         if (status is EscrowDebitStatus.Debited or EscrowDebitStatus.IdempotentReplay)
         {
-            byte[] actualMac = committedRev == rev
-                ? mac
-                : this.SignCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev);
-            return (status, new EscrowTransferCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev, actualMac));
+            return (status, new EscrowTransferCertificate(transferId, pool, unitId, sourceCell, targetCell, committedRev, mac));
         }
 
         return (status, null);
@@ -278,22 +300,36 @@ internal sealed class CapacityEscrowCoordinator
         IReadOnlyList<string> unitsToAdd,
         CancellationToken ct = default)
     {
-        foreach (NpgsqlDataSource cellDb in cellsByName.Values)
-        {
-            await using var conn = await cellDb.OpenConnectionAsync(ct);
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            await WorkflowKernel.EscrowSetFreezeAsync(tx, pool, frozen: true, ct);
-            await tx.CommitAsync(ct);
-        }
-
+        SemaphoreSlim gate = ResizeGates.GetOrAdd(pool, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        var frozenCells = new List<(string CellName, NpgsqlDataSource DataSource)>();
+        Exception? primaryError = null;
         try
         {
+            foreach ((string cellName, NpgsqlDataSource cellDb) in cellsByName.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                await using var conn = await cellDb.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                (bool acquired, long observedRevision) = await WorkflowKernel.EscrowTryAcquireFreezeAsync(tx, pool, ct);
+                await tx.CommitAsync(ct);
+                if (!acquired)
+                {
+                    return new EscrowResizeOutcome(
+                        false,
+                        observedRevision,
+                        $"Pool '{pool}' on cell '{cellName}' is missing or already frozen by another resize.");
+                }
+
+                frozenCells.Add((cellName, cellDb));
+            }
+
             foreach (NpgsqlDataSource cellDb in cellsByName.Values)
             {
                 await this.DrainOutboxAsync(cellDb, cellsByName, pool, ct);
             }
 
             var freeByCell = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var revisionsByCell = new Dictionary<string, long>(StringComparer.Ordinal);
             int totalUnits = 0;
             int totalGranted = 0;
             int protectedGranted = 0;
@@ -313,6 +349,7 @@ internal sealed class CapacityEscrowCoordinator
                     return new EscrowResizeOutcome(false, rev, "Pending in-transit transfers remain.");
                 }
 
+                revisionsByCell[cellName] = rev;
                 currentRevision = Math.Max(currentRevision, rev);
                 protectedTenant ??= protTenant;
                 freeByCell[cellName] = freeUnits;
@@ -361,45 +398,100 @@ internal sealed class CapacityEscrowCoordinator
                     return new EscrowResizeOutcome(false, currentRevision, "Unsafe shrink: insufficient free units available to retire.");
                 }
             }
-            else if (newTotalBudget > totalUnits && unitsToAdd.Count != newTotalBudget - totalUnits)
+
+            int expectedAdditions = Math.Max(0, newTotalBudget - totalUnits);
+            if (unitsToAdd.Count != expectedAdditions)
             {
-                return new EscrowResizeOutcome(false, currentRevision, "Grow requires exact count of new unit IDs.");
+                return new EscrowResizeOutcome(false, currentRevision, "Resize requires exact count of new unit IDs.");
             }
 
             long nextRevision = currentRevision + 1;
-            foreach ((string cellName, NpgsqlDataSource cellDb) in cellsByName)
+            var openedApply = new List<(string CellName, NpgsqlConnection Connection, NpgsqlTransaction Transaction)>(cellsByName.Count);
+            try
             {
-                IReadOnlyList<string> retire = retirementsByCell.TryGetValue(cellName, out List<string>? list)
-                    ? list
-                    : Array.Empty<string>();
-                IReadOnlyList<string> add = string.Equals(cellName, targetCellForDelta, StringComparison.Ordinal)
-                    ? unitsToAdd
-                    : Array.Empty<string>();
+                foreach ((string cellName, NpgsqlDataSource cellDb) in cellsByName.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                {
+                    IReadOnlyList<string> retire = retirementsByCell.TryGetValue(cellName, out List<string>? list)
+                        ? list
+                        : Array.Empty<string>();
+                    IReadOnlyList<string> add = string.Equals(cellName, targetCellForDelta, StringComparison.Ordinal)
+                        ? unitsToAdd
+                        : Array.Empty<string>();
 
-                await using var conn = await cellDb.OpenConnectionAsync(ct);
-                await using var tx = await conn.BeginTransactionAsync(ct);
-                await WorkflowKernel.EscrowApplyResizeCellAsync(
-                    tx,
-                    pool,
-                    nextRevision,
-                    newTotalBudget,
-                    newProtectedFloor,
-                    retire,
-                    add,
-                    ct);
-                await tx.CommitAsync(ct);
+                    NpgsqlConnection conn = await cellDb.OpenConnectionAsync(ct);
+                    NpgsqlTransaction tx = await conn.BeginTransactionAsync(ct);
+                    openedApply.Add((cellName, conn, tx));
+                    await WorkflowKernel.EscrowApplyResizeCellAsync(
+                        tx,
+                        pool,
+                        revisionsByCell[cellName],
+                        nextRevision,
+                        newTotalBudget,
+                        newProtectedFloor,
+                        retire,
+                        add,
+                        ct);
+                }
+
+                foreach ((string cellName, _, NpgsqlTransaction tx) in openedApply)
+                {
+                    await tx.CommitAsync(ct);
+                    frozenCells.RemoveAll(item => string.Equals(item.CellName, cellName, StringComparison.Ordinal));
+                }
+            }
+            finally
+            {
+                for (int i = openedApply.Count - 1; i >= 0; i--)
+                {
+                    await openedApply[i].Transaction.DisposeAsync();
+                    await openedApply[i].Connection.DisposeAsync();
+                }
             }
 
             return new EscrowResizeOutcome(true, nextRevision, null);
         }
+        catch (Exception ex)
+        {
+            primaryError = ex;
+            throw;
+        }
         finally
         {
-            foreach (NpgsqlDataSource cellDb in cellsByName.Values)
+            var cleanupErrors = new List<Exception>();
+            if (frozenCells.Count > 0)
             {
-                await using var conn = await cellDb.OpenConnectionAsync(ct);
-                await using var tx = await conn.BeginTransactionAsync(ct);
-                await WorkflowKernel.EscrowSetFreezeAsync(tx, pool, frozen: false, ct);
-                await tx.CommitAsync(ct);
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                foreach ((string cellName, NpgsqlDataSource cellDb) in frozenCells)
+                {
+                    try
+                    {
+                        await using var conn = await cellDb.OpenConnectionAsync(cleanupCts.Token);
+                        await using var tx = await conn.BeginTransactionAsync(cleanupCts.Token);
+                        await WorkflowKernel.EscrowSetFreezeAsync(tx, pool, frozen: false, cleanupCts.Token);
+                        await tx.CommitAsync(cleanupCts.Token);
+                    }
+                    catch (Exception cleanupEx)
+                    {
+                        cleanupErrors.Add(new InvalidOperationException(
+                            $"Failed to unfreeze pool '{pool}' on cell '{cellName}'; manual unfreeze recovery may be required.",
+                            cleanupEx));
+                    }
+                }
+            }
+
+            gate.Release();
+            if (cleanupErrors.Count > 0)
+            {
+                if (primaryError is not null)
+                {
+                    throw new AggregateException(
+                        $"Resize of pool '{pool}' failed and one or more frozen cells could not be unfrozen.",
+                        [primaryError, .. cleanupErrors]);
+                }
+
+                throw new AggregateException(
+                    $"Resize of pool '{pool}' completed with unfreeze cleanup failures.",
+                    cleanupErrors);
             }
         }
     }
@@ -495,6 +587,19 @@ internal sealed class CapacityEscrowCoordinator
 
 internal abstract partial class WorkflowKernel
 {
+    internal static async Task LockEscrowTransferKeyAsync(
+        NpgsqlTransaction tx,
+        Guid transferId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 709481203))",
+            RequireOpenConnection(tx),
+            tx);
+        cmd.Parameters.AddWithValue(transferId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     internal static async Task EscrowSeedPoolAsync(
         NpgsqlTransaction tx,
         string pool,
@@ -504,6 +609,7 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<string> localUnits,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         await using (var pol = new NpgsqlCommand(
             """
             INSERT INTO bifrost_allocation.capacity_policy (pool, policy_revision, total_budget, protected_tenant, protected_floor, frozen)
@@ -515,7 +621,7 @@ internal abstract partial class WorkflowKernel
                     frozen = false,
                     updated_at = clock_timestamp()
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             pol.Parameters.AddWithValue(pool);
@@ -533,7 +639,7 @@ internal abstract partial class WorkflowKernel
                 VALUES ($1, $2, 0, NULL, NULL)
                 ON CONFLICT (pool, unit_id) DO NOTHING
                 """,
-                tx.Connection!,
+                conn,
                 tx);
             ins.Parameters.AddWithValue(pool);
             ins.Parameters.AddWithValue(unitId);
@@ -551,7 +657,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT o_unit_id FROM bifrost_allocation.escrow_grant_local($1, $2, $3, $4)",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(tenant);
@@ -580,7 +686,7 @@ internal abstract partial class WorkflowKernel
             SET state = 0, tenant = NULL, holder_id = NULL, updated_at = clock_timestamp()
             WHERE pool = $1 AND holder_id = $2 AND state = 1
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(holderId);
@@ -593,8 +699,8 @@ internal abstract partial class WorkflowKernel
         CancellationToken ct = default)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT policy_revision FROM bifrost_allocation.capacity_policy WHERE pool = $1",
-            tx.Connection!,
+            "SELECT policy_revision FROM bifrost_allocation.capacity_policy WHERE pool = $1 FOR SHARE",
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
         object? scalar = await cmd.ExecuteScalarAsync(ct);
@@ -613,7 +719,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT o_status, o_policy_revision FROM bifrost_allocation.escrow_debit_transfer($1, $2, $3, $4, $5, $6)",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(transferId);
@@ -634,7 +740,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT bifrost_allocation.escrow_credit_transfer($1, $2, $3, $4, $5, $6, $7)",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(cert.Pool);
         cmd.Parameters.AddWithValue(cert.TransferId);
@@ -655,7 +761,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "UPDATE bifrost_allocation.capacity_transfer_outbox SET acked_at = COALESCE(acked_at, clock_timestamp()) WHERE transfer_id = $1",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(transferId);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -673,7 +779,7 @@ internal abstract partial class WorkflowKernel
             WHERE pool = $1 AND acked_at IS NULL
             ORDER BY created_at ASC
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
 
@@ -707,7 +813,7 @@ internal abstract partial class WorkflowKernel
             ORDER BY created_at ASC
             LIMIT $1
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(Math.Max(1, limit));
 
@@ -728,6 +834,39 @@ internal abstract partial class WorkflowKernel
         return rows;
     }
 
+    internal static async Task<(bool Acquired, long PolicyRevision)> EscrowTryAcquireFreezeAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        CancellationToken ct = default)
+    {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
+        await using (var cmd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.capacity_policy
+            SET frozen = true, updated_at = clock_timestamp()
+            WHERE pool = $1 AND NOT frozen
+            RETURNING policy_revision
+            """,
+            conn,
+            tx))
+        {
+            cmd.Parameters.AddWithValue(pool);
+            object? scalar = await cmd.ExecuteScalarAsync(ct);
+            if (scalar is long acquiredRev)
+            {
+                return (true, acquiredRev);
+            }
+        }
+
+        await using var read = new NpgsqlCommand(
+            "SELECT policy_revision FROM bifrost_allocation.capacity_policy WHERE pool = $1",
+            conn,
+            tx);
+        read.Parameters.AddWithValue(pool);
+        object? existing = await read.ExecuteScalarAsync(ct);
+        return (false, existing is long rev ? rev : 0L);
+    }
+
     internal static async Task EscrowSetFreezeAsync(
         NpgsqlTransaction tx,
         string pool,
@@ -736,7 +875,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "UPDATE bifrost_allocation.capacity_policy SET frozen = $2, updated_at = clock_timestamp() WHERE pool = $1",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(frozen);
@@ -748,11 +887,12 @@ internal abstract partial class WorkflowKernel
         string pool,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         long rev = 1;
         string? protTenant = null;
         await using (var pcmd = new NpgsqlCommand(
             "SELECT policy_revision, protected_tenant FROM bifrost_allocation.capacity_policy WHERE pool = $1 FOR UPDATE",
-            tx.Connection!,
+            conn,
             tx))
         {
             pcmd.Parameters.AddWithValue(pool);
@@ -767,7 +907,7 @@ internal abstract partial class WorkflowKernel
         int pendingOutbox;
         await using (var ocmd = new NpgsqlCommand(
             "SELECT count(*)::integer FROM bifrost_allocation.capacity_transfer_outbox WHERE pool = $1 AND acked_at IS NULL",
-            tx.Connection!,
+            conn,
             tx))
         {
             ocmd.Parameters.AddWithValue(pool);
@@ -779,7 +919,7 @@ internal abstract partial class WorkflowKernel
         int protGranted = 0;
         await using (var ucmd = new NpgsqlCommand(
             "SELECT unit_id, state, tenant FROM bifrost_allocation.capacity_unit WHERE pool = $1 ORDER BY unit_id ASC",
-            tx.Connection!,
+            conn,
             tx))
         {
             ucmd.Parameters.AddWithValue(pool);
@@ -810,6 +950,7 @@ internal abstract partial class WorkflowKernel
     internal static async Task EscrowApplyResizeCellAsync(
         NpgsqlTransaction tx,
         string pool,
+        long expectedRevision,
         long nextRevision,
         int newTotalBudget,
         int newProtectedFloor,
@@ -817,11 +958,37 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<string> addUnits,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
+        await using (var upd = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.capacity_policy
+            SET policy_revision = $2,
+                total_budget = $3,
+                protected_floor = $4,
+                frozen = false,
+                updated_at = clock_timestamp()
+            WHERE pool = $1 AND policy_revision = $5 AND frozen
+            """,
+            conn,
+            tx))
+        {
+            upd.Parameters.AddWithValue(pool);
+            upd.Parameters.AddWithValue(nextRevision);
+            upd.Parameters.AddWithValue(newTotalBudget);
+            upd.Parameters.AddWithValue(newProtectedFloor);
+            upd.Parameters.AddWithValue(expectedRevision);
+            if (await upd.ExecuteNonQueryAsync(ct) != 1)
+            {
+                throw new InvalidOperationException(
+                    $"Stale capacity snapshot or lost freeze for pool '{pool}' (expected revision {expectedRevision}).");
+            }
+        }
+
         foreach (string uid in retireUnits)
         {
             await using var del = new NpgsqlCommand(
                 "DELETE FROM bifrost_allocation.capacity_unit WHERE pool = $1 AND unit_id = $2 AND state = 0",
-                tx.Connection!,
+                conn,
                 tx);
             del.Parameters.AddWithValue(pool);
             del.Parameters.AddWithValue(uid);
@@ -836,30 +1003,12 @@ internal abstract partial class WorkflowKernel
         {
             await using var ins = new NpgsqlCommand(
                 "INSERT INTO bifrost_allocation.capacity_unit (pool, unit_id, state) VALUES ($1, $2, 0)",
-                tx.Connection!,
+                conn,
                 tx);
             ins.Parameters.AddWithValue(pool);
             ins.Parameters.AddWithValue(uid);
             await ins.ExecuteNonQueryAsync(ct);
         }
-
-        await using var upd = new NpgsqlCommand(
-            """
-            UPDATE bifrost_allocation.capacity_policy
-            SET policy_revision = $2,
-                total_budget = $3,
-                protected_floor = $4,
-                frozen = false,
-                updated_at = clock_timestamp()
-            WHERE pool = $1
-            """,
-            tx.Connection!,
-            tx);
-        upd.Parameters.AddWithValue(pool);
-        upd.Parameters.AddWithValue(nextRevision);
-        upd.Parameters.AddWithValue(newTotalBudget);
-        upd.Parameters.AddWithValue(newProtectedFloor);
-        await upd.ExecuteNonQueryAsync(ct);
     }
 
     internal static async Task<(int Budget, int ProtFloor, string? ProtTenant, List<(string UnitId, short State, string? Tenant)> Units, List<(Guid TransferId, string UnitId, bool Acked)> Outbox, List<Guid> Receipts)> ReadEscrowAuditDataAsync(
@@ -867,12 +1016,13 @@ internal abstract partial class WorkflowKernel
         string pool,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         int budget = 0;
         int protFloor = 0;
         string? protTenant = null;
         await using (var pcmd = new NpgsqlCommand(
             "SELECT total_budget, protected_floor, protected_tenant FROM bifrost_allocation.capacity_policy WHERE pool = $1",
-            tx.Connection!,
+            conn,
             tx))
         {
             pcmd.Parameters.AddWithValue(pool);
@@ -888,7 +1038,7 @@ internal abstract partial class WorkflowKernel
         var units = new List<(string, short, string?)>();
         await using (var ucmd = new NpgsqlCommand(
             "SELECT unit_id, state, tenant FROM bifrost_allocation.capacity_unit WHERE pool = $1",
-            tx.Connection!,
+            conn,
             tx))
         {
             ucmd.Parameters.AddWithValue(pool);
@@ -902,7 +1052,7 @@ internal abstract partial class WorkflowKernel
         var outbox = new List<(Guid, string, bool)>();
         await using (var ocmd = new NpgsqlCommand(
             "SELECT transfer_id, unit_id, acked_at IS NOT NULL FROM bifrost_allocation.capacity_transfer_outbox WHERE pool = $1",
-            tx.Connection!,
+            conn,
             tx))
         {
             ocmd.Parameters.AddWithValue(pool);
@@ -916,7 +1066,7 @@ internal abstract partial class WorkflowKernel
         var receipts = new List<Guid>();
         await using (var rcmd = new NpgsqlCommand(
             "SELECT transfer_id FROM bifrost_allocation.capacity_transfer_receipt WHERE pool = $1",
-            tx.Connection!,
+            conn,
             tx))
         {
             rcmd.Parameters.AddWithValue(pool);
@@ -941,7 +1091,7 @@ internal abstract partial class WorkflowKernel
             FROM bifrost_allocation.capacity_transfer_outbox
             WHERE transfer_id = $1
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(transferId);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -965,6 +1115,7 @@ internal abstract partial class WorkflowKernel
         string pool,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         bool found = false;
         bool frozen = false;
         long rev = 0;
@@ -977,7 +1128,7 @@ internal abstract partial class WorkflowKernel
             WHERE pool = $1
             FOR UPDATE
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             pcmd.Parameters.AddWithValue(pool);
@@ -1007,7 +1158,7 @@ internal abstract partial class WorkflowKernel
             ORDER BY unit_id ASC
             FOR UPDATE
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             ucmd.Parameters.AddWithValue(pool);
@@ -1035,10 +1186,11 @@ internal abstract partial class WorkflowKernel
         NpgsqlTransaction tx,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         bool hasWorkflowQueue;
         await using (var probe = new NpgsqlCommand(
             "SELECT to_regclass('bifrost_server.workflow_queue') IS NOT NULL",
-            tx.Connection!,
+            conn,
             tx))
         {
             hasWorkflowQueue = await probe.ExecuteScalarAsync(ct) is true;
@@ -1080,7 +1232,7 @@ internal abstract partial class WorkflowKernel
               """;
 
         var pools = new List<string>();
-        await using var cmd = new NpgsqlCommand(sql, tx.Connection!, tx);
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {

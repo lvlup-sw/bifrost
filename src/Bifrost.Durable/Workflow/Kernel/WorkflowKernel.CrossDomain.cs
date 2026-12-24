@@ -75,56 +75,19 @@ internal abstract partial class WorkflowKernel
         string requestPayloadJson,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         byte[] fingerprint = ComputeCrossDomainFingerprint(requestPayloadJson);
-
-        await using (var check = new NpgsqlCommand(
-            """
-            SELECT invocation_id, contract_digest, request_fingerprint, request_payload::text, source_epoch
-            FROM bifrost_server.domain_invocation_outbox
-            WHERE source_run_id = $1 AND source_visit_id = $2
-            FOR UPDATE
-            """,
-            tx.Connection!,
-            tx))
-        {
-            check.Parameters.AddWithValue(sourceRunId);
-            check.Parameters.AddWithValue(sourceVisitId);
-            await using var reader = await check.ExecuteReaderAsync(ct);
-            if (await reader.ReadAsync(ct))
-            {
-                Guid existingId = reader.GetGuid(0);
-                string existingDigest = reader.GetString(1);
-                byte[] existingFp = await reader.GetFieldValueAsync<byte[]>(2, ct);
-                string existingPayload = reader.GetString(3);
-                long existingEpoch = reader.GetInt64(4);
-                if (!string.Equals(existingDigest, contractDigest, StringComparison.Ordinal) ||
-                    !CryptographicOperations.FixedTimeEquals(existingFp, fingerprint))
-                {
-                    throw new InvalidOperationException("Conflicting cross-domain invocation for the same source visit.");
-                }
-
-                return new CrossDomainInvocationEnvelope(
-                    existingId,
-                    sourceDomain,
-                    targetDomain,
-                    sourceRunId,
-                    sourceVisitId,
-                    existingEpoch,
-                    existingDigest,
-                    existingFp,
-                    existingPayload);
-            }
-        }
-
         Guid invocationId = Guid.CreateVersion7();
+        int inserted;
         await using (var ins = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.domain_invocation_outbox
                 (invocation_id, source_domain, target_domain, source_run_id, source_visit_id,
                  source_epoch, contract_digest, request_fingerprint, request_payload, state)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 0)
+            ON CONFLICT (source_run_id, source_visit_id) DO NOTHING
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             ins.Parameters.AddWithValue(invocationId);
@@ -136,19 +99,65 @@ internal abstract partial class WorkflowKernel
             ins.Parameters.AddWithValue(contractDigest);
             ins.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = fingerprint });
             ins.Parameters.AddWithValue(requestPayloadJson);
-            await ins.ExecuteNonQueryAsync(ct);
+            inserted = await ins.ExecuteNonQueryAsync(ct);
+        }
+
+        if (inserted == 1)
+        {
+            return new CrossDomainInvocationEnvelope(
+                invocationId,
+                sourceDomain,
+                targetDomain,
+                sourceRunId,
+                sourceVisitId,
+                sourceEpoch,
+                contractDigest,
+                fingerprint,
+                requestPayloadJson);
+        }
+
+        await using var check = new NpgsqlCommand(
+            """
+            SELECT invocation_id, source_domain, target_domain, contract_digest, request_fingerprint, request_payload::text, source_epoch
+            FROM bifrost_server.domain_invocation_outbox
+            WHERE source_run_id = $1 AND source_visit_id = $2
+            FOR UPDATE
+            """,
+            conn,
+            tx);
+        check.Parameters.AddWithValue(sourceRunId);
+        check.Parameters.AddWithValue(sourceVisitId);
+        await using var reader = await check.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            throw new InvalidOperationException("Cross-domain outbox row disappeared after conflict.");
+        }
+
+        Guid existingId = reader.GetGuid(0);
+        string existingSourceDomain = reader.GetString(1);
+        string existingTargetDomain = reader.GetString(2);
+        string existingDigest = reader.GetString(3);
+        byte[] existingFp = await reader.GetFieldValueAsync<byte[]>(4, ct);
+        string existingPayload = reader.GetString(5);
+        long existingEpoch = reader.GetInt64(6);
+        if (!string.Equals(existingSourceDomain, sourceDomain, StringComparison.Ordinal) ||
+            !string.Equals(existingTargetDomain, targetDomain, StringComparison.Ordinal) ||
+            !string.Equals(existingDigest, contractDigest, StringComparison.Ordinal) ||
+            !CryptographicOperations.FixedTimeEquals(existingFp, fingerprint))
+        {
+            throw new InvalidOperationException("Conflicting cross-domain invocation for the same source visit.");
         }
 
         return new CrossDomainInvocationEnvelope(
-            invocationId,
-            sourceDomain,
-            targetDomain,
+            existingId,
+            existingSourceDomain,
+            existingTargetDomain,
             sourceRunId,
             sourceVisitId,
-            sourceEpoch,
-            contractDigest,
-            fingerprint,
-            requestPayloadJson);
+            existingEpoch,
+            existingDigest,
+            existingFp,
+            existingPayload);
     }
 
     /// <summary>
@@ -167,7 +176,7 @@ internal abstract partial class WorkflowKernel
             SET state = 2
             WHERE source_run_id = $1 AND source_visit_id = $2 AND state = 0
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(sourceRunId);
         cmd.Parameters.AddWithValue(sourceVisitId);
@@ -183,46 +192,18 @@ internal abstract partial class WorkflowKernel
         CrossDomainInvocationEnvelope envelope,
         CancellationToken ct = default)
     {
-        await using (var check = new NpgsqlCommand(
-            """
-            SELECT target_run_id, contract_digest, request_fingerprint, state, reply_payload::text, reply_fingerprint
-            FROM bifrost_server.domain_invocation_inbox
-            WHERE invocation_id = $1
-            FOR UPDATE
-            """,
-            tx.Connection!,
-            tx))
-        {
-            check.Parameters.AddWithValue(envelope.InvocationId);
-            await using var reader = await check.ExecuteReaderAsync(ct);
-            if (await reader.ReadAsync(ct))
-            {
-                Guid existingTargetRunId = reader.GetGuid(0);
-                string existingDigest = reader.GetString(1);
-                byte[] existingFp = await reader.GetFieldValueAsync<byte[]>(2, ct);
-                short state = reader.GetInt16(3);
-                string? replyJson = await reader.IsDBNullAsync(4, ct) ? null : reader.GetString(4);
-                byte[]? replyFp = await reader.IsDBNullAsync(5, ct) ? null : await reader.GetFieldValueAsync<byte[]>(5, ct);
-
-                if (!string.Equals(existingDigest, envelope.ContractDigest, StringComparison.Ordinal) ||
-                    !CryptographicOperations.FixedTimeEquals(existingFp, envelope.RequestFingerprint))
-                {
-                    return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Conflict, existingTargetRunId, state == 1, null, null);
-                }
-
-                return new CrossDomainAcceptResult(CrossDomainAcceptStatus.IdempotentReplay, existingTargetRunId, state == 1, replyJson, replyFp);
-            }
-        }
-
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         Guid targetRunId = Guid.CreateVersion7();
+        int inserted;
         await using (var ins = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.domain_invocation_inbox
                 (invocation_id, source_domain, target_domain, source_run_id, source_visit_id,
                  contract_digest, request_fingerprint, target_run_id, state)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)
+            ON CONFLICT (invocation_id) DO NOTHING
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             ins.Parameters.AddWithValue(envelope.InvocationId);
@@ -233,10 +214,53 @@ internal abstract partial class WorkflowKernel
             ins.Parameters.AddWithValue(envelope.ContractDigest);
             ins.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = envelope.RequestFingerprint });
             ins.Parameters.AddWithValue(targetRunId);
-            await ins.ExecuteNonQueryAsync(ct);
+            inserted = await ins.ExecuteNonQueryAsync(ct);
         }
 
-        return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Started, targetRunId, false, null, null);
+        if (inserted == 1)
+        {
+            return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Started, targetRunId, false, null, null);
+        }
+
+        await using var check = new NpgsqlCommand(
+            """
+            SELECT target_run_id, source_domain, target_domain, source_run_id, source_visit_id,
+                   contract_digest, request_fingerprint, state, reply_payload::text, reply_fingerprint
+            FROM bifrost_server.domain_invocation_inbox
+            WHERE invocation_id = $1
+            FOR UPDATE
+            """,
+            conn,
+            tx);
+        check.Parameters.AddWithValue(envelope.InvocationId);
+        await using var reader = await check.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            throw new InvalidOperationException("Cross-domain inbox row disappeared after conflict.");
+        }
+
+        Guid existingTargetRunId = reader.GetGuid(0);
+        string existingSourceDomain = reader.GetString(1);
+        string existingTargetDomain = reader.GetString(2);
+        Guid existingSourceRunId = reader.GetGuid(3);
+        Guid existingSourceVisitId = reader.GetGuid(4);
+        string existingDigest = reader.GetString(5);
+        byte[] existingFp = await reader.GetFieldValueAsync<byte[]>(6, ct);
+        short state = reader.GetInt16(7);
+        string? replyJson = await reader.IsDBNullAsync(8, ct) ? null : reader.GetString(8);
+        byte[]? replyFp = await reader.IsDBNullAsync(9, ct) ? null : await reader.GetFieldValueAsync<byte[]>(9, ct);
+
+        if (!string.Equals(existingSourceDomain, envelope.SourceDomain, StringComparison.Ordinal) ||
+            !string.Equals(existingTargetDomain, envelope.TargetDomain, StringComparison.Ordinal) ||
+            existingSourceRunId != envelope.SourceRunId ||
+            existingSourceVisitId != envelope.SourceVisitId ||
+            !string.Equals(existingDigest, envelope.ContractDigest, StringComparison.Ordinal) ||
+            !CryptographicOperations.FixedTimeEquals(existingFp, envelope.RequestFingerprint))
+        {
+            return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Conflict, existingTargetRunId, state == 1, null, null);
+        }
+
+        return new CrossDomainAcceptResult(CrossDomainAcceptStatus.IdempotentReplay, existingTargetRunId, state == 1, replyJson, replyFp);
     }
 
     /// <summary>
@@ -249,6 +273,7 @@ internal abstract partial class WorkflowKernel
         string replyPayloadJson,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         byte[] replyFp = ComputeCrossDomainFingerprint(replyPayloadJson);
         await using var check = new NpgsqlCommand(
             """
@@ -257,7 +282,7 @@ internal abstract partial class WorkflowKernel
             WHERE invocation_id = $1
             FOR UPDATE
             """,
-            tx.Connection!,
+            conn,
             tx);
         check.Parameters.AddWithValue(invocationId);
 
@@ -289,7 +314,7 @@ internal abstract partial class WorkflowKernel
 
         if (state == 1)
         {
-            if (existingFp is null || !CryptographicOperations.FixedTimeEquals(existingFp, replyFp))
+            if (existingFp is null || existingPayload is null || !CryptographicOperations.FixedTimeEquals(existingFp, replyFp))
             {
                 throw new InvalidOperationException("Conflicting completion reply for already-completed cross-domain invocation.");
             }
@@ -302,7 +327,7 @@ internal abstract partial class WorkflowKernel
                 sourceVisitId,
                 contractDigest,
                 existingFp,
-                existingPayload!);
+                existingPayload);
         }
 
         await using (var upd = new NpgsqlCommand(
@@ -313,7 +338,7 @@ internal abstract partial class WorkflowKernel
                 reply_payload = $3::jsonb
             WHERE invocation_id = $1
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             upd.Parameters.AddWithValue(invocationId);
@@ -342,6 +367,7 @@ internal abstract partial class WorkflowKernel
         CrossDomainReplyEnvelope reply,
         CancellationToken ct = default)
     {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
         short state;
         string contractDigest;
         Guid sourceRunId;
@@ -355,7 +381,7 @@ internal abstract partial class WorkflowKernel
             WHERE invocation_id = $1
             FOR UPDATE
             """,
-            tx.Connection!,
+            conn,
             tx))
         {
             check.Parameters.AddWithValue(reply.InvocationId);
@@ -400,7 +426,7 @@ internal abstract partial class WorkflowKernel
                 reply_applied_at = clock_timestamp()
             WHERE invocation_id = $1 AND state = 0
             """,
-            tx.Connection!,
+            conn,
             tx);
         upd.Parameters.AddWithValue(reply.InvocationId);
         upd.Parameters.Add(new NpgsqlParameter<byte[]> { NpgsqlDbType = NpgsqlDbType.Bytea, TypedValue = reply.ReplyFingerprint });
@@ -416,7 +442,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "UPDATE bifrost_server.domain_invocation_inbox SET reply_delivered_at = COALESCE(reply_delivered_at, clock_timestamp()) WHERE invocation_id = $1",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(invocationId);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -429,7 +455,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::integer, count(*) FILTER (WHERE state = 1)::integer FROM bifrost_server.domain_invocation_outbox WHERE source_run_id = $1",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(sourceRunId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -444,7 +470,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT count(*)::integer FROM bifrost_server.domain_invocation_inbox WHERE invocation_id = $1",
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(invocationId);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
@@ -464,7 +490,7 @@ internal abstract partial class WorkflowKernel
             ORDER BY created_at ASC
             LIMIT $1
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(Math.Max(1, limit));
 
@@ -501,7 +527,7 @@ internal abstract partial class WorkflowKernel
             ORDER BY received_at ASC
             LIMIT $1
             """,
-            tx.Connection!,
+            RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(Math.Max(1, limit));
 
