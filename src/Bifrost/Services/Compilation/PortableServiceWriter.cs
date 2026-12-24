@@ -98,11 +98,31 @@ internal static class PortableServiceWriter
     /// <summary>Writes a duration in its one portable text form.</summary>
     /// <param name="span">The duration.</param>
     /// <returns>The text, such as <c>PT1.5S</c>.</returns>
+    /// <exception cref="InvalidOperationException">The duration is negative or finer than one millisecond.</exception>
     internal static string Duration(TimeSpan span)
     {
+        if (span < TimeSpan.Zero || span.Ticks % TimeSpan.TicksPerMillisecond != 0)
+        {
+            throw new InvalidOperationException("Portable durations cannot be negative or finer than one millisecond.");
+        }
+
         var milliseconds = span.Ticks / TimeSpan.TicksPerMillisecond;
         var fraction = (milliseconds % 1000).ToString("000", CultureInfo.InvariantCulture).TrimEnd('0');
         return "PT" + (milliseconds / 1000).ToString(CultureInfo.InvariantCulture) + (fraction.Length == 0 ? string.Empty : "." + fraction) + "S";
+    }
+
+    /// <summary>Writes an instant in its one portable text form.</summary>
+    /// <param name="instant">The instant.</param>
+    /// <returns>The UTC instant text with millisecond precision.</returns>
+    /// <exception cref="InvalidOperationException">The instant is finer than one millisecond.</exception>
+    internal static string Instant(DateTimeOffset instant)
+    {
+        if (instant.UtcTicks % TimeSpan.TicksPerMillisecond != 0)
+        {
+            throw new InvalidOperationException("Portable instants cannot be finer than one millisecond.");
+        }
+
+        return instant.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
     }
 
     private sealed class Document(Utf8JsonWriter json, IReadOnlyDictionary<string, string> expressions)
@@ -342,7 +362,7 @@ internal static class PortableServiceWriter
 
                     break;
                 case CadenceKind.OneShot:
-                    json.WriteString("at", cadence.At!.Value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture));
+                    json.WriteString("at", Instant(cadence.At ?? throw new InvalidOperationException("One-shot cadence requires an instant.")));
                     break;
                 default:
                     var registration = cadence.Registration!;

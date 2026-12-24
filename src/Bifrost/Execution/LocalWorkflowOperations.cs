@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -84,6 +85,15 @@ internal sealed class LocalWorkflowRegistry(
     {
         var reader = this.Reader<TState>();
         var input = JsonSerializer.SerializeToElement(state, reader);
+        if (this.programs is { } cache)
+        {
+            using var lease = cache.Acquire(new PortableProgramKey(run.Tenant, service.Digest, PortableProgramCache.SemanticsVersion), service);
+            if (lease.Functions.CheckIngested(handle.StateSchema, JsonMarshal.GetRawUtf8Value(input)) is not null)
+            {
+                return new WorkflowStartResult<TState>.Rejected(JobStartFailure.InvalidRequest);
+            }
+        }
+
         LocalWorkflowEntry entry;
         bool replay;
         lock (this.gate)

@@ -123,6 +123,7 @@ public static class TracePortableProgram
     /// <summary>Lowers a trace and compiles the result. Fails the test when the compiler rejects the document.</summary>
     public static PortableTrace Lower(TraceDocument document, CompiledService legacy, TraceMutation mutation)
     {
+        EnsureWithinPortableEquivalenceDomain(document);
         var nodes = document.Workflows.SelectMany(w => w.Nodes.Select(n => (Key: (w.Name, n.Key), Node: n))).ToDictionary(e => e.Key, e => e.Node);
         JsonNode? Expression(BindingReference? function) =>
             function is null ? null : Lowered(function.Id, nodes, mutation);
@@ -455,7 +456,12 @@ public static class TracePortableProgram
     }
 
     /// <summary>Lowers an integer expression of a trace. <c>s</c> is the state, <c>r</c> and <c>q</c> are the inputs that the caller gives.</summary>
-    private static JsonNode Number(JsonElement expression, JsonNode? r, JsonNode? q = null)
+    private static JsonNode Number(JsonElement expression, JsonNode? r, JsonNode? q = null) =>
+        expression.ValueKind == JsonValueKind.Number
+            ? Integer(NormalizeMod(expression.GetInt64()))
+            : NumberRaw(expression, r, q);
+
+    private static JsonNode NumberRaw(JsonElement expression, JsonNode? r, JsonNode? q)
     {
         switch (expression.ValueKind)
         {
@@ -469,19 +475,114 @@ public static class TracePortableProgram
                     _ => q?.DeepClone() ?? Integer(0),
                 };
             default:
-                string op = expression[0].GetString()!;
+                string op = expression[0].GetString() ?? throw new InvalidOperationException("Operator name is required.");
+                if (TryConstantFold(expression, out var folded))
+                {
+                    return Integer(folded);
+                }
+
                 if (op == "mul")
                 {
                     bool leftConstant = expression[1].ValueKind == JsonValueKind.Number;
-                    return Product(Number(expression[leftConstant ? 2 : 1], r, q), expression[leftConstant ? 1 : 2].GetInt64());
+                    return Product(Number(expression[leftConstant ? 2 : 1], r, q), NormalizeMod(expression[leftConstant ? 1 : 2].GetInt64()));
                 }
 
-                return Binary(op == "add" ? "add" : "subtract", Number(expression[1], r, q), Number(expression[2], r, q));
+                var left = Number(expression[1], r, q);
+                var right = Number(expression[2], r, q);
+                return op == "add"
+                    ? ReduceRange(Binary("add", left, right), 0, 1)
+                    : ReduceRange(Binary("subtract", left, right), -1, 0);
         }
     }
 
-    /// <summary>Writes a product with a constant that is not negative as a sum, because the language has no multiplication.</summary>
+    private static long NormalizeMod(long value) => ((value % TraceEval.Modulus) + TraceEval.Modulus) % TraceEval.Modulus;
+
+    private static bool TryConstantFold(JsonElement expression, out long value)
+    {
+        value = 0;
+        if (expression.ValueKind != JsonValueKind.Array
+            || expression[1].ValueKind != JsonValueKind.Number
+            || expression[2].ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        value = TraceEval.Number(expression, 0);
+        return true;
+    }
+
+    private const long MaxInlineReducedMultiplier = 4;
+
+    private static void EnsureWithinPortableEquivalenceDomain(TraceDocument document)
+    {
+        long maxObservedState = Math.Abs(document.Initial);
+        foreach (var observation in document.Golden.Values)
+        {
+            maxObservedState = Math.Max(maxObservedState, Math.Abs(observation.State));
+        }
+
+        foreach (var node in document.Workflows.SelectMany(w => w.Nodes))
+        {
+            CheckExpressionDomain(node.Expr, maxObservedState);
+            CheckExpressionDomain(node.Input, maxObservedState);
+            CheckExpressionDomain(node.Completion, maxObservedState);
+            CheckExpressionDomain(node.Success?.Expr, maxObservedState);
+            CheckExpressionDomain(node.Failure?.Expr, maxObservedState);
+            CheckExpressionDomain(node.Cancelled?.Expr, maxObservedState);
+            CheckExpressionDomain(node.Superseded?.Expr, maxObservedState);
+            CheckExpressionDomain(node.Review?.Expr, maxObservedState);
+            CheckExpressionDomain(node.OnSignal?.Expr, maxObservedState);
+            CheckExpressionDomain(node.OnTimeout?.Expr, maxObservedState);
+            CheckExpressionDomain(node.Compensation?.Request, maxObservedState);
+            CheckExpressionDomain(node.Compensation?.Apply, maxObservedState);
+            foreach (var branchCase in node.Cases)
+            {
+                CheckExpressionDomain(branchCase.Guard, maxObservedState);
+            }
+
+            CheckExpressionDomain(node.Guard, maxObservedState);
+        }
+    }
+
+    private static void CheckExpressionDomain(JsonElement? element, long maxStateBound)
+    {
+        if (element is not { ValueKind: JsonValueKind.Array } array)
+        {
+            return;
+        }
+
+        string op = array[0].GetString() ?? string.Empty;
+        if (op == "mul")
+        {
+            bool leftConstant = array[1].ValueKind == JsonValueKind.Number;
+            long factor = NormalizeMod(array[leftConstant ? 1 : 2].GetInt64());
+            if (factor > MaxInlineReducedMultiplier && maxStateBound > 0 && maxStateBound >= TraceEval.Modulus / factor)
+            {
+                throw new NotSupportedException(
+                    $"Trace multiplication factor {factor} with state bound {maxStateBound} exceeds the single-modulus portable equivalence domain.");
+            }
+        }
+
+        for (int i = 1; i < array.GetArrayLength(); i++)
+        {
+            CheckExpressionDomain(array[i], maxStateBound);
+        }
+    }
+
+    /// <summary>Writes a product with a non-negative constant in <c>[0, Modulus)</c> without using multiplication.</summary>
     private static JsonNode Product(JsonNode value, long times)
+    {
+        if (times <= 1)
+        {
+            return times == 1 ? value : Integer(0);
+        }
+
+        return times <= MaxInlineReducedMultiplier
+            ? ReduceRange(UnreducedProduct(value, times), 0, times - 1)
+            : UnreducedProduct(value, times);
+    }
+
+    private static JsonNode UnreducedProduct(JsonNode value, long times)
     {
         if (times <= 1)
         {
@@ -490,11 +591,33 @@ public static class TracePortableProgram
 
         if (times % 2 == 1)
         {
-            return Binary("add", Product(value.DeepClone(), times - 1), value);
+            return Binary("add", UnreducedProduct(value.DeepClone(), times - 1), value);
         }
 
-        var half = Product(value, times / 2);
+        var half = UnreducedProduct(value, times / 2);
         return Binary("add", half, half.DeepClone());
+    }
+
+    private static JsonNode ReduceRange(JsonNode raw, long lowMultiple, long highMultiple)
+    {
+        if (lowMultiple == highMultiple)
+        {
+            return lowMultiple switch
+            {
+                0 => raw.DeepClone(),
+                > 0 => Binary("subtract", raw.DeepClone(), Integer(lowMultiple * TraceEval.Modulus)),
+                _ => Binary("add", raw.DeepClone(), Integer((-lowMultiple) * TraceEval.Modulus)),
+            };
+        }
+
+        long midMultiple = lowMultiple + ((highMultiple - lowMultiple + 1) / 2);
+        return new JsonObject
+        {
+            ["kind"] = "if",
+            ["condition"] = Binary("greater-than-or-equal", raw.DeepClone(), Integer(midMultiple * TraceEval.Modulus)),
+            ["then"] = ReduceRange(raw, midMultiple, highMultiple),
+            ["else"] = ReduceRange(raw, lowMultiple, midMultiple - 1),
+        };
     }
 
     private static JsonNode Truth(JsonElement guard) => Binary(
@@ -507,8 +630,8 @@ public static class TracePortableProgram
             "eq" => "equal",
             _ => "not-equal",
         },
-        Number(guard[1], null),
-        Number(guard[2], null));
+        NumberRaw(guard[1], null, null),
+        NumberRaw(guard[2], null, null));
 
     private static JsonObject Field(string input, params string[] path) => new()
     {

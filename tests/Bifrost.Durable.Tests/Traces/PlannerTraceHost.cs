@@ -88,7 +88,8 @@ internal static class PlannerTraceHost
             DurableTypedResult? result = null;
             if (kind == AllocationOutcomeKind.Succeeded)
             {
-                long request = JsonDocument.Parse(intent.InputBytes.AsMemory()).RootElement.GetInt64();
+                using var requestDocument = JsonDocument.Parse(intent.InputBytes.AsMemory());
+                long request = requestDocument.RootElement.GetInt64();
                 result = new DurableTypedResult(intent.ResultSchema, JsonSerializer.SerializeToElement((request + node.Add) % TraceEval.Modulus));
             }
 

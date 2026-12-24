@@ -572,8 +572,16 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
 
                 try
                 {
-                    var state = await this.UnwindAsync(planner, scope.Tenant, scope.Scope, scope.Generation, result.State, tracker,
+                    var (state, unwindReviewReason) = await this.UnwindAsync(planner, scope.Tenant, scope.Scope, scope.Generation, result.State, tracker,
                         this.Lifetime is null ? cancellationToken : CancellationToken.None);
+                    if (unwindReviewReason is not null)
+                    {
+                        return new(EdgeKind.ReviewRequired, state, tracker.Snapshot(), RolledBack: false)
+                        {
+                            ReviewReason = unwindReviewReason,
+                        };
+                    }
+
                     return new(result.Outcome, state, tracker.Snapshot(), RolledBack: true);
                 }
                 catch (Exception) when (this.Lifetime is not null)
@@ -812,8 +820,18 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
 
                         if (sub.MaxOutstanding is { } limit)
                         {
-                            cursor.State = await this.ExecuteFirstChildrenAsync(sub, child, limit, tenant, scope, generation, definition.Key,
+                            var (childrenState, childReviewRequired, childReviewReason) = await this.ExecuteFirstChildrenAsync(
+                                sub, child, limit, tenant, scope, generation, definition.Key,
                                 ++childVisit, cursor.State, tracker.WorkClass, isChild, meter, cancellationToken);
+                            cursor.State = childrenState;
+                            if (childReviewRequired)
+                            {
+                                return new LocalWorkflowJsonResult(EdgeKind.ReviewRequired, cursor.State, tracker.Snapshot(), RolledBack: false)
+                                {
+                                    ReviewReason = childReviewReason,
+                                };
+                            }
+
                             planner.Follow(ref cursor, EdgeKind.Next);
                             break;
                         }
@@ -860,7 +878,9 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                         cursor.State = dispatchOut.State;
                         if (dispatchOut.UnhandledFailure)
                         {
-                            return new LocalWorkflowJsonResult(EdgeKind.Failure, cursor.State, tracker.Snapshot(), RolledBack: false);
+                            return meter?.Commit(planner, definition.Key, cursor.State) is { } failureFinal
+                                ? meter.Review(failureFinal, tracker)
+                                : new LocalWorkflowJsonResult(EdgeKind.Failure, cursor.State, tracker.Snapshot(), RolledBack: false);
                         }
 
                         if (!dispatchOut.HasNextNode)
@@ -1233,6 +1253,12 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                         lastOutcome = OutcomeName(dispatchOut.Outcome);
                         if (dispatchOut.UnhandledFailure)
                         {
+                            if (meter?.Commit(planner, definition.Key, cursor.State) is { } armFailureRefused)
+                            {
+                                quiescence.Trip();
+                                return (label, "review", cursor.State, UnhandledFailure: false, ReviewFault: new PortableReviewException(armFailureRefused, armInput));
+                            }
+
                             return (label, lastOutcome, cursor.State, UnhandledFailure: true, ReviewFault: null);
                         }
 
@@ -1276,7 +1302,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         }
     }
 
-    private async Task<JsonElement> UnwindAsync(
+    private async Task<(JsonElement State, string? ReviewReason)> UnwindAsync(
         WorkflowPlanner planner,
         string tenant,
         string scope,
@@ -1286,6 +1312,10 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         CancellationToken cancellationToken)
     {
         var table = planner.Table;
+        var program = planner.Functions as PortableFunctions;
+        TransitionMeter? meter = program is not null
+            ? new TransitionMeter(this.service.Digest, table.Entry, state)
+            : null;
         Guid rollbackId = this.ReplayIdentity?.Invoke(table.Key, string.Empty, ReplayId.Rollback) ?? LocalPool.NextEphemeralGuid();
         while (tracker.TryPopNextToUnwind(out var visit))
         {
@@ -1300,53 +1330,101 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 ?? throw new InvalidOperationException($"Node '{visit.Node}' does not declare a compiled compensation.");
 
             var contextJson = planner.CompensationArgument(compContext);
-            if (transition.Dispatch is { } compDispatch)
+            meter?.Begin("compensation of node '" + visit.Node + "'");
+            try
             {
-                if (!this.jobs.TryGetValue(compDispatch.Job, out var adapter))
+                if (transition.Dispatch is { } compDispatch)
                 {
-                    throw new InvalidOperationException($"No local workflow job adapter was registered for compensating job '{compDispatch.Job.Name}@{compDispatch.Job.Version}'.");
+                    if (!this.jobs.TryGetValue(compDispatch.Job, out var adapter))
+                    {
+                        throw new InvalidOperationException($"No local workflow job adapter was registered for compensating job '{compDispatch.Job.Name}@{compDispatch.Job.Version}'.");
+                    }
+
+                    PreparedDispatch prepared;
+                    using (Enter(meter))
+                    {
+                        prepared = planner.PrepareCompensation(
+                            compDispatch,
+                            visit.Node,
+                            state,
+                            contextJson,
+                            attempt: 1,
+                            compDispatch.Deadline is null ? this.clock.GetUtcNow().AddHours(1) : default,
+                            this);
+                    }
+
+                    var (kind, workId, resultJson, detail) = await adapter.DispatchAsync(
+                        this.dispatcher,
+                        tenant,
+                        scope,
+                        generation,
+                        PoolWorkClass.Batch,
+                        prepared.InvocationId,
+                        new OperationKey(prepared.Operation),
+                        prepared.Deadline,
+                        attemptTimeout: null,
+                        compDispatch.Retry,
+                        prepared.Request.Clone(),
+                        this.clock,
+                        cancellationToken,
+                        replayEffect: this.ReplayIdentity?.Invoke(table.Key, visit.Node, ReplayId.CompensationEffect), failureObserver: this.failureObserver);
+                    if (kind != EdgeKind.Success)
+                    {
+                        throw new InvalidOperationException($"Compensating job '{compDispatch.Job.Name}@{compDispatch.Job.Version}' for node '{visit.Node}' failed: {detail}");
+                    }
+
+                    if (program is not null && meter is not null
+                        && program.CheckIngested(adapter.ResultSchema, JsonMarshal.GetRawUtf8Value(resultJson)) is { } resultRefused)
+                    {
+                        return (state, meter.Review(
+                            $"the result of compensating work {workId:N} does not fit the result schema '{adapter.ResultSchema}': {resultRefused}",
+                            tracker,
+                            $"Success outcome of compensating work {workId:N}").ReviewReason);
+                    }
+
+                    if (compDispatch.OnSuccess is { } onSuccess)
+                    {
+                        meter?.Begin("compensation outcome of node '" + visit.Node + "'");
+                        JsonElement nextState;
+                        using (Enter(meter))
+                        {
+                            nextState = planner.Evaluate(onSuccess, state, resultJson);
+                        }
+
+                        if (meter?.Commit(planner, visit.Node, nextState) is { } onSuccessRefused)
+                        {
+                            return (state, meter.Review(onSuccessRefused, tracker).ReviewReason);
+                        }
+
+                        state = nextState;
+                    }
+
+                    tracker.MarkRolledBack(visit.Sequence);
                 }
-
-                var prepared = planner.PrepareCompensation(
-                    compDispatch,
-                    visit.Node,
-                    state,
-                    contextJson,
-                    attempt: 1,
-                    compDispatch.Deadline is null ? this.clock.GetUtcNow().AddHours(1) : default,
-                    this);
-
-                var (kind, _, resultJson, detail) = await adapter.DispatchAsync(
-                    this.dispatcher,
-                    tenant,
-                    scope,
-                    generation,
-                    PoolWorkClass.Batch,
-                    prepared.InvocationId,
-                    new OperationKey(prepared.Operation),
-                    prepared.Deadline,
-                    attemptTimeout: null,
-                    compDispatch.Retry,
-                    prepared.Request.Clone(),
-                    this.clock,
-                    cancellationToken,
-                    replayEffect: this.ReplayIdentity?.Invoke(table.Key, visit.Node, ReplayId.CompensationEffect), failureObserver: this.failureObserver);
-                if (kind != EdgeKind.Success)
+                else if (transition.Function is { } fn)
                 {
-                    throw new InvalidOperationException($"Compensating job '{compDispatch.Job.Name}@{compDispatch.Job.Version}' for node '{visit.Node}' failed: {detail}");
-                }
+                    JsonElement nextState;
+                    using (Enter(meter))
+                    {
+                        nextState = planner.Evaluate(fn, state, contextJson);
+                    }
 
-                if (compDispatch.OnSuccess is { } onSuccess)
-                {
-                    state = planner.Evaluate(onSuccess, state, resultJson);
-                }
+                    if (meter?.Commit(planner, visit.Node, nextState) is { } fnRefused)
+                    {
+                        return (state, meter.Review(fnRefused, tracker).ReviewReason);
+                    }
 
-                tracker.MarkRolledBack(visit.Sequence);
+                    state = nextState;
+                    tracker.MarkRolledBack(visit.Sequence);
+                }
             }
-            else if (transition.Function is { } fn)
+            catch (PortableEvaluationException fault) when (meter is not null)
             {
-                state = planner.Evaluate(fn, state, contextJson);
-                tracker.MarkRolledBack(visit.Sequence);
+                return (state, meter.Review(fault, tracker).ReviewReason);
+            }
+            catch (PortableReviewException fault) when (meter is not null)
+            {
+                return (state, meter.Review(fault.Message, tracker, fault.Input).ReviewReason);
             }
 
             if (this.Lifetime is { } lifetime)
@@ -1355,7 +1433,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
             }
         }
 
-        return state;
+        return (state, null);
     }
 
     private static JsonElement InvokeJoinMerge(

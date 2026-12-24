@@ -183,6 +183,26 @@ internal static class PortableCostModel
         return state && IsStateForm(document.RootElement) ? StateOps(document.RootElement) : Ops(document.RootElement);
     }
 
+    private static string EncodePath(string[] segments)
+    {
+        if (segments.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var builder = new System.Text.StringBuilder();
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var segment = segments[i];
+            builder.Append(segment.Length.ToString(CultureInfo.InvariantCulture))
+                .Append(':')
+                .Append(segment)
+                .Append(';');
+        }
+
+        return builder.ToString();
+    }
+
     private static string Index(int value) => value.ToString(CultureInfo.InvariantCulture);
 
     private static CompilerDiagnostic Fault(string pointer, PortableHopBound bound) =>
@@ -471,20 +491,33 @@ internal static class PortableCostModel
     {
         using var document = JsonDocument.Parse(text);
         var expression = document.RootElement;
-        var sizes = new Sizes(assigned, other, typed, scalarsCounted, element);
         if (state && IsStateForm(expression))
         {
+            long stateNodes = StateOps(expression);
+            if (stateNodes > PortableLimits.MaximumNodes)
+            {
+                return new PathCost(stateNodes, Form.Zero, Form.Variable, Form.Variable, 0, 0);
+            }
+
+            var sizes = new Sizes(assigned, other, typed, scalarsCounted, element);
             var change = sizes.State(expression);
             var after = Form.Variable.Add(change.Growth);
             var written = evaluated ? change.Written.Add(after) : change.Written;
-            return new PathCost(StateOps(expression), written, after, Form.Max(Form.Variable, after), 0, change.Assignments);
+            return new PathCost(stateNodes, written, after, Form.Max(Form.Variable, after), 0, change.Assignments);
         }
 
-        var value = sizes.Value(expression);
+        long nodes = Ops(expression);
+        if (nodes > PortableLimits.MaximumNodes)
+        {
+            return new PathCost(nodes, Form.Zero, Form.Variable, Form.Variable, 0, 0);
+        }
+
+        var valueSizes = new Sizes(assigned, other, typed, scalarsCounted, element);
+        var value = valueSizes.Value(expression);
         var bytes = value.Bytes.ToForm();
         var produced = evaluated ? value.Written.Add(bytes) : value.Written;
         var next = state ? bytes : Form.Variable;
-        return new PathCost(Ops(expression), produced, next, Form.Max(Form.Variable, next), 0, 0);
+        return new PathCost(nodes, produced, next, Form.Max(Form.Variable, next), 0, 0);
     }
 
     /// <summary>A form <c>A * x + B</c> over the size <c>x</c> of the state, with saturating arithmetic.</summary>
@@ -593,31 +626,13 @@ internal static class PortableCostModel
         /// <summary>Gives a bound of the larger of two values: each part with its larger count.</summary>
         public static Bound Max(Bound left, Bound right)
         {
-            static List<KeyValuePair<string[], long>> Aggregate(List<KeyValuePair<string[], long>> source)
+            var parts = Aggregate(left.Parts, out var indexByKey);
+            foreach (var part in Aggregate(right.Parts, out _))
             {
-                var totals = new List<KeyValuePair<string[], long>>(source.Count);
-                foreach (var part in source)
+                var key = EncodePath(part.Key);
+                if (!indexByKey.TryGetValue(key, out var index))
                 {
-                    var index = totals.FindIndex(known => Same(known.Key, part.Key));
-                    if (index < 0)
-                    {
-                        totals.Add(part);
-                    }
-                    else
-                    {
-                        totals[index] = new KeyValuePair<string[], long>(totals[index].Key, totals[index].Value + part.Value);
-                    }
-                }
-
-                return totals;
-            }
-
-            var parts = Aggregate(left.Parts);
-            foreach (var part in Aggregate(right.Parts))
-            {
-                var index = parts.FindIndex(known => Same(known.Key, part.Key));
-                if (index < 0)
-                {
+                    indexByKey.Add(key, parts.Count);
                     parts.Add(part);
                 }
                 else if (parts[index].Value < part.Value)
@@ -631,8 +646,31 @@ internal static class PortableCostModel
 
         public Bound Add(Bound other)
         {
-            var parts = new List<KeyValuePair<string[], long>>(this.Parts);
-            parts.AddRange(other.Parts);
+            if (other.Parts.Count == 0)
+            {
+                return new Bound(this.Base.Add(other.Base), this.Parts);
+            }
+
+            if (this.Parts.Count == 0)
+            {
+                return new Bound(this.Base.Add(other.Base), Aggregate(other.Parts, out _));
+            }
+
+            var parts = Aggregate(this.Parts, out var indexByKey);
+            foreach (var part in other.Parts)
+            {
+                var key = EncodePath(part.Key);
+                if (!indexByKey.TryGetValue(key, out var index))
+                {
+                    indexByKey.Add(key, parts.Count);
+                    parts.Add(part);
+                }
+                else
+                {
+                    parts[index] = new KeyValuePair<string[], long>(parts[index].Key, Saturate.Add(parts[index].Value, part.Value));
+                }
+            }
+
             return new Bound(this.Base.Add(other.Base), parts);
         }
 
@@ -641,11 +679,12 @@ internal static class PortableCostModel
         /// <summary>Gives the bound as a form over the size of the state.</summary>
         public Form ToForm()
         {
+            var aggregated = this.Parts.Count > 1 ? Aggregate(this.Parts, out _) : this.Parts;
             long coverage = 0;
-            foreach (var part in this.Parts)
+            foreach (var part in aggregated)
             {
                 long copies = 0;
-                foreach (var other in this.Parts)
+                foreach (var other in aggregated)
                 {
                     if (IsPrefix(other.Key, part.Key))
                     {
@@ -659,7 +698,28 @@ internal static class PortableCostModel
             return this.Base.Add(Form.Variable.Times(coverage));
         }
 
-        private static bool Same(string[] left, string[] right) => left.Length == right.Length && IsPrefix(left, right);
+        private static List<KeyValuePair<string[], long>> Aggregate(
+            List<KeyValuePair<string[], long>> source,
+            out Dictionary<string, int> indexByKey)
+        {
+            var totals = new List<KeyValuePair<string[], long>>(source.Count);
+            indexByKey = new Dictionary<string, int>(source.Count, StringComparer.Ordinal);
+            foreach (var part in source)
+            {
+                var key = EncodePath(part.Key);
+                if (!indexByKey.TryGetValue(key, out var index))
+                {
+                    indexByKey.Add(key, totals.Count);
+                    totals.Add(part);
+                }
+                else
+                {
+                    totals[index] = new KeyValuePair<string[], long>(totals[index].Key, Saturate.Add(totals[index].Value, part.Value));
+                }
+            }
+
+            return totals;
+        }
 
         private static bool IsPrefix(string[] prefix, string[] path)
         {
@@ -1187,7 +1247,7 @@ internal static class PortableCostModel
                         }
 
                         this.assigned.Add(segments);
-                        var key = string.Join("\u0001", segments);
+                        var key = EncodePath(segments);
                         if (this.distinct.Add(key) && typed?.Bound("state", segments) is { } size)
                         {
                             this.scalars = Saturate.Add(this.scalars, Saturate.Add(size, Sizes.PathBytes(segments)));

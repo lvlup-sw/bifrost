@@ -44,16 +44,22 @@ public static class LocalTraceHost
         }
 
         var number = new Schema<int>(TraceProgramBuilder.NumberSchema);
-        var operations = new ConcurrentDictionary<string, ConcurrentQueue<string>>(StringComparer.Ordinal);
-        var cursors = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
-        var nodes = document.Workflows.SelectMany(w => w.Nodes).ToDictionary(n => n.Key, StringComparer.Ordinal);
+        var operations = new ConcurrentDictionary<(string Workflow, string Node), ConcurrentQueue<string>>();
+        var cursors = new ConcurrentDictionary<(string Workflow, string Node), int>();
+        var nodes = document.Workflows
+            .SelectMany(w => w.Nodes.Select(n => (Workflow: w.Name, Node: n)))
+            .ToDictionary(entry => (entry.Workflow, entry.Node.Key), entry => entry.Node);
+        var signalNodes = document.Workflows
+            .SelectMany(w => w.Nodes.Where(n => n.SignalName is not null).Select(n => (Workflow: w.Name, Node: n)))
+            .ToArray();
 
         var worker = new WorkerBindings(workflows.Worker, workflows.Worker.Header.GraphDigest);
         var jobs = new LocalWorkflowJobs();
         foreach (var job in program.Jobs)
         {
             var typed = new TypedJob<int, int>(job.Key, number, number);
-            var node = nodes[job.NodeKey];
+            var nodeIdentity = (job.Workflow, job.NodeKey);
+            var node = nodes[nodeIdentity];
             var captured = job;
             worker.Bind(typed, job.HandlerId, async (context, input, token) =>
             {
@@ -62,9 +68,10 @@ public static class LocalTraceHost
                     return input;
                 }
 
+                var capturedIdentity = (captured.Workflow, captured.NodeKey);
                 if (node.Operation is not null)
                 {
-                    operations.GetOrAdd(captured.NodeKey, _ => new()).Enqueue(context.Operation.Value);
+                    operations.GetOrAdd(capturedIdentity, _ => new()).Enqueue(context.Operation.Value);
                 }
 
                 if (document.Gates.TryGetValue(input.ToString(System.Globalization.CultureInfo.InvariantCulture), out int gate))
@@ -72,8 +79,10 @@ public static class LocalTraceHost
                     await bindings.WhenFoldsAsync(gate, token);
                 }
 
-                int index = cursors.AddOrUpdate(captured.NodeKey, 0, (_, value) => value + 1);
-                if (!document.Script.TryGetValue(captured.NodeKey, out var steps) || index >= steps.Length)
+                int index = cursors.AddOrUpdate(capturedIdentity, 0, (_, value) => value + 1);
+                if ((!document.Script.TryGetValue(captured.Workflow + "." + captured.NodeKey, out var steps)
+                    && !document.Script.TryGetValue(captured.NodeKey, out steps))
+                    || index >= steps.Length)
                 {
                     throw new TraceScriptExhaustedException(captured.NodeKey);
                 }
@@ -114,12 +123,19 @@ public static class LocalTraceHost
             }));
 
         var scope = new LocalWorkflowScope { Tenant = "trace-tenant", Scope = "trace-" + document.Name };
-        foreach (var (node, signal) in document.Signals.Where(s => s.Value.StartsWith("deliver:", StringComparison.Ordinal)))
+        foreach (var (signalKey, signal) in document.Signals.Where(s => s.Value.StartsWith("deliver:", StringComparison.Ordinal)))
         {
+            int dot = signalKey.IndexOf('.', StringComparison.Ordinal);
+            var (signalWorkflow, signalNode) = dot >= 0
+                ? (signalKey[..dot], nodes[(signalKey[..dot], signalKey[(dot + 1)..])])
+                : nodes.TryGetValue((document.Workflow, signalKey), out var rootSignalNode) && rootSignalNode.SignalName is not null
+                    ? (document.Workflow, rootSignalNode)
+                    : signalNodes.Single(entry => entry.Node.Key == signalKey);
+            string signalName = signalNode.SignalName ?? throw new InvalidOperationException("Signal node must declare a SignalName.");
             long payload = long.Parse(signal.AsSpan(8), System.Globalization.CultureInfo.InvariantCulture);
             var delivery = await runner.DeliverSignalJsonAsync(
                 scope,
-                new WorkflowSignal { Name = nodes[node].SignalName!, PayloadSchema = TraceProgramBuilder.NumberSchema, DeliveryKey = "delivery-" + node },
+                new WorkflowSignal { Name = signalName, PayloadSchema = TraceProgramBuilder.NumberSchema, DeliveryKey = $"delivery-{signalWorkflow}-{signalNode.Key}" },
                 JsonSerializer.SerializeToElement(payload),
                 cancellationToken);
             if (delivery.Disposition != LocalSignalDeliveryDisposition.Buffered)
@@ -165,9 +181,10 @@ public static class LocalTraceHost
             Calls = calls,
             Operations =
             [
-                .. document.Workflows.SelectMany(w => w.Nodes)
-                    .Where(n => operations.ContainsKey(n.Key))
-                    .SelectMany(n => operations[n.Key].Select(key => n.Key + "=" + key)),
+                .. document.Workflows
+                    .SelectMany(w => w.Nodes.Select(n => (Workflow: w.Name, Node: n)))
+                    .Where(entry => operations.ContainsKey((entry.Workflow, entry.Node.Key)))
+                    .SelectMany(entry => operations[(entry.Workflow, entry.Node.Key)].Select(key => entry.Node.Key + "=" + key)),
             ],
             RolledBack = result.RolledBack,
         };

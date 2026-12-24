@@ -14,7 +14,7 @@ public sealed partial class ServiceDeclarationTests
     [Test]
     [Arguments("Coordinator", "7ce0a48d369589460b4222e7b7b6832ae17e9acd6176124389832d76d55cf057",
         "26b0b029d33054f1376ed7eff6418a68feeaaf6ed65572ec3e593a7d838004bd", "0e36c05e99d8c10c93d9f95ffa3d4de935eaa6613e48f1c98dfb34835feb0fa4")]
-    [Arguments("Dispatcher", "4641f6f5ffe0d1efc9d67b8a98e23d28588f0fcbacd8bc525ec45efaa666cab9",
+    [Arguments("Dispatcher", "18452f3ec070cce1b9c6c6d838a8fcb437a818d2def745a8d1372455fe0417e8",
         "62537fdb0da5e4443b9e12c34a2ace4db3c500dfea269145471fdb478996b5a6", "8f5d7c5e279acd5bb1f82eb5a7ed6b0a00ec2449b56cfdde2cf8b11cf093849d")]
     [Arguments("Worker", "604d99d6cf38a812007d2de13f791f106e3518884dd29479c6ced316bf8acb5b",
         "6888c011712964eb63a9674c3c1c770cbd3aba7d997bae1254a6f08756f3f9eb", "a733fae2ed913cd5b1616c4234c3ae0353cc2a6f038a1fa449414dc8e9ea7ea0")]

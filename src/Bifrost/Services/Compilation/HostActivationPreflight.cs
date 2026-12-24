@@ -82,9 +82,11 @@ public sealed record HostActivationCheck(
     // A host that runs a format 4 program sets this, so its readers must also follow the declared data profile.
     internal bool PortableProfile { get; init; }
 
-    // A format 4 program gives each role the digest of its own manifest. A dispatcher check of such a program sets this
-    // to the digest of the worker manifest, which is what a compatible worker deployment advertises.
-    internal string? WorkerGraphDigest { get; init; }
+    /// <summary>
+    /// Gets the expected worker manifest digest when it differs from <see cref="GraphDigest"/>, such as for a format 4
+    /// program where each role advertises the digest of its own role manifest.
+    /// </summary>
+    public string? WorkerGraphDigest { get; init; }
 
     /// <summary>The exact activation that worker readiness must cover, when pinned.</summary>
     public string? ActivationId { get; init; }

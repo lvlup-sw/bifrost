@@ -421,6 +421,15 @@ internal static partial class ServiceDeclarationPipeline
                     if (!portable.IsDefault)
                     {
                         portableDocument = binder.WritePortableDocument(compiled, portable, targetDiagnostics, location);
+                        if (portableDocument is not null && targetDiagnostics.Count == refused)
+                        {
+                            var validation = ServiceCompiler.CompileJson(portableDocument, modules);
+                            foreach (var diagnostic in validation.Diagnostics)
+                            {
+                                Report(targetDiagnostics, binder.Locate(diagnostic.Path) ?? location, diagnostic);
+                            }
+                        }
+
                         if (portableDocument is null || targetDiagnostics.Count != refused)
                         {
                             portable = default;

@@ -221,6 +221,9 @@ public sealed class PortableCheckTests
         await Assert.That(Check(Order.Replace("[\"a\"]", "[\"a\",\"b\",\"a\",\"b\",\"a\"]", StringComparison.Ordinal))).IsEqualTo("Schema /tags/4");
         await Assert.That(Check(Order.Replace("\"tenant\":\"t1\"", "\"tenant\":\"t1", StringComparison.Ordinal))).StartsWith("Syntax");
         await Assert.That(PortableInputCheck.Check("""{"a":1e3}"""u8, null)?.Kind).IsEqualTo(PortableInputFaultKind.Exponent);
+        byte[] malformedUtf8String = [0x22, 0xFF, 0x22];
+        await Assert.That(PortableInputCheck.Check(malformedUtf8String, null)?.Kind).IsEqualTo(PortableInputFaultKind.Syntax);
+        await Assert.That(PortableInputCheck.Check(malformedUtf8String, PortableShape.PlainText)?.Kind).IsEqualTo(PortableInputFaultKind.Syntax);
     }
 
     /// <summary>
