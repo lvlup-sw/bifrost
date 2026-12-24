@@ -261,4 +261,69 @@ internal abstract partial class WorkflowKernel
             return true;
         }
     }
+
+    private const string WriteSideRecordsCallSql =
+        "SELECT bifrost_server.kernel_side_records_v1(clock_timestamp(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)";
+
+    /// <summary>
+    /// Writes side records and optional decision-failure evidence for one newly committed run inside
+    /// <paramref name="transaction"/> through <c>kernel_side_records_v1</c>.
+    /// </summary>
+    internal static async ValueTask WriteSideRecordsInTransactionAsync(
+        NpgsqlTransaction transaction,
+        Guid runId,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long generation,
+        int previousRevision,
+        IReadOnlyList<KernelSideRecord>? sideRecords,
+        DecisionFailure? failure,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        var sides = new KernelSideArrays();
+        sides.Add(0, sideRecords);
+        if (failure is not null && !ContainsDecisionFailureRecord(sideRecords))
+        {
+            sides.Add(0, KernelSideRecord.DecisionFailed(failure));
+        }
+
+        if (sides.Count == 0)
+        {
+            return;
+        }
+
+        await using var cmd = new NpgsqlCommand(WriteSideRecordsCallSql, transaction.Connection, transaction);
+        AddArray(cmd, NpgsqlDbType.Integer, new[] { 0 });
+        AddArray(cmd, NpgsqlDbType.Uuid, new[] { runId });
+        AddArray(cmd, NpgsqlDbType.Integer, new[] { 0 });
+        AddArray(cmd, NpgsqlDbType.Text, new[] { tenant });
+        AddArray(cmd, NpgsqlDbType.Text, new[] { workflowName });
+        AddArray(cmd, NpgsqlDbType.Integer, new[] { workflowVersion });
+        AddArray(cmd, NpgsqlDbType.Text, new[] { scope });
+        AddArray(cmd, NpgsqlDbType.Bigint, new[] { generation });
+        AddArray(cmd, NpgsqlDbType.Integer, new[] { previousRevision });
+        sides.AddTo(cmd);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static bool ContainsDecisionFailureRecord(IReadOnlyList<KernelSideRecord>? records)
+    {
+        if (records is null)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            if (records[i].Kind == 5)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

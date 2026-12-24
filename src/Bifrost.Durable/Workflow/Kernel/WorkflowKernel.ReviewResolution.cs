@@ -131,10 +131,17 @@ internal abstract partial class WorkflowKernel
     /// <param name="action">The action: <c>migrate</c> or <c>abandon</c>.</param>
     /// <param name="priorGeneration">The generation at which the command applied.</param>
     /// <param name="actor">The operator.</param>
+    /// <param name="expectedTargetDigest">For a migration replay, the target digest that the retry requests; null for an abandon.</param>
     /// <param name="cancellationToken">A token that cancels the read.</param>
-    /// <returns>The first result, or null when no such command applied.</returns>
+    /// <returns>The first result, or null when no matching command applied.</returns>
     internal static async ValueTask<DurableReviewResolved?> ReadOperatorReplayAsync(
-        NpgsqlDataSource source, RunKey run, string action, long priorGeneration, string actor, CancellationToken cancellationToken)
+        NpgsqlDataSource source,
+        RunKey run,
+        string action,
+        long priorGeneration,
+        string actor,
+        string? expectedTargetDigest,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         await using var command = source.CreateCommand(ReadOperatorReplaySql);
@@ -145,6 +152,7 @@ internal abstract partial class WorkflowKernel
         command.Parameters.AddWithValue(action);
         command.Parameters.AddWithValue(priorGeneration);
         command.Parameters.AddWithValue(actor);
+        AddScalar(command, NpgsqlDbType.Text, expectedTargetDigest);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
             ? new DurableReviewResolved(
@@ -153,7 +161,7 @@ internal abstract partial class WorkflowKernel
                 await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2),
                 await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3),
                 Replayed: true,
-                ParentReleased: false)
+                ParentReleased: reader.GetBoolean(4))
             : null;
     }
 
@@ -174,12 +182,14 @@ internal abstract partial class WorkflowKernel
 
     private const string ReadOperatorReplaySql =
         """
-        SELECT wr.run_id, e.new_generation, e.detail->>'toDigest', e.target_node
+        SELECT wr.run_id, e.new_generation, e.detail->>'toDigest', e.target_node,
+               COALESCE((e.detail->>'parentReleased')::boolean, false)
         FROM bifrost_server.workflow_operator_event AS e
         JOIN bifrost_server.workflow_run AS wr
           ON wr.tenant = e.tenant AND wr.workflow_name = e.workflow_name AND wr.workflow_version = e.workflow_version AND wr.scope = e.scope
         WHERE e.tenant = $1 AND e.workflow_name = $2 AND e.workflow_version = $3 AND e.scope = $4
           AND e.action = $5 AND e.prior_generation = $6 AND e.actor = $7
+          AND ($8::text IS NULL OR e.detail->>'toDigest' = $8)
         ORDER BY e.recorded_at DESC
         LIMIT 1
         """;

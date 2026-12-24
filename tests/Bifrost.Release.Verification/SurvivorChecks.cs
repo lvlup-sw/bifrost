@@ -22,7 +22,9 @@ internal static class SurvivorChecks
         Reject(() => Release.Program.Handoff(fixture, profile, "unused"));
         fixture.Legacy = false;
         fixture.ForeignIssuer = true;
+        int requestsBeforeForeign = fixture.Requests;
         Reject(() => Release.Program.Probe(fixture, profile));
+        if (fixture.Requests != requestsBeforeForeign) throw new InvalidDataException("Foreign-issuer probe sent a request before rejecting the issuer.");
         fixture.ForeignIssuer = false;
 
         fixture.TagMode = true;

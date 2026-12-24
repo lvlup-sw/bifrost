@@ -1077,6 +1077,28 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>The text between the operation key of a start and the digest of its content in the stored key.</summary>
     internal const string StartContentMark = "#content-sha256:";
 
+    private static bool StoredOperationKeyMatches(string? storedKey, string? expectedKey)
+    {
+        if (storedKey is null)
+        {
+            return expectedKey is null;
+        }
+
+        if (expectedKey is null)
+        {
+            return false;
+        }
+
+        if (storedKey.Contains(StartContentMark, StringComparison.Ordinal))
+        {
+            return string.Equals(storedKey, expectedKey, StringComparison.Ordinal);
+        }
+
+        int mark = expectedKey.IndexOf(StartContentMark, StringComparison.Ordinal);
+        ReadOnlySpan<char> callerKey = mark >= 0 ? expectedKey.AsSpan(0, mark) : expectedKey.AsSpan();
+        return callerKey.Equals(storedKey.AsSpan(), StringComparison.Ordinal);
+    }
+
     // Bind this endpoint's key to the immutable input as well as the unique tenant/workflow/scope.
     // The caller can choose a fresh transport deadline when reconciling an ambiguous result.
     internal async ValueTask<ServerWorkflowSnapshot> StartWithDeadlineAsync(
@@ -1097,7 +1119,7 @@ public sealed partial class ServerWorkflowRuntime
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(snapshot.RunId);
         string bound = BindStartContent(request with { OperationKey = identity }).OperationKey!;
-        if (!string.Equals(await command.ExecuteScalarAsync(cancellationToken) as string, bound, StringComparison.Ordinal))
+        if (!StoredOperationKeyMatches(await command.ExecuteScalarAsync(cancellationToken) as string, bound))
         {
             throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
         }
@@ -1405,7 +1427,7 @@ public sealed partial class ServerWorkflowRuntime
         DateTimeOffset startedAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
         DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken);
         if (checkKey &&
-            !string.Equals(await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10), operationKey, StringComparison.Ordinal))
+            !StoredOperationKeyMatches(await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10), operationKey))
         {
             throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
         }
@@ -1466,7 +1488,7 @@ public sealed partial class ServerWorkflowRuntime
 
         CrossDomainRelayAndEpochRouting.TryParseWorkflowStartPayload(reqJson, out CrossDomainWorkflowStartPayload? startPayload);
         if (checkKey &&
-            !string.Equals(startPayload?.OperationKey, operationKey, StringComparison.Ordinal))
+            !StoredOperationKeyMatches(startPayload?.OperationKey, operationKey))
         {
             throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
         }
@@ -2672,7 +2694,11 @@ public sealed partial class ServerWorkflowRuntime
         {
             var startTransition = planned is null
                 ? new ServerTransition(this, continuation, validatedNext) { AdmissionDeadline = admissionDeadline }
-                : new ServerTransition(this, continuation, validatedNext, planned.RunStatus, planned.Failure, planned.SideRecords) { AdmissionDeadline = admissionDeadline };
+                : new ServerTransition(this, continuation, validatedNext, planned.RunStatus, planned.Failure, planned.SideRecords)
+                {
+                    AdmissionDeadline = admissionDeadline,
+                    Pool = planned.Pool,
+                };
             return await this.LaneOf(planned?.Pool).Kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),
@@ -2748,6 +2774,22 @@ public sealed partial class ServerWorkflowRuntime
                     loopsJson,
                     continuation.NextDispatch,
                     cancellationToken);
+
+                if (planned is not null && (planned.SideRecords is { Count: > 0 } || planned.Failure is not null))
+                {
+                    await WorkflowKernel.WriteSideRecordsInTransactionAsync(
+                        tx,
+                        runId,
+                        tenant,
+                        workflowName,
+                        workflowVersion,
+                        scope,
+                        generation: 1,
+                        previousRevision: 0,
+                        planned.SideRecords,
+                        planned.Failure,
+                        cancellationToken);
+                }
             }
 
             if (initialSignal is not null)
@@ -2820,7 +2862,8 @@ public sealed partial class ServerWorkflowRuntime
                 continuation.NextState,
                 continuation.LoopIterations,
                 nextDispatch,
-                cancellationToken);
+                cancellationToken,
+                pool: planned?.Pool);
         }
         else if (inserted && IsSettledForAttach(status))
         {
@@ -3256,8 +3299,10 @@ public sealed partial class ServerWorkflowRuntime
         IReadOnlyDictionary<string, int> loopIterations,
         StagedDispatchIntentV1 staged,
         CancellationToken cancellationToken,
-        bool hydratePriorMemos = false)
+        bool hydratePriorMemos = false,
+        string? pool = null)
     {
+        var lane = this.LaneOf(pool);
         Guid invocationId = Guid.CreateVersion7();
         DateTimeOffset deadline = DateTimeOffset.TryParse(staged.DeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDeadline)
             ? parsedDeadline
@@ -3306,7 +3351,7 @@ public sealed partial class ServerWorkflowRuntime
             Scope: allocatorScope,
             Generation: generation,
             InvocationId: invocationId,
-            Pool: this.options.DefaultPool,
+            Pool: lane.Name,
             OperationKey: allocatorOperationKey,
             Payload: JsonSerializer.Serialize(grantPayload, WireOptions),
             Deadline: deadline)
@@ -3327,7 +3372,7 @@ public sealed partial class ServerWorkflowRuntime
 
         try
         {
-            await this.dispatcher.StartAndClaimAsync([allocation], this.pendingLimits, cancellationToken);
+            await lane.Dispatcher.StartAndClaimAsync([allocation], lane.PendingLimits, cancellationToken);
         }
         catch (Exception)
         {

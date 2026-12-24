@@ -575,7 +575,8 @@ public sealed partial class ServerWorkflowRuntime
                         decided.Continuation.NextState,
                         decided.Continuation.LoopIterations,
                         decided.Continuation.NextDispatch!,
-                        cancellationToken);
+                        cancellationToken,
+                        pool: decided.Lane.Name);
                 }
                 else
                 {
@@ -728,7 +729,8 @@ public sealed partial class ServerWorkflowRuntime
                         return last.Proposal;
                     },
                     this.WaitInputOptions(),
-                    cancellationToken);
+                    cancellationToken,
+                    proposalOptions: () => last?.Lane.WaitInputOptions());
             }
             catch (InvalidOperationException) when (notTaken)
             {

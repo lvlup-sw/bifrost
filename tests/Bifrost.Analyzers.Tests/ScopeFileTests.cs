@@ -495,6 +495,8 @@ public sealed class ScopeFileTests
         sources[executor] += "\n// UPDATE bifrost_server.workflow_slot SET depth = 0";
         string programs = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "ServerWorkflowRuntime.GroupCommit.cs", StringComparison.Ordinal));
         sources[programs] += "\n// DELETE FROM bifrost_server.workflow_run";
+        string runtime = sources.Keys.Single(file => file.EndsWith(Path.DirectorySeparatorChar + "ServerWorkflowRuntime.cs", StringComparison.Ordinal));
+        sources[runtime] += "\n// UPDATE bifrost_server.workflow_run SET revision = revision + 1";
 
         var problems = KernelTableWriteProblems(sources).Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).ToList();
 
@@ -502,6 +504,7 @@ public sealed class ScopeFileTests
         [
             "src/Bifrost.Server/HttpStepExecutor.cs writes bifrost_server.workflow_slot and declares no owner",
             "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_server.workflow_run and declares no owner",
+            "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run (#4) and declares no owner",
         ]);
     }
 
@@ -669,11 +672,22 @@ public sealed class ScopeFileTests
     [
         "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_allocation.intent and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run (#2) and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run (#3) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_allocation.intent and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_allocation.intent (#2) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_queue and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_run and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_run (#2) and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Operators.cs writes bifrost_server.workflow_run (#3) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_allocation.intent and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_allocation.intent (#2) and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_allocation.intent (#3) and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_allocation.intent (#4) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run (#2) and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run (#3) and declares no owner",
+        "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run (#4) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs writes bifrost_server.workflow_queue and declares no owner",
     ];
 
@@ -807,15 +821,29 @@ public sealed class ScopeFileTests
                 continue;
             }
 
-            foreach (string table in KernelTableWrite.Matches(text).Select(match => match.Groups[1].Value.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            var countsByTable = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (Match match in KernelTableWrite.Matches(text))
             {
+                string table = match.Groups[1].Value.ToLowerInvariant();
                 if (table == "bifrost_allocation.intent" && IntentWriterFiles.Contains(relative, StringComparer.Ordinal))
                 {
                     observedIntentWriters.Add(relative);
                     continue;
                 }
 
-                problems.Add(relative + " writes " + table + " and declares no owner");
+                countsByTable.TryGetValue(table, out int count);
+                countsByTable[table] = count + 1;
+            }
+
+            foreach (var (table, count) in countsByTable)
+            {
+                for (int ordinal = 1; ordinal <= count; ordinal++)
+                {
+                    string suffix = ordinal == 1
+                        ? string.Empty
+                        : " (#" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+                    problems.Add(relative + " writes " + table + suffix + " and declares no owner");
+                }
             }
         }
 

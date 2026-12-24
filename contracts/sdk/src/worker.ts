@@ -12,6 +12,7 @@ import {
   type ServerHttp2Stream,
 } from "node:http2";
 import type { AddressInfo } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import {
   EffectAuthorizeResponseV1Schema,
   EffectObserveResponseV1Schema,
@@ -29,9 +30,11 @@ import {
 } from "@lvlup-sw/bifrost-contracts/platform";
 import {
   checkTransportKeys,
+  defaultMaxInboundBytes,
   headerText,
   Http2Peer,
   readAll,
+  RequestBodyTooLargeError,
   routePath,
   signedHeaders,
   verifyTransport,
@@ -251,6 +254,9 @@ export interface WorkerOptions {
 
   /** False to serve no step session. The default is true. */
   readonly sessions?: boolean;
+
+  /** The largest inbound request body or session command line in bytes. The default is 16 MiB. */
+  readonly maxInboundBytes?: number;
 }
 
 /** Counts of what the worker served. */
@@ -362,20 +368,43 @@ function parseJson(text: string): { readonly value: unknown } | undefined {
   }
 }
 
-/** Reads the lines of a request stream, one at a time, without the line ends. */
-async function* lines(stream: ServerHttp2Stream): AsyncGenerator<string> {
+/** Reads the lines of a request stream, one at a time, preserving split UTF-8 characters and enforcing `maxBytes`. */
+async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerator<string> {
+  const decoder = new StringDecoder("utf8");
   let pending = "";
+  let pendingBytes = 0;
   for await (const chunk of stream) {
-    pending += typeof chunk === "string" ? chunk : (chunk as Buffer).toString("utf8");
+    const isText = typeof chunk === "string";
+    const chunkBytes = isText ? Buffer.byteLength(chunk, "utf8") : (chunk as Buffer).byteLength;
+    const hasBreak = isText ? chunk.includes("\n") : (chunk as Buffer).includes(0x0a);
+    if (!hasBreak && pendingBytes + chunkBytes > maxBytes) {
+      throw new RequestBodyTooLargeError(maxBytes);
+    }
+    pending += isText ? chunk : decoder.write(chunk as Buffer);
     let end = pending.indexOf("\n");
     while (end >= 0) {
-      const line = pending.slice(0, end).replace(/^﻿/, "").trim();
+      const rawLine = pending.slice(0, end);
       pending = pending.slice(end + 1);
+      if (Buffer.byteLength(rawLine, "utf8") > maxBytes) {
+        throw new RequestBodyTooLargeError(maxBytes);
+      }
+      const line = rawLine.replace(/^﻿/, "").trim();
       if (line.length > 0) {
         yield line;
       }
       end = pending.indexOf("\n");
     }
+    pendingBytes = Buffer.byteLength(pending, "utf8");
+    if (pendingBytes > maxBytes) {
+      throw new RequestBodyTooLargeError(maxBytes);
+    }
+  }
+  const rest = decoder.end();
+  if (rest.length > 0) {
+    pending += rest;
+  }
+  if (Buffer.byteLength(pending, "utf8") > maxBytes) {
+    throw new RequestBodyTooLargeError(maxBytes);
   }
   const tail = pending.replace(/^﻿/, "").trim();
   if (tail.length > 0) {
@@ -453,6 +482,12 @@ class Attempt implements AttemptContext {
     { readonly value: unknown; readonly schemaId: string | undefined }
   >();
 
+  /** In-flight memo computations keyed by `stepKey`, so concurrent calls share one execution. */
+  private readonly inflightMemos = new Map<
+    string,
+    Promise<{ readonly value: unknown; readonly schemaId: string | undefined }>
+  >();
+
   /** The server callbacks, when the worker has a server address. */
   private readonly callbacks: Callbacks | undefined;
 
@@ -506,11 +541,39 @@ class Attempt implements AttemptContext {
       this.checkSchema(stepKey, existing.schemaId, options?.schemaId);
       return existing.value as T;
     }
-    const callbacks = this.requireCallbacks("a memo");
+    let pending = this.inflightMemos.get(stepKey);
+    if (pending === undefined) {
+      const callbacks = this.requireCallbacks("a memo");
+      const run: Promise<{ readonly value: unknown; readonly schemaId: string | undefined }> =
+        Promise.resolve()
+          .then(() => this.computeMemo(callbacks, stepKey, compute, options?.schemaId))
+          .finally(() => {
+            if (this.inflightMemos.get(stepKey) === run) {
+              this.inflightMemos.delete(stepKey);
+            }
+          });
+      this.inflightMemos.set(stepKey, run);
+      pending = run;
+    }
+    const entry = await pending;
+    this.checkSchema(stepKey, entry.schemaId, options?.schemaId);
+    return entry.value as T;
+  }
+
+  /** Computes and stores one memo value on the server under the attempt lease. */
+  private async computeMemo<T>(
+    callbacks: Callbacks,
+    stepKey: string,
+    compute: (signal: AbortSignal) => T | Promise<T>,
+    schemaId: string | undefined,
+  ): Promise<{ readonly value: unknown; readonly schemaId: string | undefined }> {
+    this.throwIfEnded();
+    this.signal.throwIfAborted();
     const computed = await compute(this.signal);
     if (computed === undefined) {
       throw new TypeError(`The memo '${stepKey}' computed undefined, which is not a JSON value.`);
     }
+    this.throwIfEnded();
     this.signal.throwIfAborted();
     const body: MemoWriteRequestV1 = {
       tenant: this.tenant,
@@ -518,7 +581,7 @@ class Attempt implements AttemptContext {
       leaseToken: this.leaseToken,
       stepKey,
       value: computed,
-      ...(options?.schemaId === undefined ? {} : { schemaId: options.schemaId }),
+      ...(schemaId === undefined ? {} : { schemaId }),
     };
     const reply = await this.post(callbacks, "memos:write", body, `the memo '${stepKey}'`);
     const stored =
@@ -529,10 +592,10 @@ class Attempt implements AttemptContext {
       "schemaId" in reply &&
       typeof reply.schemaId === "string"
         ? reply.schemaId
-        : options?.schemaId;
-    this.checkSchema(stepKey, storedSchema, options?.schemaId);
-    this.memos.set(stepKey, { value: stored, schemaId: storedSchema });
-    return stored as T;
+        : schemaId;
+    const entry = { value: stored, schemaId: storedSchema };
+    this.memos.set(stepKey, entry);
+    return entry;
   }
 
   async effect<T>(
@@ -565,6 +628,8 @@ class Attempt implements AttemptContext {
       default:
         return unreachable(permit.disposition);
     }
+    this.throwIfEnded();
+    this.signal.throwIfAborted();
     let result: T;
     try {
       result = await perform(this.signal);
@@ -735,6 +800,9 @@ export class BifrostWorker {
   /** The open connections, closed with the worker. */
   private readonly connections = new Set<Http2Session>();
 
+  /** The largest inbound request body or session command line in bytes. */
+  private readonly maxInboundBytes: number;
+
   /** The HTTP/2 server. */
   private readonly server: Http2Server | Http2SecureServer;
 
@@ -746,6 +814,11 @@ export class BifrostWorker {
     if (options.transport !== undefined) {
       checkTransportKeys(options.transport);
     }
+    const maxInboundBytes = options.maxInboundBytes ?? defaultMaxInboundBytes;
+    if (!Number.isSafeInteger(maxInboundBytes) || maxInboundBytes <= 0) {
+      throw new RangeError("maxInboundBytes must be a positive safe integer.");
+    }
+    this.maxInboundBytes = maxInboundBytes;
     const jobs = new Map<string, WorkerJob>();
     for (const job of options.jobs) {
       const contract = HandlerJobContractV1Schema.parse(job.contract);
@@ -773,7 +846,13 @@ export class BifrostWorker {
     });
     this.server.on("stream", (stream, headers) => {
       stream.on("error", () => undefined);
-      void this.serve(stream, headers).catch(() => answer(stream, 500));
+      void this.serve(stream, headers).catch((error: unknown) => {
+        if (error instanceof RequestBodyTooLargeError) {
+          answer(stream, 413);
+          return;
+        }
+        answer(stream, 500);
+      });
     });
   }
 
@@ -846,7 +925,7 @@ export class BifrostWorker {
     const path = headerText(headers, constants.HTTP2_HEADER_PATH) ?? "/";
     const route = path.split("?")[0] ?? path;
     if (method === "GET" && route === `${handlerPrefix}/discovery`) {
-      const body = await readAll(stream);
+      const body = await readAll(stream, this.maxInboundBytes);
       if (!this.verified(headers, method, path, body)) {
         answer(stream, 401);
         return;
@@ -891,7 +970,7 @@ export class BifrostWorker {
     path: string,
   ): Promise<void> {
     this.tally.executeStreams += 1;
-    const body = await readAll(stream);
+    const body = await readAll(stream, this.maxInboundBytes);
     if (!this.verified(headers, "POST", path, body)) {
       answer(stream, 401);
       return;
@@ -939,10 +1018,10 @@ export class BifrostWorker {
     }
     this.tally.sessionStreams += 1;
     const cancelled = this.streamSignal(stream);
-    const commands = lines(stream);
+    const commands = lines(stream, this.maxInboundBytes);
     let command = await this.nextCommand(commands, true);
     if (command.kind !== "execute") {
-      answer(stream, 400);
+      answer(stream, command.kind === "refused" && command.code === "SessionCommandTooLarge" ? 413 : 400);
       return;
     }
     let job = this.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
@@ -1026,7 +1105,10 @@ export class BifrostWorker {
     let next: IteratorResult<string>;
     try {
       next = await commands.next();
-    } catch {
+    } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        return { kind: "refused", code: "SessionCommandTooLarge", message: error.message };
+      }
       return { kind: "end" };
     }
     if (next.done === true) {
@@ -1120,7 +1202,10 @@ export class BifrostWorker {
       });
       stopped.catch(() => undefined);
       const result = await Promise.race([
-        Promise.resolve().then(() => job.run(request.input, context)),
+        Promise.resolve().then(() => {
+          controller.signal.throwIfAborted();
+          return job.run(request.input, context);
+        }),
         stopped,
       ]);
       if (result === undefined) {

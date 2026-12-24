@@ -844,6 +844,30 @@ public sealed partial class WorkflowCoordinatorTests
             return await cmd.ExecuteScalarAsync(cancellationToken) as string;
         }
 
+        public async Task<string> WaitForTextAsync(
+            string description,
+            string sql,
+            Func<string?, bool> predicate,
+            CancellationToken cancellationToken)
+        {
+            using var window = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            window.CancelAfter(TimeSpan.FromSeconds(15));
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(15));
+            while (true)
+            {
+                string? current = await this.TextAsync(sql, window.Token);
+                if (predicate(current))
+                {
+                    return current ?? string.Empty;
+                }
+
+                if (!await timer.WaitForNextTickAsync(window.Token))
+                {
+                    throw new TimeoutException($"Timed out waiting for {description}.");
+                }
+            }
+        }
+
         /// <summary>Gives the wait host of the pool and the identity of a run, for a plan that the test makes from a snapshot.</summary>
         public async Task<(EmbeddedWorkflowKernelStore.KernelWaitHost Host, WorkflowRunIdentity Identity)> WaitHostAsync(
             string workflow, string runScope, CancellationToken cancellationToken)

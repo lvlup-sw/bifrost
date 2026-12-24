@@ -40,11 +40,13 @@ internal static partial class Program
     /// <summary>Lists the npm packages of a profile in the roster. The probe asks the registry to trust the workflow for each one.</summary>
     internal static IReadOnlyList<string> NpmPackages(string profile)
     {
-        using var stream = typeof(Program).Assembly.GetManifestResourceStream("release-roster.json")!;
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("release-roster.json")
+            ?? throw new InvalidDataException("Embedded release-roster.json manifest resource is missing.");
         using var doc = JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
         return [.. doc.RootElement.GetProperty(profile).EnumerateArray()
             .Where(row => row.GetProperty("kind").GetString() == "npm")
-            .Select(row => row.GetProperty("id").GetString()!)];
+            .Select(row => row.GetProperty("id").GetString()
+                ?? throw new InvalidDataException($"npm roster entry in profile '{profile}' has a null package id."))];
     }
 
     /// <summary>The registry address that exchanges the workflow identity for a publish token of one scoped package.</summary>

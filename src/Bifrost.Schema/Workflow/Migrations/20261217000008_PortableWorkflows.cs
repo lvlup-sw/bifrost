@@ -6210,9 +6210,10 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             INSERT INTO bifrost_server.workflow_operator_event
                 (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision,
-                 target_node, target_deployment_id, recorded_at, history_rev)
+                 target_node, target_deployment_id, recorded_at, detail, history_rev)
             VALUES (p_tenant, p_wf_name, p_wf_ver, p_scope, 'abandon', p_actor, p_reason, p_expected_gen, p_expected_gen + 1,
-                    p_expected_rev + 1, NULL, NULL, k.o_now, p_expected_rev);
+                    p_expected_rev + 1, NULL, NULL, k.o_now,
+                    jsonb_build_object('parentReleased', v_settle_kind IN (2, 3)), p_expected_rev);
 
             IF v_settle_kind IN (2, 3) THEN
                 PERFORM bifrost_server.kernel_side_records_v1(

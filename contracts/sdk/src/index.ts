@@ -101,4 +101,9 @@ export {
   type WorkerJob,
   type WorkerOptions,
 } from "./worker.js";
-export { transportSignature, type TransportKeys } from "./transport.js";
+export {
+  defaultMaxInboundBytes,
+  RequestBodyTooLargeError,
+  transportSignature,
+  type TransportKeys,
+} from "./transport.js";
