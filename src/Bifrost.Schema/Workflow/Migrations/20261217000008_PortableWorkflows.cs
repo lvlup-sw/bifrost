@@ -2023,7 +2023,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 VALUES (p_pool, p_tenant, 1)
                 ON CONFLICT (pool, tenant) DO UPDATE
                 SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1;
-            ELSIF v_dispatch THEN
+            ELSIF v_dispatch AND COALESCE(p_wait_kind, 0) >= 0 THEN
                 INSERT INTO bifrost_server.workflow_queue
                     (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
                 VALUES (p_pool, p_tenant, p_wf_name, p_wf_ver, p_scope, p_next_invocation, p_now, NULL, 3)
@@ -5118,6 +5118,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
         SET jit = off
         AS $kernel$
         #variable_conflict use_column
+        DECLARE
+            v_now timestamptz := clock_timestamp();
         BEGIN
             IF p_recovery_installation IS NOT NULL THEN
                 PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
@@ -5125,29 +5127,25 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             RETURN QUERY
             WITH locked AS MATERIALIZED (
-                SELECT e.emission_id, e.relay_claimed_until
+                SELECT e.emission_id
                 FROM bifrost_server.workflow_emission_receipt AS e
                 WHERE e.service_schema = p_service_schema
                   AND e.relay_state = 0
+                  AND (e.relay_claimed_until IS NULL OR e.relay_claimed_until <= v_now)
                 ORDER BY e.recorded_at, e.emission_id
                 LIMIT p_limit
                 FOR UPDATE SKIP LOCKED
             ),
-            timing AS MATERIALIZED (
-                SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
-                FROM (SELECT count(*) AS held FROM locked) AS locks
-            ),
             claimed AS (
                 UPDATE bifrost_server.workflow_emission_receipt AS e
                 SET relay_owner = p_owner,
-                    relay_claimed_until = t.now + p_lease,
+                    relay_claimed_until = v_now + p_lease,
                     relay_attempts = e.relay_attempts + 1
                 FROM locked AS l
-                CROSS JOIN timing AS t
                 WHERE e.service_schema = p_service_schema
                   AND e.emission_id = l.emission_id
                   AND e.relay_state = 0
-                  AND (l.relay_claimed_until IS NULL OR l.relay_claimed_until <= t.now)
+                  AND (e.relay_claimed_until IS NULL OR e.relay_claimed_until <= v_now)
                 RETURNING e.emission_id, e.tenant, e.scope, e.generation, e.revision, e.payload::text, e.relay_attempts,
                           e.relay_claimed_until, e.recorded_at
             )
@@ -5162,7 +5160,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_emission_ids uuid[],
             p_owner uuid,
             p_recovery_installation text DEFAULT NULL,
-            p_recovery_epoch bigint DEFAULT NULL)
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_state smallint DEFAULT 1)
         RETURNS TABLE (o_ord integer, o_code smallint)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -5198,8 +5197,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             ),
             settled AS (
                 UPDATE bifrost_server.workflow_emission_receipt AS e
-                SET relay_state = 1,
-                    relayed_at = t.now,
+                SET relay_state = p_state,
+                    relayed_at = CASE WHEN p_state = 1 THEN t.now ELSE e.relayed_at END,
                     relay_owner = NULL,
                     relay_claimed_until = NULL
                 FROM locked AS l
@@ -5218,7 +5217,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                    CASE WHEN u.pos::integer = ANY(COALESCE(v_ords, ARRAY[]::integer[])) THEN 1::smallint
                         WHEN EXISTS (
                             SELECT 1 FROM bifrost_server.workflow_emission_receipt AS e
-                            WHERE e.service_schema = p_service_schema AND e.emission_id = u.emission_id AND e.relay_state = 1) THEN 2::smallint
+                            WHERE e.service_schema = p_service_schema AND e.emission_id = u.emission_id AND e.relay_state <> 0) THEN 2::smallint
                         WHEN EXISTS (
                             SELECT 1 FROM bifrost_server.workflow_emission_receipt AS e
                             WHERE e.service_schema = p_service_schema AND e.emission_id = u.emission_id) THEN 6::smallint

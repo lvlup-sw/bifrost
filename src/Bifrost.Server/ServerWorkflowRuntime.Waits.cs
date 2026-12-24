@@ -95,6 +95,11 @@ public sealed partial class ServerWorkflowRuntime
         if (binding?.Table is { } table && table.Nodes.TryGetValue(nodeKey, out var node))
         {
             WorkflowKernel.WaitDeadline? timeout = node.Timeout is { } authored ? WorkflowKernel.WaitDeadline.After(ClampDelay(authored)) : null;
+            if (node.Kind == NodeKind.Sleep)
+            {
+                return WorkflowKernel.WaitTarget.Sleep(visit, timeout ?? WorkflowKernel.WaitDeadline.After(TimeSpan.Zero));
+            }
+
             WorkflowKernel.WakeToken? token = timeout is null ? null : WorkflowKernel.WakeToken.From(Guid.CreateVersion7());
             if (node.Kind == NodeKind.Approval)
             {
@@ -442,7 +447,8 @@ public sealed partial class ServerWorkflowRuntime
                     : null,
                 decided.EffectScope,
                 transition.StagedJson,
-                pool: null);
+                pool: null,
+                queueInKernel: decided.CanUseKernelQueue);
         }
         else if (transition.NextNode is { } waitNode)
         {
@@ -509,24 +515,21 @@ public sealed partial class ServerWorkflowRuntime
                 }
                 else if (!decided.CanUseKernelQueue)
                 {
-                    if (await this.TakeBackContinuationQueueRowAsync(decided, cancellationToken))
-                    {
-                        await this.EnqueueWorkflowDispatchAsync(
-                            decided.Tenant,
-                            run.WorkflowName,
-                            run.WorkflowVersion,
-                            run.Scope,
-                            run.DeploymentId,
-                            run.GraphDigest,
-                            run.Generation,
-                            decided.ExpectedRevision + 1,
-                            dispatchNode,
-                            decided.EffectScope,
-                            decided.Continuation.NextState,
-                            decided.Continuation.LoopIterations,
-                            decided.Continuation.NextDispatch!,
-                            cancellationToken);
-                    }
+                    await this.EnqueueWorkflowDispatchAsync(
+                        decided.Tenant,
+                        run.WorkflowName,
+                        run.WorkflowVersion,
+                        run.Scope,
+                        run.DeploymentId,
+                        run.GraphDigest,
+                        run.Generation,
+                        decided.ExpectedRevision + 1,
+                        dispatchNode,
+                        decided.EffectScope,
+                        decided.Continuation.NextState,
+                        decided.Continuation.LoopIterations,
+                        decided.Continuation.NextDispatch!,
+                        cancellationToken);
                 }
                 else
                 {
@@ -551,29 +554,6 @@ public sealed partial class ServerWorkflowRuntime
                 this.dispatcher.ReleaseReservedDirectSlots(unused, decided.Reserved);
             }
         }
-    }
-
-    /// <summary>
-    /// Removes the continuation queue row that the apply function wrote for a step that only the allocator can admit.
-    /// The row has the invocation of this decision, so the delete and a queued claim cannot both take the step.
-    /// </summary>
-    /// <returns>True when this host took the row and must hand the step to the allocator.</returns>
-    private async ValueTask<bool> TakeBackContinuationQueueRowAsync(DecidedSuccessor decided, CancellationToken cancellationToken)
-    {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            DELETE FROM bifrost_server.workflow_queue
-            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-              AND invocation_id = $5 AND queue_kind = 3
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(decided.Tenant);
-        cmd.Parameters.AddWithValue(decided.Run.WorkflowName);
-        cmd.Parameters.AddWithValue(decided.Run.WorkflowVersion);
-        cmd.Parameters.AddWithValue(decided.Run.Scope);
-        cmd.Parameters.AddWithValue(decided.InvocationId);
-        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     /// <summary>
@@ -656,55 +636,65 @@ public sealed partial class ServerWorkflowRuntime
             expectedGeneration: requiredAwakeableGeneration is { } fenced ? WorkflowKernel.RunGeneration.From(fenced) : null);
 
         DecidedSuccessor? last = null;
-        WorkflowKernel.WaitInputResult result;
+        WorkflowKernel.WaitInputResult? delivered = null;
         bool notTaken = false;
         bool refusedForGood = false;
+        bool offer = false;
         try
         {
-            result = await this.kernel.DeliverSignalAsync(
-                input,
-                async (snapshot, token) =>
-                {
-                    if (last is not null)
+            try
+            {
+                delivered = await this.kernel.DeliverSignalAsync(
+                    input,
+                    async (snapshot, token) =>
                     {
-                        _ = await this.CompleteDecisionAsync(last, null, token);
-                        last = null;
-                    }
+                        if (last is not null)
+                        {
+                            _ = await this.CompleteDecisionAsync(last, null, token);
+                            last = null;
+                        }
 
-                    var run = new WorkflowKernel.Run(workflowName, workflowVersion, scope, snapshot.DeploymentId, snapshot.GraphDigest, snapshot.Generation.Value);
-                    var (continuation, refused) = await this.EvaluateWaitInputAsync(
-                        tenant,
-                        run,
-                        snapshot.Revision.Value,
-                        snapshot.Node,
-                        snapshot.StateJson ?? "{}",
-                        snapshot.LoopsJson,
-                        BindingEvaluateKindV1.SignalDelivered,
-                        [SignalArgument(signal.SignalName, payloadText)],
-                        token);
-                    if (continuation is null)
-                    {
-                        notTaken = true;
-                        refusedForGood = refused;
-                        throw new InvalidOperationException("The worker did not take the signal.");
-                    }
+                        var run = new WorkflowKernel.Run(workflowName, workflowVersion, scope, snapshot.DeploymentId, snapshot.GraphDigest, snapshot.Generation.Value);
+                        var (continuation, refused) = await this.EvaluateWaitInputAsync(
+                            tenant,
+                            run,
+                            snapshot.Revision.Value,
+                            snapshot.Node,
+                            snapshot.StateJson ?? "{}",
+                            snapshot.LoopsJson,
+                            BindingEvaluateKindV1.SignalDelivered,
+                            [SignalArgument(signal.SignalName, payloadText)],
+                            token);
+                        if (continuation is null)
+                        {
+                            notTaken = true;
+                            refusedForGood = refused;
+                            throw new InvalidOperationException("The worker did not take the signal.");
+                        }
 
-                    last = await this.DecideSuccessorAsync(tenant, run, snapshot.Revision.Value, continuation, token);
-                    return last.Proposal;
-                },
-                this.WaitInputOptions(),
-                cancellationToken);
+                        last = await this.DecideSuccessorAsync(tenant, run, snapshot.Revision.Value, continuation, token);
+                        return last.Proposal;
+                    },
+                    this.WaitInputOptions(),
+                    cancellationToken);
+            }
+            catch (InvalidOperationException) when (notTaken)
+            {
+                delivered = (await this.kernel.ApplyWaitInputsAsync([input.StoreRequest()], this.WaitInputOptions(waitForLock: true), cancellationToken))[0];
+            }
         }
-        catch (InvalidOperationException) when (notTaken)
+        finally
         {
-            result = (await this.kernel.ApplyWaitInputsAsync([input.StoreRequest()], this.WaitInputOptions(waitForLock: true), cancellationToken))[0];
+            if (last is not null)
+            {
+                offer = await this.CompleteDecisionAsync(
+                    last,
+                    delivered is null ? null : AppliedOrNull(delivered),
+                    delivered is null ? CancellationToken.None : cancellationToken);
+            }
         }
 
-        bool offer = false;
-        if (last is not null)
-        {
-            offer = await this.CompleteDecisionAsync(last, AppliedOrNull(result), cancellationToken);
-        }
+        var result = delivered!;
 
         var facts = result.Facts;
         bool stored = result.Match(

@@ -313,7 +313,7 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
     }
 
     public Task StoppingAsync(CancellationToken cancellationToken) =>
-        this.relaying?.Relay.StopAsync() ?? Task.CompletedTask;
+        this.relaying is { } active ? active.Relay.StopAsync().WaitAsync(cancellationToken) : Task.CompletedTask;
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;

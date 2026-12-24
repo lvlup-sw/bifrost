@@ -810,6 +810,10 @@ internal abstract partial class WorkflowKernel
                 waitDeadline[position] = wait.Deadline?.Instant?.ToUniversalTime();
                 wakeToken[position] = wait.WakeToken?.Value;
             }
+            else if (!successor.QueueInKernel)
+            {
+                waitKind[position] = -1;
+            }
 
             foreach (KernelSideRecord record in proposal.SideRecords)
             {
@@ -871,7 +875,7 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Interval, this.StepLeaseDuration);
         AddScalar(cmd, NpgsqlDbType.Text, this.VirtualPolicy);
         AddScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddScalar(cmd, NpgsqlDbType.Boolean, options.WaitForLock || options.CallerTransaction is not null);
+        AddScalar(cmd, NpgsqlDbType.Boolean, options.WaitForLock || (options.CallerTransaction is not null && !options.InternallyOwnedTransaction));
         AddArray(cmd, NpgsqlDbType.Text, options.HeldDigests.Count == 0 ? null : options.HeldDigests.ToArray());
         AddScalar(cmd, NpgsqlDbType.Integer, options.ByteLimit);
         sides.AddTo(cmd);
@@ -1586,6 +1590,9 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the evidence of a decision failure.</summary>
         internal DecisionFailure? Failure { get; private init; }
 
+        /// <summary>Gets a value indicating whether an unadmitted dispatch queues in the kernel rather than waiting for external allocator admission.</summary>
+        internal bool QueueInKernel { get; private init; } = true;
+
         /// <summary>
         /// The run ends. The status of a completed run is <c>Succeeded</c>, the word that both hosts write and read for a
         /// run. A failed or cancelled run has the name of its end.
@@ -1601,10 +1608,10 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>
         /// The run dispatches <paramref name="node"/>. With <paramref name="reservedSlot"/> and room in the pool of the
-        /// call, the function grants the lease in the same commit. If not, it writes a queue row.
+        /// call, the function grants the lease in the same commit. If not, it writes a queue row when <paramref name="queueInKernel"/> is true.
         /// </summary>
         internal static WaitSuccessor Dispatch(
-            string node, InvocationId invocation, StepLeaseClaim? reservedSlot, string? effectScope = null, string? stagedJson = null, string? pool = null)
+            string node, InvocationId invocation, StepLeaseClaim? reservedSlot, string? effectScope = null, string? stagedJson = null, string? pool = null, bool queueInKernel = true)
         {
             ArgumentException.ThrowIfNullOrEmpty(node);
             RequireId(invocation.Value, nameof(invocation));
@@ -1614,7 +1621,7 @@ internal abstract partial class WorkflowKernel
                 RequireId(slot.Lease.Value, nameof(reservedSlot));
             }
 
-            return new("Running", node) { Invocation = invocation, EffectScope = effectScope, StagedJson = stagedJson, Pool = pool, ReservedSlot = reservedSlot };
+            return new("Running", node) { Invocation = invocation, EffectScope = effectScope, StagedJson = stagedJson, Pool = pool, ReservedSlot = reservedSlot, QueueInKernel = queueInKernel };
         }
 
         /// <summary>
@@ -2007,6 +2014,9 @@ internal abstract partial class WorkflowKernel
         /// then runs inside a savepoint of that transaction, and its locks last until the caller commits.
         /// </summary>
         internal NpgsqlTransaction? CallerTransaction { get; init; }
+
+        /// <summary>Gets a value indicating whether <see cref="CallerTransaction"/> was opened internally by the kernel wait host rather than by an external caller.</summary>
+        internal bool InternallyOwnedTransaction { get; init; }
     }
 
     /// <summary>The facts that each result carries: the generation and the revision of the run after the call, the clock sample and the visit.</summary>

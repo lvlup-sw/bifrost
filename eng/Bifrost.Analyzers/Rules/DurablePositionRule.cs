@@ -64,6 +64,10 @@ internal static class DurablePositionRule
                     problems.Add("rule '" + scope.Id + "' names the position catalog or successor matrix '" + name + "', which does not resolve in this project");
                 }
             }
+            else if (type.TypeKind != TypeKind.Enum)
+            {
+                problems.Add("rule '" + scope.Id + "' names the position catalog or successor matrix '" + name + "', which is not an enum");
+            }
             else if (TypeNames.Attribute(type, MatrixAttribute) is { } matrix && MatrixCatalog(matrix) is { } catalog)
             {
                 matrices.Add(catalog);
@@ -210,6 +214,8 @@ internal static class DurablePositionRule
             Report(context, reporter, type, type.Name, "a successor: an empty matrix checks nothing", entryPoint);
         }
 
+        var declaredPositions = new HashSet<object>(
+            catalog.GetMembers().OfType<IFieldSymbol>().Where(field => field.HasConstantValue && field.ConstantValue is not null).Select(field => field.ConstantValue!));
         var reached = new HashSet<object>();
         foreach (var field in fields)
         {
@@ -231,7 +237,7 @@ internal static class DurablePositionRule
 
             foreach (var value in named)
             {
-                if (!SymbolEqualityComparer.Default.Equals(value.Type, catalog) || value.Value is null)
+                if (!SymbolEqualityComparer.Default.Equals(value.Type, catalog) || value.Value is null || !declaredPositions.Contains(value.Value))
                 {
                     Report(context, reporter, field, Name(field), "a position of '" + catalog.Name + "': it names '" + value.ToCSharpString() + "'", entryPoint);
                 }

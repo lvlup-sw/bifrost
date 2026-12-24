@@ -1670,7 +1670,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         string StateJson,
         string LoopsJson,
         int Attempt,
-        KernelWorkStopAudit? Audit);
+        KernelWorkStopAudit? Audit,
+        string? CurrentNode = null);
 
     /// <summary>The operator event of an earlier stop of the same work.</summary>
     internal sealed record KernelWorkStopAudit(string? Actor, string? Reason, DateTimeOffset RecordedAt, int Revision, string? Meta);
@@ -1718,7 +1719,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    COALESCE(s.pool, wq.pool), COALESCE(s.taken_at, wq.queued_at), (s.pool IS NOT NULL),
                    wr.current_effect_scope, wr.run_origin::text,
                    COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'), wr.attempt,
-                   oe.actor, oe.reason, oe.recorded_at, oe.revision, oe.target_deployment_id
+                   oe.actor, oe.reason, oe.recorded_at, oe.revision, oe.target_deployment_id, wr.current_node
             FROM bifrost_server.workflow_run AS wr
             LEFT JOIN bifrost_server.workflow_slot AS s
               ON s.tenant = wr.tenant
@@ -1788,7 +1789,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             reader.GetString(10),
             reader.GetString(11),
             reader.GetInt32(12),
-            audit);
+            audit,
+            await reader.IsDBNullAsync(18, cancellationToken) ? null : reader.GetString(18));
     }
 
     /// <summary>
@@ -1815,7 +1817,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         DurableTerminalMessages? terminalMessages,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        string? expectedEffectScope = null)
     {
         if (snapshot is null)
         {
@@ -1833,6 +1836,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (expectedRevision != 0
             || snapshot.Status is not ("Running" or "Waiting")
             || snapshot.ActiveWorkId != workId
+            || (snapshot.CurrentNode is not null && !string.Equals(snapshot.CurrentNode, stoppedIntent.Node, StringComparison.Ordinal))
+            || (expectedEffectScope is not null && !string.Equals(snapshot.EffectScope, expectedEffectScope, StringComparison.Ordinal))
             || snapshot.Pool is not { } pool)
         {
             return new KernelWorkStopPlan.Answered(RemoteJobWorkStopStatus.Conflict, default, 0, null, null);
@@ -1950,13 +1955,14 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableTerminalMessages? terminalMessages,
         Func<DateTimeOffset> now,
         Func<KernelWorkStopPlan.Commit, CancellationToken, Task<(WorkflowKernel.WaitInputCode Code, DateTimeOffset RecordedAt, KernelAppliedTransitionOutcome? Applied)>> commitInTransaction,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? expectedEffectScope = null)
     {
         for (int attempt = 0; attempt < KernelWorkStopAttemptLimit; attempt++)
         {
             var snapshot = await ReadKernelWorkStopSnapshotAsync(dataSource, serviceSchema, tenant, workflowName, workflowVersion, scope, workId, cancellationToken);
             var plan = PlanKernelWorkStop(
-                snapshot, serviceSchema, tenant, workId, decisionId, expectedRevision, actor, reason, stoppedIntent, activations, routes, terminalMessages, now());
+                snapshot, serviceSchema, tenant, workId, decisionId, expectedRevision, actor, reason, stoppedIntent, activations, routes, terminalMessages, now(), expectedEffectScope);
             if (plan is KernelWorkStopPlan.Answered answered)
             {
                 return new KernelWorkStopResult(answered.Status, answered.RecordedAt, answered.CommittedRevision, answered.Actor, answered.Reason);

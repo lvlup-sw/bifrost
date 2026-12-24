@@ -528,7 +528,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         await using var disposeOwned = owned;
         await using var ownedTransaction = owned is null ? null : await owned.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
         NpgsqlTransaction tx = ownedTransaction ?? host.CallerTransaction!;
-        var options = new WorkflowKernel.WaitInputBatchOptions { Pool = host.Pool, WaitForLock = waitForLock, CallerTransaction = tx };
+        var options = new WorkflowKernel.WaitInputBatchOptions
+        {
+            Pool = host.Pool,
+            WaitForLock = waitForLock,
+            CallerTransaction = tx,
+            InternallyOwnedTransaction = ownedTransaction is not null,
+        };
         var result = (await host.Kernel.ApplyWaitInputsAsync([proposed], options, cancellationToken))[0];
         if (result.Code != WorkflowKernel.WaitInputCode.Applied)
         {
@@ -639,9 +645,16 @@ internal static partial class EmbeddedWorkflowKernelStore
             if (transition.TerminalEndNode is { } end && AppliedOf(outcome.Result) is { } committed)
             {
                 var ended = transition.RunIdentity;
-                await RecordKernelWaitHistoryAsync(
-                    host, ended, "TerminalEmitted", end, committed.Now, WorkflowEmissionReceipt.Key(ended, committed.Revision.Value, end), null,
-                    cancellationToken, afterCommit: true);
+                try
+                {
+                    await RecordKernelWaitHistoryAsync(
+                        host, ended, "TerminalEmitted", end, committed.Now, WorkflowEmissionReceipt.Key(ended, committed.Revision.Value, end), null,
+                        cancellationToken, afterCommit: true);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    host.ReportWakeFailure?.Invoke(error);
+                }
             }
 
             try

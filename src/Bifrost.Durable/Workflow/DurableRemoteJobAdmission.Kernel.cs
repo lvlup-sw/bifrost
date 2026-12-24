@@ -324,7 +324,8 @@ internal sealed partial class DurableRemoteJobAdmission
                     return committed;
                 },
                 token),
-            cancellationToken);
+            cancellationToken,
+            expectedEffectScope: found.Work.StepEffectScope ?? found.Work.RunRow.CurrentEffectScope);
         if (stopped.Status != RemoteJobWorkStopStatus.Recorded)
         {
             return new RemoteJobWorkStop(stopped.Status);
@@ -370,9 +371,16 @@ internal sealed partial class DurableRemoteJobAdmission
         {
             if (transactions.RecordHistoryEnabled && commit.Transition?.TerminalEndNode is { } end)
             {
-                await EmbeddedWorkflowKernelStore.RecordKernelTerminalEmittedAsync(
-                    transactions.DataSource, null, documents.Options.DatabaseSchemaName, commit.Transition.RunIdentity, end, message.EmissionId, message.Schema,
-                    recordedAt, CancellationToken.None);
+                try
+                {
+                    await EmbeddedWorkflowKernelStore.RecordKernelTerminalEmittedAsync(
+                        transactions.DataSource, null, documents.Options.DatabaseSchemaName, commit.Transition.RunIdentity, end, message.EmissionId, message.Schema,
+                        recordedAt, CancellationToken.None);
+                }
+                catch (Exception error)
+                {
+                    transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error);
+                }
             }
 
             await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(

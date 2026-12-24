@@ -287,7 +287,6 @@ public sealed class TerminalMessageRelayTests
         public async ValueTask DisposeAsync()
         {
             await this.DataSource.DisposeAsync();
-            NpgsqlConnection.ClearAllPools();
             await using var connection = new NpgsqlConnection(this.adminConnection);
             await connection.OpenAsync();
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{this.name}\" WITH (FORCE)", connection);

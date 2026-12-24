@@ -151,12 +151,13 @@ internal static partial class EmbeddedWorkflowKernelStore
     {
         var key = KeyOf(run);
         string payloadJson = payload.GetRawText();
+        string fingerprintHex = CanonicalJsonDigest.ComputeHex(payload);
         var input = WorkflowKernel.WaitInput.Signal(
             key,
             WorkflowKernel.SignalDeliveryId.From(signal.DeliveryKey),
             signal.Name,
             payloadJson,
-            WorkflowKernel.SignalFingerprint.From(CanonicalJsonDigest.ComputeHex(payload)),
+            WorkflowKernel.SignalFingerprint.From(fingerprintHex),
             WorkflowKernel.RunGeneration.From(run.Generation),
             signal.PayloadSchema,
             actor,
@@ -224,7 +225,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 && (view.VisitDeadline is not { } deadline || view.Now < deadline);
             if (callbackCursor is { } named && (!waits || view.Visit != named))
             {
-                return await FindCallbackDuplicateAsync(host, named, signal, actor, cancellationToken) is { } repeated
+                return await FindCallbackDuplicateAsync(host, named, signal, fingerprintHex, actor, cancellationToken) is { } repeated
                     ? (repeated, null, kernelRun, host)
                     : ignored;
             }
@@ -486,9 +487,9 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// duplicate. Any other callback is ignored and stores nothing.
     /// </summary>
     private static async Task<DurableSignalDeliveryResult?> FindCallbackDuplicateAsync(
-        KernelWaitHost host, Guid cursor, WorkflowSignal signal, string? actor, CancellationToken cancellationToken)
+        KernelWaitHost host, Guid cursor, WorkflowSignal signal, string fingerprintHex, string? actor, CancellationToken cancellationToken)
     {
-        var receipt = await LoadKernelSignalCursorAsync(host, cursor, cancellationToken);
+        var (receipt, storedSchema, storedSha256) = await LoadKernelSignalCursorWithFingerprintAsync(host, cursor, cancellationToken);
         if (receipt is null
             || receipt.Outcome != DurableSignalOutcome.Signaled
             || !StringComparer.Ordinal.Equals(receipt.DeliveryId, signal.DeliveryKey)
@@ -498,10 +499,28 @@ internal static partial class EmbeddedWorkflowKernelStore
             return null;
         }
 
+        if ((!string.IsNullOrEmpty(storedSchema) && !string.IsNullOrEmpty(signal.PayloadSchema) && !StringComparer.Ordinal.Equals(storedSchema, signal.PayloadSchema))
+            || (!string.IsNullOrEmpty(storedSha256) && !string.IsNullOrEmpty(fingerprintHex) && !StringComparer.Ordinal.Equals(storedSha256, fingerprintHex)))
+        {
+            throw new InvalidOperationException(SignalPayloadConflictMessage);
+        }
+
         var intent = receipt.SuccessorInvocation is { } successor
             ? await ReconstructKernelIntentAsync(host, receipt.Run.Tenant, successor, cancellationToken)
             : null;
         return new DurableSignalDeliveryResult(DurableSignalDeliveryStatus.Duplicate, receipt, intent);
+    }
+
+    private static async Task<(WorkflowSignalCursorDocument? Cursor, string? StoredSchema, string? StoredSha256)> LoadKernelSignalCursorWithFingerprintAsync(
+        KernelWaitHost host, Guid cursorId, CancellationToken cancellationToken)
+    {
+        if (host.CallerTransaction is { Connection: { } callerConnection } caller)
+        {
+            return await TryLoadKernelSignalCursorWithFingerprintAsync(callerConnection, caller, cursorId, cancellationToken);
+        }
+
+        await using var conn = await host.DataSource.OpenConnectionAsync(cancellationToken);
+        return await TryLoadKernelSignalCursorWithFingerprintAsync(conn, null, cursorId, cancellationToken);
     }
 
     private static async Task<WorkflowSignalCursorDocument?> LoadKernelSignalCursorAsync(KernelWaitHost host, Guid cursorId, CancellationToken cancellationToken)

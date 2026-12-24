@@ -473,6 +473,7 @@ public sealed partial class ServerWorkflowRuntime
         StateEnvelopeV1 restoredState = checkpoint.State;
         IReadOnlyDictionary<string, int> restoredLoops = checkpoint.LoopIterations;
         StagedDispatchIntentV1? restoredDispatch = checkpoint.StagedDispatch;
+        int? restoredSleepMs = null;
         string restoredNode = request.FromNode;
 
         if (crossDeployment)
@@ -521,6 +522,7 @@ public sealed partial class ServerWorkflowRuntime
             restoredState = evalResult.Continuation.NextState;
             restoredLoops = evalResult.Continuation.LoopIterations;
             restoredDispatch = evalResult.Continuation.NextDispatch ?? restoredDispatch;
+            restoredSleepMs = restoredDispatch is null ? evalResult.Continuation.SleepDurationMs : null;
         }
 
         string effectScope = request.ClearMemos
@@ -531,6 +533,11 @@ public sealed partial class ServerWorkflowRuntime
         var nextStatus = restoredDispatch is not null
             ? ServerWorkflowRunStatus.Running
             : ServerWorkflowRunStatus.Waiting;
+
+        if (nextStatus == ServerWorkflowRunStatus.Waiting && restoredSleepMs is null)
+        {
+            restoredSleepMs = checkpoint.SleepDurationMs ?? TryParseStoredSleepDurationMs(checkpoint.RawStagedJson);
+        }
 
         long priorGeneration = current.Generation;
         long newGeneration = checked(priorGeneration + 1);
@@ -624,7 +631,7 @@ public sealed partial class ServerWorkflowRuntime
                     newRevision,
                     restoredNode,
                     keepOpenVisit: false,
-                    DescribeWait(targetBinding, restoredNode, sleepDurationMs: null),
+                    DescribeWait(targetBinding, restoredNode, restoredSleepMs),
                     stateJson,
                     loopsJson,
                     cancellationToken);
@@ -940,7 +947,27 @@ public sealed partial class ServerWorkflowRuntime
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
-        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged);
+        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged, checkpoint.StagedJson, checkpoint.SleepDurationMs);
+    }
+
+    private static int? TryParseStoredSleepDurationMs(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return null;
+        }
+
+        using var doc = JsonDocument.Parse(rawJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object
+            || !doc.RootElement.TryGetProperty("d", out var durationElement)
+            || durationElement.ValueKind != JsonValueKind.String
+            || !TimeSpan.TryParse(durationElement.GetString(), CultureInfo.InvariantCulture, out var duration))
+        {
+            return null;
+        }
+
+        double ms = Math.Max(0, duration.TotalMilliseconds);
+        return ms >= int.MaxValue ? int.MaxValue : (int)Math.Round(ms);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(
@@ -1002,5 +1029,7 @@ public sealed partial class ServerWorkflowRuntime
         string EffectScope,
         StateEnvelopeV1 State,
         IReadOnlyDictionary<string, int> LoopIterations,
-        StagedDispatchIntentV1? StagedDispatch);
+        StagedDispatchIntentV1? StagedDispatch,
+        string? RawStagedJson,
+        int? SleepDurationMs);
 }

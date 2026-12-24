@@ -1126,7 +1126,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task RefreshPoolTimedWakeHorizonAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
-        var horizon = await poolKernel.ReadTimedHorizonAsync(poolKernel.PoolName, [.. this.activeLeases.Keys], cancellationToken);
+        var activeSnapshot = this.activeLeases.Values.Where(static entry => !entry.IsCanceled).Select(static entry => (entry.WorkId, entry.LeaseId)).ToArray();
+        var horizon = await poolKernel.ReadTimedHorizonAsync(
+            poolKernel.PoolName,
+            [.. activeSnapshot.Select(static item => item.WorkId)],
+            [.. activeSnapshot.Select(static item => item.LeaseId)],
+            cancellationToken);
         poolKernel.ReclaimAtWake = horizon.LeaseExpiresAt is not null;
         DateTimeOffset? earliest = horizon switch
         {
@@ -1328,6 +1333,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             return RestingEntry.Stayed;
         }
 
+        IReadOnlyList<IOutboxFlushHandle>? foldedWakes = null;
         if (transition.Failure is null && EmbeddedWorkflowKernelStore.EntersComposition(transition))
         {
             if (composition is EmbeddedWorkflowKernelStore.KernelCompositionPlan.Start children)
@@ -1344,11 +1350,39 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
 
             transition = folded.Transition;
+            foldedWakes = folded.Wakes;
         }
 
         if (transition.HasDispatch)
         {
-            return RestingEntry.Stayed;
+            if (transition.NextNode is null)
+            {
+                return RestingEntry.Stayed;
+            }
+
+            var applied = await EmbeddedWorkflowKernelStore.CommitKernelTransitionAsync(
+                poolKernel,
+                poolKernel.PoolName,
+                grant.Tenant,
+                step.Run,
+                step.Revision,
+                new WorkflowKernel.StepLeaseClaim(WorkflowKernel.WorkId.From(grant.WorkId), WorkflowKernel.LeaseId.From(lease.LeaseId)),
+                transition,
+                extraRecords: [],
+                callerTransaction: null,
+                cancellationToken);
+            if (!applied.Applied)
+            {
+                return RestingEntry.Stayed;
+            }
+
+            if (foldedWakes is { Count: > 0 })
+            {
+                await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(foldedWakes, error => LogKernelSweepFailure(logger, "outbox-flush", error));
+            }
+
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(this, applied);
+            return RestingEntry.Left;
         }
 
         if (transition.NextNode is { } waitNode)
@@ -1367,6 +1401,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (registered is null)
             {
                 return RestingEntry.Stayed;
+            }
+
+            if (foldedWakes is { Count: > 0 })
+            {
+                await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(foldedWakes, error => LogKernelSweepFailure(logger, "outbox-flush", error));
             }
 
             if (transition.WaitKind == KernelWaitKind.Approval && waitHost.RecordHistory)
@@ -1389,6 +1428,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         if (!ended)
         {
             return RestingEntry.Stayed;
+        }
+
+        if (foldedWakes is { Count: > 0 })
+        {
+            await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(foldedWakes, error => LogKernelSweepFailure(logger, "outbox-flush", error));
         }
 
         if (terminalMessage is { } staged)
@@ -1961,6 +2005,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     {
                         var failed = DurableCoordinator.ReviewEmbeddedKernelStep(payload, WorkflowKernel.DecisionFailure.Of(
                             error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D")));
+                        if (transition.SideRecords is { Count: > 0 } priorRecords)
+                        {
+                            failed.Carry(priorRecords);
+                        }
+
                         composition = new EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded(failed, []);
                     }
 
@@ -2478,8 +2527,13 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         public volatile bool InTransition;
 
+        private volatile bool canceled;
+
+        public bool IsCanceled => this.canceled;
+
         public void Cancel()
         {
+            this.canceled = true;
             try
             {
                 cts.Cancel();

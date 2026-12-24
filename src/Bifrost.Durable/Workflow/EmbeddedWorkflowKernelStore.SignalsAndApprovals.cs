@@ -264,8 +264,15 @@ internal static partial class EmbeddedWorkflowKernelStore
             wakes.Add(emitted.Wake);
             if (transactions?.RecordHistoryEnabled == true && effective.TerminalEndNode is { } end)
             {
-                await RecordKernelTerminalEmittedAsync(
-                    dataSource, null, serviceSchema, effective.RunIdentity, end, emitted.EmissionId, emitted.Schema, nowUtc, cancellationToken);
+                try
+                {
+                    await RecordKernelTerminalEmittedAsync(
+                        dataSource, null, serviceSchema, effective.RunIdentity, end, emitted.EmissionId, emitted.Schema, nowUtc, cancellationToken);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error);
+                }
             }
         }
 
@@ -593,6 +600,93 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             SuccessorInvocation = successorInv,
         };
+    }
+
+    private static async Task<(WorkflowSignalCursorDocument? Cursor, string? StoredSchema, string? StoredSha256)> TryLoadKernelSignalCursorWithFingerprintAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction? tx,
+        Guid cursorId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT sc.cursor_id, sc.tenant, sc.workflow_name, sc.workflow_version, sc.scope, sc.generation,
+                   sc.node_key, sc.signal_name, sc.payload_schema, sc.opened_at, sc.timeout_at, sc.wake_token,
+                   sc.status, sc.delivery_id, sc.actor, sc.resolved_at, sc.successor_invocation,
+                   wr.graph_digest, wr.deployment_id, ws.payload_schema, ws.payload_sha256
+            FROM bifrost_server.workflow_signal_cursor AS sc
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = sc.tenant
+             AND wr.workflow_name = sc.workflow_name
+             AND wr.workflow_version = sc.workflow_version
+             AND wr.scope = sc.scope
+            LEFT JOIN bifrost_server.workflow_signal AS ws
+              ON ws.tenant = sc.tenant
+             AND ws.workflow_name = sc.workflow_name
+             AND ws.workflow_version = sc.workflow_version
+             AND ws.scope = sc.scope
+             AND ws.deduplication_id = sc.delivery_id
+            WHERE sc.cursor_id = $1
+            """,
+            conn,
+            tx);
+        cmd.Parameters.AddWithValue(cursorId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return (null, null, null);
+        }
+
+        Guid id = reader.GetGuid(0);
+        string tenant = reader.GetString(1);
+        string wfName = reader.GetString(2);
+        int wfVer = reader.GetInt32(3);
+        string scope = reader.GetString(4);
+        long generation = reader.GetInt64(5);
+        string nodeKey = reader.GetString(6);
+        string sigName = reader.GetString(7);
+        string payloadSchema = reader.GetString(8);
+        DateTimeOffset openedAt = await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken);
+        DateTimeOffset? timeoutAt = await reader.IsDBNullAsync(10, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken);
+        Guid? wakeToken = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11);
+        string status = reader.GetString(12);
+        string? deliveryId = await reader.IsDBNullAsync(13, cancellationToken) ? null : reader.GetString(13);
+        string? actor = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
+        DateTimeOffset? resolvedAt = await reader.IsDBNullAsync(15, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(15, cancellationToken);
+        Guid? successorInv = await reader.IsDBNullAsync(16, cancellationToken) ? null : reader.GetGuid(16);
+        string graphDigest = reader.GetString(17);
+        string depId = reader.GetString(18);
+        string? storedSchema = await reader.IsDBNullAsync(19, cancellationToken) ? null : reader.GetString(19);
+        string? storedSha256 = await reader.IsDBNullAsync(20, cancellationToken) ? null : reader.GetString(20);
+
+        DurableSignalOutcome? outcome = status switch
+        {
+            "Signaled" => DurableSignalOutcome.Signaled,
+            "TimedOut" => DurableSignalOutcome.TimedOut,
+            _ => null,
+        };
+        var run = new WorkflowRunIdentity(tenant, scope, generation, new VersionedKey(wfName, wfVer), graphDigest)
+        {
+            ActivationId = depId,
+        };
+        var cursor = new WorkflowSignalCursorDocument(
+            id,
+            run,
+            nodeKey,
+            sigName,
+            payloadSchema,
+            openedAt,
+            timeoutAt,
+            wakeToken,
+            outcome,
+            deliveryId,
+            actor,
+            resolvedAt)
+        {
+            SuccessorInvocation = successorInv,
+        };
+        return (cursor, storedSchema, storedSha256);
     }
 
     private static async Task<DispatchIntent?> TryReconstructKernelIntentByInvocationOnConnectionAsync(

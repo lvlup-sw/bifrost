@@ -95,7 +95,8 @@ public sealed class WorkflowStoreUpgradeTests
                     await ScalarAsync<int>(source, "SELECT 2");
                 }));
 
-        await Assert.That(error!.Message).Contains("sent 2 exchanges");
+        await Assert.That(error).IsNotNull();
+        await Assert.That(error.Message).Contains("sent 2 exchanges");
     }
 
     private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source)
@@ -134,7 +135,9 @@ public sealed class WorkflowStoreUpgradeTests
     private static async Task<T> ScalarAsync<T>(NpgsqlDataSource dataSource, string sql)
     {
         await using var command = dataSource.CreateCommand(sql);
-        return (T)(await command.ExecuteScalarAsync())!;
+        object value = await command.ExecuteScalarAsync()
+            ?? throw new InvalidOperationException("Scalar query returned null.");
+        return (T)value;
     }
 
     private const string Seed = """
