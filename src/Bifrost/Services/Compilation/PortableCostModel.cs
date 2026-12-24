@@ -593,8 +593,27 @@ internal static class PortableCostModel
         /// <summary>Gives a bound of the larger of two values: each part with its larger count.</summary>
         public static Bound Max(Bound left, Bound right)
         {
-            var parts = new List<KeyValuePair<string[], long>>(left.Parts);
-            foreach (var part in right.Parts)
+            static List<KeyValuePair<string[], long>> Aggregate(List<KeyValuePair<string[], long>> source)
+            {
+                var totals = new List<KeyValuePair<string[], long>>(source.Count);
+                foreach (var part in source)
+                {
+                    var index = totals.FindIndex(known => Same(known.Key, part.Key));
+                    if (index < 0)
+                    {
+                        totals.Add(part);
+                    }
+                    else
+                    {
+                        totals[index] = new KeyValuePair<string[], long>(totals[index].Key, totals[index].Value + part.Value);
+                    }
+                }
+
+                return totals;
+            }
+
+            var parts = Aggregate(left.Parts);
+            foreach (var part in Aggregate(right.Parts))
             {
                 var index = parts.FindIndex(known => Same(known.Key, part.Key));
                 if (index < 0)

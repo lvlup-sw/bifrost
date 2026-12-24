@@ -442,6 +442,14 @@ internal sealed class PortableProgram
             long bytes = 128L + this.Id.Length * 2L
                 + (this.Ops.Length * (long)Unsafe.SizeOf<PortableOp>())
                 + (this.Literals.Length * (long)Unsafe.SizeOf<PortableValue>());
+            foreach (ref readonly var literal in this.Literals.AsSpan())
+            {
+                if (literal.Characters is { } characters)
+                {
+                    bytes += 24L + (characters.Length * 2L);
+                }
+            }
+
             foreach (var read in this.Fields)
             {
                 bytes += 64 + read.Segments.Sum(static segment => 24L + segment.Length);
@@ -628,21 +636,28 @@ internal sealed class PortableProgram
                     }));
                     break;
                 case "binary":
-                    this.Emit(expression.GetProperty("left"), null, level + 1);
+                    var leftExpr = expression.GetProperty("left");
+                    this.Emit(leftExpr, null, level + 1);
                     this.Emit(expression.GetProperty("right"), null, level + 1);
-                    this.Add(new PortableOp(expression.GetProperty("op").GetString() switch
-                    {
-                        "equal" => PortableOpCode.Equal,
-                        "not-equal" => PortableOpCode.NotEqual,
-                        "less-than" => PortableOpCode.LessThan,
-                        "less-than-or-equal" => PortableOpCode.LessThanOrEqual,
-                        "greater-than" => PortableOpCode.GreaterThan,
-                        "greater-than-or-equal" => PortableOpCode.GreaterThanOrEqual,
-                        "add" => PortableOpCode.Add,
-                        "subtract" => PortableOpCode.Subtract,
-                        "index" => PortableOpCode.Index,
-                        var other => throw this.Refuse($"the binary operator '{other}' is not in the contract"),
-                    }));
+                    string? binaryKind = expression.GetProperty("op").GetString();
+                    var indexFormat = binaryKind == "index" && this.ShapeOf(leftExpr)?.Items is { Type: PortableShapeType.String } itemFormatShape
+                        ? (int)itemFormatShape.Format
+                        : 0;
+                    this.Add(new PortableOp(
+                        binaryKind switch
+                        {
+                            "equal" => PortableOpCode.Equal,
+                            "not-equal" => PortableOpCode.NotEqual,
+                            "less-than" => PortableOpCode.LessThan,
+                            "less-than-or-equal" => PortableOpCode.LessThanOrEqual,
+                            "greater-than" => PortableOpCode.GreaterThan,
+                            "greater-than-or-equal" => PortableOpCode.GreaterThanOrEqual,
+                            "add" => PortableOpCode.Add,
+                            "subtract" => PortableOpCode.Subtract,
+                            "index" => PortableOpCode.Index,
+                            var other => throw this.Refuse($"the binary operator '{other}' is not in the contract"),
+                        },
+                        indexFormat));
                     this.depth--;
                     break;
                 case "all":
@@ -667,12 +682,13 @@ internal sealed class PortableProgram
                     break;
                 case "array":
                     var items = expression.GetProperty("items");
+                    var itemShape = want?.Items ?? this.ShapeOf(expression)?.Items;
                     foreach (var item in items.EnumerateArray())
                     {
-                        this.Emit(item, want?.Items, level + 1);
+                        this.Emit(item, itemShape, level + 1);
                     }
 
-                    this.Members.Add(new PortableMembers([], [want?.Items]));
+                    this.Members.Add(new PortableMembers([], [itemShape]));
                     this.depth -= items.GetArrayLength();
                     this.Push(new PortableOp(PortableOpCode.MakeArray, this.Members.Count - 1, items.GetArrayLength()));
                     break;
@@ -880,6 +896,22 @@ internal sealed class PortableProgram
                     }
 
                     return PortableShape.Object([.. members]);
+                case "array":
+                    PortableShape? arrayItem = null;
+                    bool firstItem = true;
+                    foreach (var element in expression.GetProperty("items").EnumerateArray())
+                    {
+                        var nextItem = this.ShapeOf(element);
+                        arrayItem = firstItem
+                            ? nextItem
+                            : (ReferenceEquals(arrayItem, nextItem) ||
+                               (arrayItem is not null && nextItem is not null && arrayItem.Type == nextItem.Type && arrayItem.Format == nextItem.Format)
+                                ? arrayItem
+                                : null);
+                        firstItem = false;
+                    }
+
+                    return PortableShape.Array(arrayItem);
                 case "text":
                     return PortableShape.PlainText;
                 case "update":

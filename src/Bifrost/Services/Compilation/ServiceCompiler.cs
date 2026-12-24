@@ -351,6 +351,11 @@ public static class ServiceCompiler
                 var normalized = portable ? module : GraphValidator.Normalize(module);
                 var moduleErrors = new List<CompilerDiagnostic>();
                 GraphValidator.Validate(normalized, moduleErrors);
+                if (portable && PortableCostModel.Check(normalized) is { } limit)
+                {
+                    moduleErrors.Add(limit);
+                }
+
                 if (moduleErrors.Count > 0)
                 {
                     diagnostics.AddRange(moduleErrors.Select(error => error with { Path = $"{path}/{error.Path}" }));

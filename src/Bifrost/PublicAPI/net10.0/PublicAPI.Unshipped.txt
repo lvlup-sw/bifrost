@@ -63,3 +63,5 @@ Bifrost.Execution.LocalWorkflowJsonResult.ReviewReason.get -> string?
 Bifrost.Execution.LocalWorkflowJsonResult.ReviewReason.init -> void
 Bifrost.Execution.LocalWorkflowRunResult<TState>.ReviewReason.get -> string?
 Bifrost.Execution.LocalWorkflowRunResult<TState>.ReviewReason.init -> void
+Bifrost.Services.Compilation.DispatchJobContract.ResultSchema.get -> string?
+Bifrost.Services.Compilation.DispatchJobContract.ResultSchema.init -> void

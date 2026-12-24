@@ -20,7 +20,7 @@ namespace Bifrost.Services.Compilation;
 /// <remarks>
 /// <para>
 /// The checker reads a document that the closed contract already accepted. It reports the first fault in document
-/// order: pools, then schedules, then workflows. A fault has a stable id and the JSON pointer of its position:
+/// order: pools, then schedules, then workflows, then jobs. A fault has a stable id and the JSON pointer of its position:
 /// <c>BF105</c> for a type that does not fit, <c>BF104</c> for a schema id that the program does not pin or for a source
 /// that is not available, and <c>BF131</c> for an expression that is nested deeper than
 /// <see cref="PortableLimits.MaximumDepth"/> or that has a longer path.
@@ -291,6 +291,11 @@ internal static class PortableTypeChecker
         if (actual.Kind != Kind.Object)
         {
             return true;
+        }
+
+        if (expected.Closed && !actual.Closed)
+        {
+            return false;
         }
 
         foreach (var member in actual.Members!)
@@ -878,6 +883,21 @@ internal static class PortableTypeChecker
             for (var w = 0; w < workflows.GetArrayLength(); w++)
             {
                 if (this.CheckWorkflow(workflows[w], "/workflows/" + Index(w)) is { } fault)
+                {
+                    return fault;
+                }
+            }
+
+            var jobs = this.root.GetProperty("jobs");
+            for (var j = 0; j < jobs.GetArrayLength(); j++)
+            {
+                var pointer = "/jobs/" + Index(j);
+                if (this.Schema(jobs[j], "inputSchema", pointer, out var fault) is null)
+                {
+                    return fault;
+                }
+
+                if (this.Schema(jobs[j], "resultSchema", pointer, out fault) is null)
                 {
                     return fault;
                 }

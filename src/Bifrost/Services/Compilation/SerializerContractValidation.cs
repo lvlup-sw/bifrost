@@ -8,6 +8,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -152,9 +153,25 @@ public static partial class HostPreflight
                         pending.Enqueue((payload, item.Depth + 1));
                     }
                 }
-                else if (member.CustomConverter is { } custom && custom.GetType().Assembly != typeof(JsonSerializer).Assembly && !IsPortableConverter(custom))
+                else if (member.CustomConverter is { } custom)
                 {
-                    throw UnsupportedReader();
+                    var underlying = Nullable.GetUnderlyingType(member.PropertyType) ?? member.PropertyType;
+                    if (custom is PortableInstantConverter && underlying == typeof(DateTimeOffset))
+                    {
+                        continue;
+                    }
+
+                    if (custom is PortableDurationConverter && underlying == typeof(TimeSpan))
+                    {
+                        continue;
+                    }
+
+                    if (custom.GetType().Assembly != typeof(JsonSerializer).Assembly)
+                    {
+                        throw UnsupportedReader();
+                    }
+
+                    Visit(member.PropertyType);
                 }
                 else
                 {
@@ -177,7 +194,9 @@ public static partial class HostPreflight
             throw ProfileMismatch(contract.Type, "numbers must be JSON numbers, with no string form");
         }
 
-        if (options.DefaultIgnoreCondition != JsonIgnoreCondition.Never)
+        if (options.DefaultIgnoreCondition != JsonIgnoreCondition.Never ||
+            options.IgnoreReadOnlyProperties ||
+            options.IgnoreReadOnlyFields)
         {
             throw ProfileMismatch(contract.Type, "no member may be left out of the output");
         }
@@ -201,9 +220,22 @@ public static partial class HostPreflight
 
         foreach (var member in contract.Properties)
         {
+            var memberInfo = member.AttributeProvider as MemberInfo;
+            var ignoreCondition = memberInfo?.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition;
             if (member.Get is null && member.Set is null)
             {
+                if (ignoreCondition is not (null or JsonIgnoreCondition.Always))
+                {
+                    throw ProfileMismatch(contract.Type, $"member '{member.Name}' must not be conditionally omitted");
+                }
+
                 continue;
+            }
+
+            if (member.Get is null || member.ShouldSerialize is not null ||
+                ignoreCondition is not (null or JsonIgnoreCondition.Never))
+            {
+                throw ProfileMismatch(contract.Type, $"member '{member.Name}' must not be left out of the output");
             }
 
             if (member.NumberHandling is not (null or JsonNumberHandling.Strict))
@@ -211,8 +243,13 @@ public static partial class HostPreflight
                 throw ProfileMismatch(contract.Type, $"member '{member.Name}' must be a JSON number, with no string form");
             }
 
-            var declared = member.AttributeProvider is MemberInfo info
-                ? info.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? JsonNamingPolicy.CamelCase.ConvertName(info.Name)
+            if (member.CustomConverter is { } customConverter && !IsPortableConverter(customConverter) && customConverter is not IWorkflowUnionReader)
+            {
+                throw ProfileMismatch(contract.Type, $"member '{member.Name}' declares a converter outside the portable data profile");
+            }
+
+            var declared = memberInfo is not null
+                ? memberInfo.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? JsonNamingPolicy.CamelCase.ConvertName(memberInfo.Name)
                 : null;
             if (declared is null)
             {
@@ -270,6 +307,54 @@ public static partial class HostPreflight
 
     private static InvalidOperationException UnsupportedReader() =>
         new("BF119: Cannot verify serialized workflow members. Supply declared JSON metadata or a versioned WorkflowUnionConverter.");
+
+    internal static bool TryReadPortableInstantToken(ref Utf8JsonReader reader, out long milliseconds)
+    {
+        milliseconds = 0;
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            return false;
+        }
+
+        if (!reader.HasValueSequence && !reader.ValueIsEscaped)
+        {
+            return Bifrost.Execution.Portable.PortableText.TryReadInstant(reader.ValueSpan, out milliseconds);
+        }
+
+        string? decoded = reader.GetString();
+        if (decoded is null || Encoding.UTF8.GetMaxByteCount(decoded.Length) > 128)
+        {
+            return false;
+        }
+
+        Span<byte> scratch = stackalloc byte[128];
+        int written = Encoding.UTF8.GetBytes(decoded, scratch);
+        return Bifrost.Execution.Portable.PortableText.TryReadInstant(scratch[..written], out milliseconds);
+    }
+
+    internal static bool TryReadPortableDurationToken(ref Utf8JsonReader reader, out long milliseconds)
+    {
+        milliseconds = 0;
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            return false;
+        }
+
+        if (!reader.HasValueSequence && !reader.ValueIsEscaped)
+        {
+            return Bifrost.Execution.Portable.PortableText.TryReadDuration(reader.ValueSpan, out milliseconds);
+        }
+
+        string? decoded = reader.GetString();
+        if (decoded is null || Encoding.UTF8.GetMaxByteCount(decoded.Length) > 128)
+        {
+            return false;
+        }
+
+        Span<byte> scratch = stackalloc byte[128];
+        int written = Encoding.UTF8.GetBytes(decoded, scratch);
+        return Bifrost.Execution.Portable.PortableText.TryReadDuration(scratch[..written], out milliseconds);
+    }
 }
 
 /// <summary>Reads and writes an instant in its one portable text form, as the data profile of a portable program requires.</summary>
@@ -278,7 +363,7 @@ public sealed class PortableInstantConverter : JsonConverter<DateTimeOffset>
 {
     /// <inheritdoc/>
     public override DateTimeOffset Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        reader.TokenType == JsonTokenType.String && Bifrost.Execution.Portable.PortableText.TryReadInstant(reader.ValueSpan, out var milliseconds)
+        HostPreflight.TryReadPortableInstantToken(ref reader, out var milliseconds)
             ? DateTimeOffset.MinValue.AddMilliseconds(milliseconds)
             : throw new JsonException("An instant is a UTC date and time with milliseconds, such as 2026-03-01T10:00:00.123Z.");
 
@@ -307,7 +392,7 @@ public sealed class PortableDurationConverter : JsonConverter<TimeSpan>
 {
     /// <inheritdoc/>
     public override TimeSpan Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        reader.TokenType == JsonTokenType.String && Bifrost.Execution.Portable.PortableText.TryReadDuration(reader.ValueSpan, out var milliseconds)
+        HostPreflight.TryReadPortableDurationToken(ref reader, out var milliseconds)
             ? TimeSpan.FromMilliseconds(milliseconds)
             : throw new JsonException("A duration is PT, seconds, an optional fraction and S, such as PT1.5S.");
 

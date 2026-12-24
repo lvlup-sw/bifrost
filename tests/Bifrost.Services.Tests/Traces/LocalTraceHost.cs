@@ -73,7 +73,12 @@ public static class LocalTraceHost
                 }
 
                 int index = cursors.AddOrUpdate(captured.NodeKey, 0, (_, value) => value + 1);
-                if (document.Script[captured.NodeKey][index] != "ok")
+                if (!document.Script.TryGetValue(captured.NodeKey, out var steps) || index >= steps.Length)
+                {
+                    throw new TraceScriptExhaustedException(captured.NodeKey);
+                }
+
+                if (steps[index] != "ok")
                 {
                     throw new InvalidOperationException("scripted failure");
                 }
@@ -101,7 +106,7 @@ public static class LocalTraceHost
             dispatcher,
             jobs,
             clock: clock,
-            approvalHandler: (_, _) => ValueTask.FromResult(approvals.Dequeue() switch
+            approvalHandler: (_, _) => ValueTask.FromResult((approvals.TryDequeue(out var nextApproval) ? nextApproval : throw new TraceScriptExhaustedException("approval")) switch
             {
                 "approved" => LocalApprovalDecision.Approved,
                 "rejected" => LocalApprovalDecision.Rejected,
@@ -133,7 +138,13 @@ public static class LocalTraceHost
             int waits = document.Signals.Values.Count(v => v == "timeout");
             for (int wait = 1; wait <= waits; wait++)
             {
-                await clock.WhenTimerArmedAsync(wait, cancellationToken);
+                var armed = clock.WhenTimerArmedAsync(wait, cancellationToken);
+                if (await Task.WhenAny(running, armed) == running)
+                {
+                    break;
+                }
+
+                await armed;
                 clock.Advance(TimeSpan.FromSeconds(nodes.Values.Where(n => n.TimeoutSeconds > 0).Max(n => n.TimeoutSeconds) + 1));
             }
         }

@@ -417,9 +417,9 @@ public sealed class PortableEvaluatorTests
             writes[index] = functions.Counters.Writes - writesBefore;
             parses[index] = functions.Counters.Parses - parsesBefore;
 
-            run[index] = MeasureRuns(service, functions, state);
-            identity[index] = MeasureRuns(LegacyCounter(nodes), new IdentityBindings(), state);
-            typed[index] = MeasureRuns(LegacyCounter(nodes), new TypedBindings(), state);
+            run[index] = await MeasureRunsAsync(service, functions, state);
+            identity[index] = await MeasureRunsAsync(LegacyCounter(nodes), new IdentityBindings(), state);
+            typed[index] = await MeasureRunsAsync(LegacyCounter(nodes), new TypedBindings(), state);
         }
 
         Console.WriteLine($"Allocation in bytes for 1, 6 and 100 pure nodes. Portable walk: {string.Join(", ", walk)}. "
@@ -743,29 +743,23 @@ public sealed class PortableEvaluatorTests
     }
 
     /// <summary>Gives the bytes that one run of the workflow allocates on the local runner. A run of pure nodes completes on the calling thread.</summary>
-    private static long MeasureRuns(CompiledService service, IContinuationBindings functions, JsonElement state)
+    private static async Task<long> MeasureRunsAsync(CompiledService service, IContinuationBindings functions, JsonElement state)
     {
-        var empty = ServiceCompiler.Compile(new ServiceDefinition("counter-pool", 1, [], [], [], [], [], [], [])).Service!;
-        var dispatcher = new LocalDispatcher(
+        var empty = ServiceCompiler.Compile(new ServiceDefinition("counter-pool", 1, [], [], [], [], [], [], [])).Service
+            ?? throw new InvalidOperationException("Empty counter-pool service must compile.");
+        await using var dispatcher = new LocalDispatcher(
             empty.Dispatcher, new WorkerBindings(empty.Worker, empty.Digest).Build(), empty.Digest, new Dictionary<string, LocalPoolLimits>());
-        try
+        var runner = new LocalWorkflowRunner(service, functions, dispatcher, new LocalWorkflowJobs());
+        var workflow = new VersionedKey("count", 1);
+        var scope = new LocalWorkflowScope { Tenant = "tenant", Scope = "scope" };
+        return Measure(() =>
         {
-            var runner = new LocalWorkflowRunner(service, functions, dispatcher, new LocalWorkflowJobs());
-            var workflow = new VersionedKey("count", 1);
-            var scope = new LocalWorkflowScope { Tenant = "tenant", Scope = "scope" };
-            return Measure(() =>
+            var task = runner.RunJsonAsync(workflow, scope, state);
+            if (!task.IsCompletedSuccessfully || task.Result.Outcome != EdgeKind.Success)
             {
-                var task = runner.RunJsonAsync(workflow, scope, state);
-                if (!task.IsCompletedSuccessfully || task.Result.Outcome != EdgeKind.Success)
-                {
-                    throw new InvalidOperationException("A run of pure nodes must complete on the calling thread.");
-                }
-            });
-        }
-        finally
-        {
-            dispatcher.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        }
+                throw new InvalidOperationException("A run of pure nodes must complete on the calling thread.");
+            }
+        });
     }
 
     /// <summary>
@@ -851,7 +845,8 @@ public sealed class PortableEvaluatorTests
         return negative && printed.Any(character => character is >= '1' and <= '9') ? "-" + printed : printed;
     }
 
-    private static string SourceFolder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
+    private static string SourceFolder([CallerFilePath] string path = "") =>
+        Path.GetDirectoryName(path) ?? throw new InvalidOperationException("CallerFilePath must include a directory.");
 
     /// <summary>The state of the legacy counter workflow.</summary>
     private sealed record CounterState(long Count, string Note);
@@ -866,6 +861,8 @@ public sealed class PortableEvaluatorTests
     private sealed class TypedBindings : IContinuationBindings
     {
         public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments) =>
-            JsonSerializer.SerializeToElement(Increment(arguments[0].Deserialize<CounterState>(JsonSerializerOptions.Web)!), JsonSerializerOptions.Web);
+            JsonSerializer.SerializeToElement(
+                Increment(arguments[0].Deserialize<CounterState>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null CounterState.")),
+                JsonSerializerOptions.Web);
     }
 }

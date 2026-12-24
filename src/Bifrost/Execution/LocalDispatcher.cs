@@ -108,9 +108,11 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         foreach (var job in this.jobs.Values)
         {
             if (!availablePools.Contains(job.Pool) || !workerJobs.TryGetValue(job.Key, out var handler) ||
-                !StringComparer.Ordinal.Equals(job.InputSchema, handler.InputSchema))
+                !StringComparer.Ordinal.Equals(job.InputSchema, handler.InputSchema) ||
+                (RoleArtifacts.CarriesOwnDigest(manifest) && job.ResultSchema is null) ||
+                (job.ResultSchema is not null && !StringComparer.Ordinal.Equals(job.ResultSchema, handler.ResultSchema)))
             {
-                throw new InvalidOperationException("The dispatcher job route or worker input schema does not match.");
+                throw new InvalidOperationException("The dispatcher job route or worker schema does not match.");
             }
 
             if (job.Batch != handler.Batch || (job.Batch is not null &&

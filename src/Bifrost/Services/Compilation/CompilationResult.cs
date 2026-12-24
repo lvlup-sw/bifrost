@@ -98,6 +98,10 @@ public sealed record DispatchJobContract(
     /// <summary>The authored retry policy for durable standalone invocations, when supplied.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RetryPolicy? StandaloneRetry { get; init; }
+
+    /// <summary>Gets the declared result schema of the job version, when known.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResultSchema { get; init; }
 }
 
 /// <summary>Worker requirements. Does not carry workflow or scheduler bindings.</summary>

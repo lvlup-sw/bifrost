@@ -160,11 +160,19 @@ internal static class PortableDifferential
     internal static Outcome Compare(string label, ServiceDefinition legacy, IContinuationBindings adapter, CompiledService portable)
     {
         var functions = new PortableFunctions(portable);
-        var shapes = portable.Graph.Schemas.ToDictionary(schema => schema.Id, schema => JsonDocument.Parse(schema.Shape).RootElement, StringComparer.Ordinal);
+        var shapes = ParseShapes(portable.Graph);
         var compared = 0;
         var skipped = new List<string>();
         var differences = new List<string>();
-        foreach (var (was, now) in Positions(legacy).Zip(Positions(portable.Graph)))
+        var legacyPositions = Positions(legacy).ToArray();
+        var portablePositions = Positions(portable.Graph).ToArray();
+        if (legacyPositions.Length != portablePositions.Length)
+        {
+            differences.Add($"{label}: the document has {portablePositions.Length} function positions against {legacyPositions.Length} in the catalog");
+            return new(compared, skipped, differences);
+        }
+
+        foreach (var (was, now) in legacyPositions.Zip(portablePositions))
         {
             if ((was is null) != (now is null))
             {
@@ -186,31 +194,52 @@ internal static class PortableDifferential
             for (var variant = 0; variant < 3; variant++)
             {
                 var arguments = was.InputSchemas.Select(id => JsonSerializer.SerializeToElement(SampleOf(shapes[id], variant))).ToImmutableArray();
-                JsonElement expected;
+                var result = was.OutputSchema == PlatformSchemas.Instant ? PortableShape.InstantText
+                    : was.OutputSchema == PlatformSchemas.Duration ? PortableShape.DurationText : null;
+                JsonElement expected = default;
+                Exception? adapterError = null;
                 try
                 {
                     expected = adapter.Invoke(was, arguments);
                 }
-                catch (Exception)
+                catch (Exception error)
                 {
-                    continue;
+                    adapterError = error;
                 }
 
-                string actual;
+                string? actual = null;
+                Exception? portableError = null;
                 try
                 {
-                    var result = was.OutputSchema == PlatformSchemas.Instant ? PortableShape.InstantText
-                        : was.OutputSchema == PlatformSchemas.Duration ? PortableShape.DurationText : null;
                     actual = Decoded(result, functions.Invoke(now!, arguments), portable: true);
-                    if (actual != Decoded(result, expected, portable: false))
-                    {
-                        differences.Add($"{label}:{was.Id} variant {variant}: {actual} against {Decoded(result, expected, portable: false)}");
-                        continue;
-                    }
                 }
                 catch (PortableEvaluationException error)
                 {
-                    differences.Add($"{label}:{was.Id} variant {variant}: the evaluator failed with {error.Message}");
+                    portableError = error;
+                }
+
+                if (adapterError is not null && portableError is not null)
+                {
+                    compared++;
+                    continue;
+                }
+
+                if (adapterError is not null)
+                {
+                    differences.Add($"{label}:{was.Id} variant {variant}: the C# binding failed with {adapterError.Message}, while the evaluator returned {actual}");
+                    continue;
+                }
+
+                if (portableError is not null)
+                {
+                    differences.Add($"{label}:{was.Id} variant {variant}: the evaluator failed with {portableError.Message}");
+                    continue;
+                }
+
+                string expectedText = Decoded(result, expected, portable: false);
+                if (actual != expectedText)
+                {
+                    differences.Add($"{label}:{was.Id} variant {variant}: {actual} against {expectedText}");
                     continue;
                 }
 
@@ -231,7 +260,7 @@ internal static class PortableDifferential
     internal static IReadOnlyList<string> Evaluate(string label, CompiledService portable)
     {
         var functions = new PortableFunctions(portable);
-        var shapes = portable.Graph.Schemas.ToDictionary(schema => schema.Id, schema => JsonDocument.Parse(schema.Shape).RootElement, StringComparer.Ordinal);
+        var shapes = ParseShapes(portable.Graph);
         var faults = new List<string>();
         foreach (var position in Positions(portable.Graph).OfType<BindingReference>().Where(p => p.InputSchemas.All(shapes.ContainsKey)))
         {
@@ -246,5 +275,17 @@ internal static class PortableDifferential
         }
 
         return faults;
+    }
+
+    private static Dictionary<string, JsonElement> ParseShapes(ServiceDefinition graph)
+    {
+        var shapes = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var schema in graph.Schemas)
+        {
+            using var document = JsonDocument.Parse(schema.Shape);
+            shapes[schema.Id] = document.RootElement.Clone();
+        }
+
+        return shapes;
     }
 }

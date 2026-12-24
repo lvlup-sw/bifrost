@@ -557,7 +557,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 result = new(EdgeKind.Failure, this.Lifetime.Position, tracker.Snapshot(), RolledBack: false);
             }
 
-            if (this.Lifetime?.Finish() == true)
+            if (this.Lifetime?.Finish() == true && result.Outcome != EdgeKind.ReviewRequired)
             {
                 result = result with { Outcome = EdgeKind.Cancelled };
             }
@@ -1107,7 +1107,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         }
 
         var quiescence = new QuiescenceFlag();
-        var tasks = new Task<(string Label, string Outcome, JsonElement State, bool UnhandledFailure)>[plan.Arms.Length];
+        var tasks = new Task<(string Label, string Outcome, JsonElement State, bool UnhandledFailure, Exception? ReviewFault)>[plan.Arms.Length];
         for (int i = 0; i < plan.Arms.Length; i++)
         {
             var arm = plan.Arms[i];
@@ -1137,10 +1137,21 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         var armResults = await Task.WhenAll(tasks);
         for (int i = 0; i < armResults.Length; i++)
         {
+            if (armResults[i].ReviewFault is { } reviewFault)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(reviewFault).Throw();
+            }
+        }
+
+        var mergedArms = new (string Label, string Outcome, JsonElement State, bool UnhandledFailure)[armResults.Length];
+        for (int i = 0; i < armResults.Length; i++)
+        {
             if (armResults[i].UnhandledFailure)
             {
                 return (seedState, -1, UnhandledFailure: true);
             }
+
+            mergedArms[i] = (armResults[i].Label, armResults[i].Outcome, armResults[i].State, false);
         }
 
         if (joinIndex < 0)
@@ -1153,7 +1164,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
         JsonElement mergedState;
         using (Enter(meter))
         {
-            mergedState = InvokeJoinMerge(planner, mergeBinding, seedState, armResults);
+            mergedState = InvokeJoinMerge(planner, mergeBinding, seedState, mergedArms);
         }
 
         var afterJoinEdge = planner.Edge(in table.SlotAt(joinIndex), EdgeKind.Next, out int afterJoinTarget);
@@ -1165,7 +1176,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
     /// It gives every other node to the walk of the planner, which stops at the join, and a node that the walk does not move past is not supported.
     /// The arm checks the quiescence flag and cancellation before each walk and before each boundary.
     /// </summary>
-    private async Task<(string Label, string Outcome, JsonElement State, bool UnhandledFailure)> RunForkArmAsync(
+    private async Task<(string Label, string Outcome, JsonElement State, bool UnhandledFailure, Exception? ReviewFault)> RunForkArmAsync(
         WorkflowPlanner planner,
         int joinIndex,
         string label,
@@ -1182,54 +1193,87 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
     {
         var cursor = new PlanCursor(nodeIndex, state, iterations);
         string lastOutcome = "succeeded";
-        while (cursor.Node >= 0 && cursor.Node != joinIndex)
+        string armInput = "fork arm '" + label + "'";
+        string? lastNodeKey = null;
+        try
         {
-            if (quiescence.IsTripped)
+            while (cursor.Node >= 0 && cursor.Node != joinIndex)
             {
-                return (label, "cancelled", cursor.State, UnhandledFailure: false);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            var kind = planner.Table.SlotAt(cursor.Node).Definition.Kind;
-            switch (kind)
-            {
-                case NodeKind.End:
-                    return (label, lastOutcome, cursor.State, UnhandledFailure: false);
-
-                case NodeKind.Dispatch:
+                if (quiescence.IsTripped)
                 {
-                    var dispatchOut = await this.ExecuteDispatchNodeAsync(
-                        planner, cursor.Node, tenant, scope, generation, cursor.State, tracker, quiescence, meter, cancellationToken);
-                    cursor.State = dispatchOut.State;
-                    lastOutcome = OutcomeName(dispatchOut.Outcome);
-                    if (dispatchOut.UnhandledFailure)
-                    {
-                        return (label, lastOutcome, cursor.State, UnhandledFailure: true);
-                    }
-
-                    cursor.Node = dispatchOut.HasNextNode ? dispatchOut.NextNodeIndex : -1;
-                    break;
+                    return (label, "cancelled", cursor.State, UnhandledFailure: false, ReviewFault: null);
                 }
 
-                default:
+                cancellationToken.ThrowIfCancellationRequested();
+                var definition = planner.Table.SlotAt(cursor.Node).Definition;
+                lastNodeKey = definition.Key;
+                var kind = definition.Kind;
+                switch (kind)
                 {
-                    bool walked;
-                    using (Enter(meter))
+                    case NodeKind.End:
+                        if (meter?.Commit(planner, definition.Key, cursor.State) is { } endRefused)
+                        {
+                            quiescence.Trip();
+                            return (label, "review", cursor.State, UnhandledFailure: false, ReviewFault: new PortableReviewException(endRefused, armInput));
+                        }
+
+                        return (label, lastOutcome, cursor.State, UnhandledFailure: false, ReviewFault: null);
+
+                    case NodeKind.Dispatch:
                     {
-                        walked = planner.Walk(ref cursor, joinIndex);
+                        if (meter?.Commit(planner, definition.Key, cursor.State) is { } dispatchRefused)
+                        {
+                            quiescence.Trip();
+                            return (label, "review", cursor.State, UnhandledFailure: false, ReviewFault: new PortableReviewException(dispatchRefused, armInput));
+                        }
+
+                        var dispatchOut = await this.ExecuteDispatchNodeAsync(
+                            planner, cursor.Node, tenant, scope, generation, cursor.State, tracker, quiescence, meter, cancellationToken);
+                        cursor.State = dispatchOut.State;
+                        lastOutcome = OutcomeName(dispatchOut.Outcome);
+                        if (dispatchOut.UnhandledFailure)
+                        {
+                            return (label, lastOutcome, cursor.State, UnhandledFailure: true, ReviewFault: null);
+                        }
+
+                        cursor.Node = dispatchOut.HasNextNode ? dispatchOut.NextNodeIndex : -1;
+                        break;
                     }
 
-                    if (!walked)
+                    default:
                     {
-                        throw new NotSupportedException($"Node kind '{kind}' is not supported inside a local fork arm.");
-                    }
+                        bool walked;
+                        using (Enter(meter))
+                        {
+                            walked = planner.Walk(ref cursor, joinIndex);
+                        }
 
-                    break;
+                        if (!walked)
+                        {
+                            throw new NotSupportedException($"Node kind '{kind}' is not supported inside a local fork arm.");
+                        }
+
+                        break;
+                    }
                 }
             }
+
+            string? boundaryKey = cursor.Node == joinIndex && joinIndex >= 0
+                ? planner.Table.SlotAt(joinIndex).Definition.Key
+                : lastNodeKey;
+            if (!quiescence.IsTripped && meter?.Commit(planner, boundaryKey, cursor.State) is { } joinRefused)
+            {
+                quiescence.Trip();
+                return (label, "review", cursor.State, UnhandledFailure: false, ReviewFault: new PortableReviewException(joinRefused, armInput));
+            }
+
+            return (label, lastOutcome, cursor.State, UnhandledFailure: false, ReviewFault: null);
         }
-
-        return (label, lastOutcome, cursor.State, UnhandledFailure: false);
+        catch (Exception fault) when (meter is not null && fault is PortableEvaluationException or PortableReviewException)
+        {
+            quiescence.Trip();
+            return (label, "review", cursor.State, UnhandledFailure: false, ReviewFault: fault);
+        }
     }
 
     private async Task<JsonElement> UnwindAsync(
