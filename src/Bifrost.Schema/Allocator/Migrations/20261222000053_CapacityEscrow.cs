@@ -153,6 +153,8 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                 v_existing bifrost_allocation.capacity_transfer_outbox%ROWTYPE;
                 v_state smallint;
             BEGIN
+                PERFORM pg_advisory_xact_lock(hashtextextended(p_transfer_id::text, 709481203));
+
                 SELECT * INTO v_existing
                 FROM bifrost_allocation.capacity_transfer_outbox
                 WHERE transfer_id = p_transfer_id
@@ -223,6 +225,8 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
             DECLARE
                 v_existing bifrost_allocation.capacity_transfer_receipt%ROWTYPE;
             BEGIN
+                PERFORM pg_advisory_xact_lock(hashtextextended(p_transfer_id::text, 709481203));
+
                 SELECT * INTO v_existing
                 FROM bifrost_allocation.capacity_transfer_receipt
                 WHERE transfer_id = p_transfer_id

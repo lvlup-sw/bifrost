@@ -53,6 +53,16 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
                 PRIMARY KEY (bucket_id, write_id)
             );
 
+            CREATE TABLE bifrost_recovery_control.bucket_promotion_receipt (
+                bucket_id text COLLATE "C" NOT NULL,
+                promotion_id text COLLATE "C" NOT NULL,
+                promoted_cell text COLLATE "C" NOT NULL,
+                active_epoch bigint NOT NULL CHECK (active_epoch >= 1),
+                uncertain_work_charges_remaining integer NOT NULL CHECK (uncertain_work_charges_remaining >= 0),
+                promoted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY (bucket_id, promotion_id)
+            );
+
             -- Atomically validates local epoch gate and records an idempotent fenced write.
             CREATE FUNCTION bifrost_recovery_control.bucket_fenced_write(
                 p_cell_id text,

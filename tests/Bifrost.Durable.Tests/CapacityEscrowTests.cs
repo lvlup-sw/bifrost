@@ -154,6 +154,16 @@ public sealed class CapacityEscrowTests
 
             await RecordAndAssertConservationAsync(expectedTotal: 6, expectedInTransit: 0);
 
+            EscrowResizeOutcome refusedShrinkWithAdd = await coordinator.CoordinatedOnlineResizeAsync(
+                cells,
+                pool,
+                newTotalBudget: 4,
+                newProtectedFloor: 2,
+                targetCellForDelta: "cell-b",
+                unitsToAdd: ["unexpected-unit"],
+                ct);
+            await Assert.That(refusedShrinkWithAdd.Applied).IsFalse();
+
             EscrowResizeOutcome shrunk = await coordinator.CoordinatedOnlineResizeAsync(
                 cells,
                 pool,
@@ -164,6 +174,11 @@ public sealed class CapacityEscrowTests
                 ct);
             await Assert.That(shrunk.Applied).IsTrue();
             await Assert.That(shrunk.PolicyRevision).IsEqualTo(2L);
+
+            (EscrowDebitStatus replayAfterResize, EscrowTransferCertificate? certAfterResize) =
+                await coordinator.DebitAsync(dsA, pool, tx1, "cell-a", "cell-b", "u3", ct);
+            await Assert.That(replayAfterResize).IsEqualTo(EscrowDebitStatus.IdempotentReplay);
+            await Assert.That(certAfterResize?.PolicyRevision).IsEqualTo(1L);
 
             activeUnits = await ReadActiveUnitSetAsync(cells, pool, ct);
             await Assert.That(activeUnits.Count).IsEqualTo(4);
