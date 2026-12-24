@@ -115,6 +115,7 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Boolean, registration.WaitForLock);
         sides.AddTo(cmd);
         AddRecoveryEpoch(cmd, registration.RecoveryEpoch);
+        AddScalar(cmd, NpgsqlDbType.Uuid, registration.LapsedCarrier?.Value);
 
         try
         {
@@ -2098,6 +2099,9 @@ internal abstract partial class WorkflowKernel
         /// </summary>
         internal CarrierLeaseClaim? CarrierClaim { get; init; }
 
+        /// <summary>Gets the lapsed carrier invocation settled atomically with this wait registration, or null.</summary>
+        internal InvocationId? LapsedCarrier { get; init; }
+
         /// <summary>Gets the wait.</summary>
         internal required WaitTarget Wait { get; init; }
 
@@ -2142,9 +2146,19 @@ internal abstract partial class WorkflowKernel
                 throw new ArgumentException("A registration needs a run key, a generation and a revision.");
             }
 
-            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null || this.CarrierClaim is not null))
+            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null || this.CarrierClaim is not null || this.LapsedCarrier is not null))
             {
                 throw new ArgumentException("Only the transaction that seeded a run registers its first wait, and it holds no lease.");
+            }
+
+            if (this.LapsedCarrier is { } lapsed)
+            {
+                if (this.Claim is not null || this.CarrierClaim is not null)
+                {
+                    throw new ArgumentException("A lapsed carrier holds no active lease claim.");
+                }
+
+                RequireId(lapsed.Value, nameof(this.LapsedCarrier));
             }
 
             if (this.CarrierClaim is { } carrier)

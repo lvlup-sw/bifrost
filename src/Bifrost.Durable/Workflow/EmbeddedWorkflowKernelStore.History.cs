@@ -49,7 +49,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     internal const string KernelHistorySql = """
         WITH r AS (
             SELECT wr.run_id, wr.service_schema, wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope,
-                   wr.started_at, wr.run_origin->>'d' AS delivery
+                   wr.started_at, wr.run_origin->>'d' AS delivery, wr.derived_history
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.run_id = $1),
         events AS (
@@ -58,6 +58,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    CASE WHEN r.delivery ~ '^[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}$' THEN r.delivery::uuid ELSE r.run_id END AS occ,
                    NULL::integer AS attempt, NULL::text AS detail
             FROM r
+            WHERE r.derived_history OR EXISTS (SELECT 1 FROM bifrost_server.workflow_history AS wh WHERE wh.run_id = r.run_id)
 
             UNION ALL
             SELECT wc.revision, 1, 0::bigint, 0, wc.recorded_at, 0::bigint,

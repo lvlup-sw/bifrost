@@ -340,11 +340,11 @@ public sealed partial class WorkflowCoordinatorTests
     private const string WorkloadReceiptInsert = "INSERT INTO bifrost_allocation.workload_receipt";
 
     private static readonly System.Text.RegularExpressions.Regex FencedLaneBatch = new(
-        @"bifrost_server\.(claim_queued_leases_v2|hand_off_lease_v2|hand_off_v2|advance_leases_v2|finish_carriers_v2|hand_off_cross_pool_v1)\(.*INSERT INTO bifrost_allocation\.workload_receipt",
+        @"bifrost_server\.(claim_queued_leases_v2|hand_off_lease_compact_v1|hand_off_lease_v2|hand_off_v2|advance_leases_v2|finish_carriers_v2|hand_off_cross_pool_v1)\(.*INSERT INTO bifrost_allocation\.workload_receipt",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.Singleline);
 
     private static readonly System.Text.RegularExpressions.Regex EpochCarryingLaneCall = new(
-        @"bifrost_server\.(claim_queued_leases_v2|hand_off_lease_v2|hand_off_v2|advance_leases_v2|finish_carriers_v2|hand_off_cross_pool_v1)\(.*p_recovery_installation =>",
+        @"bifrost_server\.(claim_queued_leases_v2|hand_off_lease_compact_v1|hand_off_lease_v2|hand_off_v2|advance_leases_v2|finish_carriers_v2|hand_off_cross_pool_v1)\(.*p_recovery_installation =>",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.Singleline);
 
     /// <summary>Runs the three-step workflow to its end on a host with a managed session and counts its kernel exchanges.</summary>
@@ -392,15 +392,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// Returns when two reads of the kernel exchange count, 300 ms apart, are the same: the kernel of the host has finished
     /// what the last run left. The supervisor of a recovery host keeps polling, so the case watches the kernel calls only.
     /// </summary>
-    private static async Task WaitForKernelQuietAsync(CountBench bench)
-    {
-        long previous = -1;
-        while (bench.KernelCalls != previous)
-        {
-            previous = bench.KernelCalls;
-            await Task.Delay(300, bench.Token);
-        }
-    }
+    private static Task WaitForKernelQuietAsync(CountBench bench) =>
+        bench.Services.GetRequiredService<EmbeddedWorkflowKernelService>().WaitForIdleAsync(bench.Token);
 
     /// <summary>The kernel exchanges of one run on a managed host.</summary>
     private sealed record ManagedRunCounts(long KernelCalls, long SeparateChecks, long LaneCalls, long CarryingLaneCalls);

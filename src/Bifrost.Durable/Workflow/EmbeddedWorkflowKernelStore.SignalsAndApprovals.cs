@@ -145,19 +145,13 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         carriers ??= (kernel as EmbeddedWorkflowKernelService.EmbeddedPoolKernel)?.Host;
         var current = transition;
-        if (lapsedCarrier is not null &&
-            (EntersComposition(current) || current.WaitKind is KernelWaitKind.Sleep or KernelWaitKind.Signal or KernelWaitKind.Approval))
-        {
-            return NotApplied;
-        }
-
         if (EntersComposition(current))
         {
             if (plannedComposition is KernelCompositionPlan.Start children)
             {
                 return await StartKernelChildrenAsync(
                     kernel, null, kernel.KernelServiceSchema, defaultPool, tenant, run, expectedRevision, claim, children, callerTransaction, cancellationToken,
-                    carrierClaim: carrierClaim, carriers: carriers);
+                    carrierClaim: carrierClaim, carriers: carriers, lapsedCarrier: lapsedCarrier);
             }
 
             if (plannedComposition is not KernelCompositionPlan.Folded folded)
@@ -173,7 +167,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             && !current.HasDispatch)
         {
             var registered = await RegisterKernelWaitAsync(
-                kernel, defaultPool, tenant, run, expectedRevision, claim, current, callerTransaction, cancellationToken, carrierClaim);
+                kernel, defaultPool, tenant, run, expectedRevision, claim, current, callerTransaction, cancellationToken, carrierClaim, lapsedCarrier);
             return registered is null
                 ? NotApplied
                 : new KernelAppliedTransitionOutcome(

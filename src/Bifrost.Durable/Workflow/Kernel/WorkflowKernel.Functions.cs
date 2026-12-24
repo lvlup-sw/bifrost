@@ -332,18 +332,22 @@ internal abstract partial class WorkflowKernel
     /// <remarks>The result is one row: the code, the new revision, the clock sample, the deadline and the oldest eligible buffered signal.</remarks>
     internal static readonly string RegisterWaitCallSql =
         "SELECT o_code, o_revision, o_now, o_deadline, o_signal_id, o_signal_delivery_id, o_signal_payload, o_signal_actor, o_signal_at " +
-        "FROM bifrost_server.register_wait_v1(" + Placeholders(39) + ")";
+        "FROM bifrost_server.register_wait_v1(" + Placeholders(40) + ")";
 
     /// <summary>
-    /// Starts the children of a subworkflow node or the arms of a fork in one exchange. The 56 arguments are those of
+    /// Starts the children of a subworkflow node or the arms of a fork in one exchange. The 57 arguments are those of
     /// <c>start_children_v1</c> in order: the service schema, the parent key, the expected generation and revision, the
     /// expected claim, the wait kind and wait id, the node and the new checkpoint, the pool, the join node, the eligible
     /// calls, the eighteen child arrays, the generation check, the wait mode, the twelve side arrays, the recovery epoch,
-    /// the loop counters of the children, the consumed call, the member list and the carrier intents of the children.
+    /// the loop counters of the children, the consumed call, the member list, the carrier intents of the children and an
+    /// optional lapsed carrier invocation of the parent.
     /// </summary>
     /// <remarks>The result is one row: the code, the new revision of the parent, the clock sample and the number of new runs.</remarks>
     internal static readonly string StartChildrenCallSql =
-        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Placeholders(56) + ")";
+        "SELECT o_code, o_revision, o_now, o_started FROM bifrost_server.start_children_v1(" + Placeholders(57) + ")";
+
+    internal static readonly string AdmitQueuedCarrierCallSql =
+        "SELECT bifrost_server.admit_queued_carrier_v1(" + Placeholders(12) + ")";
 
     /// <summary>
     /// Applies approvals, signals, timers and parent wakes to at most 128 waiting runs in one exchange. The 66 arguments
