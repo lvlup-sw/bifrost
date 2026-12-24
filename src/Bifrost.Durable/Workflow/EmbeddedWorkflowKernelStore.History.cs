@@ -15,7 +15,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                wr.generation, wr.revision, wr.status, wr.current_node,
                '{}', '{}', '{}', '[]',
                wr.operation_key, wr.current_effect_scope, wr.staged_dispatch::text, wr.active_work_id,
-               wr.started_at, wr.updated_at, wr.service_schema, wr.run_origin::text, wr.stop_decision_id
+               wr.started_at, wr.updated_at, wr.service_schema, wr.run_origin::text, wr.stop_decision_id,
+               wr.derived_history
         FROM bifrost_server.workflow_run AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
@@ -52,13 +53,24 @@ internal static partial class EmbeddedWorkflowKernelStore
                    wr.started_at, wr.run_origin->>'d' AS delivery, wr.derived_history
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.run_id = $1),
+        legacy AS (
+            SELECT wh.sequence AS seq,
+                   wh.kind,
+                   wh.node_key AS node,
+                   wh.occurred_at AS at,
+                   wh.occurrence_id AS occ,
+                   wh.attempt,
+                   wh.detail
+            FROM r
+            JOIN bifrost_server.workflow_history AS wh ON wh.run_id = r.run_id
+            WHERE NOT r.derived_history),
         events AS (
             SELECT 0 AS rev, 0 AS phase, 0::bigint AS k, 0 AS slot, r.started_at AS at, 0::bigint AS tie, 'WorkflowStarted' AS kind,
                    r.workflow_name AS node,
                    CASE WHEN r.delivery ~ '^[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}$' THEN r.delivery::uuid ELSE r.run_id END AS occ,
                    NULL::integer AS attempt, NULL::text AS detail
             FROM r
-            WHERE r.derived_history OR EXISTS (SELECT 1 FROM bifrost_server.workflow_history AS wh WHERE wh.run_id = r.run_id)
+            WHERE r.derived_history
 
             UNION ALL
             SELECT wc.revision, 1, 0::bigint, 0, wc.recorded_at, 0::bigint,
@@ -203,9 +215,28 @@ internal static partial class EmbeddedWorkflowKernelStore
             FROM r JOIN bifrost_server.workflow_emission_receipt AS e
               ON e.service_schema = r.service_schema AND e.tenant = r.tenant AND e.scope = r.scope
              AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version),
+        legacy_meta AS (
+            SELECT EXISTS (SELECT 1 FROM legacy) AS has_rows,
+                   COALESCE((SELECT max(lg.seq) FROM legacy AS lg), 0) AS max_seq,
+                   COALESCE((
+                       SELECT max(ev.rev)
+                       FROM events AS ev
+                       WHERE ev.k < 0
+                          OR EXISTS (SELECT 1 FROM legacy AS lg WHERE lg.occ = ev.occ OR ev.at <= lg.at)
+                   ), 0) AS cutoff_rev),
         numbered AS (
-            SELECT row_number() OVER (ORDER BY rev, phase, k, slot, at, tie, occ) AS seq, rev, kind, node, at, occ, attempt, detail
-            FROM events)
+            SELECT lg.seq, 0 AS rev, lg.kind, lg.node, lg.at, lg.occ, lg.attempt, lg.detail
+            FROM legacy AS lg
+
+            UNION ALL
+            SELECT lm.max_seq + row_number() OVER (ORDER BY ev.rev, ev.phase, ev.k, ev.slot, ev.at, ev.tie, ev.occ) AS seq,
+                   ev.rev, ev.kind, ev.node, ev.at, ev.occ, ev.attempt, ev.detail
+            FROM events AS ev
+            CROSS JOIN legacy_meta AS lm
+            WHERE NOT lm.has_rows
+               OR (ev.rev > 0
+                   AND ((ev.phase = 1 AND ev.rev > lm.cutoff_rev) OR (ev.phase = 2 AND ev.k > 0))
+                   AND NOT EXISTS (SELECT 1 FROM legacy AS lg WHERE lg.occ = ev.occ AND lg.kind = ev.kind)))
         SELECT seq, rev, kind, node, at, occ, attempt, detail
         FROM numbered
         WHERE seq > $2
@@ -234,9 +265,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         cmd.Parameters.AddWithValue(scope);
         cmd.Parameters.AddWithValue(runId);
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? await ReadStoredKernelRunColumnsAsync(reader, 0, cancellationToken)
-            : null;
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var row = await ReadStoredKernelRunColumnsAsync(reader, 0, cancellationToken);
+        return row with { DerivedHistory = reader.GetBoolean(24) };
     }
 
     /// <summary>Reads one page of the derived history of a kernel run, or null when the scope does not contain the run.</summary>

@@ -44,7 +44,8 @@ internal sealed record StoredKernelRunRow(
     DateTimeOffset UpdatedAt,
     string ServiceSchema,
     EmbeddedKernelRunOrigin? Origin,
-    Guid? StopDecisionId);
+    Guid? StopDecisionId,
+    bool DerivedHistory = true);
 
 internal sealed record StoredKernelCheckpointRow(
     int Revision,

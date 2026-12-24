@@ -298,6 +298,11 @@ internal sealed partial class SupervisorPollingService(
             return;
         }
 
+        if (provider.GetService<EmbeddedWorkflowKernelService>() is { IsReady: true } kernelService)
+        {
+            await kernelService.DrainSupervisedPoolsIfDueAsync(available, cancellationToken);
+        }
+
         var candidates = await this.ReadAsync(provider, available, cancellationToken);
         if (candidates.Count == 0)
         {

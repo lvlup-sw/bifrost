@@ -190,6 +190,16 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
             cancellationToken);
         if (anchor == 0)
         {
+            if (rows is [{ Sequence: > 1 }, ..])
+            {
+                throw new WorkflowHistoryGapException();
+            }
+
+            if (!kernelRow.DerivedHistory && rows is not [{ Sequence: 1, Kind: "WorkflowStarted" }, ..])
+            {
+                throw new NotSupportedException("History from admission cannot be verified. Enable AddWorkflowHistory on all roles before starting the run.");
+            }
+
             if (rows.Count == 0 || rows[0].Sequence != 1)
             {
                 throw new WorkflowHistoryGapException();

@@ -287,6 +287,7 @@ public sealed partial class WorkflowTransactions
         IDurableOutboxSession outbox;
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
+        HashSet<string>? stagedQueuedCarrierWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
@@ -346,6 +347,7 @@ public sealed partial class WorkflowTransactions
             context.ConfirmRefills();
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
+            stagedQueuedCarrierWakes = context.TakeStagedQueuedCarrierWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
@@ -359,6 +361,14 @@ public sealed partial class WorkflowTransactions
         }
 
         await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles);
+        if (stagedQueuedCarrierWakes is not null)
+        {
+            foreach (string pool in stagedQueuedCarrierWakes)
+            {
+                EmbeddedWorkflowKernelService.WakeQueuedCarrierPool(this.EmbeddedKernel, this.dataSource, pool);
+            }
+        }
+
         return result;
     }
 

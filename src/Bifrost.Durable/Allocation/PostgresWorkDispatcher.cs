@@ -1721,10 +1721,21 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                         if (wanted > 0)
                         {
                             grantBuffer.Clear();
-                            bool useMixedRecoveryFloor = this.limits.Capacity is null &&
-                                wanted >= 2 &&
-                                this.options.RecoverySelectionFloor > 0 &&
-                                await session.HasPendingRecoveryWorkAsync(cancellationToken);
+                            bool useMixedRecoveryFloor;
+                            try
+                            {
+                                useMixedRecoveryFloor = this.limits.Capacity is null &&
+                                    wanted >= 2 &&
+                                    this.options.RecoverySelectionFloor > 0 &&
+                                    await session.HasPendingRecoveryWorkAsync(cancellationToken);
+                            }
+                            catch (Exception)
+                            {
+                                RefundCompletionBudget(state, wanted);
+                                Interlocked.Add(ref state.OutstandingLeases, -wanted);
+                                throw;
+                            }
+
                             if (!stopWhenDrained && this.limits.Capacity is null &&
                                 !useMixedRecoveryFloor &&
                                 inFlight == 0 &&
@@ -4039,6 +4050,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
         private bool recoveryFloorActive;
         private long nextRecoveryFloorProbeTicks;
         private (string Pool, AllocationLimits Limits)? Capacity { get; init; }
+        private int PoolLimit { get; init; }
+        private int PerTenantLimit { get; init; }
         private readonly PlannerPinnedCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
         private readonly PlannerPinnedCommand? fastWakeLockCommand;
@@ -4247,6 +4260,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 leaseDuration)
             {
                 Capacity = limits.Capacity is null ? null : (pool, limits),
+                PoolLimit = limits.Pool,
+                PerTenantLimit = limits.PerTenant,
             };
         }
 
@@ -4566,6 +4581,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                     this.pool,
                     wanted,
                     floor,
+                    this.PoolLimit,
+                    this.PerTenantLimit,
                     this.leaseDuration,
                     destination,
                     cancellationToken);
@@ -4670,6 +4687,39 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                     maxGrants, capacity.Limits, this.leaseDuration, replaceAcceptedOnly, cancellationToken);
                 grantedDestination.AddRange(result.Granted);
                 return result.Completed.Count;
+            }
+
+            if (this.fastWakeLockCommand is not null &&
+                maxGrants > 0 &&
+                await this.HasPendingRecoveryWorkAsync(cancellationToken))
+            {
+                int completed = await this.ExecuteFastOrCompleteAsync(completions, CancellationToken.None);
+                int grantBudget = replaceAcceptedOnly ? Math.Min(maxGrants, completed) : maxGrants;
+                if (grantBudget > 0)
+                {
+                    int beforeCount = grantedDestination.Count;
+                    await this.ExecuteGrantAsync(grantBudget, grantedDestination, cancellationToken);
+                    if (grantBudget == 1)
+                    {
+                        bool claimedRecovery = false;
+                        for (int i = beforeCount; i < grantedDestination.Count; i++)
+                        {
+                            if (grantedDestination[i].RecoveredAttempt > 0)
+                            {
+                                claimedRecovery = true;
+                                break;
+                            }
+                        }
+
+                        this.recoveryFloorActive = claimedRecovery;
+                        if (!claimedRecovery)
+                        {
+                            this.nextRecoveryFloorProbeTicks = Stopwatch.GetTimestamp() + this.recoveryFloorProbeTicks;
+                        }
+                    }
+                }
+
+                return completed;
             }
 
             this.completionBuffers.Bind(completions, in this.handoffCompletionParams);

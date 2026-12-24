@@ -173,10 +173,8 @@ internal sealed class SetBasedClaimAndOperatorGuard : Microsoft.EntityFrameworkC
                 IF EXISTS (
                     SELECT 1
                     FROM new_rows AS n
-                    JOIN old_rows AS o USING (tenant, invocation_id)
                     JOIN bifrost_allocation.operator_queue AS oq ON oq.pool = n.pool
-                    WHERE (n.tenant IS DISTINCT FROM o.tenant OR n.pool IS DISTINCT FROM o.pool)
-                      AND oq.tenant <> n.tenant
+                    WHERE oq.tenant <> n.tenant
                 ) THEN
                     RAISE EXCEPTION 'Operator queue is dedicated' USING ERRCODE = '23514';
                 END IF;
@@ -184,18 +182,24 @@ internal sealed class SetBasedClaimAndOperatorGuard : Microsoft.EntityFrameworkC
                 IF EXISTS (
                     SELECT 1
                     FROM new_rows AS n
-                    JOIN old_rows AS o USING (tenant, invocation_id)
-                    WHERE (n.lease_id IS NOT NULL AND n.lease_id IS DISTINCT FROM o.lease_id)
-                       OR (n.lease_id IS NOT NULL AND (n.tenant IS DISTINCT FROM o.tenant OR n.pool IS DISTINCT FROM o.pool))
+                    LEFT JOIN old_rows AS o USING (tenant, invocation_id)
+                    WHERE n.lease_id IS NOT NULL
+                      AND (o.invocation_id IS NULL
+                           OR n.lease_id IS DISTINCT FROM o.lease_id
+                           OR n.tenant IS DISTINCT FROM o.tenant
+                           OR n.pool IS DISTINCT FROM o.pool)
                 ) THEN
                     PERFORM 1
                     FROM bifrost_allocation.operator_queue AS oq
                     WHERE oq.pool IN (
                         SELECT DISTINCT n.pool
                         FROM new_rows AS n
-                        JOIN old_rows AS o USING (tenant, invocation_id)
-                        WHERE (n.lease_id IS NOT NULL AND n.lease_id IS DISTINCT FROM o.lease_id)
-                           OR (n.lease_id IS NOT NULL AND (n.tenant IS DISTINCT FROM o.tenant OR n.pool IS DISTINCT FROM o.pool))
+                        LEFT JOIN old_rows AS o USING (tenant, invocation_id)
+                        WHERE n.lease_id IS NOT NULL
+                          AND (o.invocation_id IS NULL
+                               OR n.lease_id IS DISTINCT FROM o.lease_id
+                               OR n.tenant IS DISTINCT FROM o.tenant
+                               OR n.pool IS DISTINCT FROM o.pool)
                     )
                     ORDER BY oq.pool COLLATE "C"
                     FOR SHARE;
@@ -207,9 +211,12 @@ internal sealed class SetBasedClaimAndOperatorGuard : Microsoft.EntityFrameworkC
                           AND oq.pool IN (
                               SELECT DISTINCT n.pool
                               FROM new_rows AS n
-                              JOIN old_rows AS o USING (tenant, invocation_id)
-                              WHERE (n.lease_id IS NOT NULL AND n.lease_id IS DISTINCT FROM o.lease_id)
-                                 OR (n.lease_id IS NOT NULL AND (n.tenant IS DISTINCT FROM o.tenant OR n.pool IS DISTINCT FROM o.pool))
+                              LEFT JOIN old_rows AS o USING (tenant, invocation_id)
+                              WHERE n.lease_id IS NOT NULL
+                                AND (o.invocation_id IS NULL
+                                     OR n.lease_id IS DISTINCT FROM o.lease_id
+                                     OR n.tenant IS DISTINCT FROM o.tenant
+                                     OR n.pool IS DISTINCT FROM o.pool)
                           )
                     ) THEN
                         RAISE EXCEPTION 'Operator queue is paused' USING ERRCODE = '55P03';

@@ -153,6 +153,8 @@ internal sealed class CarrierIntent
             writer.WriteNumber("rn", stripeCount);
             writer.WriteNumber("wc", pending.Pool);
             writer.WriteNumber("tc", pending.PerTenant);
+            writer.WriteNumber("lp", limits.Pool);
+            writer.WriteNumber("lt", limits.PerTenant);
             writer.WriteEndObject();
         }
 

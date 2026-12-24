@@ -874,33 +874,43 @@ internal static partial class EmbeddedWorkflowKernelStore
     internal static void NotifyKernelAfterTransitionCommit(
         WorkflowTransactions transactions,
         KernelAppliedTransitionOutcome applied) =>
-        NotifyKernelAfterTransitionCommit(transactions.EmbeddedKernel, applied);
+        NotifyKernelAfterTransitionCommit(transactions.EmbeddedKernel, applied, transactions.DataSource);
 
     internal static void NotifyKernelAfterTransitionCommit(
         EmbeddedWorkflowKernelService? kernelService,
-        KernelAppliedTransitionOutcome applied)
+        KernelAppliedTransitionOutcome applied,
+        NpgsqlDataSource? fallbackDataSource = null)
     {
-        if (!applied.Applied || kernelService is not { IsReady: true })
+        if (!applied.Applied)
         {
             return;
         }
 
-        if (applied.TargetPool is { Length: > 0 } targetPool &&
-            kernelService.TryGetPoolKernel(targetPool, out var targetKernel))
+        NpgsqlDataSource? dataSource = kernelService?.WorkloadDataSource ?? fallbackDataSource;
+        bool kernelReady = kernelService is { IsReady: true };
+
+        if (applied.TargetPool is { Length: > 0 } targetPool)
         {
-            if (applied.ScheduledWakeAtUtc is { } dueWake)
+            if (kernelReady && kernelService!.TryGetPoolKernel(targetPool, out var targetKernel))
             {
-                targetKernel.RecordTimedWaitParked();
-                targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
+                if (applied.ScheduledWakeAtUtc is { } dueWake)
+                {
+                    targetKernel.RecordTimedWaitParked();
+                    targetKernel.ArmLocalWakeTimer(dueWake, notifyPeers: true);
+                }
+                else if (applied.QueuedDispatch && targetKernel.NeedsCarrier)
+                {
+                    targetKernel.WakeCarrierIntake();
+                }
+                else if (applied.QueuedDispatch)
+                {
+                    targetKernel.RecordQueuedWaiterAdded();
+                    kernelService.TriggerTimedPoolSweep(targetPool);
+                }
             }
-            else if (applied.QueuedDispatch && targetKernel.NeedsCarrier)
+            else if (applied.QueuedDispatch && dataSource is not null)
             {
-                targetKernel.WakeCarrierIntake();
-            }
-            else if (applied.QueuedDispatch)
-            {
-                targetKernel.RecordQueuedWaiterAdded();
-                kernelService.TriggerTimedPoolSweep(targetPool);
+                EmbeddedWorkflowKernelService.NotifyRemoteQueuedCarrierStart(dataSource, targetPool);
             }
         }
 
@@ -908,7 +918,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             foreach (var extra in extras)
             {
-                if (!string.IsNullOrEmpty(extra.Pool) && kernelService.TryGetPoolKernel(extra.Pool, out var extraKernel))
+                if (string.IsNullOrEmpty(extra.Pool))
+                {
+                    continue;
+                }
+
+                if (kernelReady && kernelService!.TryGetPoolKernel(extra.Pool, out var extraKernel))
                 {
                     if (extra.ScheduledWakeAtUtc is { } extraWake)
                     {
@@ -924,6 +939,10 @@ internal static partial class EmbeddedWorkflowKernelStore
                         extraKernel.RecordQueuedWaiterAdded();
                         kernelService.TriggerTimedPoolSweep(extra.Pool);
                     }
+                }
+                else if (extra.QueuedDispatch && dataSource is not null)
+                {
+                    EmbeddedWorkflowKernelService.NotifyRemoteQueuedCarrierStart(dataSource, extra.Pool);
                 }
             }
         }

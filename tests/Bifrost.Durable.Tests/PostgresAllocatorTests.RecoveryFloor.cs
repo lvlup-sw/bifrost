@@ -365,7 +365,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     await ins.ExecuteNonQueryAsync(ct);
                 }
 
-                for (int j = 0; j < 20; j++)
+                for (int j = 0; j < 80; j++)
                 {
                     Guid invId = Guid.CreateVersion7();
                     ordinaryInvIds.Add(invId);
@@ -417,6 +417,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 await tx.CommitAsync(ct);
             }
 
+            var executionOrder = new System.Collections.Concurrent.ConcurrentQueue<(bool IsRecovery, Guid Id)>();
             var reclaimed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
             var ordinaryDone = new System.Collections.Concurrent.ConcurrentBag<Guid>();
             var limits = new AllocationLimits { Pool = 64, PerTenant = 64, FirstInFirstOut = true };
@@ -424,18 +425,21 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 ds,
                 pool,
                 limits,
-                (grant, _) =>
+                async (grant, _) =>
                 {
+                    await Task.Yield();
                     if (grant.RecoveredAttempt > 0)
                     {
+                        executionOrder.Enqueue((true, grant.WorkId));
                         reclaimed.Add(grant.WorkId);
                     }
                     else
                     {
+                        executionOrder.Enqueue((false, grant.InvocationId));
                         ordinaryDone.Add(grant.InvocationId);
                     }
 
-                    return ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok"));
+                    return new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok");
                 },
                 new PostgresWorkDispatcherOptions
                 {
@@ -448,6 +452,11 @@ public sealed class PostgresAllocatorRecoveryFloorTests
 
             await Assert.That(reclaimed.ToHashSet()).IsEquivalentTo(expiredWorkIds);
             await Assert.That(ordinaryDone.ToHashSet()).IsEquivalentTo(ordinaryInvIds);
+            var ordered = executionOrder.ToArray();
+            int lastRecoveryIndex = Array.FindLastIndex(ordered, static entry => entry.IsRecovery);
+            int lastOrdinaryIndex = Array.FindLastIndex(ordered, static entry => !entry.IsRecovery);
+            await Assert.That(lastRecoveryIndex).IsGreaterThanOrEqualTo(0);
+            await Assert.That(lastRecoveryIndex).IsLessThan(lastOrdinaryIndex);
         }
         finally
         {

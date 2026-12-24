@@ -31,6 +31,7 @@ namespace Bifrost.Durable.Workflow.Recovery;
 internal abstract class KernelRecoveryFence
 {
     private static readonly ConditionalWeakTable<NpgsqlDataSource, KernelRecoveryFence> Enrolled = new();
+    private static readonly Lock EnrollGate = new();
 
     private KernelRecoveryFence(RecoveryRuntimeSession session) => this.Session = session;
 
@@ -67,7 +68,10 @@ internal abstract class KernelRecoveryFence
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(fence);
-        Enrolled.AddOrUpdate(dataSource, fence);
+        lock (EnrollGate)
+        {
+            Enrolled.AddOrUpdate(dataSource, fence);
+        }
     }
 
     /// <summary>Removes the enrollment of <paramref name="fence"/> for <paramref name="dataSource"/>, when it is still the one enrolled.</summary>
@@ -75,15 +79,28 @@ internal abstract class KernelRecoveryFence
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(fence);
-        if (Enrolled.TryGetValue(dataSource, out var enrolled) && ReferenceEquals(enrolled, fence))
+        lock (EnrollGate)
         {
-            Enrolled.Remove(dataSource);
+            if (Enrolled.TryGetValue(dataSource, out var enrolled) && ReferenceEquals(enrolled, fence))
+            {
+                Enrolled.Remove(dataSource);
+            }
         }
     }
 
     /// <summary>Gets the fence enrolled for <paramref name="dataSource"/>, or null.</summary>
-    internal static KernelRecoveryFence? Of(NpgsqlDataSource? dataSource) =>
-        dataSource is not null && Enrolled.TryGetValue(dataSource, out var fence) ? fence : null;
+    internal static KernelRecoveryFence? Of(NpgsqlDataSource? dataSource)
+    {
+        if (dataSource is null)
+        {
+            return null;
+        }
+
+        lock (EnrollGate)
+        {
+            return Enrolled.TryGetValue(dataSource, out var fence) ? fence : null;
+        }
+    }
 
     /// <summary>Selects the case of the fence.</summary>
     internal abstract TResult Match<TResult>(Func<ManagedFence, TResult> managed, Func<IndependentFence, TResult> independent);
