@@ -39,9 +39,11 @@
               "bifrost_server.claim_due_waits_v1",
               "bifrost_server.claim_expired_leases_v2",
               "bifrost_server.claim_queued_leases_v2",
+              "bifrost_server.commit_lane_batch_v1",
               "bifrost_server.commit_transition_v1",
               "bifrost_server.finish_carriers_v2",
               "bifrost_server.hand_off_cross_pool_v1",
+              "bifrost_server.hand_off_lease_compact_v1",
               "bifrost_server.hand_off_lease_v2",
               "bifrost_server.hand_off_v2",
               "bifrost_server.park_timed_wait_v1",
@@ -51,9 +53,11 @@
               "bifrost_server.start_children_v1",
               "bifrost_server.workflow_attempt_event",
               "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_lane_state",
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_run",
-              "bifrost_server.workflow_slot"
+              "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_timer"
             ],
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2": [
               "bifrost_allocation.intent",
@@ -84,6 +88,7 @@
               "bifrost_server.workflow_queue",
               "bifrost_server.workflow_rollback",
               "bifrost_server.workflow_run",
+              "bifrost_server.workflow_signal",
               "bifrost_server.workflow_signal_cursor",
               "bifrost_server.workflow_slot",
               "bifrost_server.workflow_work_rerun"

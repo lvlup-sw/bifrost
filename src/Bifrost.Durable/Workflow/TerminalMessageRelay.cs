@@ -284,6 +284,8 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         }
     }
 
+    internal const int MaxRelayAttempts = 5;
+
     private async Task PassAsync(bool recover, CancellationToken cancellationToken)
     {
         bool failed = false;
@@ -299,7 +301,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
                 failed = true;
             }
         }
-        while (claimed == BatchLimit);
+        while (claimed == BatchLimit && !this.stopping.IsCancellationRequested);
 
         if (failed)
         {
@@ -320,6 +322,7 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
     {
         bool failed = false;
         var prepared = new List<PreparedRelay>(batch.Count);
+        List<Guid>? deadLettered = null;
         foreach (var claim in batch)
         {
             try
@@ -330,6 +333,32 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
             catch (Exception error) when (error is InvalidOperationException or InvalidDataException or System.Text.Json.JsonException)
             {
                 LogUnsendable(this.logger, claim.EmissionId, claim.Attempt, error);
+                if (claim.Attempt >= MaxRelayAttempts)
+                {
+                    (deadLettered ??= []).Add(claim.EmissionId);
+                }
+                else
+                {
+                    failed = true;
+                }
+            }
+        }
+
+        if (deadLettered is { Count: > 0 })
+        {
+            try
+            {
+                Interlocked.Increment(ref this.statementCount);
+                _ = await SqlDeliveryAndEmissionStore.FailEmissionRelaysAsync(
+                    this.dataSource, this.serviceSchema, deadLettered, this.Owner, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                LogSendFailure(this.logger, deadLettered.Count, error);
                 failed = true;
             }
         }

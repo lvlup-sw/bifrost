@@ -1107,35 +1107,73 @@ public sealed class WorkflowKernelLaneProtocolTests
                 await create.ExecuteNonQueryAsync();
             }
 
-            var direct = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
-            var relayed = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name, MaxPoolSize = 8, Pooling = true };
-            var relay = new DatabaseRoundTrips(relayed);
-            var lanes = NpgsqlDataSource.Create(relayed.ConnectionString);
-            var database = new LaneDatabase(baseConnection, name, direct, lanes, relay);
-            await using (var connection = await direct.OpenConnectionAsync())
+            NpgsqlDataSource? direct = null;
+            DatabaseRoundTrips? relay = null;
+            NpgsqlDataSource? lanes = null;
+            LaneDatabase? database = null;
+            try
             {
-                await using (var allocatorTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                direct = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
+                var relayed = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name, MaxPoolSize = 8, Pooling = true };
+                relay = new DatabaseRoundTrips(relayed);
+                lanes = NpgsqlDataSource.Create(relayed.ConnectionString);
+                database = new LaneDatabase(baseConnection, name, direct, lanes, relay);
+                await using (var connection = await direct.OpenConnectionAsync())
                 {
-                    await new PostgresAllocator().InitializeAsync(allocatorTransaction, CancellationToken.None);
-                    await allocatorTransaction.CommitAsync();
+                    await using (var allocatorTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                    {
+                        await new PostgresAllocator().InitializeAsync(allocatorTransaction, CancellationToken.None);
+                        await allocatorTransaction.CommitAsync();
+                    }
+
+                    foreach (string store in new[] { "effects", "workflow" })
+                    {
+                        await using var storeTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                        await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), storeTransaction, CancellationToken.None);
+                        await storeTransaction.CommitAsync();
+                    }
                 }
 
-                foreach (string store in new[] { "effects", "workflow" })
+                await database.ExecuteAsync(Fixture);
+                await using (var warm = await lanes.OpenConnectionAsync())
                 {
-                    await using var storeTransaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-                    await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), storeTransaction, CancellationToken.None);
-                    await storeTransaction.CommitAsync();
+                    await using var ping = new NpgsqlCommand("SELECT 1", warm);
+                    await ping.ExecuteScalarAsync();
                 }
-            }
 
-            await database.ExecuteAsync(Fixture);
-            await using (var warm = await lanes.OpenConnectionAsync())
+                return database;
+            }
+            catch
             {
-                await using var ping = new NpgsqlCommand("SELECT 1", warm);
-                await ping.ExecuteScalarAsync();
-            }
+                if (database is not null)
+                {
+                    await database.DisposeAsync();
+                }
+                else
+                {
+                    if (lanes is not null)
+                    {
+                        await lanes.DisposeAsync();
+                    }
 
-            return database;
+                    if (direct is not null)
+                    {
+                        await direct.DisposeAsync();
+                    }
+
+                    if (relay is not null)
+                    {
+                        await relay.DisposeAsync();
+                    }
+
+                    await using var admin = new NpgsqlConnection(baseConnection);
+                    await admin.OpenAsync();
+                    await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)", admin);
+                    await drop.ExecuteNonQueryAsync();
+                }
+
+                throw;
+            }
         }
 
         public async Task ExecuteAsync(string sql)

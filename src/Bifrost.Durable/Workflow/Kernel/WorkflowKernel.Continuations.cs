@@ -141,17 +141,24 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
 
             Volatile.Write(ref this.lastContinuationBatchCount, batch.Count);
+            var attempts = new (PendingContinuationCas Item, int Attempt)[batch.Count];
+            for (int i = 0; i < batch.Count; i++)
+            {
+                attempts[i] = (batch[i], batch[i].BusyAttempts);
+            }
+
             try
             {
                 await this.FlushContinuationBatchAsync(batch);
             }
             catch (Exception error)
             {
-                for (int i = 0; i < batch.Count; i++)
+                for (int i = 0; i < attempts.Length; i++)
                 {
-                    if (!batch[i].BusyPending)
+                    var (item, attempt) = attempts[i];
+                    if (!item.BusyPending && item.BusyAttempts == attempt)
                     {
-                        batch[i].Tcs.TrySetException(error);
+                        item.Tcs.TrySetException(error);
                     }
                 }
             }

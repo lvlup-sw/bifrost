@@ -450,6 +450,29 @@ internal static class SqlDeliveryAndEmissionStore
         return codes;
     }
 
+    /// <summary>Marks claimed receipts that exhausted relay preparation attempts as unsendable (<c>relay_state = 2</c>).</summary>
+    internal static async Task<short[]> FailEmissionRelaysAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, IReadOnlyList<Guid> emissionIds, Guid owner,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            """
+            SELECT o_ord, o_code
+            FROM bifrost_server.settle_emission_relays_v1($1, $2, $3, NULL, NULL, 2::smallint)
+            """);
+        cmd.Parameters.AddWithValue(serviceSchema);
+        cmd.Parameters.AddWithValue(emissionIds.ToArray());
+        cmd.Parameters.AddWithValue(owner);
+        var codes = new short[emissionIds.Count];
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            codes[reader.GetInt32(0) - 1] = reader.GetInt16(1);
+        }
+
+        return codes;
+    }
+
     /// <summary>Returns the time until the first claim of an unsent receipt ends, or null when no receipt waits.</summary>
     /// <remarks>
     /// A relay reads this only at startup and after a recovery pass. A receipt that another host claimed and did not settle

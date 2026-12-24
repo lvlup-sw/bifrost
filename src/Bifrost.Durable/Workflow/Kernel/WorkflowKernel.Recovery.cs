@@ -429,7 +429,11 @@ internal abstract partial class WorkflowKernel
                AND wr.status = 'Running'
                AND wr.lease_expires_at IS NOT NULL
                AND wr.service_schema = $2
-               AND NOT (s.work_id = ANY($3)))
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM unnest($3::uuid[], $4::uuid[]) AS own(work_id, lease_id)
+                   WHERE own.work_id = s.work_id
+                     AND own.lease_id = wr.lease_id))
         """;
 
     /// <summary>The result of the timed read of a pool.</summary>
@@ -437,14 +441,15 @@ internal abstract partial class WorkflowKernel
     /// <param name="LeaseExpiresAt">The earliest expiry of a lease of another host, or null.</param>
     internal readonly record struct TimedHorizon(DateTimeOffset? DueAt, DateTimeOffset? LeaseExpiresAt);
 
-    /// <summary>Reads the timed horizon of <paramref name="pool"/>, leaving out the leases of <paramref name="ownWork"/>.</summary>
-    internal async ValueTask<TimedHorizon> ReadTimedHorizonAsync(string pool, Guid[] ownWork, CancellationToken cancellationToken)
+    /// <summary>Reads the timed horizon of <paramref name="pool"/>, leaving out the leases of <paramref name="ownWork"/> and <paramref name="ownLeases"/>.</summary>
+    internal async ValueTask<TimedHorizon> ReadTimedHorizonAsync(string pool, Guid[] ownWork, Guid[] ownLeases, CancellationToken cancellationToken)
     {
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
         await using var cmd = new PlannerPinnedCommand(ReadTimedHorizonSql, conn);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(this.ServiceSchema);
         cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = ownWork });
+        cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = ownLeases });
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {

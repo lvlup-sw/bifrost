@@ -723,7 +723,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             this.TrackDetached(this.DrainCrossPoolHandoffsAsync());
         }
 
-        return tcs.Task.WaitAsync(cancellationToken);
+        return tcs.Task;
     }
 
     private async Task DrainCrossPoolHandoffsAsync()
@@ -779,17 +779,24 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             }
 
             Volatile.Write(ref this.lastCrossPoolBatchCount, batch.Count);
+            var attempts = new (PendingCrossPoolHandoff Item, int Attempt)[batch.Count];
+            for (int i = 0; i < batch.Count; i++)
+            {
+                attempts[i] = (batch[i], batch[i].BusyAttempts);
+            }
+
             try
             {
                 await this.FlushCrossPoolHandoffBatchAsync(batch);
             }
             catch (Exception error)
             {
-                for (int i = 0; i < batch.Count; i++)
+                for (int i = 0; i < attempts.Length; i++)
                 {
-                    if (!batch[i].BusyPending)
+                    var (item, attempt) = attempts[i];
+                    if (!item.BusyPending && item.BusyAttempts == attempt)
                     {
-                        batch[i].Tcs.TrySetException(error);
+                        item.Tcs.TrySetException(error);
                     }
                 }
             }
@@ -877,6 +884,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var tenantLimits = new int[count];
         var outcomes = new CrossPoolHandoffOutcome?[count];
         var busy = new bool[count];
+        var retried = new bool[count];
         KernelSideArrays? sideRecords = null;
 
         for (int i = 0; i < count; i++)
@@ -926,6 +934,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 else if (busy[i])
                 {
                     busy[i] = false;
+                    retried[i] = true;
                     this.RetryBusyCrossPoolHandoff(batch[i]);
                 }
             }
@@ -1025,7 +1034,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         Complete();
         for (int i = 0; i < count; i++)
         {
-            if (!batch[i].BusyPending)
+            if (!retried[i])
             {
                 batch[i].Tcs.TrySetResult(CrossPoolHandoffOutcome.NotApplied);
             }

@@ -142,7 +142,8 @@ internal abstract partial class WorkflowKernel
         string EffectScope,
         string? StateJson,
         string? LoopsJson,
-        string? StagedJson);
+        string? StagedJson,
+        int? SleepDurationMs = null);
 
     internal async Task<Checkpoint?> LoadLatestCheckpointForNodeAsync(
         string tenant,
@@ -164,10 +165,23 @@ internal abstract partial class WorkflowKernel
                    COALESCE(cp.effect_scope, ''),
                    cp.state_envelope::text,
                    cp.loop_iterations::text,
-                   cp.staged_dispatch::text
+                   cp.staged_dispatch::text,
+                   tm.sleep_ms
             FROM bifrost_server.workflow_run AS wr
             JOIN bifrost_server.workflow_checkpoint AS cp
               ON cp.run_id = wr.run_id
+            LEFT JOIN LATERAL (
+                SELECT EXTRACT(EPOCH FROM (wt.due_at - wt.opened_at)) * 1000.0 AS sleep_ms
+                FROM bifrost_server.workflow_timer AS wt
+                WHERE wt.tenant = wr.tenant
+                  AND wt.workflow_name = wr.workflow_name
+                  AND wt.workflow_version = wr.workflow_version
+                  AND wt.scope = wr.scope
+                  AND wt.revision = cp.revision
+                  AND wt.node_key = cp.node_key
+                ORDER BY wt.opened_at DESC
+                LIMIT 1
+            ) AS tm ON TRUE
             WHERE wr.tenant = $1
               AND wr.workflow_name = $2
               AND wr.workflow_version = $3
@@ -189,12 +203,20 @@ internal abstract partial class WorkflowKernel
             return null;
         }
 
+        int? sleepDurationMs = null;
+        if (!await reader.IsDBNullAsync(5, cancellationToken))
+        {
+            double rawMs = Math.Max(0, Convert.ToDouble(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture));
+            sleepDurationMs = rawMs >= int.MaxValue ? int.MaxValue : (int)Math.Round(rawMs);
+        }
+
         return new Checkpoint(
             reader.GetInt32(0),
             reader.GetString(1),
             reader.GetString(2),
             reader.GetString(3),
-            await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4));
+            await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
+            sleepDurationMs);
     }
 
     /// <summary>

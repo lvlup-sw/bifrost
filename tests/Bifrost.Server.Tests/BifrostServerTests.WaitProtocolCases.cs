@@ -699,7 +699,11 @@ public sealed partial class BifrostServerTests
                     evaluating.TrySetResult();
                 }
 
-                evaluating.Task.Wait(TimeSpan.FromSeconds(5));
+                if (!evaluating.Task.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    throw new TimeoutException("Timed out waiting for both concurrent approval decisions to reach the evaluation barrier.");
+                }
+
                 string outcome = JsonSerializer.SerializeToElement(item.Arguments[0], WireOptions).GetProperty("outcome").GetString()!;
                 return WaitStep(item, null, new { decisionOutcome = outcome });
             }
@@ -723,6 +727,7 @@ public sealed partial class BifrostServerTests
         var decisions = await Task.WhenAll(
             runtime.DecideServerApprovalAsync(approval.ApprovalId, approveId, "manager-1", true, grants, deadline.Token).AsTask(),
             runtime.DecideServerApprovalAsync(approval.ApprovalId, rejectId, "manager-2", false, grants, deadline.Token).AsTask());
+        await Assert.That(Volatile.Read(ref arrivals)).IsGreaterThanOrEqualTo(2);
 
         var stored = await ReadApprovalVisitAsync(db.ConnectionString, tenant, "run-1");
         await Assert.That(stored.Status is "Approved" or "Rejected").IsTrue();
@@ -776,9 +781,9 @@ public sealed partial class BifrostServerTests
             await runtime.StartWorkflowAsync(tenant, StartOf("count-wf", "run-1"), deadline.Token));
         await log.ExpectAsync(new() { ["register_wait_v1("] = 1, ["apply_wait_inputs_v1("] = 2 }, async () =>
             await runtime.SignalWorkflowAsync(tenant, "count-wf", 1, "run-1", SignalOf("go", "go-1"), deadline.Token));
-        await MakeSleepDueAsync(db.ConnectionString, tenant, "run-1");
         await log.ExpectAsync(new() { ["register_wait_v1("] = 0, ["apply_wait_inputs_v1("] = 1 }, async () =>
         {
+            await MakeSleepDueAsync(db.ConnectionString, tenant, "run-1");
             while ((await runtime.QueryWorkflowStateAsync(tenant, "count-wf", 1, "run-1", deadline.Token))!.Status != ServerWorkflowRunStatus.Succeeded)
             {
                 await runtime.DrainDueTimedWaitsAsync(deadline.Token);
