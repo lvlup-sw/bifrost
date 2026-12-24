@@ -305,11 +305,15 @@ internal static class Program
         {
             string[] options = ["--profile", "product", "--tag", "v" + Version, "--directory", temp.FullName, "--commit", Revision];
             var manifest = Path.Combine(temp.FullName, "bifrost-packages.json");
-            using var roster = JsonDocument.Parse(typeof(Release.Program).Assembly.GetManifestResourceStream("release-roster.json")!);
+            using var rosterStream = typeof(Release.Program).Assembly.GetManifestResourceStream("release-roster.json")
+                ?? throw new InvalidDataException("Embedded release-roster.json resource is missing.");
+            using var roster = JsonDocument.Parse(rosterStream);
             foreach (var item in roster.RootElement.GetProperty("product").EnumerateArray())
             {
-                var id = item.GetProperty("id").GetString()!;
-                var kind = item.GetProperty("kind").GetString()!;
+                var id = item.GetProperty("id").GetString()
+                    ?? throw new InvalidDataException("Product roster entry is missing a non-null 'id'.");
+                var kind = item.GetProperty("kind").GetString()
+                    ?? throw new InvalidDataException($"Product roster entry '{id}' is missing a non-null 'kind'.");
                 _ = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
             }
 

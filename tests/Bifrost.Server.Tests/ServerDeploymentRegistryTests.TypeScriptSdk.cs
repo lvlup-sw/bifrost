@@ -758,19 +758,29 @@ public sealed partial class ServerDeploymentRegistryTests
         public static async Task<NodeProcess> StartWorkerAsync(object options, string? searchPath = null)
         {
             var node = new NodeProcess(Start("worker", options, searchPath));
-            node.process.OutputDataReceived += (_, line) => node.Receive(line.Data);
-            node.process.ErrorDataReceived += (_, line) =>
+            try
             {
-                lock (node.errors)
+                node.process.OutputDataReceived += (_, line) => node.Receive(line.Data);
+                node.process.ErrorDataReceived += (_, line) =>
                 {
-                    node.errors.AppendLine(line.Data);
-                }
-            };
-            node.process.BeginOutputReadLine();
-            node.process.BeginErrorReadLine();
-            var listening = await node.WaitForAsync(static e => Event(e) == "listening");
-            node.Url = new Uri(listening.GetProperty("url").GetString()!);
-            return node;
+                    lock (node.errors)
+                    {
+                        node.errors.AppendLine(line.Data);
+                    }
+                };
+                node.process.BeginOutputReadLine();
+                node.process.BeginErrorReadLine();
+                var listening = await node.WaitForAsync(static e => Event(e) == "listening");
+                string url = listening.GetProperty("url").GetString()
+                    ?? throw new InvalidOperationException("Node worker listening event lacked a url.");
+                node.Url = new Uri(url);
+                return node;
+            }
+            catch
+            {
+                await node.TerminateAndDisposeAsync();
+                throw;
+            }
         }
 
         public static async Task<JsonElement> RunClientAsync(object command) => (await RunToExitAsync("client", command, searchPath: null)).Result;
@@ -784,13 +794,21 @@ public sealed partial class ServerDeploymentRegistryTests
         {
             using var process = Start(mode, command, searchPath);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            string output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
-            string error = await process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token);
-            string? last = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
-            return last is null
-                ? throw new InvalidOperationException($"The Node {mode} wrote nothing (exit {process.ExitCode}): {error}")
-                : (JsonDocument.Parse(last).RootElement.Clone(), process.ExitCode);
+            try
+            {
+                string output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+                string error = await process.StandardError.ReadToEndAsync(timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);
+                string? last = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+                return last is null
+                    ? throw new InvalidOperationException($"The Node {mode} wrote nothing (exit {process.ExitCode}): {error}")
+                    : (JsonDocument.Parse(last).RootElement.Clone(), process.ExitCode);
+            }
+            catch
+            {
+                await KillAndWaitAsync(process);
+                throw;
+            }
         }
 
         /// <summary>
@@ -855,12 +873,45 @@ public sealed partial class ServerDeploymentRegistryTests
             }
             catch (OperationCanceledException)
             {
-                this.process.Kill(entireProcessTree: true);
+                await KillAndWaitAsync(this.process);
             }
             finally
             {
                 this.process.Dispose();
                 this.changed.Dispose();
+            }
+        }
+
+        private async ValueTask TerminateAndDisposeAsync()
+        {
+            try
+            {
+                await KillAndWaitAsync(this.process);
+            }
+            finally
+            {
+                this.process.Dispose();
+                this.changed.Dispose();
+            }
+        }
+
+        private static async Task KillAndWaitAsync(Process process)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+
+                using var killWait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await process.WaitForExitAsync(killWait.Token);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            catch (OperationCanceledException)
+            {
             }
         }
 

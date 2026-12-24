@@ -139,11 +139,15 @@ internal static class CrossDomainRelayAndEpochRouting
             {
                 IHeaderDictionary headers = context.Request.Headers;
                 if (!headers.TryGetValue(BucketIdHeader, out var bucketValues) ||
-                    !headers.TryGetValue(BucketEpochHeader, out var epochValues) ||
-                    !context.Request.Path.StartsWithSegments(prefixPath, StringComparison.OrdinalIgnoreCase) ||
-                    !long.TryParse(epochValues.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long requestedEpoch))
+                    !context.Request.Path.StartsWithSegments(prefixPath, StringComparison.OrdinalIgnoreCase))
                 {
                     return next(context);
+                }
+
+                if (!headers.TryGetValue(BucketEpochHeader, out var epochValues) ||
+                    !long.TryParse(epochValues.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long requestedEpoch))
+                {
+                    return RejectInvalidBucketEpochMiddlewareAsync(context);
                 }
 
                 return EvaluateBucketEpochMiddlewareAsync(
@@ -161,11 +165,15 @@ internal static class CrossDomainRelayAndEpochRouting
             group.AddEndpointFilter((context, next) =>
             {
                 IHeaderDictionary headers = context.HttpContext.Request.Headers;
-                if (!headers.TryGetValue(BucketIdHeader, out var bucketValues) ||
-                    !headers.TryGetValue(BucketEpochHeader, out var epochValues) ||
-                    !long.TryParse(epochValues.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long requestedEpoch))
+                if (!headers.TryGetValue(BucketIdHeader, out var bucketValues))
                 {
                     return next(context);
+                }
+
+                if (!headers.TryGetValue(BucketEpochHeader, out var epochValues) ||
+                    !long.TryParse(epochValues.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long requestedEpoch))
+                {
+                    return ValueTask.FromResult<object?>(Results.BadRequest(new { error = "invalid_bucket_epoch" }));
                 }
 
                 return EvaluateBucketEpochFilterAsync(
@@ -181,23 +189,11 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/domains/invocations", async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainInvocationHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<CrossDomainInvocationHttpRequest>(cancellationToken: ct);
-            if (req is null)
+            CrossDomainInvocationHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
+            if (!TryCreateInvocationEnvelope(req, out CrossDomainInvocationEnvelope? envelope) || req is null || envelope is null)
             {
                 return Results.BadRequest();
             }
-
-            var envelope = new CrossDomainInvocationEnvelope(
-                req.InvocationId,
-                req.SourceDomain,
-                req.TargetDomain,
-                req.SourceRunId,
-                req.SourceVisitId,
-                req.SourceEpoch,
-                req.ContractDigest,
-                Convert.FromBase64String(req.RequestFingerprintBase64),
-                req.RequestPayloadJson);
 
             await using var conn = await dataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
@@ -257,22 +253,11 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/domains/replies", async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainReplyHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<CrossDomainReplyHttpRequest>(cancellationToken: ct);
-            if (req is null)
+            CrossDomainReplyHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
+            if (!TryCreateReplyEnvelope(req, out CrossDomainReplyEnvelope? envelope) || req is null || envelope is null)
             {
                 return Results.BadRequest();
             }
-
-            var envelope = new CrossDomainReplyEnvelope(
-                req.InvocationId,
-                req.SourceDomain,
-                req.TargetDomain,
-                req.SourceRunId,
-                req.SourceVisitId,
-                req.ContractDigest,
-                Convert.FromBase64String(req.ReplyFingerprintBase64),
-                req.ReplyPayloadJson);
 
             await using var conn = await dataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
@@ -299,23 +284,12 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/escrow/borrow", async (HttpContext http, CancellationToken ct) =>
         {
-            EscrowBorrowHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<EscrowBorrowHttpRequest>(cancellationToken: ct);
+            EscrowBorrowHttpRequest? req = await TryReadJsonBodyAsync<EscrowBorrowHttpRequest>(http.Request, ct);
             if (req is null ||
                 req.TransferId == Guid.Empty ||
                 string.IsNullOrWhiteSpace(req.Pool) ||
                 string.IsNullOrWhiteSpace(req.RequestingCell) ||
-                string.IsNullOrWhiteSpace(req.AuthMacBase64))
-            {
-                return Results.BadRequest();
-            }
-
-            byte[] mac;
-            try
-            {
-                mac = Convert.FromBase64String(req.AuthMacBase64);
-            }
-            catch (FormatException)
+                !TryDecodeBase64(req.AuthMacBase64, out byte[] mac))
             {
                 return Results.BadRequest();
             }
@@ -352,9 +326,14 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/escrow/credit", async (HttpContext http, CancellationToken ct) =>
         {
-            EscrowCreditHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<EscrowCreditHttpRequest>(cancellationToken: ct);
-            if (req is null)
+            EscrowCreditHttpRequest? req = await TryReadJsonBodyAsync<EscrowCreditHttpRequest>(http.Request, ct);
+            if (req is null ||
+                req.TransferId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(req.Pool) ||
+                string.IsNullOrWhiteSpace(req.UnitId) ||
+                string.IsNullOrWhiteSpace(req.SourceCell) ||
+                string.IsNullOrWhiteSpace(req.TargetCell) ||
+                !TryDecodeBase64(req.AuthMacBase64, out byte[] mac))
             {
                 return Results.BadRequest();
             }
@@ -366,7 +345,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 req.SourceCell,
                 req.TargetCell,
                 req.PolicyRevision,
-                Convert.FromBase64String(req.AuthMacBase64));
+                mac);
 
             EscrowCreditStatus status = await escrowCoordinator.CreditAsync(dataSource, cert, ct);
             var payload = new EscrowCreditHttpResponse((short)status);
@@ -377,8 +356,7 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/escrow/resize", async (HttpContext http, CancellationToken ct) =>
         {
-            EscrowResizeHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<EscrowResizeHttpRequest>(cancellationToken: ct);
+            EscrowResizeHttpRequest? req = await TryReadJsonBodyAsync<EscrowResizeHttpRequest>(http.Request, ct);
             if (req is null || string.IsNullOrWhiteSpace(req.Pool))
             {
                 return Results.BadRequest();
@@ -437,14 +415,16 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/buckets/{bucketId}/move", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
-            BucketMoveHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<BucketMoveHttpRequest>(cancellationToken: ct);
-            if (req is null || string.IsNullOrWhiteSpace(req.SourceCell) || string.IsNullOrWhiteSpace(req.TargetCell))
+            BucketMoveHttpRequest? req = await TryReadJsonBodyAsync<BucketMoveHttpRequest>(http.Request, ct);
+            if (req is null ||
+                string.IsNullOrWhiteSpace(req.SourceCell) ||
+                string.IsNullOrWhiteSpace(req.TargetCell) ||
+                string.Equals(req.SourceCell, req.TargetCell, StringComparison.Ordinal))
             {
                 return Results.BadRequest();
             }
 
-            await ExecuteBucketMoveAsync(dataSource, dataSource, bucketId, req.SourceCell, req.TargetCell, req.SourceEpoch, ct);
+            bool moved = await ExecuteBucketMoveAsync(dataSource, dataSource, bucketId, req.SourceCell, req.TargetCell, req.SourceEpoch, ct);
             await using var conn = await dataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
             BucketDirectoryEntry? updated = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, ct);
@@ -454,13 +434,14 @@ internal static class CrossDomainRelayAndEpochRouting
                 directoryCache.Upsert(updated);
             }
 
-            return Results.Ok(updated);
+            return moved
+                ? Results.Ok(updated)
+                : Results.Json(new { error = "bucket_move_rejected", current = updated }, statusCode: StatusCodes.Status409Conflict);
         });
 
         group.MapPost("/buckets/{bucketId}/recover", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
-            BucketRecoverHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<BucketRecoverHttpRequest>(cancellationToken: ct);
+            BucketRecoverHttpRequest? req = await TryReadJsonBodyAsync<BucketRecoverHttpRequest>(http.Request, ct);
             if (req is null || string.IsNullOrWhiteSpace(req.PromotedCell))
             {
                 return Results.BadRequest();
@@ -491,8 +472,7 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/buckets/{bucketId}/reconcile", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
-            BucketReconcileHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<BucketReconcileHttpRequest>(cancellationToken: ct);
+            BucketReconcileHttpRequest? req = await TryReadJsonBodyAsync<BucketReconcileHttpRequest>(http.Request, ct);
             if (req is null || req.ReconciledCount < 0)
             {
                 return Results.BadRequest();
@@ -505,6 +485,109 @@ internal static class CrossDomainRelayAndEpochRouting
             await tx.CommitAsync(ct);
             return Results.Ok(new { bucketId, cellId, uncertainWorkChargesRemaining = remaining });
         });
+    }
+
+    private static Task RejectInvalidBucketEpochMiddlewareAsync(HttpContext http)
+        => Results.BadRequest(new { error = "invalid_bucket_epoch" }).ExecuteAsync(http);
+
+    private static async ValueTask<T?> TryReadJsonBodyAsync<T>(HttpRequest request, CancellationToken ct)
+        where T : class
+    {
+        try
+        {
+            return await request.ReadFromJsonAsync<T>(cancellationToken: ct);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        catch (BadHttpRequestException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryDecodeBase64(string? encoded, out byte[] bytes)
+    {
+        if (string.IsNullOrWhiteSpace(encoded))
+        {
+            bytes = [];
+            return false;
+        }
+
+        try
+        {
+            bytes = Convert.FromBase64String(encoded);
+            return bytes.Length > 0;
+        }
+        catch (FormatException)
+        {
+            bytes = [];
+            return false;
+        }
+    }
+
+    private static bool TryCreateInvocationEnvelope(
+        CrossDomainInvocationHttpRequest? req,
+        out CrossDomainInvocationEnvelope? envelope)
+    {
+        if (req is null ||
+            req.InvocationId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(req.SourceDomain) ||
+            string.IsNullOrWhiteSpace(req.TargetDomain) ||
+            req.SourceRunId == Guid.Empty ||
+            req.SourceVisitId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(req.ContractDigest) ||
+            req.RequestPayloadJson is null ||
+            !TryDecodeBase64(req.RequestFingerprintBase64, out byte[] fingerprint) ||
+            fingerprint.Length != 32)
+        {
+            envelope = null;
+            return false;
+        }
+
+        envelope = new CrossDomainInvocationEnvelope(
+            req.InvocationId,
+            req.SourceDomain,
+            req.TargetDomain,
+            req.SourceRunId,
+            req.SourceVisitId,
+            req.SourceEpoch,
+            req.ContractDigest,
+            fingerprint,
+            req.RequestPayloadJson);
+        return true;
+    }
+
+    private static bool TryCreateReplyEnvelope(
+        CrossDomainReplyHttpRequest? req,
+        out CrossDomainReplyEnvelope? envelope)
+    {
+        if (req is null ||
+            req.InvocationId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(req.SourceDomain) ||
+            string.IsNullOrWhiteSpace(req.TargetDomain) ||
+            req.SourceRunId == Guid.Empty ||
+            req.SourceVisitId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(req.ContractDigest) ||
+            req.ReplyPayloadJson is null ||
+            !TryDecodeBase64(req.ReplyFingerprintBase64, out byte[] fingerprint) ||
+            fingerprint.Length != 32)
+        {
+            envelope = null;
+            return false;
+        }
+
+        envelope = new CrossDomainReplyEnvelope(
+            req.InvocationId,
+            req.SourceDomain,
+            req.TargetDomain,
+            req.SourceRunId,
+            req.SourceVisitId,
+            req.ContractDigest,
+            fingerprint,
+            req.ReplyPayloadJson);
+        return true;
     }
 
     private static async Task EvaluateBucketEpochMiddlewareAsync(
@@ -559,7 +642,7 @@ internal static class CrossDomainRelayAndEpochRouting
         NpgsqlDataSource dataSource,
         BucketEpochDirectoryCache directoryCache)
     {
-        if (!directoryCache.TryGet(bucketId, out BucketDirectoryEntry entry))
+        if (!directoryCache.TryGet(bucketId, out BucketDirectoryEntry? entry))
         {
             BucketDirectoryEntry? loaded = null;
             try
@@ -626,23 +709,11 @@ internal static class CrossDomainRelayAndEpochRouting
 
         endpoints.MapPost(InvocationsRoute, async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainInvocationHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<CrossDomainInvocationHttpRequest>(cancellationToken: ct);
-            if (req is null)
+            CrossDomainInvocationHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
+            if (!TryCreateInvocationEnvelope(req, out CrossDomainInvocationEnvelope? envelope) || envelope is null)
             {
                 return Results.BadRequest();
             }
-
-            var envelope = new CrossDomainInvocationEnvelope(
-                req.InvocationId,
-                req.SourceDomain,
-                req.TargetDomain,
-                req.SourceRunId,
-                req.SourceVisitId,
-                req.SourceEpoch,
-                req.ContractDigest,
-                Convert.FromBase64String(req.RequestFingerprintBase64),
-                req.RequestPayloadJson);
 
             await using var conn = await workflowDataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
@@ -662,22 +733,11 @@ internal static class CrossDomainRelayAndEpochRouting
 
         endpoints.MapPost(RepliesRoute, async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainReplyHttpRequest? req =
-                await http.Request.ReadFromJsonAsync<CrossDomainReplyHttpRequest>(cancellationToken: ct);
-            if (req is null)
+            CrossDomainReplyHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
+            if (!TryCreateReplyEnvelope(req, out CrossDomainReplyEnvelope? envelope) || envelope is null)
             {
                 return Results.BadRequest();
             }
-
-            var envelope = new CrossDomainReplyEnvelope(
-                req.InvocationId,
-                req.SourceDomain,
-                req.TargetDomain,
-                req.SourceRunId,
-                req.SourceVisitId,
-                req.ContractDigest,
-                Convert.FromBase64String(req.ReplyFingerprintBase64),
-                req.ReplyPayloadJson);
 
             await using var conn = await workflowDataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
@@ -709,14 +769,20 @@ internal static class CrossDomainRelayAndEpochRouting
 
         return app.Use(async (context, next) =>
         {
-            if (context.Request.Headers.TryGetValue(BucketIdHeader, out var bucketValues) &&
-                context.Request.Headers.TryGetValue(BucketEpochHeader, out var epochValues) &&
-                long.TryParse(epochValues.ToString(), out long requestedEpoch))
+            if (context.Request.Headers.TryGetValue(BucketIdHeader, out var bucketValues))
             {
+                if (!context.Request.Headers.TryGetValue(BucketEpochHeader, out var epochValues) ||
+                    !long.TryParse(epochValues.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long requestedEpoch))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsJsonAsync(new { error = "invalid_bucket_epoch" }, context.RequestAborted);
+                    return;
+                }
+
                 string bucketId = bucketValues.ToString();
                 BucketEpochDirectoryCache? effectiveCache = directoryCache ?? context.RequestServices.GetService<BucketEpochDirectoryCache>();
                 BucketDirectoryEntry? entry = null;
-                if (effectiveCache is null || !effectiveCache.TryGet(bucketId, out entry!))
+                if (effectiveCache is null || !effectiveCache.TryGet(bucketId, out entry))
                 {
                     await using var conn = await controlDataSource.OpenConnectionAsync(context.RequestAborted);
                     await using var tx = await conn.BeginTransactionAsync(context.RequestAborted);
@@ -934,7 +1000,7 @@ internal static class CrossDomainRelayAndEpochRouting
         await tx.CommitAsync(ct);
     }
 
-    internal static async Task ExecuteBucketMoveAsync(
+    internal static async Task<bool> ExecuteBucketMoveAsync(
         NpgsqlDataSource directoryAndSourceDb,
         NpgsqlDataSource targetDb,
         string bucketId,
@@ -943,17 +1009,41 @@ internal static class CrossDomainRelayAndEpochRouting
         long sourceEpoch,
         CancellationToken ct = default)
     {
+        if (string.Equals(sourceCell, targetCell, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         await using var connSrc = await directoryAndSourceDb.OpenConnectionAsync(ct);
-        await using var txSrc = await connSrc.BeginTransactionAsync(ct);
         await using var connTgt = await targetDb.OpenConnectionAsync(ct);
-        await using var txTgt = await connTgt.BeginTransactionAsync(ct);
-        await WorkflowKernel.PrepareBucketMoveAsync(txSrc, bucketId, sourceEpoch, targetCell, ct);
-        BucketSnapshotBundle snap = await WorkflowKernel.SealBucketSourceAsync(txSrc, bucketId, sourceCell, sourceEpoch, ct);
-        await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTgt, txSrc, targetCell, snap, ct);
-        await WorkflowKernel.DecideBucketMoveCasAsync(txSrc, bucketId, sourceEpoch, targetCell, snap.SnapshotDigest, ct);
-        await WorkflowKernel.EnableBucketTargetAsync(txTgt, txSrc, bucketId, targetCell, sourceEpoch + 1, ct);
-        await txTgt.CommitAsync(ct);
-        await txSrc.CommitAsync(ct);
+
+        await using (var txSrc = await connSrc.BeginTransactionAsync(ct))
+        await using (var txTgt = await connTgt.BeginTransactionAsync(ct))
+        {
+            bool prepared = await WorkflowKernel.PrepareBucketMoveAsync(txSrc, bucketId, sourceEpoch, targetCell, ct);
+            if (!prepared)
+            {
+                return false;
+            }
+
+            BucketSnapshotBundle snap = await WorkflowKernel.SealBucketSourceAsync(txSrc, txSrc, bucketId, sourceCell, sourceEpoch, ct);
+            await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTgt, txSrc, targetCell, snap, ct);
+            (bool decided, _, _) = await WorkflowKernel.DecideBucketMoveCasAsync(txSrc, bucketId, sourceEpoch, targetCell, snap.SnapshotDigest, ct);
+            if (!decided)
+            {
+                return false;
+            }
+
+            await txTgt.CommitAsync(ct);
+            await txSrc.CommitAsync(ct);
+        }
+
+        await using var txDirVerify = await connSrc.BeginTransactionAsync(ct);
+        await using var txEnable = await connTgt.BeginTransactionAsync(ct);
+        await WorkflowKernel.EnableBucketTargetAsync(txEnable, txDirVerify, bucketId, targetCell, sourceEpoch + 1, ct);
+        await txEnable.CommitAsync(ct);
+        await txDirVerify.CommitAsync(ct);
+        return true;
     }
 
     internal static async Task SeedEscrowPoolAsync(
@@ -1045,28 +1135,39 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         CancellationToken ct)
     {
         Exception? lastError = null;
-        for (int attempt = 1; attempt <= Math.Max(1, maxAttempts); attempt++)
+        int limit = Math.Max(1, maxAttempts);
+        for (int attempt = 1; attempt <= limit; attempt++)
         {
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, uri)
                 {
                     Version = HttpVersion.Version20,
-                    VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
                     Content = JsonContent.Create(payload),
                 };
 
                 using HttpResponseMessage response = await this.httpClient.SendAsync(request, ct);
-                if ((int)response.StatusCode >= 500 && attempt < maxAttempts)
+                if ((int)response.StatusCode >= 500 && attempt < limit)
                 {
                     await Task.Delay(25 * attempt, ct);
                     continue;
                 }
 
+                if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Conflict or HttpStatusCode.Gone))
+                {
+                    throw new HttpRequestException(
+                        $"Cross-domain relay received HTTP {(int)response.StatusCode} ({response.StatusCode}).",
+                        inner: null,
+                        statusCode: response.StatusCode);
+                }
+
                 TResponse? body = await response.Content.ReadFromJsonAsync<TResponse>(cancellationToken: ct);
                 return (response.StatusCode, body ?? throw new JsonException("Empty cross-domain relay response body."));
             }
-            catch (HttpRequestException ex) when (attempt < maxAttempts)
+            catch (Exception ex) when (attempt < limit &&
+                ((ex is HttpRequestException httpEx && (httpEx.StatusCode is null || (int)httpEx.StatusCode >= 500)) ||
+                 (ex is OperationCanceledException && !ct.IsCancellationRequested)))
             {
                 lastError = ex;
                 await Task.Delay(25 * attempt, ct);

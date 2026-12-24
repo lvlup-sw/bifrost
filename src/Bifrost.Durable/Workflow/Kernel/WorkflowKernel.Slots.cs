@@ -1463,7 +1463,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             if (entry.Continuation.HasDispatch && entry.Continuation.NextNode is not null)
             {
                 stagedJsons[i] = entry.Continuation.StagedJson;
-                if (entry.Continuation.CanDirect)
+                if (!this.AdmitThroughAllocatorOnly && entry.Continuation.CanDirect)
                 {
                     canDirect[i] = true;
                     directCandidateCount++;

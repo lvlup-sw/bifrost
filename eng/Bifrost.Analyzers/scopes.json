@@ -71,6 +71,7 @@
               "bifrost_server.hand_off_lease_compact_v1",
               "bifrost_server.hand_off_lease_v2",
               "bifrost_server.hand_off_v2",
+              "bifrost_server.kernel_side_records_v1",
               "bifrost_server.migrate_run_v1",
               "bifrost_server.park_carrier_v1",
               "bifrost_server.park_timed_wait_v1",
@@ -175,6 +176,7 @@
             ],
             "Bifrost.Server.OperationsStore": [
               "bifrost_allocation.attempt_event",
+              "bifrost_allocation.claim_replica",
               "bifrost_allocation.coordinator_record",
               "bifrost_allocation.generation",
               "bifrost_allocation.inline_operation",

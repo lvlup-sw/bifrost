@@ -34,7 +34,9 @@ public sealed class PortableProgramCacheTests
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var rule = document.RootElement.GetProperty("rules").EnumerateArray()
             .Single(static item => item.GetProperty("name").GetString() == "ProgramCacheEvictions");
-        return (rule.GetProperty("instrument").GetString()!, rule.GetProperty("threshold").GetDouble());
+        string instrument = rule.GetProperty("instrument").GetString()
+            ?? throw new InvalidOperationException("The ProgramCacheEvictions rule has no instrument string.");
+        return (instrument, rule.GetProperty("threshold").GetDouble());
     }
 
     private static readonly PortableProgramCacheLimits Roomy = new(1L << 30, 1L << 30);

@@ -71,8 +71,12 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             appA = await StartServerAsync(dsSource, dsSource, "cell-a", endpoints, ct);
             Uri uriA = new(appA.Urls.First());
 
-            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
-            using var http = new HttpClient(handler);
+            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true };
+            using var http = new HttpClient(handler)
+            {
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
             var relay = new CrossDomainHttpRelayClient(http);
 
             Guid runId = Guid.CreateVersion7();
@@ -114,17 +118,43 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await Assert.That(rb2.Status).IsEqualTo((short)2);
             await Assert.That(rConf).IsEqualTo(HttpStatusCode.Conflict);
 
-            using (var reqOk = new HttpRequestMessage(HttpMethod.Get, new Uri(uriA, "/bucket-probe")))
+            using (var missingEpoch = new HttpRequestMessage(HttpMethod.Get, new Uri(uriB, "/bucket-probe"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            })
+            {
+                missingEpoch.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-http-1");
+                using HttpResponseMessage resp = await http.SendAsync(missingEpoch, ct);
+                await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+            }
+
+            using (var reqOk = new HttpRequestMessage(HttpMethod.Get, new Uri(uriA, "/bucket-probe"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            })
             {
                 reqOk.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-http-1");
                 reqOk.Headers.Add(CrossDomainRelayAndEpochRouting.BucketEpochHeader, "1");
                 using HttpResponseMessage resp = await http.SendAsync(reqOk, ct);
                 await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                await Assert.That(resp.Version).IsEqualTo(HttpVersion.Version20);
             }
 
-            await CrossDomainRelayAndEpochRouting.ExecuteBucketMoveAsync(dsSource, dsTarget, "bucket-http-1", "cell-a", "cell-b", 1, ct);
+            bool rejectedMove = await CrossDomainRelayAndEpochRouting.ExecuteBucketMoveAsync(
+                dsSource, dsTarget, "bucket-http-1", "cell-a", "cell-b", sourceEpoch: 99, ct);
+            await Assert.That(rejectedMove).IsFalse();
 
-            using (var staleOnA = new HttpRequestMessage(HttpMethod.Get, new Uri(uriA, "/bucket-probe")))
+            bool moved = await CrossDomainRelayAndEpochRouting.ExecuteBucketMoveAsync(
+                dsSource, dsTarget, "bucket-http-1", "cell-a", "cell-b", 1, ct);
+            await Assert.That(moved).IsTrue();
+
+            using (var staleOnA = new HttpRequestMessage(HttpMethod.Get, new Uri(uriA, "/bucket-probe"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            })
             {
                 staleOnA.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-http-1");
                 staleOnA.Headers.Add(CrossDomainRelayAndEpochRouting.BucketEpochHeader, "1");
@@ -134,7 +164,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await Assert.That(resp.Headers.GetValues(CrossDomainRelayAndEpochRouting.CurrentOwnerHeader).Single()).IsEqualTo("cell-b");
             }
 
-            using (var staleOnB = new HttpRequestMessage(HttpMethod.Get, new Uri(uriB, "/bucket-probe")))
+            using (var staleOnB = new HttpRequestMessage(HttpMethod.Get, new Uri(uriB, "/bucket-probe"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            })
             {
                 staleOnB.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-http-1");
                 staleOnB.Headers.Add(CrossDomainRelayAndEpochRouting.BucketEpochHeader, "1");
@@ -142,7 +176,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
             }
 
-            using (var freshOnB = new HttpRequestMessage(HttpMethod.Get, new Uri(uriB, "/bucket-probe")))
+            using (var freshOnB = new HttpRequestMessage(HttpMethod.Get, new Uri(uriB, "/bucket-probe"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            })
             {
                 freshOnB.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-http-1");
                 freshOnB.Headers.Add(CrossDomainRelayAndEpochRouting.BucketEpochHeader, "2");
@@ -207,7 +245,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 new WebApplicationOptions { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development });
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
-                kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+                kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
             });
             builder.Services.AddBifrostServer(ds, opts =>
             {
@@ -225,8 +263,13 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await app.StartAsync(ct);
 
             string baseUrl = app.Urls.First();
-            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
-            using var client = new HttpClient(handler) { BaseAddress = new Uri(baseUrl) };
+            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true };
+            using var client = new HttpClient(handler)
+            {
+                BaseAddress = new Uri(baseUrl),
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
 
             using HttpResponseMessage dirResp = await client.GetAsync("/bifrost/v1/buckets/bucket-default-1/directory", ct);
             await Assert.That(dirResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -237,7 +280,20 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 ct);
             await Assert.That(moveResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-            using var staleReq = new HttpRequestMessage(HttpMethod.Get, "/bifrost/v1/buckets/bucket-default-1/directory");
+            using var missingEpochReq = new HttpRequestMessage(HttpMethod.Get, "/bifrost/v1/buckets/bucket-default-1/directory")
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            missingEpochReq.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-default-1");
+            using HttpResponseMessage missingEpochResp = await client.SendAsync(missingEpochReq, ct);
+            await Assert.That(missingEpochResp.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+            using var staleReq = new HttpRequestMessage(HttpMethod.Get, "/bifrost/v1/buckets/bucket-default-1/directory")
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
             staleReq.Headers.Add(CrossDomainRelayAndEpochRouting.BucketIdHeader, "bucket-default-1");
             staleReq.Headers.Add(CrossDomainRelayAndEpochRouting.BucketEpochHeader, "1");
             using HttpResponseMessage fencedResp = await client.SendAsync(staleReq, ct);
@@ -551,7 +607,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
@@ -684,7 +740,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         {
             BaseAddress = baseUri,
             DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
         client.DefaultRequestHeaders.Add("X-Bifrost-Tenant", tenant);
         return client;
@@ -717,7 +773,9 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         JsonElement el = envelope.Payload is JsonElement existing
             ? existing
             : JsonSerializer.SerializeToElement(envelope.Payload, WireJson);
-        return JsonSerializer.Deserialize<XdomFlowState>(el.GetRawText(), WireJson)!.CompletedSteps;
+        var state = JsonSerializer.Deserialize<XdomFlowState>(el.GetRawText(), WireJson)
+            ?? throw new InvalidOperationException("Missing XdomFlowState payload.");
+        return state.CompletedSteps;
     }
 
     private sealed record XdomFlowState(int OrderId, int CompletedSteps);
@@ -736,7 +794,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.ConfigureKestrel(options =>
         {
-            options.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http1AndHttp2);
+            options.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
         WebApplication app = builder.Build();
         app.UseBucketEpochRouting(controlDb, localCellId, cellEndpoints);

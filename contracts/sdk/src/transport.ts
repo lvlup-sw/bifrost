@@ -148,13 +148,38 @@ export function verifyTransport(
   return expected.length === provided.length && timingSafeEqual(expected, provided);
 }
 
-/** Reads a whole stream into one buffer. */
-export async function readAll(stream: AsyncIterable<Buffer | string>): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+/** The default byte limit of one inbound worker request or session command (16 MiB). */
+export const defaultMaxInboundBytes = 16 * 1024 * 1024;
+
+/** An inbound request or session command passed the byte limit of the worker. */
+export class RequestBodyTooLargeError extends RangeError {
+  /** The limit in bytes. */
+  readonly maxBytes: number;
+
+  /** Creates the error for one limit. */
+  constructor(maxBytes: number) {
+    super(`The inbound payload exceeds the ${maxBytes}-byte limit.`);
+    this.name = "RequestBodyTooLargeError";
+    this.maxBytes = maxBytes;
   }
-  return Buffer.concat(chunks);
+}
+
+/** Reads a whole stream into one buffer, refusing payloads larger than `maxBytes`. */
+export async function readAll(
+  stream: AsyncIterable<Buffer | string>,
+  maxBytes: number = defaultMaxInboundBytes,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const part = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    total += part.byteLength;
+    if (total > maxBytes) {
+      throw new RequestBodyTooLargeError(maxBytes);
+    }
+    chunks.push(part);
+  }
+  return Buffer.concat(chunks, total);
 }
 
 /**
@@ -222,8 +247,13 @@ export class Http2Peer {
     });
     return settled.finally(() => {
       this.pending -= 1;
-      if (this.pending === 0 && !session.destroyed) {
-        session.unref();
+      if (this.pending === 0) {
+        if (!session.destroyed) {
+          session.unref();
+        }
+        if (this.session !== undefined && this.session !== session && !this.session.destroyed) {
+          this.session.unref();
+        }
       }
     });
   }
@@ -261,5 +291,5 @@ export class Http2Peer {
 export function routePath(base: URL, prefix: string, route: string): string {
   const basePath = base.pathname.replace(/\/+$/, "");
   const trimmed = prefix.replace(/^\/+|\/+$/g, "");
-  return `${basePath}/${trimmed}/${route}`;
+  return trimmed === "" ? `${basePath}/${route}` : `${basePath}/${trimmed}/${route}`;
 }

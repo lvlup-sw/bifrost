@@ -150,8 +150,16 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         reservation.Stop();
         var serverBaseUri = new Uri($"http://127.0.0.1:{port}");
         RunningApp companion = await beforeStart(serverBaseUri);
-        RunningApp host = await StartServerHostOnPortAsync(connectionString, port, configure);
-        return new ServerWithCompanion(host, companion);
+        try
+        {
+            RunningApp host = await StartServerHostOnPortAsync(connectionString, port, configure);
+            return new ServerWithCompanion(host, companion);
+        }
+        catch
+        {
+            await companion.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<RunningApp> StartServerHostOnPortAsync(
@@ -173,9 +181,17 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             configure(opts);
         });
         var app = builder.Build();
-        app.MapBifrostServer();
-        await app.StartAsync();
-        return new RunningApp(app, new Uri(app.Urls.First()));
+        try
+        {
+            app.MapBifrostServer();
+            await app.StartAsync();
+            return new RunningApp(app, new Uri(app.Urls.First()));
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     private static X509Certificate2 CreateLoopbackCertificate(string subject)

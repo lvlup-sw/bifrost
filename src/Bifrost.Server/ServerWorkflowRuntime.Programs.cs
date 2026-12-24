@@ -53,8 +53,8 @@ public sealed partial class ServerWorkflowRuntime
     /// choose the first state, node or dispatch of the run.
     /// </remarks>
     /// <returns>The snapshot of the run, or null when no published program serves the workflow.</returns>
-    /// <exception cref="ArgumentException">The start carries a <c>precomputedStart</c> or names a deployment.</exception>
-    /// <exception cref="InvalidOperationException">The program is retired, has no such workflow, or the first state or the plan of the entry fails.</exception>
+    /// <exception cref="ArgumentException">The start carries a <c>precomputedStart</c>, names a deployment, requests an unknown version, or carries an invalid start state.</exception>
+    /// <exception cref="DeploymentConflictException">The program is retired and accepts no new starts.</exception>
     private async ValueTask<ServerWorkflowSnapshot?> TryStartPublishedAsync(
         string tenant,
         ServerWorkflowStartRequest request,
@@ -71,7 +71,7 @@ public sealed partial class ServerWorkflowRuntime
         var (published, activationId) = resolution.Match<(ResolvedProgram.Published?, string?)>(
             static (program, activation) => (program.Match<ResolvedProgram.Published?>(static _ => null, static found => found), activation),
             static () => (null, null),
-            () => throw new InvalidOperationException($"The program of the workflow '{request.WorkflowName}' is retired and starts no new run."));
+            () => throw new DeploymentConflictException($"The program of the workflow '{request.WorkflowName}' is retired and starts no new run."));
         if (published is null || activationId is null)
         {
             return null;
@@ -93,10 +93,10 @@ public sealed partial class ServerWorkflowRuntime
 
         var program = programs.Program(published);
         var table = program.Table(request.WorkflowName, request.WorkflowVersion)
-            ?? throw new InvalidOperationException($"The active program of the workflow '{request.WorkflowName}' has no version {request.WorkflowVersion}.");
+            ?? throw new ArgumentException($"The active program of the workflow '{request.WorkflowName}' has no version {request.WorkflowVersion}.", nameof(request));
         if (program.CheckStartState(request.WorkflowName, request.WorkflowVersion, validatedInitial.Payload) is { } fault)
         {
-            throw new InvalidOperationException(fault);
+            throw new ArgumentException(fault, nameof(request));
         }
 
         var run = program.Run(request.Scope, 1, request.WorkflowName, request.WorkflowVersion);

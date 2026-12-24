@@ -858,7 +858,8 @@ public sealed partial class ServerWorkflowRuntime
         var held = await ReviewResolution.ReadAsync(this.dataSource, string.Empty, key, cancellationToken);
         if (ReviewResolution.Precheck(held, request.ExpectedGeneration) is { } early)
         {
-            return await ReviewResolution.ReplayOrAsync(this.dataSource, key, ReviewResolution.MigrateAction, request.ExpectedGeneration, actor, early, cancellationToken);
+            return await ReviewResolution.ReplayOrAsync(
+                this.dataSource, key, ReviewResolution.MigrateAction, request.ExpectedGeneration, actor, request.TargetDigest, early, cancellationToken);
         }
 
         var published = this.Programs is { } programs
@@ -916,6 +917,7 @@ public sealed partial class ServerWorkflowRuntime
             ReviewResolution.MigrateAction,
             row,
             actor,
+            target.Digest,
             result,
             resolved =>
             {
@@ -929,7 +931,7 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>
     /// Abandons a run in review (<c>POST /bifrost/v1/workflows:abandon</c>, DR-5): it becomes <c>Cancelled</c> under the
     /// generation fence, with the actor and the reason, through <c>abandon_run_v1</c> in one exchange. The parent of a
-    /// child is released in the same commit. The call is refused while an effect permit of the generation is open.
+    /// child or of a fork arm is released in the same commit. The call is refused while an effect permit of the generation is open.
     /// </summary>
     /// <param name="tenant">The authorized tenant.</param>
     /// <param name="actor">The authenticated operator.</param>
@@ -947,10 +949,14 @@ public sealed partial class ServerWorkflowRuntime
         var held = await ReviewResolution.ReadAsync(this.dataSource, string.Empty, key, cancellationToken);
         if (ReviewResolution.Precheck(held, request.ExpectedGeneration) is { } early)
         {
-            return await ReviewResolution.ReplayOrAsync(this.dataSource, key, ReviewResolution.AbandonAction, request.ExpectedGeneration, actor, early, cancellationToken);
+            return await ReviewResolution.ReplayOrAsync(
+                this.dataSource, key, ReviewResolution.AbandonAction, request.ExpectedGeneration, actor, expectedTargetDigest: null, early, cancellationToken);
         }
 
         var row = held!;
+        var parent = EmbeddedWorkflowKernelStore.TryParseForkArmScope(key.Scope, out _, out Guid barrier, out int arm)
+            ? WorkflowKernel.ParentRelease.Arm(WorkflowKernel.VisitId.From(barrier), arm)
+            : WorkflowKernel.ParentRelease.FindChildLink;
         var result = await this.defaultLane.Kernel.AbandonRunAsync(
             new WorkflowKernel.RunAbandon(
                 key,
@@ -958,7 +964,7 @@ public sealed partial class ServerWorkflowRuntime
                 WorkflowKernel.RunRevision.From(row.Revision),
                 actor,
                 request.Reason,
-                WorkflowKernel.ParentRelease.FindChildLink),
+                parent),
             cancellationToken);
         return await ReviewResolution.FinishAsync(
             this.dataSource,
@@ -966,9 +972,15 @@ public sealed partial class ServerWorkflowRuntime
             ReviewResolution.AbandonAction,
             row,
             actor,
+            expectedTargetDigest: null,
             result,
             resolved =>
             {
+                if (resolved.ParentReleased)
+                {
+                    this.ArmLocalWakeTimer(resolved.Now, notifyPeers: true);
+                }
+
                 this.PulseAttachWaiters(key.Tenant, key.WorkflowName, key.WorkflowVersion, key.Scope);
                 return new DurableReviewResolved(row.RunId, resolved.Generation.Value, null, null, false, resolved.ParentReleased);
             },

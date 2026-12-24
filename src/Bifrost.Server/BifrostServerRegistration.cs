@@ -425,6 +425,10 @@ public static class BifrostServerRegistration
             {
                 return Results.BadRequest(new { error = invalid.Message });
             }
+            catch (DeploymentConflictException conflict)
+            {
+                return Results.Conflict(new { error = conflict.Message });
+            }
             catch (InvalidOperationException error)
             {
                 return Results.Conflict(new { error = error.Message });
@@ -1459,6 +1463,7 @@ public static class BifrostServerRegistration
                 options.HandlerUnaryTimeout)
             {
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerDeploymentRegistry>() ?? (ILogger)NullLogger.Instance,
+                Programs = provider.GetRequiredService<ServerProgramPlanner>(),
             };
         });
 
@@ -1551,7 +1556,7 @@ public static class BifrostServerRegistration
             var client = new HttpClient(handler, disposeHandler: true)
             {
                 DefaultRequestVersion = HttpVersion.Version20,
-                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
             return new CrossDomainHttpRelayClient(client, ownsClient: true);
         });
@@ -1924,14 +1929,17 @@ public static class BifrostServerRegistration
         if (options.HandlerHttpMessageHandlerFactory is not null)
         {
             handler = options.HandlerHttpMessageHandlerFactory();
-            switch (handler)
+            for (HttpMessageHandler? current = handler; current is not null; current = (current as DelegatingHandler)?.InnerHandler)
             {
-                case SocketsHttpHandler { AllowAutoRedirect: true } custom:
-                    custom.AllowAutoRedirect = false;
-                    break;
-                case HttpClientHandler { AllowAutoRedirect: true } custom:
-                    custom.AllowAutoRedirect = false;
-                    break;
+                switch (current)
+                {
+                    case SocketsHttpHandler { AllowAutoRedirect: true } custom:
+                        custom.AllowAutoRedirect = false;
+                        break;
+                    case HttpClientHandler { AllowAutoRedirect: true } custom:
+                        custom.AllowAutoRedirect = false;
+                        break;
+                }
             }
         }
         else

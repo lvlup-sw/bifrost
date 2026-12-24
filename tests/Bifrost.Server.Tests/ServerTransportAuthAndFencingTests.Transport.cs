@@ -303,9 +303,17 @@ public sealed partial class ServerTransportAuthAndFencingTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
         var app = builder.Build();
-        map(app);
-        await app.StartAsync();
-        return new RunningApp(app, new Uri(app.Urls.First()));
+        try
+        {
+            map(app);
+            await app.StartAsync();
+            return new RunningApp(app, new Uri(app.Urls.First()));
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<RunningApp> StartKeyedSdkWorkerAsync(
@@ -335,9 +343,17 @@ public sealed partial class ServerTransportAuthAndFencingTests
                     ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false }))
                 .AddRawJobHandler("secure-job", 1, (_, _, _) => ValueTask.FromResult(JsonSerializerElementOk())));
         var app = builder.Build();
-        app.MapBifrostHandlerSdk();
-        await app.StartAsync();
-        return new RunningApp(app, new Uri(app.Urls.First()));
+        try
+        {
+            app.MapBifrostHandlerSdk();
+            await app.StartAsync();
+            return new RunningApp(app, new Uri(app.Urls.First()));
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     private static System.Text.Json.JsonElement JsonSerializerElementOk() =>

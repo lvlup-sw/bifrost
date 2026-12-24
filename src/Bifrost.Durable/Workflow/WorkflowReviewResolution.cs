@@ -196,7 +196,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         var held = await ReviewResolution.ReadAsync(transactions.DataSource, schema, key, cancellationToken);
         if (ReviewResolution.Precheck(held, run.Generation) is { } early)
         {
-            return await ReviewResolution.ReplayOrAsync(transactions.DataSource, key, ReviewResolution.MigrateAction, run.Generation, request.Actor, early, cancellationToken);
+            return await ReviewResolution.ReplayOrAsync(
+                transactions.DataSource, key, ReviewResolution.MigrateAction, run.Generation, request.Actor, request.TargetDigest, early, cancellationToken);
         }
 
         var target = activations.Activations.FirstOrDefault(activation => string.Equals(activation.Manifest.GraphDigest, request.TargetDigest, StringComparison.Ordinal));
@@ -246,6 +247,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ReviewResolution.MigrateAction,
             row,
             request.Actor,
+            target.Manifest.GraphDigest,
             result,
             resolved =>
             {
@@ -268,7 +270,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         var held = await ReviewResolution.ReadAsync(transactions.DataSource, schema, key, cancellationToken);
         if (ReviewResolution.Precheck(held, run.Generation) is { } early)
         {
-            return await ReviewResolution.ReplayOrAsync(transactions.DataSource, key, ReviewResolution.AbandonAction, run.Generation, request.Actor, early, cancellationToken);
+            return await ReviewResolution.ReplayOrAsync(
+                transactions.DataSource, key, ReviewResolution.AbandonAction, run.Generation, request.Actor, expectedTargetDigest: null, early, cancellationToken);
         }
 
         var row = held!;
@@ -288,6 +291,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ReviewResolution.AbandonAction,
             row,
             request.Actor,
+            expectedTargetDigest: null,
             result,
             resolved =>
             {
@@ -358,18 +362,26 @@ internal static class ReviewResolution
     /// <param name="action">The action of the operator event.</param>
     /// <param name="expectedGeneration">The generation that the operator expects.</param>
     /// <param name="actor">The operator.</param>
-    /// <param name="refusal">The refusal when no such command applied.</param>
+    /// <param name="expectedTargetDigest">For a migration, the target digest that the retry requests; null for an abandon.</param>
+    /// <param name="refusal">The refusal when no matching command applied.</param>
     /// <param name="cancellationToken">A token that cancels the read.</param>
     /// <returns>The result.</returns>
     internal static async Task<DurableReviewResolution> ReplayOrAsync(
-        NpgsqlDataSource source, WorkflowKernel.RunKey run, string action, long expectedGeneration, string actor, DurableReviewRefusal refusal, CancellationToken cancellationToken)
+        NpgsqlDataSource source,
+        WorkflowKernel.RunKey run,
+        string action,
+        long expectedGeneration,
+        string actor,
+        string? expectedTargetDigest,
+        DurableReviewRefusal refusal,
+        CancellationToken cancellationToken)
     {
         if (refusal.Kind is DurableReviewRefusalKind.NotFound)
         {
             return new DurableReviewResolution.Refused(refusal);
         }
 
-        return await WorkflowKernel.ReadOperatorReplayAsync(source, run, action, expectedGeneration, actor, cancellationToken) is { } replayed
+        return await WorkflowKernel.ReadOperatorReplayAsync(source, run, action, expectedGeneration, actor, expectedTargetDigest, cancellationToken) is { } replayed
             ? new DurableReviewResolution.Resolved(replayed)
             : new DurableReviewResolution.Refused(refusal);
     }
@@ -380,6 +392,7 @@ internal static class ReviewResolution
     /// <param name="action">The action of the operator event.</param>
     /// <param name="run">The run that the host read.</param>
     /// <param name="actor">The operator.</param>
+    /// <param name="expectedTargetDigest">For a migration, the target digest that the command requested; null for an abandon.</param>
     /// <param name="result">The result of the kernel call.</param>
     /// <param name="applied">Makes the answer of an applied call and wakes the host.</param>
     /// <param name="cancellationToken">A token that cancels a read.</param>
@@ -390,6 +403,7 @@ internal static class ReviewResolution
         string action,
         ReviewRun run,
         string actor,
+        string? expectedTargetDigest,
         WorkflowKernel.ReviewResolutionResult result,
         Func<WorkflowKernel.ResolvedRun, DurableReviewResolved> applied,
         CancellationToken cancellationToken) =>
@@ -401,9 +415,9 @@ internal static class ReviewResolution
                 DurableReviewRefusalKind.Conflict, "The target program is retired, the run left review, or an effect permit of the generation is open.")),
             notFound: static () => Task.FromResult(Refuse(DurableReviewRefusalKind.NotFound, "The run or the target program does not exist.")),
             superseded: () => ReplayOrAsync(
-                source, key, action, run.Generation, actor, new(DurableReviewRefusalKind.Superseded, "The generation of the run moved."), cancellationToken),
+                source, key, action, run.Generation, actor, expectedTargetDigest, new(DurableReviewRefusalKind.Superseded, "The generation of the run moved."), cancellationToken),
             terminal: () => ReplayOrAsync(
-                source, key, action, run.Generation, actor, new(DurableReviewRefusalKind.NotInReview, "The run is in a final state."), cancellationToken),
+                source, key, action, run.Generation, actor, expectedTargetDigest, new(DurableReviewRefusalKind.NotInReview, "The run is in a final state."), cancellationToken),
             invalid: static invalid => Task.FromResult(Refuse(DurableReviewRefusalKind.Invalid, invalid.Reason)));
 
     /// <summary>

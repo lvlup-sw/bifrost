@@ -334,3 +334,112 @@ test("the client checks each answer with the contract schema and reports a refus
     },
   );
 });
+
+test("inbound body limits reject oversized execute and session payloads with 413", async () => {
+  const jobs = [{ contract: contractOf("echo"), run: (input) => input }];
+  await withWorker({ jobs, maxInboundBytes: 128 }, async (url) => {
+    const oversized = attempt({ jobName: "echo", input: { pad: "x".repeat(256) } });
+    const execReply = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: oversized });
+    assert.equal(execReply.status, 413);
+    const sessReply = await exchange(url, "POST", "/bifrost/v1/steps:session", { body: oversized });
+    assert.equal(sessReply.status, 413);
+  });
+});
+
+test("session streams preserve multi-byte UTF-8 characters split across chunks", async () => {
+  const jobs = [{ contract: contractOf("echo"), run: (input) => input }];
+  await withWorker({ jobs }, async (url) => {
+    const line = Buffer.from(attempt({ jobName: "echo", input: { greeting: "héllo 🚀 世界" } }) + "\n", "utf8");
+    const splitAt = line.indexOf(Buffer.from("🚀", "utf8")) + 2;
+    const reply = await new Promise((resolve, reject) => {
+      const session = connect(url);
+      session.on("error", reject);
+      const stream = session.request({ ":method": "POST", ":path": "/bifrost/v1/steps:session" });
+      let status = 0;
+      let text = "";
+      stream.on("response", (response) => (status = response[":status"]));
+      stream.on("data", (chunk) => (text += chunk.toString("utf8")));
+      stream.on("end", () => {
+        session.close();
+        resolve({ status, frames: text.trim().split("\n").map((item) => JSON.parse(item)) });
+      });
+      stream.write(line.subarray(0, splitAt));
+      setTimeout(() => stream.end(line.subarray(splitAt)), 10);
+    });
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.frames.at(-1).result, { greeting: "héllo 🚀 世界" });
+  });
+});
+
+test("an expired deadline does not invoke job.run", async () => {
+  let invoked = 0;
+  const jobs = [
+    {
+      contract: contractOf("late"),
+      run: () => {
+        invoked += 1;
+        return { ok: true };
+      },
+    },
+  ];
+  await withWorker({ jobs }, async (url, worker) => {
+    const expired = new Date(Date.now() - 5000).toISOString();
+    const reply = await exchange(url, "POST", "/bifrost/v1/steps:execute", {
+      body: attempt({ jobName: "late", deadlineUtc: expired }),
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.frames.at(-1).outcome, "failed");
+    assert.equal(reply.frames.at(-1).failureCode, "DeadlineExceededError");
+    assert.equal(invoked, 0);
+    assert.equal(worker.counters.expiredAttempts, 1);
+  });
+});
+
+test("concurrent memo calls share one in-flight computation, clear failures, and work with a root server prefix", async () => {
+  let callsToCompute = 0;
+  let failFirst = true;
+  const jobs = [
+    {
+      contract: contractOf("shared"),
+      run: async (_, context) => {
+        await assert.rejects(
+          context.memo("once", async () => {
+            callsToCompute += 1;
+            if (failFirst) {
+              failFirst = false;
+              throw new Error("transient");
+            }
+            return 99;
+          }),
+          /transient/,
+        );
+        const [a, b] = await Promise.all([
+          context.memo("once", async () => {
+            callsToCompute += 1;
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            return 42;
+          }, { schemaId: "n.v1" }),
+          context.memo("once", async () => {
+            callsToCompute += 1;
+            return 77;
+          }, { schemaId: "n.v1" }),
+        ]);
+        return { a, b, callsToCompute };
+      },
+    },
+  ];
+  await withServer(
+    { "memos:write": (request) => [200, { value: request.value, schemaId: request.schemaId }] },
+    async (serverUrl, serverCalls) => {
+      await withWorker({ jobs, serverUrl, serverApiPrefix: "/" }, async (url) => {
+        const reply = await exchange(url, "POST", "/bifrost/v1/steps:execute", {
+          body: attempt({ jobName: "shared" }),
+        });
+        assert.equal(reply.status, 200);
+        assert.deepEqual(reply.frames.at(-1).result, { a: 42, b: 42, callsToCompute: 2 });
+        assert.equal(serverCalls.length, 1);
+        assert.equal(serverCalls[0].headers[":path"], "/memos:write");
+      });
+    },
+  );
+});

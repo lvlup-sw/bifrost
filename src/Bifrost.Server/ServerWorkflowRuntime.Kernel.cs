@@ -36,7 +36,13 @@ public sealed partial class ServerWorkflowRuntime
     internal bool AdmitThroughAllocatorOnly
     {
         get => this.kernel.AdmitThroughAllocatorOnly;
-        set => this.kernel.AdmitThroughAllocatorOnly = value;
+        set
+        {
+            foreach (var lane in this.lanes)
+            {
+                lane.Kernel.AdmitThroughAllocatorOnly = value;
+            }
+        }
     }
 
     internal bool QueueDeniedStarts

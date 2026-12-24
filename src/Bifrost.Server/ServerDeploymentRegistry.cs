@@ -185,6 +185,9 @@ internal abstract class JobRoute
         /// <summary>Gets the deployment that serves the step.</summary>
         internal string DeploymentId { get; } = deploymentId;
 
+        /// <summary>Gets a value indicating whether the step routes to the run's own pinned deployment.</summary>
+        internal bool IsRunDeployment => runDeployment;
+
         internal override T Match<T>(Func<string, bool, T> routed, Func<T> unregistered, Func<JobRouteRefusal, T> refused) =>
             routed(this.DeploymentId, runDeployment);
     }
@@ -283,10 +286,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private long endpointRebuildCount;
     private long databaseSyncQueryCount;
 
+    private ServerProgramPlanner? fallbackPrograms;
+
     internal Func<long> TimestampProvider { get; set; } = Stopwatch.GetTimestamp;
 
     /// <summary>Gets or sets the logger that reports a quarantined deployment. The server registration sets it.</summary>
     internal ILogger Logger { get; set; } = NullLogger.Instance;
+
+    /// <summary>Gets the planner of published format 4 programs, or null when not wired by DI.</summary>
+    internal ServerProgramPlanner? Programs { get; init; }
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -646,8 +654,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
 
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
+        var list = new List<ServerDeploymentStatus>(1);
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var cmd = new NpgsqlCommand(
             """
             SELECT d.deployment_id,
                    d.deployment_name,
@@ -674,13 +683,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
             FROM bifrost_server.deployment AS d
             WHERE d.tenant = $1 AND d.deployment_id = $2
             """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(deploymentId);
-
-        var list = new List<ServerDeploymentStatus>(1);
-        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+            conn))
         {
+            cmd.Parameters.AddWithValue(tenant);
+            cmd.Parameters.AddWithValue(deploymentId);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
                 return null;
@@ -689,7 +697,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             list.Add(await ReadDeploymentStatusRowAsync(tenant, reader, cancellationToken));
         }
 
-        await this.CompleteStatusesAsync(conn, tenant, list, cancellationToken);
+        await this.CompleteStatusesAsync(tenant, list, cancellationToken);
         return list[0];
     }
 
@@ -704,8 +712,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         var list = new List<ServerDeploymentStatus>();
 
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var cmd = new NpgsqlCommand(
             """
             SELECT d.deployment_id,
                    d.deployment_name,
@@ -733,18 +741,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
             WHERE d.tenant = $1
             ORDER BY d.registered_at DESC
             """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-
-        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+            conn))
         {
+            cmd.Parameters.AddWithValue(tenant);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 list.Add(await ReadDeploymentStatusRowAsync(tenant, reader, cancellationToken));
             }
         }
 
-        await this.CompleteStatusesAsync(conn, tenant, list, cancellationToken);
+        await this.CompleteStatusesAsync(tenant, list, cancellationToken);
         return list;
     }
 
@@ -886,9 +894,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
     {
         string jobKey = this.VersionedKey(jobName, jobVersion);
         var route = this.RouteStep(tenant, runDeploymentId, jobKey);
-        return route is JobRoute.Routed || !this.ShouldSyncTenantFromDatabase()
-            ? new ValueTask<JobRoute>(route ?? JobRoute.Unregistered.Instance)
-            : this.RouteStepAfterMissAsync(tenant, runDeploymentId, jobKey, route, cancellationToken);
+        if (route is JobRoute.Routed { IsRunDeployment: true } || !this.ShouldSyncTenantFromDatabase())
+        {
+            return new ValueTask<JobRoute>(route ?? JobRoute.Unregistered.Instance);
+        }
+
+        if (route is JobRoute.Routed && this.IsTenantFreshForCachedResolution(tenant))
+        {
+            return new ValueTask<JobRoute>(route);
+        }
+
+        return this.RouteStepAfterMissAsync(tenant, runDeploymentId, jobKey, route, cancellationToken);
     }
 
     private async ValueTask<JobRoute> RouteStepAfterMissAsync(
@@ -899,7 +915,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         CancellationToken cancellationToken)
     {
         string negativeKey = cached is null ? runDeploymentId : string.Concat("step\n", runDeploymentId, "\n", jobKey);
-        if (this.IsNegativeEntryFresh(tenant, negativeKey))
+        if (cached is not JobRoute.Routed && this.IsNegativeEntryFresh(tenant, negativeKey))
         {
             return cached ?? JobRoute.Unregistered.Instance;
         }
@@ -970,9 +986,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
             route = this.RouteByContractLocked(tenant, jobKey, pinned);
         }
 
-        return route is JobRoute.Routed || !this.ShouldSyncTenantFromDatabase()
-            ? new ValueTask<JobRoute>(route)
-            : this.RoutePortableStepAfterMissAsync(tenant, jobKey, pinned, route, cancellationToken);
+        if (!this.ShouldSyncTenantFromDatabase() || (route is JobRoute.Routed && this.IsTenantFreshForCachedResolution(tenant)))
+        {
+            return new ValueTask<JobRoute>(route);
+        }
+
+        return this.RoutePortableStepAfterMissAsync(tenant, jobKey, pinned, route, cancellationToken);
     }
 
     private async ValueTask<JobRoute> RoutePortableStepAfterMissAsync(
@@ -983,7 +1002,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         CancellationToken cancellationToken)
     {
         string negativeKey = string.Concat("program\n", jobKey, "\n", pinned.RequestSchemaDigest, "\n", pinned.ResultSchemaDigest);
-        if (this.IsNegativeEntryFresh(tenant, negativeKey))
+        if (cached is not JobRoute.Routed && this.IsNegativeEntryFresh(tenant, negativeKey))
         {
             return cached;
         }
@@ -1560,7 +1579,6 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// contract. The positions of the unfinished runs are read once, and only when a row would be safe to retire.
     /// </summary>
     private async Task CompleteStatusesAsync(
-        NpgsqlConnection conn,
         string tenant,
         List<ServerDeploymentStatus> statuses,
         CancellationToken cancellationToken)
@@ -1572,9 +1590,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
         var positions = new List<RunPosition>();
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var cmd = new NpgsqlCommand(
             """
-            SELECT DISTINCT deployment_id, workflow_name, workflow_version, current_node
+            SELECT DISTINCT deployment_id, graph_digest, workflow_name, workflow_version, current_node
             FROM bifrost_server.workflow_run
             WHERE tenant = $1 AND status = ANY($2)
             """,
@@ -1585,10 +1604,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
+                string wfName = reader.GetString(2);
+                int wfVersion = reader.GetInt32(3);
                 positions.Add(new RunPosition(
                     reader.GetString(0),
-                    FormatVersionedKey(reader.GetString(1), reader.GetInt32(2)),
-                    await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetString(3)));
+                    reader.GetString(1),
+                    wfName,
+                    wfVersion,
+                    FormatVersionedKey(wfName, wfVersion),
+                    await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4)));
             }
         }
 
@@ -1597,11 +1621,33 @@ public sealed class ServerDeploymentRegistry : IDisposable
             return;
         }
 
+        Dictionary<(string DeploymentId, string GraphDigest), PinnedProgramContracts?>? programContracts = null;
+        foreach (var position in positions)
+        {
+            if (!ServerProgramPlanner.IsProgramDeployment(position.DeploymentId))
+            {
+                continue;
+            }
+
+            programContracts ??= new();
+            var key = (position.DeploymentId, position.GraphDigest);
+            if (programContracts.ContainsKey(key))
+            {
+                continue;
+            }
+
+            var planner = this.Programs ?? (this.fallbackPrograms ??= new ServerProgramPlanner(new ProgramRegistry(this.dataSource, policy: null)));
+            ServerProgram? program = planner.TryGetPinned(tenant, position.DeploymentId, position.GraphDigest, out var held)
+                ? held
+                : await planner.ResolvePinnedAsync(tenant, position.DeploymentId, position.GraphDigest, cancellationToken);
+            programContracts[key] = program is null ? null : BuildPinnedProgramContracts(program);
+        }
+
         lock (this.routingGate)
         {
             for (int i = 0; i < statuses.Count; i++)
             {
-                if (statuses[i].IsSafeToRetire && this.BlocksRetirementLocked(tenant, statuses[i].DeploymentId, positions))
+                if (statuses[i].IsSafeToRetire && this.BlocksRetirementLocked(tenant, statuses[i].DeploymentId, positions, programContracts))
                 {
                     statuses[i] = statuses[i] with { IsSafeToRetire = false };
                 }
@@ -1609,12 +1655,31 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
     }
 
+    private static PinnedProgramContracts BuildPinnedProgramContracts(ServerProgram program)
+    {
+        var contracts = new Dictionary<string, JobContract>(StringComparer.Ordinal);
+        foreach (var job in program.Activation.Coordinator.Jobs)
+        {
+            if (program.JobContract(job.Key.Name, job.Key.Version) is { } jc)
+            {
+                contracts[FormatVersionedKey(job.Key.Name, job.Key.Version)] =
+                    new JobContract(jc.RequestSchemaId, jc.RequestSchemaDigest, jc.ResultSchemaId, jc.ResultSchemaDigest);
+            }
+        }
+
+        return new PinnedProgramContracts(program, contracts);
+    }
+
     /// <summary>
     /// Decides whether an unfinished run still needs the deployment: the run can reach a job that the deployment
     /// serves, the run pins a contract for it, the run's own deployment does not serve it, and no other deployment
     /// that is not draining serves it with the pinned contract.
     /// </summary>
-    private bool BlocksRetirementLocked(string tenant, string deploymentId, List<RunPosition> positions)
+    private bool BlocksRetirementLocked(
+        string tenant,
+        string deploymentId,
+        List<RunPosition> positions,
+        Dictionary<(string DeploymentId, string GraphDigest), PinnedProgramContracts?>? programContracts)
     {
         if (!this.byId.TryGetValue((tenant, deploymentId), out var retiring) || retiring.ServedJobs.Count == 0)
         {
@@ -1623,14 +1688,47 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
         foreach (var position in positions)
         {
-            if (string.Equals(position.DeploymentId, deploymentId, StringComparison.Ordinal) ||
-                !this.byId.TryGetValue((tenant, position.DeploymentId), out var run) ||
+            if (string.Equals(position.DeploymentId, deploymentId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (ServerProgramPlanner.IsProgramDeployment(position.DeploymentId))
+            {
+                if (programContracts is null ||
+                    !programContracts.TryGetValue((position.DeploymentId, position.GraphDigest), out var resolvedProgram) ||
+                    resolvedProgram is null)
+                {
+                    return true;
+                }
+
+                if (resolvedProgram.Contracts.Count == 0)
+                {
+                    continue;
+                }
+
+                var table = resolvedProgram.Program.Table(position.WorkflowName, position.WorkflowVersion);
+                foreach (string jobKey in ReachableJobs(table, resolvedProgram.Contracts.Keys, position.Node, isPublishedProgram: true))
+                {
+                    if (retiring.ServedJobs.Contains(jobKey) &&
+                        resolvedProgram.Contracts.TryGetValue(jobKey, out var pinned) &&
+                        !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, deploymentId))
+                    {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!this.byId.TryGetValue((tenant, position.DeploymentId), out var run) ||
                 run.Contracts.Count == 0)
             {
                 continue;
             }
 
-            foreach (string jobKey in ReachableJobs(run, position))
+            run.Workflows.TryGetValue(position.WorkflowKey, out var runTable);
+            foreach (string jobKey in ReachableJobs(runTable, run.Contracts.Keys, position.Node, isPublishedProgram: false))
             {
                 if (retiring.ServedJobs.Contains(jobKey) &&
                     !run.ServedJobs.Contains(jobKey) &&
@@ -1674,13 +1772,17 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// does not name (a step that its worker dispatches, or a child workflow), or a position that the graph does not
     /// know, can reach every job that the run pins, so all of them count.
     /// </summary>
-    private static IEnumerable<string> ReachableJobs(CachedDeployment run, RunPosition position)
+    private static IEnumerable<string> ReachableJobs(
+        WorkflowTransitionTable? table,
+        ICollection<string> allPinnedJobs,
+        string? currentNode,
+        bool isPublishedProgram)
     {
-        if (position.Node is not { } start ||
-            !run.Workflows.TryGetValue(position.WorkflowKey, out var table) ||
+        if (currentNode is not { } start ||
+            table is null ||
             !table.Nodes.ContainsKey(start))
         {
-            return run.Contracts.Keys;
+            return allPinnedJobs;
         }
 
         var jobs = new HashSet<string>(StringComparer.Ordinal);
@@ -1706,9 +1808,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
             {
                 jobs.Add(FormatVersionedKey(dispatch.Job.Name, dispatch.Job.Version));
             }
-            else if (node.Kind is NodeKind.Step or NodeKind.Subworkflow)
+            else if (node.Kind == NodeKind.Subworkflow || (!isPublishedProgram && node.Kind == NodeKind.Step))
             {
-                return run.Contracts.Keys;
+                return allPinnedJobs;
             }
 
             foreach (var edge in node.Edges)
@@ -2699,5 +2801,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
         string ResultSchemaDigest);
 
     /// <summary>The position of one unfinished run, which decides the jobs that it can still reach.</summary>
-    private readonly record struct RunPosition(string DeploymentId, string WorkflowKey, string? Node);
+    private readonly record struct RunPosition(
+        string DeploymentId,
+        string GraphDigest,
+        string WorkflowName,
+        int WorkflowVersion,
+        string WorkflowKey,
+        string? Node);
+
+    private sealed record PinnedProgramContracts(ServerProgram Program, Dictionary<string, JobContract> Contracts);
 }

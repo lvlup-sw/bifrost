@@ -81,6 +81,10 @@ public sealed partial class WorkflowCoordinatorTests
             var repeated = await fresh.Coordinator.MigrateReviewedRunAsync(run, new DurableRunMigrationRequest("ops", grants, v2.Digest, "the reducer is fixed"));
             await Assert.That(repeated.Match(static value => $"{value.Replayed}/{value.Generation}/{value.TargetStep}", static refusal => refusal.Kind.ToString()))
                 .IsEqualTo($"True/{run.Generation + 1}/work");
+
+            var mismatchedTarget = await fresh.Coordinator.MigrateReviewedRunAsync(run, new DurableRunMigrationRequest("ops", grants, v1.Digest, "different target"));
+            await Assert.That(mismatchedTarget.Match(static _ => "resolved", static refusal => refusal.Kind.ToString()))
+                .IsEqualTo("Superseded");
         }
         finally
         {
@@ -120,13 +124,18 @@ public sealed partial class WorkflowCoordinatorTests
             $"SELECT actor || '/' || reason FROM bifrost_server.workflow_operator_event WHERE tenant = $1 AND scope = '{child}' AND action = 'abandon'", ct))
             .IsEqualTo("ops/no fix");
 
-        string parentScope = parent.Receipt.Scope;
-        while (await ReadRunStatusAsync(bench.Source, bench.Tenant, parentScope, ct) == "Waiting")
-        {
-            await Task.Delay(15, ct);
-        }
+        var replayedAbandon = await coordinator.AbandonReviewedRunAsync(identity, new DurableRunAbandonRequest("ops", grants, "no fix"), ct);
+        var replayedResolved = replayedAbandon.Match(static value => value, refusal => throw new InvalidOperationException(refusal.Reason));
+        await Assert.That(replayedResolved.Replayed).IsTrue();
+        await Assert.That(replayedResolved.ParentReleased).IsTrue();
 
-        await Assert.That(await ReadRunStatusAsync(bench.Source, bench.Tenant, parentScope, ct)).IsNotEqualTo("Waiting");
+        string parentScope = parent.Receipt.Scope;
+        string parentStatus = await bench.WaitForTextAsync(
+            "parent exit from Waiting after child abandonment",
+            $"SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = '{parentScope}'",
+            static status => status is not null and not "Waiting",
+            ct);
+        await Assert.That(parentStatus).IsNotEqualTo("Waiting");
     }
 
     /// <summary>
@@ -145,16 +154,11 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = bench.Token;
         var parent = await bench.StartAsync("df-review-arm", 1, ct);
         string parentScope = parent.Receipt.Scope;
-        string? arm = null;
-        while (arm is null)
-        {
-            arm = await bench.TextAsync(
-                $"SELECT scope FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope LIKE '{parentScope}%' AND scope <> '{parentScope}' AND status = 'ReviewRequired'", ct);
-            if (arm is null)
-            {
-                await Task.Delay(15, ct);
-            }
-        }
+        string arm = await bench.WaitForTextAsync(
+            "fork arm entering ReviewRequired",
+            $"SELECT scope FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope LIKE '{parentScope}%' AND scope <> '{parentScope}' AND status = 'ReviewRequired'",
+            static scope => !string.IsNullOrEmpty(scope),
+            ct);
 
         await Assert.That(EmbeddedWorkflowKernelStore.TryParseForkArmScope(arm, out _, out _, out _)).IsTrue();
         string workflow = (await bench.TextAsync($"SELECT workflow_name FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = '{arm}'", ct))!;
@@ -172,12 +176,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(resolved.Generation).IsEqualTo(identity.Generation + 1);
         await Assert.That(await ReadRunStatusAsync(bench.Source, bench.Tenant, arm, ct)).IsEqualTo("Cancelled");
 
-        while (await ReadRunStatusAsync(bench.Source, bench.Tenant, parentScope, ct) == "Waiting")
-        {
-            await Task.Delay(15, ct);
-        }
-
-        await Assert.That(await ReadRunStatusAsync(bench.Source, bench.Tenant, parentScope, ct)).IsNotEqualTo("Waiting");
+        string parentStatus = await bench.WaitForTextAsync(
+            "parent exit from Waiting after fork arm abandonment",
+            $"SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = '{parentScope}'",
+            static status => status is not null and not "Waiting",
+            ct);
+        await Assert.That(parentStatus).IsNotEqualTo("Waiting");
     }
 
     /// <summary>Gives the status, generation, digest, count and number of migrate events of a run.</summary>
