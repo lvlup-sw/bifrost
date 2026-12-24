@@ -205,7 +205,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     states.Add(new WorkflowForkArmState(
                         fork.Arms[index].Label, resolved.State, resolved.Iterations, resolved.Node, Cursor: null, Invocation: null, "succeeded", resolved.End));
                     if (resolved.End is { } end
-                        && ProjectKernelArmMessage(terminalMessages, parent, current.RunIdentity, expectedRevision + 1, resolved.State, current.LoopIterations, end) is { } message)
+                        && ProjectKernelArmMessage(terminalMessages, parent, current.RunIdentity, expectedRevision + 1, resolved.State, current.LoopIterations, end, fork.Arms[index].Label) is { } message)
                     {
                         (carried ??= []).Add(message.Record);
                         (wakes ??= []).Add(message.Wake);
@@ -918,7 +918,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         int committedRevision,
         JsonElement state,
         ImmutableDictionary<string, int> loops,
-        string end)
+        string end,
+        string arm)
     {
         if (terminalMessages is null
             || !execution.Table.Nodes.TryGetValue(end, out var definition)
@@ -929,7 +930,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         var arrival = BuildKernelTerminalArrival(
             execution, identity, committedRevision, state, loops, end, terminalApproval: null, terminalApprovalGrant: null, terminalDispatch: null,
-            terminalChildCall: null);
+            terminalChildCall: null, arm: arm);
         var message = terminalMessages.ProjectKernelMessage(execution.Activation, execution.Bindings, emission, arrival);
         return (message.Record, message.Wake);
     }

@@ -161,7 +161,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             WorkflowKernel.RunGeneration.From(run.Generation),
             signal.PayloadSchema,
             actor,
-            adapterDigest: null);
+            adapterDigest: null,
+            expectedDeployment: run.ActivationId,
+            expectedGraphDigest: run.GraphDigest);
         WorkflowKernel.RunSnapshot? view;
         if (callbackCursor is null
             && DurableCoordinator.TryValidateKernelSignalContract(activations, run, signal.Name, signal.PayloadSchema, payload))
@@ -567,10 +569,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? runOriginJson,
         WorkflowKernel.BufferedSignal? buffered,
         DateTimeOffset now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool waitForLock = true)
     {
         var key = KeyOf(tenant, run);
-        while ((buffered = await Registry.EmbeddedSignalAdmission.DiscardUnfitAsync(host, runIdentity, node, buffered, cancellationToken)) is not null)
+        while ((buffered = await Registry.EmbeddedSignalAdmission.DiscardUnfitAsync(host, runIdentity, node, buffered, cancellationToken, waitForLock)) is not null)
         {
             JsonElement payload = ParseState(buffered.PayloadJson);
             var transition = DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
@@ -589,7 +592,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 expectedGeneration: null,
                 payloadSchema: null,
                 actor: buffered.Actor);
-            var outcome = await ApplyKernelInputAsync(host, tenant, run, input, revision, runOriginJson, transition, cancellationToken);
+            var outcome = await ApplyKernelInputAsync(host, tenant, run, input, revision, runOriginJson, transition, cancellationToken, waitForLock: waitForLock);
             if (!outcome.Applied)
             {
                 return;
@@ -922,7 +925,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.Run run,
         WorkflowRunIdentity pinnedRun,
         WorkflowKernel.RunSnapshot view,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool waitForLock = true)
     {
         DurableApprovalOutcome? savedOutcome = view.VisitStatus switch
         {
@@ -960,7 +964,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 view.SavedDecision.Actor,
                 expectedGeneration: null,
                 grants: string.IsNullOrEmpty(view.VisitName) ? [] : [view.VisitName]);
-        var applied = await ApplyKernelInputAsync(host, tenant, run, input, view.Revision, view.OriginJson, transition, cancellationToken);
+        var applied = await ApplyKernelInputAsync(host, tenant, run, input, view.Revision, view.OriginJson, transition, cancellationToken, waitForLock: waitForLock);
         if (!applied.Applied)
         {
             return false;
@@ -1005,11 +1009,11 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 await ConsumeBufferedKernelSignalsAsync(
                     host, due.Tenant, due.Run, runIdentity, view.Revision, view.Node, ParseState(view.StateJson), ParseLoops(view.LoopsJson),
-                    view.OriginJson, buffered, view.Now, cancellationToken);
+                    view.OriginJson, buffered, view.Now, cancellationToken, waitForLock: false);
             }
             else if (view.VisitKind == WorkflowKernel.WaitKindApproval && view.VisitStatus != "Pending")
             {
-                _ = await ApplySavedKernelApprovalAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
+                _ = await ApplySavedKernelApprovalAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken, waitForLock: false);
             }
             else if (view.VisitKind is WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork)
             {
@@ -1048,7 +1052,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return;
         }
 
-        var outcome = await ApplyKernelInputAsync(host, due.Tenant, due.Run, input, due.Revision, due.RunOriginJson, transition, cancellationToken);
+        var outcome = await ApplyKernelInputAsync(host, due.Tenant, due.Run, input, due.Revision, due.RunOriginJson, transition, cancellationToken, waitForLock: false);
         if (!outcome.Applied)
         {
             return;
@@ -1059,7 +1063,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         {
             await ConsumeBufferedKernelSignalsAsync(
                 host, due.Tenant, due.Run, runIdentity, applied.Revision.Value, nextNode, transition.StateElement, transition.LoopIterations,
-                due.RunOriginJson, next, applied.Now, cancellationToken);
+                due.RunOriginJson, next, applied.Now, cancellationToken, waitForLock: false);
         }
     }
 }

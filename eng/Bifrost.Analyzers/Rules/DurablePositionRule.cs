@@ -226,10 +226,16 @@ internal static class DurablePositionRule
                 continue;
             }
 
+            var terminal = successor.NamedArguments.Any(pair => pair.Key == "Terminal" && pair.Value.Value is true);
+            if (successor.ConstructorArguments.Length == 1 && successor.ConstructorArguments[0].IsNull)
+            {
+                Report(context, reporter, field, Name(field), "a position array that is not null", entryPoint);
+                continue;
+            }
+
             var named = successor.ConstructorArguments.Length == 1 && successor.ConstructorArguments[0].Kind == TypedConstantKind.Array
                 ? successor.ConstructorArguments[0].Values
                 : successor.ConstructorArguments;
-            var terminal = successor.NamedArguments.Any(pair => pair.Key == "Terminal" && pair.Value.Value is true);
             if (named.Length == 0 && !terminal)
             {
                 Report(context, reporter, field, Name(field), "a position: a successor that is not terminal must name where it leaves the run", entryPoint);

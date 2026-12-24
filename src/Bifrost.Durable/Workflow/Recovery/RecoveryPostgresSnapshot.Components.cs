@@ -191,7 +191,7 @@ internal static partial class RecoveryPostgresSnapshot
 
             var run = new WorkflowRunIdentity(completion.Tenant, completion.Scope, completion.Generation, completion.Workflow, completion.GraphDigest)
                 { ActivationId = completion.ActivationId };
-            if (WorkflowRunDocument.Key(run) != completion.RunId || WorkflowEmissionReceipt.Key(run, completion.Revision, completion.End) != receipt.Id)
+            if (WorkflowRunDocument.Key(run) != completion.RunId || WorkflowEmissionReceipt.Key(run, completion.Revision, completion.End, receipt.Arm) != receipt.Id)
             {
                 throw new RecoveryAssemblyFailure(diagnostic);
             }

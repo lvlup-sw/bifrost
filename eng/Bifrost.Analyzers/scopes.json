@@ -205,7 +205,7 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+TransitionCommitResult",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+DecisionFailureOutcome",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+ChildrenStartResult",
-        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+CrossPoolHandoffOutcome"
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2+CrossPoolHandoffOutcome"
       ]
     }
   }

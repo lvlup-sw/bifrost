@@ -186,6 +186,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     private const int MaxGroupCommitBatchSize = 128;
 
     private TaskCompletionSource<bool>? slotRound;
+    private TaskCompletionSource<bool>? handoffRound;
     private int lastStartBatchCount;
 
     /// <summary>

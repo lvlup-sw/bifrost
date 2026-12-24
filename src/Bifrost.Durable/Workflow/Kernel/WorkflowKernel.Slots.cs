@@ -117,34 +117,39 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             return;
         }
 
+        int dynamicPrevious = previousBatchCount;
         long started = Stopwatch.GetTimestamp();
         long changed = started;
         while (true)
         {
+            await Task.Yield();
             long now = Stopwatch.GetTimestamp();
+            var (count, nextOrdTicks, nextRecTicks) = sampleState(this);
+            oldestOrdTicks = nextOrdTicks;
+            oldestRecTicks = nextRecTicks;
+            if (count >= MaxGroupCommitBatchSize ||
+                (this.IsActiveAndQueuedBelowRoundMinimum(out int loopActive) && loopActive > 0))
+            {
+                return;
+            }
+
+            if (count != seen)
+            {
+                if (count > seen)
+                {
+                    dynamicPrevious = Math.Max(dynamicPrevious, count);
+                }
+
+                seen = count;
+                changed = now;
+            }
+
             long elapsedUs = (long)Stopwatch.GetElapsedTime(started, now).TotalMicroseconds;
             long quietElapsedUs = (long)Stopwatch.GetElapsedTime(changed, now).TotalMicroseconds;
             long ordAgeUs = oldestOrdTicks > 0 ? (long)Stopwatch.GetElapsedTime(oldestOrdTicks, now).TotalMicroseconds : 0;
             long recAgeUs = oldestRecTicks > 0 ? (long)Stopwatch.GetElapsedTime(oldestRecTicks, now).TotalMicroseconds : 0;
             var sample = new AdaptiveLaneSample(seen, elapsedUs, quietElapsedUs, ordAgeUs, recAgeUs);
-            if (!policy.ShouldWait(previousBatchCount, in sample))
-            {
-                return;
-            }
-
-            await Task.Yield();
-            now = Stopwatch.GetTimestamp();
-            var (count, nextOrdTicks, nextRecTicks) = sampleState(this);
-            oldestOrdTicks = nextOrdTicks;
-            oldestRecTicks = nextRecTicks;
-            if (count != seen)
-            {
-                seen = count;
-                changed = now;
-            }
-
-            if (seen >= MaxGroupCommitBatchSize ||
-                (this.IsActiveAndQueuedBelowRoundMinimum(out int loopActive) && loopActive > 0))
+            if (!policy.ShouldWait(dynamicPrevious, in sample))
             {
                 return;
             }
@@ -315,6 +320,48 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
+    private void EnsureSlotRoundLocked()
+    {
+        int roundMinimum = this.EffectiveRoundCouplingMinimumStarts;
+        if (roundMinimum > 0 && this.workflowStartQueue.Count >= roundMinimum)
+        {
+            var current = Volatile.Read(ref this.slotRound);
+            if (current is null || current.Task.IsCompleted)
+            {
+                Volatile.Write(ref this.slotRound, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            }
+        }
+    }
+
+    private void CompleteSlotRound() =>
+        Interlocked.Exchange(ref this.slotRound, null)?.TrySetResult(true);
+
+    private bool HasSlotRoomForHandoffRound()
+    {
+        lock (this.workflowPoolSlotGate)
+        {
+            if (this.recoveryTerminalQueue.Count > 0)
+            {
+                return false;
+            }
+
+            int terminals = this.ordinaryTerminalQueue.Count;
+            int starts = this.workflowStartQueue.Count;
+            return (terminals + starts) > 0 &&
+                terminals < MaxGroupCommitBatchSize &&
+                starts < MaxGroupCommitBatchSize;
+        }
+    }
+
+    private static (int Depth, long OldestOrdinaryTicks, long OldestRecoveryTicks) SampleSlotLane(
+        WorkflowKernel<TPayload, TSnapshot> runtime)
+    {
+        lock (runtime.workflowPoolSlotGate)
+        {
+            return runtime.SampleSlotLaneLocked();
+        }
+    }
+
     private static bool NeedsDirectPoolSlot(Transition continuation) =>
         continuation.NextNode is { Length: > 0 } && continuation.CanDirect;
 
@@ -346,6 +393,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         lock (this.workflowPoolSlotGate)
         {
             this.workflowStartQueue.Enqueue(item);
+            this.EnsureSlotRoundLocked();
             if (!this.workflowPoolSlotActive)
             {
                 this.workflowPoolSlotActive = true;
@@ -575,216 +623,246 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var deferredStarts = new List<PendingWorkflowStart>();
         var seenKeys = new HashSet<(string, string, int, string)>();
 
-        while (true)
+        try
         {
-            bool allowOverflowFallback = false;
-            bool waitForPoolSlot = false;
-            lock (this.workflowPoolSlotGate)
+            while (true)
             {
-                while (this.workflowStartQueue.TryPeek(out var canceledHead) && canceledHead.CancellationToken.IsCancellationRequested)
+                bool allowOverflowFallback = false;
+                bool waitForPoolSlot = false;
+                lock (this.workflowPoolSlotGate)
                 {
-                    _ = this.workflowStartQueue.Dequeue();
-                    Interlocked.Decrement(ref this.laneDepth);
-                    canceledHead.Tcs.TrySetCanceled(canceledHead.CancellationToken);
-                }
-
-                if (this.ordinaryTerminalQueue.Count == 0 &&
-                    this.recoveryTerminalQueue.Count == 0 &&
-                    this.workflowStartQueue.Count == 0)
-                {
-                    this.workflowPoolSlotActive = false;
-                    return;
-                }
-
-                if (!this.QueueDeniedStarts &&
-                    this.ordinaryTerminalQueue.Count == 0 &&
-                    this.recoveryTerminalQueue.Count == 0 &&
-                    this.workflowStartQueue.TryPeek(out var peekStart) &&
-                    NeedsDirectPoolSlot(peekStart.Continuation) &&
-                    this.WorkerPool.AvailableDirectSlots == 0 &&
-                    !this.WorkerPool.HasOverflowPendingWork)
-                {
-                    waitForPoolSlot = true;
-                }
-            }
-
-            if (waitForPoolSlot)
-            {
-                long baselineCompleted = this.WorkerPool.CompletedCount;
-                long stallSinceTicks = Stopwatch.GetTimestamp();
-                while (this.WorkerPool.AvailableDirectSlots == 0 && !this.WorkerPool.HasOverflowPendingWork)
-                {
-                    Task wakeTask;
-                    lock (this.workflowPoolSlotGate)
+                    while (this.workflowStartQueue.TryPeek(out var canceledHead) && canceledHead.CancellationToken.IsCancellationRequested)
                     {
-                        while (this.workflowStartQueue.TryPeek(out var canceledHead) && canceledHead.CancellationToken.IsCancellationRequested)
-                        {
-                            _ = this.workflowStartQueue.Dequeue();
-                            Interlocked.Decrement(ref this.laneDepth);
-                            canceledHead.Tcs.TrySetCanceled(canceledHead.CancellationToken);
-                        }
-
-                        if (this.ordinaryTerminalQueue.Count > 0 ||
-                            this.recoveryTerminalQueue.Count > 0 ||
-                            this.workflowStartQueue.Count == 0 ||
-                            (this.workflowStartQueue.TryPeek(out var head) && !NeedsDirectPoolSlot(head.Continuation)))
-                        {
-                            break;
-                        }
-
-                        if (this.workflowPoolSlotWake is null || this.workflowPoolSlotWake.Task.IsCompleted)
-                        {
-                            this.workflowPoolSlotWake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                        }
-
-                        wakeTask = this.workflowPoolSlotWake.Task;
+                        _ = this.workflowStartQueue.Dequeue();
+                        Interlocked.Decrement(ref this.laneDepth);
+                        canceledHead.Tcs.TrySetCanceled(canceledHead.CancellationToken);
                     }
 
-                    await Task.WhenAny(
-                        wakeTask,
-                        this.WorkerPool.WaitForDirectSlotReleaseAsync(TimeSpan.FromMilliseconds(3), CancellationToken.None));
-
-                    long nowCompleted = this.WorkerPool.CompletedCount;
-                    if (nowCompleted != baselineCompleted)
-                    {
-                        baselineCompleted = nowCompleted;
-                        stallSinceTicks = Stopwatch.GetTimestamp();
-                    }
-                    else if (Stopwatch.GetElapsedTime(stallSinceTicks) >= TimeSpan.FromMilliseconds(250))
-                    {
-                        allowOverflowFallback = true;
-                        break;
-                    }
-                }
-            }
-
-            await this.PaceAdaptiveLaneAsync(
-                Volatile.Read(ref this.lastSlotLaneBatchCount),
-                static runtime =>
-                {
-                    lock (runtime.workflowPoolSlotGate)
-                    {
-                        return runtime.SampleSlotLaneLocked();
-                    }
-                });
-            await this.PaceInProcessStartTargetAsync();
-
-            terminalBatch.Clear();
-            deferredOrdTerminals.Clear();
-            deferredRecTerminals.Clear();
-            startBatch.Clear();
-            deferredStarts.Clear();
-            seenKeys.Clear();
-
-            bool prefixGenScope = this.PrefixGenerationScope;
-            lock (this.workflowPoolSlotGate)
-            {
-                var (ordTermTaken, _) = SelectDualClassBatch(
-                    this.ordinaryTerminalQueue,
-                    this.recoveryTerminalQueue,
-                    terminalBatch,
-                    deferredOrdTerminals,
-                    deferredRecTerminals,
-                    seenKeys,
-                    nextTerm => (
-                        nextTerm.CurrentGrant.Tenant,
-                        prefixGenScope ? nextTerm.Run.WorkflowName : string.Empty,
-                        prefixGenScope ? nextTerm.Run.WorkflowVersion : 0,
-                        nextTerm.Run.Scope));
-
-                int transferableSlots = 0;
-                for (int i = 0; i < terminalBatch.Count; i++)
-                {
-                    if (terminalBatch[i].RootGrant.DirectSingleSlotRunToken is not null)
-                    {
-                        transferableSlots++;
-                    }
-                }
-
-                int freeSlots = this.WorkerPool.AvailableDirectSlots;
-                if (freeSlots > 0)
-                {
-                    _ = this.ObserveDirectSlotCapacity(freeSlots);
-                }
-
-                int directBudget = (this.QueueDeniedStarts || freeSlots < 0 || this.WorkerPool.HasOverflowPendingWork || allowOverflowFallback)
-                    ? MaxGroupCommitBatchSize
-                    : Math.Min(MaxGroupCommitBatchSize, freeSlots + transferableSlots);
-
-                this.SelectWorkflowStartsLocked(
-                    startBatch,
-                    deferredStarts,
-                    seenKeys,
-                    terminalBatch.Count,
-                    directBudget,
-                    prefixGenScope);
-
-                if (startBatch.Count > 0)
-                {
-                    this.OrdinaryTenantCursor = startBatch[startBatch.Count - 1].Tenant;
-                }
-                else if (ordTermTaken > 0)
-                {
-                    for (int i = terminalBatch.Count - 1; i >= 0; i--)
-                    {
-                        if (terminalBatch[i].CurrentGrant.RecoveredAttempt == 0)
-                        {
-                            this.OrdinaryTenantCursor = terminalBatch[i].CurrentGrant.Tenant;
-                            break;
-                        }
-                    }
-                }
-
-                int remainingTotal = this.ordinaryTerminalQueue.Count + this.recoveryTerminalQueue.Count + this.workflowStartQueue.Count;
-                int totalTaken = terminalBatch.Count + startBatch.Count;
-                Interlocked.Add(ref this.laneDepth, -totalTaken);
-
-                if (totalTaken == 0)
-                {
-                    if (remainingTotal == 0)
+                    if (this.ordinaryTerminalQueue.Count == 0 &&
+                        this.recoveryTerminalQueue.Count == 0 &&
+                        this.workflowStartQueue.Count == 0)
                     {
                         this.workflowPoolSlotActive = false;
                         return;
                     }
 
-                    continue;
-                }
-            }
-
-            Volatile.Write(ref this.lastSlotLaneBatchCount, terminalBatch.Count + startBatch.Count);
-            if (startBatch.Count > 0)
-            {
-                Volatile.Write(ref this.lastStartBatchCount, startBatch.Count);
-            }
-
-            int roundMinimum = this.EffectiveRoundCouplingMinimumStarts;
-            var round = roundMinimum > 0 && startBatch.Count >= roundMinimum
-                ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)
-                : null;
-            Volatile.Write(ref this.slotRound, round);
-            try
-            {
-                await this.FlushWorkflowPoolSlotBatchAsync(terminalBatch, startBatch);
-            }
-            catch (Exception error)
-            {
-                for (int i = 0; i < terminalBatch.Count; i++)
-                {
-                    if (!terminalBatch[i].BusyPending)
+                    if (!this.QueueDeniedStarts &&
+                        this.ordinaryTerminalQueue.Count == 0 &&
+                        this.recoveryTerminalQueue.Count == 0 &&
+                        this.workflowStartQueue.TryPeek(out var peekStart) &&
+                        NeedsDirectPoolSlot(peekStart.Continuation) &&
+                        this.WorkerPool.AvailableDirectSlots == 0 &&
+                        !this.WorkerPool.HasOverflowPendingWork)
                     {
-                        terminalBatch[i].Tcs.TrySetException(error);
+                        waitForPoolSlot = true;
+                    }
+                    else
+                    {
+                        this.EnsureSlotRoundLocked();
                     }
                 }
 
-                for (int i = 0; i < startBatch.Count; i++)
+                if (waitForPoolSlot)
                 {
-                    startBatch[i].Tcs.TrySetException(error);
+                    this.CompleteSlotRound();
+                    long baselineCompleted = this.WorkerPool.CompletedCount;
+                    long stallSinceTicks = Stopwatch.GetTimestamp();
+                    while (this.WorkerPool.AvailableDirectSlots == 0 && !this.WorkerPool.HasOverflowPendingWork)
+                    {
+                        Task wakeTask;
+                        lock (this.workflowPoolSlotGate)
+                        {
+                            while (this.workflowStartQueue.TryPeek(out var canceledHead) && canceledHead.CancellationToken.IsCancellationRequested)
+                            {
+                                _ = this.workflowStartQueue.Dequeue();
+                                Interlocked.Decrement(ref this.laneDepth);
+                                canceledHead.Tcs.TrySetCanceled(canceledHead.CancellationToken);
+                            }
+
+                            if (this.ordinaryTerminalQueue.Count > 0 ||
+                                this.recoveryTerminalQueue.Count > 0 ||
+                                this.workflowStartQueue.Count == 0 ||
+                                (this.workflowStartQueue.TryPeek(out var head) && !NeedsDirectPoolSlot(head.Continuation)))
+                            {
+                                break;
+                            }
+
+                            if (this.workflowPoolSlotWake is null || this.workflowPoolSlotWake.Task.IsCompleted)
+                            {
+                                this.workflowPoolSlotWake = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            }
+
+                            wakeTask = this.workflowPoolSlotWake.Task;
+                        }
+
+                        await Task.WhenAny(
+                            wakeTask,
+                            this.WorkerPool.WaitForDirectSlotReleaseAsync(TimeSpan.FromMilliseconds(3), CancellationToken.None));
+
+                        long nowCompleted = this.WorkerPool.CompletedCount;
+                        if (nowCompleted != baselineCompleted)
+                        {
+                            baselineCompleted = nowCompleted;
+                            stallSinceTicks = Stopwatch.GetTimestamp();
+                        }
+                        else if (Stopwatch.GetElapsedTime(stallSinceTicks) >= TimeSpan.FromMilliseconds(250))
+                        {
+                            allowOverflowFallback = true;
+                            break;
+                        }
+                    }
+                }
+
+                await this.PaceAdaptiveLaneAsync(
+                    Volatile.Read(ref this.lastSlotLaneBatchCount),
+                    SampleSlotLane);
+                await this.PaceInProcessStartTargetAsync();
+
+                if (!this.IsActiveAndQueuedBelowRoundCoupling() && this.HasSlotRoomForHandoffRound())
+                {
+                    Task? inFlightHandoff = Volatile.Read(ref this.handoffRound)?.Task;
+                    if (inFlightHandoff is { IsCompleted: false })
+                    {
+                        await Task.WhenAny(inFlightHandoff, Task.Delay(LaneRoundCapMilliseconds));
+                        if (!this.IsActiveAndQueuedBelowRoundMinimum() && this.HasSlotRoomForHandoffRound())
+                        {
+                            await this.PaceAdaptiveLaneAsync(
+                                Volatile.Read(ref this.lastSlotLaneBatchCount),
+                                SampleSlotLane);
+                        }
+                    }
+                }
+
+                terminalBatch.Clear();
+                deferredOrdTerminals.Clear();
+                deferredRecTerminals.Clear();
+                startBatch.Clear();
+                deferredStarts.Clear();
+                seenKeys.Clear();
+
+                bool prefixGenScope = this.PrefixGenerationScope;
+                lock (this.workflowPoolSlotGate)
+                {
+                    var (ordTermTaken, _) = SelectDualClassBatch(
+                        this.ordinaryTerminalQueue,
+                        this.recoveryTerminalQueue,
+                        terminalBatch,
+                        deferredOrdTerminals,
+                        deferredRecTerminals,
+                        seenKeys,
+                        nextTerm => (
+                            nextTerm.CurrentGrant.Tenant,
+                            prefixGenScope ? nextTerm.Run.WorkflowName : string.Empty,
+                            prefixGenScope ? nextTerm.Run.WorkflowVersion : 0,
+                            nextTerm.Run.Scope));
+
+                    int transferableSlots = 0;
+                    for (int i = 0; i < terminalBatch.Count; i++)
+                    {
+                        if (terminalBatch[i].RootGrant.DirectSingleSlotRunToken is not null)
+                        {
+                            transferableSlots++;
+                        }
+                    }
+
+                    int freeSlots = this.WorkerPool.AvailableDirectSlots;
+                    if (freeSlots > 0)
+                    {
+                        _ = this.ObserveDirectSlotCapacity(freeSlots);
+                    }
+
+                    int directBudget = (this.QueueDeniedStarts || freeSlots < 0 || this.WorkerPool.HasOverflowPendingWork || allowOverflowFallback)
+                        ? MaxGroupCommitBatchSize
+                        : Math.Min(MaxGroupCommitBatchSize, freeSlots + transferableSlots);
+
+                    this.SelectWorkflowStartsLocked(
+                        startBatch,
+                        deferredStarts,
+                        seenKeys,
+                        terminalBatch.Count,
+                        directBudget,
+                        prefixGenScope);
+
+                    if (startBatch.Count > 0)
+                    {
+                        this.OrdinaryTenantCursor = startBatch[startBatch.Count - 1].Tenant;
+                    }
+                    else if (ordTermTaken > 0)
+                    {
+                        for (int i = terminalBatch.Count - 1; i >= 0; i--)
+                        {
+                            if (terminalBatch[i].CurrentGrant.RecoveredAttempt == 0)
+                            {
+                                this.OrdinaryTenantCursor = terminalBatch[i].CurrentGrant.Tenant;
+                                break;
+                            }
+                        }
+                    }
+
+                    int remainingTotal = this.ordinaryTerminalQueue.Count + this.recoveryTerminalQueue.Count + this.workflowStartQueue.Count;
+                    int totalTaken = terminalBatch.Count + startBatch.Count;
+                    Interlocked.Add(ref this.laneDepth, -totalTaken);
+
+                    if (totalTaken == 0)
+                    {
+                        if (remainingTotal == 0)
+                        {
+                            this.workflowPoolSlotActive = false;
+                            return;
+                        }
+
+                        continue;
+                    }
+
+                    int roundMinimum = this.EffectiveRoundCouplingMinimumStarts;
+                    if (roundMinimum > 0 && startBatch.Count >= roundMinimum)
+                    {
+                        var current = Volatile.Read(ref this.slotRound);
+                        if (current is null || current.Task.IsCompleted)
+                        {
+                            Volatile.Write(ref this.slotRound, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+                        }
+                    }
+                    else
+                    {
+                        this.CompleteSlotRound();
+                    }
+                }
+
+                Volatile.Write(ref this.lastSlotLaneBatchCount, terminalBatch.Count + startBatch.Count);
+                if (startBatch.Count > 0)
+                {
+                    Volatile.Write(ref this.lastStartBatchCount, startBatch.Count);
+                }
+
+                try
+                {
+                    await this.FlushWorkflowPoolSlotBatchAsync(terminalBatch, startBatch);
+                }
+                catch (Exception error)
+                {
+                    for (int i = 0; i < terminalBatch.Count; i++)
+                    {
+                        if (!terminalBatch[i].BusyPending)
+                        {
+                            terminalBatch[i].Tcs.TrySetException(error);
+                        }
+                    }
+
+                    for (int i = 0; i < startBatch.Count; i++)
+                    {
+                        startBatch[i].Tcs.TrySetException(error);
+                    }
+                }
+                finally
+                {
+                    this.CompleteSlotRound();
                 }
             }
-            finally
-            {
-                round?.TrySetResult(true);
-            }
+        }
+        finally
+        {
+            this.CompleteSlotRound();
         }
     }
 

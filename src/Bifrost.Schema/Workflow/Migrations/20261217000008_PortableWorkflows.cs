@@ -2161,7 +2161,9 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_side_text4 text[] DEFAULT NULL,
             p_side_text5 text[] DEFAULT NULL,
             p_recovery_installation text DEFAULT NULL,
-            p_recovery_epoch bigint DEFAULT NULL)
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_expected_dep text[] DEFAULT NULL,
+            p_expected_digest text[] DEFAULT NULL)
         RETURNS TABLE (
             o_ord integer,
             o_code smallint,
@@ -2416,13 +2418,15 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     p_input_name, p_input_schema, p_input_sha, p_input_payload, p_actor, p_adapter_digest, p_store,
                     p_next_status, p_next_node, p_next_effect_scope, p_state, p_loops, p_staged,
                     p_wait_kind, p_wait_id, p_wait_name, p_wait_schema, p_wait_grant, p_wait_prompt, p_wait_delay, p_wait_deadline,
-                    p_wake_token, p_next_invocation, p_next_work, p_next_lease, p_reserved, p_next_pool)
+                    p_wake_token, p_next_invocation, p_next_work, p_next_lease, p_reserved, p_next_pool,
+                    p_expected_dep, p_expected_digest)
                     WITH ORDINALITY AS u(
                         ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, kind, visit_id, input_id,
                         input_name, input_schema, input_sha, input_payload, actor, adapter_digest, store,
                         next_status, next_node, next_effect_scope, state, loops, staged,
                         wait_kind, wait_id, wait_name, wait_schema, wait_grant, wait_prompt, wait_delay, wait_deadline,
-                        wake_token, next_invocation, next_work, next_lease, reserved, next_pool, pos)
+                        wake_token, next_invocation, next_work, next_lease, reserved, next_pool,
+                        expected_dep, expected_digest, pos)
                 ORDER BY u.tenant COLLATE "C", u.wf_name COLLATE "C", u.wf_ver, u.scope COLLATE "C", u.pos
             LOOP
                 o_ord := it.ord; o_code := NULL; o_generation := NULL; o_revision := NULL; o_now := v_now;
@@ -2494,6 +2498,13 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 v_visit := NULL; v_deadline := NULL; v_token := NULL; v_vopened := NULL;
 
                 IF it.kind = 2 THEN
+                    IF (it.expected_dep IS NOT NULL AND v_dep <> it.expected_dep)
+                       OR (it.expected_digest IS NOT NULL AND v_digest <> it.expected_digest) THEN
+                        o_code := 11;
+                        RETURN NEXT;
+                        CONTINUE;
+                    END IF;
+
                     SELECT s.payload_schema, s.payload_sha256, s.cursor_id, s.consumed, s.signal_name, s.signal_sequence
                     INTO v_sig_schema, v_sig_sha, v_sig_cursor, v_sig_consumed, v_sig_name, v_sig_seq
                     FROM bifrost_server.workflow_signal AS s

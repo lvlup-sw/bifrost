@@ -209,7 +209,10 @@ public static class DurableWorkflowRegistration
             DataSource(provider), provider.GetService<AuthorizeProgramOperation>(), provider.GetService<ProgramPublicationLimits>()));
         services.TryAddSingleton(provider => WorkflowProgramResolver.Attach(
             provider.GetService<WorkflowActivationCatalog>(), provider.GetRequiredService<ProgramRegistry>(), provider.GetService<TimeProvider>()));
-        services.TryAddSingleton(provider => new WorkflowCatalogChangeListener(provider.GetRequiredService<WorkflowProgramResolver>(), DataSource(provider)));
+        services.TryAddSingleton(provider => new WorkflowCatalogChangeListener(
+            provider.GetRequiredService<WorkflowProgramResolver>(),
+            DataSource(provider),
+            provider.GetService<ILogger<WorkflowCatalogChangeListener>>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, WorkflowCatalogChangeListener>(
             static provider => provider.GetRequiredService<WorkflowCatalogChangeListener>()));
 

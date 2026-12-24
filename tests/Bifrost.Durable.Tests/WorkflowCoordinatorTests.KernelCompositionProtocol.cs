@@ -765,23 +765,41 @@ public sealed partial class WorkflowCoordinatorTests
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string prefix = "kcp" + Guid.NewGuid().ToString("N")[..12];
             var source = NpgsqlDataSource.Create(applicationName is null ? connection : connection + ";Application Name=" + applicationName);
-            var host = BuildKernelCompositionHost(
-                source,
-                CompileCompositionProtocolService(),
-                prefix,
-                "tenant-" + prefix,
-                "kcp-pool-" + prefix,
-                useWorkflowKernel: true,
-                bindings ?? InvokeCompositionProtocolBindings,
-                [
-                    ("work", work ?? (static (_, input, _, _) => ValueTask.FromResult(input + 1))),
-                    ("fail", static (_, _, _, _) => throw new NonRetryableJobException("kcp-boom")),
-                ],
-                proveAllCompensableVisits: true);
+            IHost host;
+            try
+            {
+                host = BuildKernelCompositionHost(
+                    source,
+                    CompileCompositionProtocolService(),
+                    prefix,
+                    "tenant-" + prefix,
+                    "kcp-pool-" + prefix,
+                    useWorkflowKernel: true,
+                    bindings ?? InvokeCompositionProtocolBindings,
+                    [
+                        ("work", work ?? (static (_, input, _, _) => ValueTask.FromResult(input + 1))),
+                        ("fail", static (_, _, _, _) => throw new NonRetryableJobException("kcp-boom")),
+                    ],
+                    proveAllCompensableVisits: true);
+            }
+            catch
+            {
+                await source.DisposeAsync();
+                throw;
+            }
+
             var bench = new CompositionBench(connection, prefix, source, host);
-            await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
-            await host.StartAsync(bench.Token);
-            return bench;
+            try
+            {
+                await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
+                await host.StartAsync(bench.Token);
+                return bench;
+            }
+            catch
+            {
+                await bench.DisposeAsync();
+                throw;
+            }
         }
 
         public async Task<WorkflowStartResult<int>.Accepted> StartAsync(string workflow, int input, CancellationToken cancellationToken)

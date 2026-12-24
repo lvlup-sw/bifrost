@@ -283,9 +283,20 @@ public static class RoleArtifacts
 
     internal static bool SupportsCoordinator(CoordinatorManifest manifest)
     {
-        if (manifest.Workflows.IsDefault || manifest.Bindings.IsDefault)
+        if (manifest.Workflows.IsDefault || manifest.Jobs.IsDefault || manifest.Bindings.IsDefault)
         {
             return false;
+        }
+
+        var declaredJobs = GraphValidator.CreateHashSet<VersionedKey>(manifest.Jobs.Length);
+        foreach (var job in manifest.Jobs)
+        {
+            if (job is null)
+            {
+                return false;
+            }
+
+            declaredJobs.Add(job.Key);
         }
 
         foreach (var flow in manifest.Workflows)
@@ -301,6 +312,16 @@ public static class RoleArtifacts
         {
             foreach (var node in flow.Nodes)
             {
+                if (node?.Dispatch is { } dispatch && !declaredJobs.Contains(dispatch.Job))
+                {
+                    return false;
+                }
+
+                if (node?.Compensation?.Dispatch is { } compDispatch && !declaredJobs.Contains(compDispatch.Job))
+                {
+                    return false;
+                }
+
                 if (node?.Subworkflow?.MaxOutstanding is { } limit &&
                     (limit is < 1 or > 128 || manifest.Header.RequiredCapabilities.IsDefault ||
                         !manifest.Header.RequiredCapabilities.Contains(SubworkflowDefinition.Capability)))

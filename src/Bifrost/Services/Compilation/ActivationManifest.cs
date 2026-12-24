@@ -178,8 +178,13 @@ public sealed class ActivationManifest
             return false;
         }
 
+        if (coordinator.Jobs.IsDefault || worker.Jobs.IsDefault)
+        {
+            return false;
+        }
+
         var jobs = worker.Jobs.ToDictionary(job => job.Key);
-        return (coordinator.Jobs.IsDefault ? [] : coordinator.Jobs).All(job =>
+        return coordinator.Jobs.All(job =>
             jobs.TryGetValue(job.Key, out var contract)
             && StringComparer.Ordinal.Equals(contract.InputSchema, job.InputSchema)
             && StringComparer.Ordinal.Equals(contract.ResultSchema, job.ResultSchema));

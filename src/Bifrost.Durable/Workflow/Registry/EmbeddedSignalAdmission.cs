@@ -43,7 +43,8 @@ internal static class EmbeddedSignalAdmission
         WorkflowRunIdentity run,
         string node,
         WorkflowKernel.BufferedSignal? buffered,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool waitForLock = true)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(run);
@@ -68,7 +69,7 @@ internal static class EmbeddedSignalAdmission
             return buffered;
         }
 
-        await host.Kernel.ApplyWaitInputsAsync([discard], host.Options(host.Pool), cancellationToken);
+        await host.Kernel.ApplyWaitInputsAsync([discard], host.Options(host.Pool, waitForLock), cancellationToken);
         return null;
     }
 

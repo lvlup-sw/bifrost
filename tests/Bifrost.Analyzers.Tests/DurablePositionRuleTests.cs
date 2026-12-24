@@ -334,6 +334,31 @@ public sealed class DurablePositionRuleTests
         await Assert.That(result.Ids).IsEmpty();
     }
 
+    [Test]
+    public async Task ANullSuccessorArrayReportsBfi007()
+    {
+        var result = await AnalyzerHarness.RunAsync(Bindings + Catalog + """
+            namespace Fixture.Product
+            {
+                using Bifrost.Conventions;
+
+                [DurableSuccessorMatrix(typeof(Position))]
+                internal enum Successor
+                {
+                    [DurableSuccessor(Position.Sleeping, Position.AwaitingSignal)]
+                    Wait,
+
+                    [DurableSuccessor(null!, Terminal = true)]
+                    Broken,
+                }
+            }
+            """, Scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi007]);
+        await Assert.That(Messages(result).Single()).Contains("a position array that is not null");
+    }
+
     /// <summary>
     /// Each gap in the real declaration fails it: a position whose recovery binding is removed, a binding whose body is
     /// emptied, and a successor of DR-8 that stops naming the only position that it reaches.

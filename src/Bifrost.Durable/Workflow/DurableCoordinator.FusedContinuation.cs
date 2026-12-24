@@ -101,7 +101,7 @@ public sealed partial class DurableCoordinator
         var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations, stateAlreadyCloned: true);
         if (cursor.Node is null)
         {
-            var terminalEntry = new CursorEntry(cursor, CursorId: null, ArmTerminals: ImmutableArray<Cursor>.Empty);
+            var terminalEntry = new CursorEntry(cursor, CursorId: null);
             var terminalRun = run with
             {
                 State = cursor.State,
