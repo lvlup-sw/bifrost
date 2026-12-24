@@ -630,6 +630,8 @@ public static class BifrostHandlerSdkRegistration
             options.AdvertiseBaseUri = parsedAdvertiseUri;
         }
 
+        ValidateTransportOptions(options);
+
         var registry = new BifrostHandlerRegistry();
         configureHandlers?.Invoke(registry);
 
@@ -640,6 +642,24 @@ public static class BifrostHandlerSdkRegistration
             CreateHttp2Client(provider.GetRequiredService<BifrostHandlerSdkOptions>(), provider.GetService<TimeProvider>())));
         services.AddHostedService<HandlerDeploymentSelfRegistrationHostedService>();
         return services;
+    }
+
+    private static void ValidateTransportOptions(BifrostHandlerSdkOptions options)
+    {
+        if (options.TransportSigningKeyId is not null && options.TransportSigningKey.IsEmpty)
+        {
+            throw new InvalidOperationException(
+                "TransportSigningKeyId is set, but TransportSigningKey is missing or empty.");
+        }
+
+        foreach (var (keyId, key) in options.TransportVerificationKeys)
+        {
+            if (!BifrostHandlerTransportSecurity.IsValidKeyId(keyId) || key.Length < 32)
+            {
+                throw new InvalidOperationException(
+                    $"TransportVerificationKeys entry '{keyId}' needs a valid key id and a key of at least 32 bytes.");
+            }
+        }
     }
 
     /// <summary>
@@ -655,6 +675,11 @@ public static class BifrostHandlerSdkRegistration
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+
+        if (endpoints.ServiceProvider.GetService<BifrostHandlerSdkOptions>() is { } registeredOptions)
+        {
+            ValidateTransportOptions(registeredOptions);
+        }
 
         string normalizedPrefix = "/" + prefix.Trim('/');
         var group = endpoints.MapGroup(normalizedPrefix);

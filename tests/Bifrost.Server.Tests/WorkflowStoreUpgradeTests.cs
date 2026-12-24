@@ -34,7 +34,8 @@ public sealed class WorkflowStoreUpgradeTests
         await ExecuteAsync(source, Seed);
 
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ServerWorkflowRuntime.InitializeStorageAsync(source));
-        await Assert.That(refused!.Message).Contains("A server start does not upgrade it");
+        await Assert.That(refused).IsNotNull();
+        await Assert.That(refused.Message).Contains("A server start does not upgrade it");
         await ApplyCurrentAsync(source, "workflow");
         await ServerWorkflowRuntime.InitializeStorageAsync(source);
         await ServerWorkflowRuntime.InitializeStorageAsync(source);

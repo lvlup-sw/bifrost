@@ -481,7 +481,10 @@ public sealed class ScopeFileTests
     [Test]
     public async Task ANonOwnerOfTheServerWritesOnlyTheKernelTablesOfItsRecordedFiles()
     {
-        var problems = KernelTableWriteProblems(ServerSources()).Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).ToList();
+        var actual = KernelTableWriteProblems(ServerSources());
+        var unallowlisted = actual.Except(ServerRuntimeKernelWrites, StringComparer.Ordinal).Select(static p => "unallowlisted: " + p);
+        var unused = ServerRuntimeKernelWrites.Except(actual, StringComparer.Ordinal).Select(static p => "unused allowance: " + p);
+        var problems = unallowlisted.Concat(unused).ToList();
 
         await Assert.That(problems).IsEmpty().Because(string.Join("\n", problems));
     }
@@ -688,7 +691,6 @@ public sealed class ScopeFileTests
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run (#2) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run (#3) and declares no owner",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs writes bifrost_server.workflow_run (#4) and declares no owner",
-        "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs writes bifrost_server.workflow_queue and declares no owner",
     ];
 
     private static readonly Regex TableToken = new(@"\bbifrost_[a-z_]+\.[a-z_0-9]+\b", RegexOptions.CultureInvariant);

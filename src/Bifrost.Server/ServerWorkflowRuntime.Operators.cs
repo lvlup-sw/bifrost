@@ -206,7 +206,7 @@ public sealed partial class ServerWorkflowRuntime
         string? nextNode = current.CurrentNode;
         IReadOnlyDictionary<string, int> nextLoops = latestCheckpoint?.LoopIterations ?? new Dictionary<string, int>(StringComparer.Ordinal);
         StagedDispatchIntentV1? nextDispatch = latestCheckpoint?.StagedDispatch;
-        int? resumedSleepMs = null;
+        TimeSpan? resumedSleep = null;
         string effectScope = latestCheckpoint?.EffectScope ?? Guid.CreateVersion7().ToString("N");
 
         if (crossDeployment)
@@ -256,8 +256,8 @@ public sealed partial class ServerWorkflowRuntime
             nextNode = evalResult.Continuation.NextNode;
             nextLoops = evalResult.Continuation.LoopIterations;
             nextDispatch = evalResult.Continuation.NextDispatch ?? nextDispatch;
-            resumedSleepMs = nextDispatch is null && !string.IsNullOrWhiteSpace(nextNode)
-                ? evalResult.Continuation.SleepDurationMs
+            resumedSleep = nextDispatch is null && !string.IsNullOrWhiteSpace(nextNode)
+                ? SleepDelayFromMs(evalResult.Continuation.SleepDurationMs)
                 : null;
         }
 
@@ -347,7 +347,14 @@ public sealed partial class ServerWorkflowRuntime
 
             if (nextStatus == ServerWorkflowRunStatus.Waiting && !string.IsNullOrWhiteSpace(nextNode))
             {
-                var targetBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
+                ServerProgram? targetProgram = await this.ResolveProgramAsync(tenant, targetDeploymentId, targetGraphDigest, cancellationToken);
+                var targetBinding = targetProgram is not null
+                    ? new RegisteredWorkflowBinding(targetDeploymentId, targetGraphDigest, targetProgram.Table(workflowName, workflowVersion))
+                    : await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
+                TimeSpan? fallbackSleep = resumedSleep
+                    ?? latestCheckpoint?.SleepDuration
+                    ?? TryParseStoredSleepDuration(latestCheckpoint?.RawStagedJson)
+                    ?? this.TryEvaluatePublishedSleepDuration(targetProgram, workflowName, workflowVersion, scope, newGeneration, nextNode, nextState);
                 resumedWaitTimeoutAt = await this.RebindOrRegisterWaitInTransactionAsync(
                     tx,
                     tenant,
@@ -359,8 +366,8 @@ public sealed partial class ServerWorkflowRuntime
                     newGeneration,
                     newRevision,
                     nextNode,
-                    resumedSleepMs is null,
-                    DescribeWait(targetBinding, nextNode, resumedSleepMs),
+                    resumedSleep is null,
+                    DescribeWait(targetBinding, nextNode, fallbackSleep),
                     stateJson,
                     loopsJson,
                     cancellationToken);
@@ -478,7 +485,7 @@ public sealed partial class ServerWorkflowRuntime
         StateEnvelopeV1 restoredState = checkpoint.State;
         IReadOnlyDictionary<string, int> restoredLoops = checkpoint.LoopIterations;
         StagedDispatchIntentV1? restoredDispatch = checkpoint.StagedDispatch;
-        int? restoredSleepMs = null;
+        TimeSpan? restoredSleep = null;
         string restoredNode = request.FromNode;
 
         if (crossDeployment)
@@ -527,7 +534,7 @@ public sealed partial class ServerWorkflowRuntime
             restoredState = evalResult.Continuation.NextState;
             restoredLoops = evalResult.Continuation.LoopIterations;
             restoredDispatch = evalResult.Continuation.NextDispatch ?? restoredDispatch;
-            restoredSleepMs = restoredDispatch is null ? evalResult.Continuation.SleepDurationMs : null;
+            restoredSleep = restoredDispatch is null ? SleepDelayFromMs(evalResult.Continuation.SleepDurationMs) : null;
         }
 
         string effectScope = request.ClearMemos
@@ -539,9 +546,9 @@ public sealed partial class ServerWorkflowRuntime
             ? ServerWorkflowRunStatus.Running
             : ServerWorkflowRunStatus.Waiting;
 
-        if (!crossDeployment && nextStatus == ServerWorkflowRunStatus.Waiting && restoredSleepMs is null)
+        if (!crossDeployment && nextStatus == ServerWorkflowRunStatus.Waiting && restoredSleep is null)
         {
-            restoredSleepMs = checkpoint.SleepDurationMs ?? TryParseStoredSleepDurationMs(checkpoint.RawStagedJson);
+            restoredSleep = checkpoint.SleepDuration ?? TryParseStoredSleepDuration(checkpoint.RawStagedJson);
         }
 
         long priorGeneration = current.Generation;
@@ -623,7 +630,12 @@ public sealed partial class ServerWorkflowRuntime
 
             if (nextStatus == ServerWorkflowRunStatus.Waiting)
             {
-                var targetBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
+                ServerProgram? targetProgram = await this.ResolveProgramAsync(tenant, targetDeploymentId, targetGraphDigest, cancellationToken);
+                var targetBinding = targetProgram is not null
+                    ? new RegisteredWorkflowBinding(targetDeploymentId, targetGraphDigest, targetProgram.Table(workflowName, workflowVersion))
+                    : await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
+                TimeSpan? effectiveRestoredSleep = restoredSleep
+                    ?? this.TryEvaluatePublishedSleepDuration(targetProgram, workflowName, workflowVersion, scope, newGeneration, restoredNode, restoredState);
                 restartedWaitDue = await this.RebindOrRegisterWaitInTransactionAsync(
                     tx,
                     tenant,
@@ -636,7 +648,7 @@ public sealed partial class ServerWorkflowRuntime
                     newRevision,
                     restoredNode,
                     keepOpenVisit: false,
-                    DescribeWait(targetBinding, restoredNode, restoredSleepMs),
+                    DescribeWait(targetBinding, restoredNode, effectiveRestoredSleep),
                     stateJson,
                     loopsJson,
                     cancellationToken);
@@ -1103,10 +1115,18 @@ public sealed partial class ServerWorkflowRuntime
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
-        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged, checkpoint.StagedJson, checkpoint.SleepDurationMs);
+        return new StoredCheckpoint(
+            checkpoint.Revision,
+            checkpoint.EffectScope,
+            state,
+            loops,
+            staged,
+            checkpoint.StagedJson,
+            checkpoint.SleepDurationMs,
+            checkpoint.SleepDuration);
     }
 
-    private static int? TryParseStoredSleepDurationMs(string? rawJson)
+    private static TimeSpan? TryParseStoredSleepDuration(string? rawJson)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
         {
@@ -1122,8 +1142,29 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        double ms = Math.Max(0, duration.TotalMilliseconds);
-        return ms >= int.MaxValue ? int.MaxValue : (int)Math.Round(ms);
+        return duration < TimeSpan.Zero ? TimeSpan.Zero : duration;
+    }
+
+    private TimeSpan? TryEvaluatePublishedSleepDuration(
+        ServerProgram? program,
+        string workflowName,
+        int workflowVersion,
+        string scope,
+        long generation,
+        string nodeKey,
+        StateEnvelopeV1 state)
+    {
+        if (program is null)
+        {
+            return null;
+        }
+
+        var run = program.Run(scope, generation, workflowName, workflowVersion);
+        return program.TryEvaluateSleepDuration(
+            run,
+            nodeKey,
+            UnwrapOrSerializeJsonElement(state.Payload),
+            this.clock.GetUtcNow());
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(
@@ -1187,5 +1228,6 @@ public sealed partial class ServerWorkflowRuntime
         IReadOnlyDictionary<string, int> LoopIterations,
         StagedDispatchIntentV1? StagedDispatch,
         string? RawStagedJson,
-        int? SleepDurationMs);
+        int? SleepDurationMs,
+        TimeSpan? SleepDuration);
 }

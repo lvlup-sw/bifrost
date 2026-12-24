@@ -6536,7 +6536,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_activation_id text,
             p_expected_digest text,
             p_actor text,
-            p_workflow_names text[])
+            p_workflow_names text[],
+            p_expected_activation_id text DEFAULT NULL)
         RETURNS TABLE (o_code smallint, o_epoch bigint, o_active_digest text, o_activation_id text, o_conflict_name text, o_owner_schema text, o_owner_key text)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -6578,6 +6579,11 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             IF v_current = p_graph_digest AND v_activation = p_activation_id THEN
                 RETURN QUERY SELECT 2::smallint, v_epoch, v_current, v_activation, NULL::text, NULL::text, NULL::text;
+                RETURN;
+            END IF;
+
+            IF p_expected_activation_id IS NOT NULL AND v_activation IS DISTINCT FROM p_expected_activation_id THEN
+                RETURN QUERY SELECT 3::smallint, v_epoch, v_current, v_activation, NULL::text, NULL::text, NULL::text;
                 RETURN;
             END IF;
 

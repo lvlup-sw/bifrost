@@ -152,8 +152,14 @@ public sealed partial class ServerWorkflowRuntime
     /// continuation of the worker is not read.
     /// </summary>
     /// <returns>The transition, or null when the resident payload has no state or the node is not a dispatch of the program.</returns>
-    private ServerTransition? PlanPortableStep(ServerProgram program, AllocatedWorkGrant grant, DispatchedGrantPayload payload, StepExecutionOutcome outcome)
+    private ServerTransition? PlanPortableStep(
+        ServerProgram program,
+        AllocatedWorkGrant grant,
+        DispatchedGrantPayload payload,
+        StepExecutionOutcome outcome,
+        out AllocationOutcome effectiveOutcome)
     {
+        effectiveOutcome = outcome.Outcome;
         if (payload.ContinuationContext is not { CurrentState: { } envelope } context
             || string.IsNullOrEmpty(context.CurrentNode))
         {
@@ -171,7 +177,8 @@ public sealed partial class ServerWorkflowRuntime
             grant.WorkId,
             outcome.Outcome,
             outcome.Result,
-            this.clock.GetUtcNow());
+            this.clock.GetUtcNow(),
+            out effectiveOutcome);
         return planned is null ? null : this.ToServerTransition(program, planned, envelope, context.ExpectedRunRevision);
     }
 
@@ -210,13 +217,15 @@ public sealed partial class ServerWorkflowRuntime
             return (new AllocationOutcome(quarantined.Outcome.Kind, Reason: quarantined.Outcome.Reason), null);
         }
 
-        if (this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome) is not { } planned)
+        if (this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome, out var effectiveOutcome) is not { } planned)
         {
             return (new AllocationOutcome(AllocationOutcomeKind.None, Reason: "PortableStepUnplanned"), null);
         }
 
-        string? resultText = stepOutcome.Result?.Value.GetRawText();
-        var outcome = new AllocationOutcome(stepOutcome.Outcome.Kind, ResultReference: resultText, Reason: stepOutcome.Outcome.Reason);
+        string? resultText = effectiveOutcome.Kind == AllocationOutcomeKind.Succeeded
+            ? stepOutcome.Result?.Value.GetRawText()
+            : null;
+        var outcome = new AllocationOutcome(effectiveOutcome.Kind, ResultReference: resultText, Reason: effectiveOutcome.Reason);
         var run = DescribeRun(currentPayload);
         planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
         if (planned.Continuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
@@ -429,9 +438,10 @@ public sealed partial class ServerWorkflowRuntime
             "Running" => ServerWorkflowRunStatus.Running,
             "Waiting" => ServerWorkflowRunStatus.Waiting,
             "Succeeded" => ServerWorkflowRunStatus.Succeeded,
-            "Failed" => ServerWorkflowRunStatus.Failed,
+            "Failed" or "TimedOut" => ServerWorkflowRunStatus.Failed,
             "ReviewRequired" => ServerWorkflowRunStatus.ReviewRequired,
-            _ => ServerWorkflowRunStatus.Cancelled,
+            "Cancelled" => ServerWorkflowRunStatus.Cancelled,
+            _ => throw new InvalidOperationException($"Unrecognized planned workflow status '{planned.Status}'."),
         };
         StagedDispatchIntentV1? dispatch = null;
         if (planned.NextIntent is { } intent)
@@ -448,7 +458,8 @@ public sealed partial class ServerWorkflowRuntime
             };
         }
 
-        int? sleepMs = planned.WaitKind == KernelWaitKind.Sleep && planned.WaitDelay is { } delay
+        TimeSpan? sleepDelay = planned.WaitKind == KernelWaitKind.Sleep ? planned.WaitDelay : null;
+        int? sleepMs = sleepDelay is { } delay
             ? (int)Math.Clamp(Math.Ceiling(delay.TotalMilliseconds), 0, int.MaxValue)
             : null;
         var continuation = new SpeculativeContinuationV1
@@ -463,6 +474,7 @@ public sealed partial class ServerWorkflowRuntime
         return new ServerTransition(this, continuation, this.ValidateAndPrepareStateEnvelope(next), status, planned.Failure, planned.SideRecords)
         {
             Pool = planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
+            SleepDelay = sleepDelay,
         };
     }
 

@@ -1091,7 +1091,7 @@ public static class BifrostServerRegistration
             cachedServerOptions,
             endpoints.ServiceProvider.GetRequiredService<NpgsqlDataSource>(),
             endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>(),
-            endpoints.ServiceProvider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>(),
+            escrowCoordinator: null,
             endpoints.ServiceProvider);
         return root;
     }
@@ -1176,10 +1176,10 @@ public static class BifrostServerRegistration
             }
 
             var active = view.Active;
-            bool repeat = active is not null && active.Digest == digest;
             bool expectedHolds = request.ExpectedActivationId is null
                 ? active is null
                 : active?.ActivationId is { } activeId && Guid.TryParse(activeId, out var activeGuid) && activeGuid == expected;
+            bool repeat = active is not null && active.Digest == digest && (request.ExpectedActivationId is null || expectedHolds);
             if (!repeat && !expectedHolds)
             {
                 return Results.Conflict(new { error = "The active program of the service is not the one that the request expects." });
@@ -1188,7 +1188,10 @@ public static class BifrostServerRegistration
             var program = ProgramRegistry.CompileProgram(target.Bytes!)
                 ?? throw new InvalidOperationException($"The stored program '{digest}' does not compile.");
             string activationId = repeat && active!.ActivationId is { } held ? held : Guid.NewGuid().ToString("D");
-            var command = ProgramActivation.For(service, program, activationId, active?.Digest);
+            string? expectedActivationId = request.ExpectedActivationId is null
+                ? active?.ActivationId
+                : active?.ActivationId ?? expected.ToString("D");
+            var command = ProgramActivation.For(service, program, activationId, active?.Digest, expectedActivationId);
             var outcome = await programs.ActivateAsync(principal, command, cancellationToken);
             planner.Invalidate(principal.TenantId);
             return outcome.Match(
@@ -1550,7 +1553,7 @@ public static class BifrostServerRegistration
                 : options.EscrowAuthKey.ToArray();
             return new Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator(key);
         });
-        services.TryAddSingleton(_ =>
+        services.TryAddSingleton(provider =>
         {
             HttpMessageHandler handler = options.R14RelayHttpMessageHandlerFactory?.Invoke()
                 ?? new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
@@ -1559,7 +1562,10 @@ public static class BifrostServerRegistration
                 DefaultRequestVersion = HttpVersion.Version20,
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
-            return new CrossDomainHttpRelayClient(client, ownsClient: true);
+            return new CrossDomainHttpRelayClient(
+                client,
+                ownsClient: true,
+                provider.GetService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>());
         });
         if (options.EnableBackgroundR14Relays)
         {
@@ -1570,7 +1576,8 @@ public static class BifrostServerRegistration
                     dataSourceResolver(provider),
                     options,
                     provider.GetRequiredService<CrossDomainHttpRelayClient>(),
-                    runtime);
+                    runtime,
+                    provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.CrossDomainRelay") ?? NullLogger.Instance);
                 runtime.CrossDomainRelayWake = relay.Pulse;
                 return relay;
             });
@@ -1581,7 +1588,8 @@ public static class BifrostServerRegistration
                 provider.GetRequiredService<CrossDomainHttpRelayClient>(),
                 provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>(),
                 provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.CapacityEscrowCoordinator>(),
-                provider.GetService<IPoolWakeNotifier>()));
+                provider.GetService<IPoolWakeNotifier>(),
+                provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.CapacityEscrowRelay") ?? NullLogger.Instance));
             services.AddSingleton<IHostedService>(provider => provider.GetRequiredService<CapacityEscrowOutboxHostedService>());
         }
 

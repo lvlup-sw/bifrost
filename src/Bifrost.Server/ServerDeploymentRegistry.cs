@@ -1025,7 +1025,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
     /// <summary>Picks the newest deployment that serves a job with exactly the pinned contract. The caller holds the routing gate.</summary>
     private JobRoute RouteByContractLocked(string tenant, string jobKey, JobContract pinned)
     {
-        JobRoute.Routed? draining = null;
+        CachedDeployment? bestReady = null;
+        CachedDeployment? bestDraining = null;
         bool served = false;
         if (this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
         {
@@ -1045,14 +1046,27 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
                 if (!candidate.Draining)
                 {
-                    return candidate.OtherRoute;
+                    if (bestReady is null || candidate.RegisteredAt > bestReady.RegisteredAt)
+                    {
+                        bestReady = candidate;
+                    }
+
+                    continue;
                 }
 
-                draining ??= candidate.OtherRoute;
+                if (bestDraining is null || candidate.RegisteredAt > bestDraining.RegisteredAt)
+                {
+                    bestDraining = candidate;
+                }
             }
         }
 
-        return (JobRoute?)draining ?? (served ? JobRoute.Refused.ContractMismatch : JobRoute.Refused.NoDeployment);
+        if (bestReady is not null)
+        {
+            return bestReady.OtherRoute;
+        }
+
+        return (JobRoute?)bestDraining?.OtherRoute ?? (served ? JobRoute.Refused.ContractMismatch : JobRoute.Refused.NoDeployment);
     }
 
     private bool IsNegativeEntryFresh(string tenant, string key)
@@ -1460,13 +1474,20 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
             if (this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
             {
+                CachedDeployment? best = null;
                 for (int i = candidates.Count - 1; i >= 0; i--)
                 {
                     string candidateId = candidates[i];
-                    if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining)
+                    if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining &&
+                        (best is null || dep.RegisteredAt > best.RegisteredAt))
                     {
-                        return dep.DeploymentId;
+                        best = dep;
                     }
+                }
+
+                if (best is not null)
+                {
+                    return best.DeploymentId;
                 }
 
                 if (candidates.Count > 0)
@@ -1712,6 +1733,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     if (retiring.ServedJobs.Contains(jobKey) &&
                         resolvedProgram.Contracts.TryGetValue(jobKey, out var pinned) &&
+                        retiring.Contracts.TryGetValue(jobKey, out var retiringPinned) &&
+                        retiringPinned == pinned &&
                         !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, deploymentId))
                     {
                         return true;
@@ -1733,6 +1756,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 if (retiring.ServedJobs.Contains(jobKey) &&
                     !run.ServedJobs.Contains(jobKey) &&
                     run.Contracts.TryGetValue(jobKey, out var pinned) &&
+                    retiring.Contracts.TryGetValue(jobKey, out var retiringPinned) &&
+                    retiringPinned == pinned &&
                     !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, deploymentId))
                 {
                     return true;

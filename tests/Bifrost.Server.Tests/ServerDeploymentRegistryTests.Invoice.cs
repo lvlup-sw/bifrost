@@ -303,8 +303,9 @@ namespace Bifrost.Server.Tests
             try
             {
                 var first = await StartInvoiceServerAsync(db.ConnectionString);
+                servers.Add(first);
                 var firstStandby = await StartInvoiceServerAsync(db.ConnectionString);
-                servers.AddRange([first, firstStandby]);
+                servers.Add(firstStandby);
                 frontDoor.Route(first.BaseUri, firstStandby.BaseUri);
 
                 var programs = await AuthorAsync(csharpAuthor, version: 1, frontDoor.Uri, expectedActivationId: null, nodeSearchPath);
@@ -329,7 +330,9 @@ namespace Bifrost.Server.Tests
                 var database = new NpgsqlConnectionStringBuilder(db.ConnectionString);
                 crashLink.Route(new Uri($"tcp://{database.Host}:{database.Port}/"));
                 var replacement = await StartInvoiceServerAsync(new NpgsqlConnectionStringBuilder(db.ConnectionString) { Host = "127.0.0.1", Port = crashLink.Uri.Port }.ConnectionString);
+                servers.Add(replacement);
                 var standby = await StartInvoiceServerAsync(db.ConnectionString);
+                servers.Add(standby);
                 frontDoor.Route(replacement.BaseUri, standby.BaseUri);
                 foreach (var old in new[] { first, firstStandby })
                 {
@@ -338,7 +341,6 @@ namespace Bifrost.Server.Tests
                     servers.Remove(old);
                 }
 
-                servers.AddRange([replacement, standby]);
                 var runtime = replacement.App.Services.GetRequiredService<ServerWorkflowRuntime>();
                 var secondRuntime = standby.App.Services.GetRequiredService<ServerWorkflowRuntime>();
                 var afterReplacement = await runtime.QueryWorkflowStateAsync(InvoiceTenant, "invoice", 1, "inv-crash-1");
@@ -355,6 +357,7 @@ namespace Bifrost.Server.Tests
                 _ = await runtime.StartWorkflowAsync(InvoiceTenant, InvoiceStart(csharpAuthor, 2, "inv-small-2", amount: 40, operationKey: "op-small-2"));
                 var small = await AttachInvoiceAsync(runtime, 2, "inv-small-2", db.ConnectionString);
                 outcome.Check(small.Status == ServerWorkflowRunStatus.Succeeded && InvoiceStatus(small) == "closed-paid", $"the small invoice of version 2 is {small.Status} with status {InvoiceStatus(small)}");
+                await payer.WaitForCountsAsync("inv-small-2", expectedProviderCalls: 1, expectedAttempts: 1);
                 outcome.Check(payer.ProviderCalls("inv-small-2") == 1 && payer.Attempts("inv-small-2") == 1, $"the small invoice took {payer.Attempts("inv-small-2")} attempts and {payer.ProviderCalls("inv-small-2")} provider calls");
 
                 Guid approval = await PendingApprovalAsync(db.ConnectionString, InvoiceTenant, "inv-crash-1");
@@ -378,12 +381,14 @@ namespace Bifrost.Server.Tests
                 outcome.Check(paid.Status == ServerWorkflowRunStatus.Succeeded, $"the run of version 1 is {paid.Status} at {paid.CurrentNode}: {await InvoiceHistoryAsync(db.ConnectionString, "inv-crash-1")}");
                 outcome.Check(InvoiceStatus(paid) == "closed-paid", $"the run of version 1 ended with status {InvoiceStatus(paid)}");
                 outcome.Check(InvoiceReceipt(paid) == "r-inv-crash-1-1", $"the run of version 1 has the receipt {InvoiceReceipt(paid)}");
+                await payer.WaitForCountsAsync("inv-crash-1", expectedProviderCalls: 1, expectedAttempts: 2);
                 outcome.Check(payer.ProviderCalls("inv-crash-1") == 1, $"the provider was called {payer.ProviderCalls("inv-crash-1")} times for the crashed payment");
                 outcome.Check(payer.Attempts("inv-crash-1") == 2, $"the crashed payment had {payer.Attempts("inv-crash-1")} attempts");
                 outcome.Check(await QueueRowsAsync(db.ConnectionString, "inv-crash-1") == 0, "the approval timeout of the paid run is still armed");
 
                 var held = await AttachInvoiceAsync(secondRuntime, 2, "inv-lost-2", db.ConnectionString);
                 outcome.Check(held.Status == ServerWorkflowRunStatus.ReviewRequired, $"the payment with a lost reply left the run {held.Status} at {held.CurrentNode}");
+                await payer.WaitForCountsAsync("inv-lost-2", expectedProviderCalls: 1, expectedAttempts: 1);
                 outcome.Check(payer.ProviderCalls("inv-lost-2") == 1, $"the provider was called {payer.ProviderCalls("inv-lost-2")} times for the lost reply");
 
                 var late = await AttachInvoiceAsync(secondRuntime, 2, "inv-late-2", db.ConnectionString);
@@ -681,6 +686,22 @@ namespace Bifrost.Server.Tests
                 ? node.Events.Count(e => Event(e) == "pay-attempt" && e.GetProperty("id").GetString() == id)
                 : this.events.Count(e => e.Event == "attempt" && e.Id == id);
 
+            public async Task WaitForCountsAsync(string id, int expectedProviderCalls, int expectedAttempts)
+            {
+                if (this.node is { } node)
+                {
+                    if (expectedProviderCalls > 0)
+                    {
+                        await node.WaitForCountAsync(e => Event(e) == "provider-call" && e.GetProperty("id").GetString() == id, expectedProviderCalls);
+                    }
+
+                    if (expectedAttempts > 0)
+                    {
+                        await node.WaitForCountAsync(e => Event(e) == "pay-attempt" && e.GetProperty("id").GetString() == id, expectedAttempts);
+                    }
+                }
+            }
+
             public async Task WaitForHeldAsync(string id)
             {
                 if (this.node is { } node)
@@ -753,11 +774,14 @@ namespace Bifrost.Server.Tests
         /// </summary>
         private sealed class FrontDoor : IAsyncDisposable
         {
+            private readonly object gate = new();
             private readonly TcpListener listener;
             private readonly CancellationTokenSource stop = new();
             private readonly ConcurrentDictionary<Task, bool> pumps = new();
-            private readonly ConcurrentDictionary<(TcpClient Client, TcpClient Server), Uri> links = new();
-            private volatile Uri[] backends = [];
+            private readonly Dictionary<(TcpClient Client, TcpClient Server), Uri> links = [];
+            private readonly Dictionary<Uri, long> backendCutEpochs = [];
+            private Uri[] backends = [];
+            private long allCutEpoch;
 
             private FrontDoor(TcpListener listener)
             {
@@ -776,7 +800,13 @@ namespace Bifrost.Server.Tests
                 return door;
             }
 
-            public void Route(params Uri[] servers) => this.backends = servers;
+            public void Route(params Uri[] servers)
+            {
+                lock (this.gate)
+                {
+                    this.backends = servers;
+                }
+            }
 
             /// <summary>
             /// Closes each open connection to a backend at once, as a crash of that backend does. With no backend, it
@@ -785,21 +815,25 @@ namespace Bifrost.Server.Tests
             /// <param name="backend">The backend, or null for all.</param>
             public Task CutAsync(Uri? backend)
             {
-                if (backend is null)
+                List<KeyValuePair<(TcpClient Client, TcpClient Server), Uri>> toClose;
+                lock (this.gate)
                 {
-                    this.backends = [];
+                    if (backend is null)
+                    {
+                        this.allCutEpoch++;
+                        this.backends = [];
+                    }
+                    else
+                    {
+                        this.backendCutEpochs[backend] = this.GetBackendCutEpochLocked(backend) + 1;
+                    }
+
+                    toClose = this.links.Where(link => backend is null || link.Value == backend).ToList();
                 }
 
-                foreach (var link in this.links.Where(link => backend is null || link.Value == backend).ToList())
+                foreach (var link in toClose)
                 {
-                    try
-                    {
-                        link.Key.Client.Client?.Close(0);
-                        link.Key.Server.Client?.Close(0);
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
+                    ClosePair(link.Key.Client, link.Key.Server);
                 }
 
                 return Task.CompletedTask;
@@ -819,6 +853,21 @@ namespace Bifrost.Server.Tests
 
                 this.stop.Dispose();
             }
+
+            private static void ClosePair(TcpClient client, TcpClient server)
+            {
+                try
+                {
+                    client.Client?.Close(0);
+                    server.Client?.Close(0);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            private long GetBackendCutEpochLocked(Uri backend) =>
+                this.backendCutEpochs.TryGetValue(backend, out long epoch) ? epoch : 0;
 
             private async Task AcceptAsync()
             {
@@ -846,8 +895,27 @@ namespace Bifrost.Server.Tests
                 {
                     using var server = new TcpClient();
                     Uri? connected = null;
-                    foreach (var backend in this.backends)
+                    long observedAllCut = 0;
+                    long observedBackendCut = 0;
+                    Uri[] snapshot;
+                    lock (this.gate)
                     {
+                        snapshot = this.backends;
+                        observedAllCut = this.allCutEpoch;
+                    }
+
+                    foreach (var backend in snapshot)
+                    {
+                        lock (this.gate)
+                        {
+                            if (this.allCutEpoch != observedAllCut || !this.backends.Contains(backend))
+                            {
+                                continue;
+                            }
+
+                            observedBackendCut = this.GetBackendCutEpochLocked(backend);
+                        }
+
                         try
                         {
                             await server.ConnectAsync(backend.Host, backend.Port, this.stop.Token);
@@ -864,7 +932,23 @@ namespace Bifrost.Server.Tests
                         return;
                     }
 
-                    this.links[(client, server)] = connected;
+                    bool cutDuringConnect;
+                    lock (this.gate)
+                    {
+                        cutDuringConnect = this.allCutEpoch != observedAllCut ||
+                                           this.GetBackendCutEpochLocked(connected) != observedBackendCut ||
+                                           !this.backends.Contains(connected);
+                        if (!cutDuringConnect)
+                        {
+                            this.links[(client, server)] = connected;
+                        }
+                    }
+
+                    if (cutDuringConnect)
+                    {
+                        ClosePair(client, server);
+                        return;
+                    }
 
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(this.stop.Token);
                     var inbound = client.GetStream();
@@ -878,7 +962,11 @@ namespace Bifrost.Server.Tests
                     }
                     finally
                     {
-                        this.links.TryRemove((client, server), out _);
+                        lock (this.gate)
+                        {
+                            this.links.Remove((client, server));
+                        }
+
                         await linked.CancelAsync();
                     }
                 }

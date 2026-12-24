@@ -1845,7 +1845,14 @@ public sealed partial class ServerWorkflowRuntime
     {
         var run = unadopted.Run;
         var visit = WorkflowKernel.VisitId.From(Guid.CreateVersion7());
-        var binding = await this.ReadWorkflowBindingAsync(unadopted.Tenant, run.WorkflowName, run.WorkflowVersion, run.DeploymentId, cancellationToken);
+        var publishedProgram = await this.ResolveProgramAsync(
+            unadopted.Tenant,
+            run.DeploymentId,
+            run.GraphDigest,
+            cancellationToken);
+        var binding = publishedProgram is not null
+            ? new RegisteredWorkflowBinding(run.DeploymentId, run.GraphDigest, publishedProgram.Table(run.WorkflowName, run.WorkflowVersion))
+            : await this.ReadWorkflowBindingAsync(unadopted.Tenant, run.WorkflowName, run.WorkflowVersion, run.DeploymentId, cancellationToken);
         NodeDefinition? authored = binding.Table is { } table && table.Nodes.TryGetValue(node, out var found) ? found : null;
         WorkflowKernel.WaitDeadline? timeout = authored?.Timeout is { } authoredTimeout
             ? WorkflowKernel.WaitDeadline.At(unadopted.EnteredAt + ClampDelay(authoredTimeout))
@@ -1863,6 +1870,37 @@ public sealed partial class ServerWorkflowRuntime
                 break;
             default:
                 return Failed(node, $"the node '{node}' is a {authored.Kind} node, and a legacy graph cannot wait there on this server.");
+        }
+
+        if (publishedProgram is not null && authored?.Kind == NodeKind.Sleep)
+        {
+            var storedState = DeserializeStoredStateEnvelope(stateJson);
+            if (storedState is null)
+            {
+                return Failed(node, "the checkpoint of the run has no state.");
+            }
+
+            try
+            {
+                var programRun = publishedProgram.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+                TimeSpan? programSleep = publishedProgram.TryEvaluateSleepDuration(
+                    programRun,
+                    node,
+                    UnwrapOrSerializeJsonElement(storedState.Payload),
+                    unadopted.EnteredAt);
+                if (programSleep is { } evaluatedDuration)
+                {
+                    return WorkflowKernel.WaitTarget.Sleep(
+                        visit,
+                        WorkflowKernel.WaitDeadline.At(unadopted.EnteredAt + ClampDelay(evaluatedDuration)));
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException or FormatException)
+            {
+                return Failed(node, $"the program failed to evaluate the sleep '{node}': {ex.Message}");
+            }
+
+            return Failed(node, $"the program gave no duration for the sleep '{node}'.");
         }
 
         var (sleep, failure) = await this.AskSleepDurationAsync(unadopted, node, stateJson, cancellationToken);

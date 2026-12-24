@@ -443,3 +443,44 @@ test("concurrent memo calls share one in-flight computation, clear failures, and
     },
   );
 });
+
+test("oversized execute and session requests receive HTTP 413 or refusal frames, and cyclic results emit a failure frame", async () => {
+  const cyclic = {};
+  cyclic.self = cyclic;
+  const jobs = [
+    {
+      contract: contractOf("echo"),
+      run: async (input) => ({ echoed: input }),
+    },
+    {
+      contract: contractOf("cyclic"),
+      run: async () => cyclic,
+    },
+  ];
+  await withWorker({ jobs, maxInboundBytes: 512 }, async (url) => {
+    const bigBody = attempt({ jobName: "echo", input: { blob: "x".repeat(2048) } });
+    const execReply = await exchange(url, "POST", "/bifrost/v1/steps:execute", { body: bigBody });
+    assert.equal(execReply.status, 413);
+
+    const firstLineReply = await exchange(url, "POST", "/bifrost/v1/steps:session", { body: bigBody + "\n" });
+    assert.equal(firstLineReply.status, 413);
+
+    const smallFirst = attempt({ jobName: "echo", input: { ok: 1 } });
+    const midSessionReply = await exchange(url, "POST", "/bifrost/v1/steps:session", {
+      body: `${smallFirst}\n${bigBody}\n`,
+    });
+    assert.equal(midSessionReply.status, 200);
+    assert.equal(midSessionReply.frames.length, 2);
+    assert.equal(midSessionReply.frames[0].outcome, "succeeded");
+    assert.equal(midSessionReply.frames[1].outcome, "failed");
+    assert.equal(midSessionReply.frames[1].failureCode, "SessionCommandTooLarge");
+
+    const cyclicReply = await exchange(url, "POST", "/bifrost/v1/steps:execute", {
+      body: attempt({ jobName: "cyclic", input: {} }),
+    });
+    assert.equal(cyclicReply.status, 200);
+    assert.equal(cyclicReply.frames.at(-1).outcome, "failed");
+    assert.equal(cyclicReply.frames.at(-1).failureCode, "TypeError");
+  });
+});
+

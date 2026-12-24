@@ -88,16 +88,19 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    private static TimeSpan? SleepDelayFromMs(int? sleepDurationMs) =>
+        sleepDurationMs is { } ms ? TimeSpan.FromMilliseconds(Math.Max(0, ms)) : null;
+
     /// <summary>
-    /// Describes the wait at <paramref name="nodeKey"/>: a sleep when the worker gave a duration, an approval or a
+    /// Describes the wait at <paramref name="nodeKey"/>: a sleep when the planner or worker gave a duration, an approval or a
     /// named signal wait when the node table of the graph says so, and the unnamed signal wait in each other case.
     /// </summary>
-    private static WorkflowKernel.WaitTarget DescribeWait(RegisteredWorkflowBinding? binding, string nodeKey, int? sleepDurationMs)
+    private static WorkflowKernel.WaitTarget DescribeWait(RegisteredWorkflowBinding? binding, string nodeKey, TimeSpan? sleepDelay)
     {
         var visit = WorkflowKernel.VisitId.From(Guid.CreateVersion7());
-        if (sleepDurationMs is { } sleepMs)
+        if (sleepDelay is { } delay)
         {
-            return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.After(ClampDelay(TimeSpan.FromMilliseconds(Math.Max(0, sleepMs)))));
+            return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.After(ClampDelay(delay)));
         }
 
         if (binding?.Table is { } table && table.Nodes.TryGetValue(nodeKey, out var node))
@@ -129,12 +132,12 @@ public sealed partial class ServerWorkflowRuntime
         string tenant,
         WorkflowKernel.Run run,
         string nodeKey,
-        int? sleepDurationMs,
+        TimeSpan? sleepDelay,
         CancellationToken cancellationToken)
     {
-        if (sleepDurationMs is not null)
+        if (sleepDelay is not null)
         {
-            return DescribeWait(null, nodeKey, sleepDurationMs);
+            return DescribeWait(null, nodeKey, sleepDelay);
         }
 
         if (await this.ResolveProgramAsync(tenant, run.DeploymentId, run.GraphDigest, cancellationToken) is { } program)
@@ -145,7 +148,7 @@ public sealed partial class ServerWorkflowRuntime
         return DescribeWait(
             await this.ReadWorkflowBindingAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.DeploymentId, cancellationToken),
             nodeKey,
-            sleepDurationMs);
+            sleepDelay);
     }
 
     private static TimeSpan ClampDelay(TimeSpan delay) =>
@@ -166,7 +169,7 @@ public sealed partial class ServerWorkflowRuntime
         ServerTransition? planned = null)
     {
         var transition = planned ?? this.ValidatedTransition(continuation);
-        var wait = await this.DescribeWaitAsync(tenant, run, continuation.NextNode!, continuation.SleepDurationMs, cancellationToken);
+        var wait = await this.DescribeWaitAsync(tenant, run, continuation.NextNode!, transition.SleepDelay, cancellationToken);
         var result = await this.kernel.RegisterWaitAsync(
             new WorkflowKernel.WaitRegistration
             {
@@ -492,7 +495,7 @@ public sealed partial class ServerWorkflowRuntime
         }
         else if (transition.NextNode is { } waitNode)
         {
-            decided.NextWait = await this.DescribeWaitAsync(tenant, run, waitNode, continuation.SleepDurationMs, cancellationToken);
+            decided.NextWait = await this.DescribeWaitAsync(tenant, run, waitNode, transition.SleepDelay, cancellationToken);
             successor = WorkflowKernel.WaitSuccessor.WaitAt(waitNode, decided.NextWait);
         }
         else

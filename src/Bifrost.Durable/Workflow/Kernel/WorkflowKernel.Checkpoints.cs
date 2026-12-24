@@ -143,7 +143,8 @@ internal abstract partial class WorkflowKernel
         string? StateJson,
         string? LoopsJson,
         string? StagedJson,
-        int? SleepDurationMs = null);
+        int? SleepDurationMs = null,
+        TimeSpan? SleepDuration = null);
 
     internal async Task<Checkpoint?> LoadLatestCheckpointForNodeAsync(
         string tenant,
@@ -204,10 +205,14 @@ internal abstract partial class WorkflowKernel
         }
 
         int? sleepDurationMs = null;
+        TimeSpan? sleepDuration = null;
         if (!await reader.IsDBNullAsync(5, cancellationToken))
         {
             double rawMs = Math.Max(0, Convert.ToDouble(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture));
             sleepDurationMs = rawMs >= int.MaxValue ? int.MaxValue : (int)Math.Round(rawMs);
+            sleepDuration = rawMs >= TimeSpan.MaxValue.TotalMilliseconds
+                ? TimeSpan.MaxValue
+                : TimeSpan.FromMilliseconds(rawMs);
         }
 
         return new Checkpoint(
@@ -216,7 +221,8 @@ internal abstract partial class WorkflowKernel
             reader.GetString(2),
             reader.GetString(3),
             await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
-            sleepDurationMs);
+            sleepDurationMs,
+            sleepDuration);
     }
 
     /// <summary>

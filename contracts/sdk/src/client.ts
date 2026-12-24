@@ -101,10 +101,14 @@ const settledStatuses = {
 } as const satisfies Readonly<Record<WorkflowRunStatusV1, boolean>>;
 
 /** One handler for each status of a run. A new status is a missing member, so the build of each caller fails. */
-export type RunStatusHandlers<T> = { readonly [Status in WorkflowRunStatusV1]: (snapshot: WorkflowSnapshotV1) => T };
+export type RunStatusHandlers<T> = {
+  readonly [Status in WorkflowRunStatusV1]: (snapshot: WorkflowSnapshotV1) => T;
+};
 
 /** One handler for each disposition of a receipt: the first commit, or a repeat that returns the first result. */
-export type DispositionHandlers<T> = { readonly [Disposition in ServerCommitDispositionV1]: () => T };
+export type DispositionHandlers<T> = {
+  readonly [Disposition in ServerCommitDispositionV1]: () => T;
+};
 
 /** Tells whether a run has stopped moving on its own: it ended, or it waits for an operator. */
 export function isSettled(snapshot: WorkflowSnapshotV1): boolean {

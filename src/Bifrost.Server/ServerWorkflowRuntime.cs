@@ -2830,7 +2830,7 @@ public sealed partial class ServerWorkflowRuntime
                     scope,
                     generation: 1,
                     revision: 1,
-                    DescribeWait(binding, continuation.NextNode!, continuation.SleepDurationMs),
+                    DescribeWait(binding, continuation.NextNode!, planned is not null ? planned.SleepDelay : SleepDelayFromMs(continuation.SleepDurationMs)),
                     continuation.NextNode!,
                     stateJson,
                     loopsJson,
