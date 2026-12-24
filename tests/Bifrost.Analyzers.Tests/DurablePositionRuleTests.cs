@@ -103,4 +103,17 @@ public sealed class DurablePositionRuleTests
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi007]);
     }
+
+    [Test]
+    public async Task UnresolvedCatalogNameReportsBfi000()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi007, "\"catalogs\": [\"Fixture.Product.MisspelledPosition\"]");
+
+        var result = await AnalyzerHarness.RunAsync(Bindings, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi000]);
+        await Assert.That(result.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("Fixture.Product.MisspelledPosition");
+    }
 }

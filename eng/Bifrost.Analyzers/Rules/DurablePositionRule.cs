@@ -32,11 +32,26 @@ internal static class DurablePositionRule
     /// <param name="start">The compilation start context.</param>
     /// <param name="scope">The rule scope.</param>
     /// <param name="reporter">The reporter.</param>
-    public static void Register(CompilationStartAnalysisContext start, RuleScope scope, RuleReporter reporter)
+    /// <param name="problems">Receives configuration problems.</param>
+    public static void Register(CompilationStartAnalysisContext start, RuleScope scope, RuleReporter reporter, List<string> problems)
     {
         var catalogs = new HashSet<string>(scope.Catalogs, StringComparer.Ordinal);
+        foreach (var name in scope.Catalogs)
+        {
+            if (start.Compilation.GetTypesByMetadataName(name).IsEmpty && !BelongsToUnreferencedScopedProject(start.Compilation, scope, name))
+            {
+                problems.Add("rule '" + scope.Id + "' names catalog '" + name + "', which does not resolve in this project");
+            }
+        }
+
         start.RegisterSymbolAction(context => CheckType(context, catalogs, scope.EntryPoint, reporter), SymbolKind.NamedType);
     }
+
+    private static bool BelongsToUnreferencedScopedProject(Compilation compilation, RuleScope scope, string metadataName) =>
+        scope.Projects.Any(project =>
+            !string.Equals(project, compilation.AssemblyName, StringComparison.Ordinal)
+            && !compilation.ReferencedAssemblyNames.Any(reference => string.Equals(reference.Name, project, StringComparison.Ordinal))
+            && metadataName.StartsWith(project + ".", StringComparison.Ordinal));
 
     private static void CheckType(SymbolAnalysisContext context, HashSet<string> catalogs, string entryPoint, RuleReporter reporter)
     {

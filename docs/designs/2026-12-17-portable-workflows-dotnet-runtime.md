@@ -711,7 +711,7 @@ A deterministic failure returns the same answer on each retry. It must never dis
 | A limit, an overflow, or a fault of the program | Stored, not consumed | `ReviewRequired`, with program digest, node key, limit and input identity. The slot is released in the same commit |
 | A fault before a run exists: start, schedule input, selector | A start stores nothing. A schedule occurrence is settled as failed | No run. The schedule continues |
 
-The run uses the existing `ReviewRequired` status with a reason. Signals continue to buffer during review.
+When a failure enters review, the run uses the existing `ReviewRequired` status with a reason. Signals continue to buffer during review.
 
 An operator has two ways out, on both hosts:
 

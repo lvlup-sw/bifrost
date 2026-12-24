@@ -108,6 +108,30 @@ public class NpgsqlBoundaryInventoryTests
         await Assert.That(unlisted[0]).Contains("src/Bifrost.Aspire");
     }
 
+    /// <summary>Check 10.2 control: a file-scoped exception covers a project when every Npgsql-using file is covered, and fails when another file is uncovered.</summary>
+    [Test]
+    public async Task Inventory_FileScopedException_CoversProjectOnlyWhenAllNpgsqlFilesAreCovered()
+    {
+        var projects = ConventionExceptions.DiscoverNpgsqlProjects();
+        var singleFileException = ConventionExceptions.Load()
+            .Select(e => e.Boundary == "src/Bifrost.Agents.AgentFramework.Npgsql"
+                ? e with { Boundary = "src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs" }
+                : e)
+            .ToList();
+        var partialMultiFileException = ConventionExceptions.Load()
+            .Select(e => e.Boundary == "src/Bifrost.Quartz"
+                ? e with { Boundary = "src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs" }
+                : e)
+            .ToList();
+
+        var covered = ConventionExceptions.Unlisted(projects, singleFileException, ConventionExceptions.UsesNpgsqlInSource);
+        var uncovered = ConventionExceptions.Unlisted(projects, partialMultiFileException, ConventionExceptions.UsesNpgsqlInSource);
+
+        await Assert.That(covered).IsEmpty();
+        await Assert.That(uncovered).HasCount().EqualTo(1);
+        await Assert.That(uncovered[0]).Contains("src/Bifrost.Quartz");
+    }
+
     /// <summary>Check 10.3: each exception names a boundary that exists and an owner that resolves inside it.</summary>
     [Test]
     public async Task Exceptions_EveryBoundaryAndOwner_Exists()

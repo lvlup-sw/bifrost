@@ -128,7 +128,8 @@ internal static class AnalyzerHarness
     }
 
     private static ImmutableArray<MetadataReference> LoadReferences() =>
-        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+        (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string
+            ?? throw new InvalidOperationException("AppContext data 'TRUSTED_PLATFORM_ASSEMBLIES' is not available."))
             .Split(Path.PathSeparator)
             .Where(path => Path.GetFileName(path).StartsWith("System", StringComparison.Ordinal)
                 || Path.GetFileName(path) is "mscorlib.dll" or "netstandard.dll")

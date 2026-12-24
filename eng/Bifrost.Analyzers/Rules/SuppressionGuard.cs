@@ -32,11 +32,19 @@ internal static class SuppressionGuard
     {
         var root = context.Tree.GetRoot(context.CancellationToken);
         var line = (SyntaxNodeOrToken node) => context.Tree.GetLineSpan(node.Span, context.CancellationToken).StartLinePosition.Line + 1;
+        bool isCompilerSynthesizedTree = !System.IO.Path.IsPathRooted(context.Tree.FilePath)
+            || context.Tree.FilePath.Contains("/obj/", System.StringComparison.Ordinal)
+            || context.Tree.FilePath.Contains("\\obj\\", System.StringComparison.Ordinal);
         foreach (var pragma in root.DescendantTrivia(descendIntoTrivia: true)
             .Select(trivia => trivia.GetStructure())
             .OfType<PragmaWarningDirectiveTriviaSyntax>()
             .Where(pragma => pragma.DisableOrRestoreKeyword.IsKind(SyntaxKind.DisableKeyword)))
         {
+            if (pragma.ErrorCodes.Count == 0 && !isCompilerSynthesizedTree)
+            {
+                found.Enqueue(context.Tree.FilePath + "(" + line(pragma) + ") disables all warnings, including BFI rules, with #pragma");
+            }
+
             foreach (var id in pragma.ErrorCodes.Select(code => code.ToString().Trim()).Where(IsBfi))
             {
                 found.Enqueue(context.Tree.FilePath + "(" + line(pragma) + ") disables " + id + " with #pragma");

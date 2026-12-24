@@ -293,7 +293,7 @@ The second stack applies the convention to the boundaries that v4.2.0 lists as e
 1. Run the timed gates of DR-15 on one T2 VM, on the final tree, before the first CI build.
 2. Merge the stack.
 3. Publish `bifrost-contracts` 0.31.0.
-4. Tag v4.2.0. The tag publishes the NuGet packages and `@lvlup-sw/bifrost` 4.2.0.
+4. Tag v4.2.0. The tag publishes the NuGet packages. If the npm trusted publisher is ready, the tag also publishes `@lvlup-sw/bifrost` 4.2.0; otherwise `@lvlup-sw/bifrost` stays private while the NuGet release proceeds, and the npm publisher workflow is dispatched from the `v4.2.0` commit once the trusted publisher is configured.
 5. Notify basileus, exarchos, valkyrie and dynatoi.
 
 ## Coverage

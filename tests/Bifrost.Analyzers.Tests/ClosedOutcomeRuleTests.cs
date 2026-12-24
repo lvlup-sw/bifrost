@@ -152,4 +152,17 @@ public sealed class ClosedOutcomeRuleTests
         await Assert.That(result.Diagnostics.Select(d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)))
             .Contains(m => m.Contains("no arm for Rejected", StringComparison.Ordinal) && m.Contains("(" + BfiCatalog.ClosedOutcome.Invariant + ")", StringComparison.Ordinal));
     }
+
+    [Test]
+    public async Task UnresolvedClosedOutcomeNameReportsBfi000()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi009, "\"closedOutcomes\": [\"Fixture.Product.MisspelledVerdict\"]");
+
+        var result = await AnalyzerHarness.RunAsync(Outcomes, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi000]);
+        await Assert.That(result.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("Fixture.Product.MisspelledVerdict");
+    }
 }

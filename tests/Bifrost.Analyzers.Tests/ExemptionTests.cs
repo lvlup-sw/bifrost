@@ -92,6 +92,28 @@ public sealed class ExemptionTests
     }
 
     [Test]
+    public async Task BlanketPragmaDisableWithoutCodesIsReportedAsBfi000()
+    {
+        var result = await AnalyzerHarness.RunAsync(Executor + """
+            namespace Fixture.Other
+            {
+                public sealed class Planner
+                {
+            #pragma warning disable
+                    public int Plan(Fixture.Persistence.RawExecutor executor) => executor.Execute("update");
+            #pragma warning restore
+                }
+            }
+            """, Scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        var unsuppressed = result.Diagnostics.Where(d => !d.IsSuppressed).ToList();
+        await Assert.That(unsuppressed.Select(d => d.Id)).IsEquivalentTo([BfiCatalog.Bfi001, BfiCatalog.Bfi000]);
+        await Assert.That(unsuppressed.Single(d => d.Id == BfiCatalog.Bfi000).GetMessage(System.Globalization.CultureInfo.InvariantCulture))
+            .Contains("disables all warnings, including BFI rules, with #pragma");
+    }
+
+    [Test]
     public async Task AnOwnerNameInAnotherNamespaceOrAnOwnersDirectoryGrantsNothing()
     {
         var result = await AnalyzerHarness.RunAsync(

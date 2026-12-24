@@ -146,7 +146,10 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
 
     private async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
-        NpgsqlConnection connection = new(new NpgsqlConnectionStringBuilder(this.ConnectionString) { Pooling = false }.ConnectionString);
+        int commandTimeoutSeconds = Math.Max(180, (int)Math.Ceiling(TestTiming.Deadline(TimeSpan.FromSeconds(60)).TotalSeconds));
+        NpgsqlConnectionStringBuilder builder = new(this.ConnectionString) { Pooling = false };
+        builder.CommandTimeout = Math.Max(builder.CommandTimeout, commandTimeoutSeconds);
+        NpgsqlConnection connection = new(builder.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         return connection;
     }

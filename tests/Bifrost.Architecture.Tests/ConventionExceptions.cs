@@ -132,25 +132,39 @@ internal static class ConventionExceptions
             .ToList();
 
     /// <summary>
-    /// Tells whether a project uses Npgsql in its own source: any file under its directory, or any file that its
-    /// project file links in, that names an Npgsql symbol or namespace.
+    /// Lists the repo-relative source files of a project (including linked compile items) that name an Npgsql symbol or namespace.
     /// </summary>
     /// <param name="project">The repo-relative project directory.</param>
-    /// <returns><see langword="true"/> when the project names Npgsql in its source.</returns>
-    public static bool UsesNpgsqlInSource(string project)
+    /// <returns>The repo-relative paths of Npgsql-using source files.</returns>
+    public static IReadOnlyList<string> NpgsqlUsingSourceFiles(string project)
     {
         var directory = RepoTree.RequireDirectory(project);
         var linked = Directory.EnumerateFiles(directory, "*.csproj")
             .SelectMany(file => LinkedCompile.Matches(File.ReadAllText(file))
                 .Select(match => System.IO.Path.GetFullPath(System.IO.Path.Combine(directory, match.Groups["path"].Value.Replace('\\', System.IO.Path.DirectorySeparatorChar)))))
             .Where(File.Exists);
-        return RepoTree.Files(project, "*.cs").Concat(linked).Any(file => NpgsqlToken.IsMatch(File.ReadAllText(file)));
+        return RepoTree.Files(project, "*.cs")
+            .Concat(linked)
+            .Where(file => NpgsqlToken.IsMatch(File.ReadAllText(file)))
+            .Select(RepoTree.Relative)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
     }
+
+    /// <summary>
+    /// Tells whether a project uses Npgsql in its own source: any file under its directory, or any file that its
+    /// project file links in, that names an Npgsql symbol or namespace.
+    /// </summary>
+    /// <param name="project">The repo-relative project directory.</param>
+    /// <returns><see langword="true"/> when the project names Npgsql in its source.</returns>
+    public static bool UsesNpgsqlInSource(string project) => NpgsqlUsingSourceFiles(project).Count != 0;
 
     /// <summary>
     /// Lists each project that is neither in the workflow path nor covered by an exception. A project that has
     /// Npgsql only in its reference closure, and names no Npgsql symbol in its own source, runs no SQL of its own and
-    /// is not a boundary. It becomes one, and is reported, as soon as its source names Npgsql.
+    /// is not a boundary. It becomes one, and is reported, as soon as its source names Npgsql. File-scoped exceptions
+    /// cover a project when every Npgsql-using source file of that project is covered.
     /// </summary>
     /// <param name="projects">The discovered Npgsql projects.</param>
     /// <param name="exceptions">The exception list.</param>
@@ -162,10 +176,21 @@ internal static class ConventionExceptions
         Func<string, bool> usesNpgsql) =>
         projects
             .Where(project => !WorkflowPath.Contains(project, StringComparer.Ordinal))
-            .Where(project => !exceptions.Any(e => Covers(e.Boundary, project)))
+            .Where(project => !IsCoveredByExceptions(project, exceptions))
             .Where(usesNpgsql)
             .Select(project => $"{project} references Npgsql, uses it in its source, is not in the workflow path and has no exception")
             .ToList();
+
+    private static bool IsCoveredByExceptions(string project, IReadOnlyList<ConventionException> exceptions)
+    {
+        if (exceptions.Any(e => Covers(e.Boundary, project)))
+        {
+            return true;
+        }
+
+        var files = NpgsqlUsingSourceFiles(project);
+        return files.Count != 0 && files.All(file => exceptions.Any(e => Covers(e.Boundary, file)));
+    }
 
     /// <summary>
     /// Lists each exception whose boundary no longer exists, or whose accountable module does not resolve inside the

@@ -66,7 +66,13 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
             await transaction.CommitAsync();
         }
 
-        NpgsqlConnectionStringBuilder workload = new(ownerConnectionString) { Username = name, Password = password };
+        int commandTimeoutSeconds = Math.Max(180, (int)Math.Ceiling(TestTiming.Deadline(TimeSpan.FromSeconds(60)).TotalSeconds));
+        NpgsqlConnectionStringBuilder workload = new(ownerConnectionString)
+        {
+            Username = name,
+            Password = password,
+        };
+        workload.CommandTimeout = Math.Max(workload.CommandTimeout, commandTimeoutSeconds);
         return new LockWaitWorkloadRole(ownerConnectionString, name, workload.ConnectionString);
     }
 
