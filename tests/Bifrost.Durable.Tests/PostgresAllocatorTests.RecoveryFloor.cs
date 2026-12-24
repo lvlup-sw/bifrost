@@ -472,4 +472,238 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await drop.ExecuteNonQueryAsync();
         }
     }
+
+    [Test]
+    public async Task ClaimMixedFloorBatchCountsOpenWorkAgainstPoolAndTenantCapsAndAdmitQueuedCarrierHandlesReservedRetry(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn);
+        string dbName = $"bifrost_rf_cap_{Guid.NewGuid():N}"[..31];
+        bool created = false;
+        NpgsqlDataSource? ds = null;
+        try
+        {
+            await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
+            {
+                await admin.OpenAsync(ct);
+                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+                await create.ExecuteNonQueryAsync(ct);
+                created = true;
+            }
+
+            var testBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName };
+            ds = NpgsqlDataSource.Create(testBuilder.ConnectionString);
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await SchemaMigrator.ApplyAsync("workflow", SchemaMigrator.CurrentTarget("workflow"), tx, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            const string pool = "cap-floor-pool";
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await using (var seedPool = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_allocation.pool
+                        (pool, active_count, virtual_policy, relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes,
+                         fairness_pending, fairness_concurrency, workflow_capacity, workflow_tenant_capacity)
+                    VALUES ($1, 0, 'fifo:1', 0, 0, false, 0, NULL, NULL, 16, 16)
+                    """,
+                    conn,
+                    tx))
+                {
+                    seedPool.Parameters.AddWithValue(pool);
+                    await seedPool.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var gen = new NpgsqlCommand(
+                    "INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('t-open', 's-open', 1), ('t-other', 's-other', 1)",
+                    conn,
+                    tx))
+                {
+                    await gen.ExecuteNonQueryAsync(ct);
+                }
+
+                Guid openInv = Guid.CreateVersion7();
+                Guid openWork = Guid.CreateVersion7();
+                Guid openLease = Guid.CreateVersion7();
+                await using (var insOpen = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_allocation.intent
+                        (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload,
+                         deadline, work_id, admitted_at, lease_id, fast_claim, lease_expires_at, ever_leased)
+                    VALUES ('t-open', $1, 's-open', 1, $2, 'op-open', $3, '{}',
+                            clock_timestamp() + interval '1 hour', $4, clock_timestamp(), $5, false,
+                            clock_timestamp() + interval '5 minutes', true)
+                    """,
+                    conn,
+                    tx))
+                {
+                    insOpen.Parameters.AddWithValue(openInv);
+                    insOpen.Parameters.AddWithValue(pool);
+                    insOpen.Parameters.AddWithValue(new byte[32]);
+                    insOpen.Parameters.AddWithValue(openWork);
+                    insOpen.Parameters.AddWithValue(openLease);
+                    await insOpen.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var insOw = new NpgsqlCommand(
+                    "INSERT INTO bifrost_allocation.open_work (pool, tenant, work_id, invocation_id) VALUES ($1, 't-open', $2, $3) ON CONFLICT DO NOTHING",
+                    conn,
+                    tx))
+                {
+                    insOw.Parameters.AddWithValue(pool);
+                    insOw.Parameters.AddWithValue(openWork);
+                    insOw.Parameters.AddWithValue(openInv);
+                    await insOw.ExecuteNonQueryAsync(ct);
+                }
+
+                foreach (var (tenant, scope, op) in new[] { ("t-open", "s-open", "op-ord-1"), ("t-other", "s-other", "op-ord-2") })
+                {
+                    Guid inv = Guid.CreateVersion7();
+                    await using (var ins = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.intent
+                            (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline)
+                        VALUES ($1, $2, $3, 1, $4, $5, $6, '{}', clock_timestamp() + interval '1 hour')
+                        """,
+                        conn,
+                        tx))
+                    {
+                        ins.Parameters.AddWithValue(tenant);
+                        ins.Parameters.AddWithValue(inv);
+                        ins.Parameters.AddWithValue(scope);
+                        ins.Parameters.AddWithValue(pool);
+                        ins.Parameters.AddWithValue(op);
+                        ins.Parameters.AddWithValue(new byte[32]);
+                        await ins.ExecuteNonQueryAsync(ct);
+                    }
+
+                    await using var pend = new NpgsqlCommand(
+                        """
+                        INSERT INTO bifrost_allocation.workflow_pending
+                            (tenant, invocation_id, pool, priority, virtual_time, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
+                        VALUES ($1, $2, $3, 0, 0, 0, $4, 1, clock_timestamp() + interval '1 hour')
+                        """,
+                        conn,
+                        tx);
+                    pend.Parameters.AddWithValue(tenant);
+                    pend.Parameters.AddWithValue(inv);
+                    pend.Parameters.AddWithValue(pool);
+                    pend.Parameters.AddWithValue(scope);
+                    await pend.ExecuteNonQueryAsync(ct);
+                }
+
+                await tx.CommitAsync(ct);
+            }
+
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await using var claimAtPoolCap = new NpgsqlCommand(
+                    "SELECT count(*) FROM bifrost_allocation.claim_mixed_floor_batch($1, 4, 1, interval '5 minutes', 1, 2)",
+                    conn,
+                    tx);
+                claimAtPoolCap.Parameters.AddWithValue(pool);
+                long poolCappedCount = (long)(await claimAtPoolCap.ExecuteScalarAsync(ct))!;
+                await Assert.That(poolCappedCount).IsEqualTo(0L);
+
+                await using var claimAtTenantCap = new NpgsqlCommand(
+                    "SELECT array_agg(o_tenant) FROM bifrost_allocation.claim_mixed_floor_batch($1, 4, 1, interval '5 minutes', 2, 1)",
+                    conn,
+                    tx);
+                claimAtTenantCap.Parameters.AddWithValue(pool);
+                string[]? claimedTenants = (string[]?)await claimAtTenantCap.ExecuteScalarAsync(ct);
+                await Assert.That(claimedTenants).IsNotNull();
+                await Assert.That(claimedTenants!).IsEquivalentTo(["t-other"]);
+                await tx.CommitAsync(ct);
+            }
+
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                Guid runId = Guid.CreateVersion7();
+                Guid qInv = Guid.CreateVersion7();
+                Guid reservedWork = Guid.CreateVersion7();
+                await using (var insGen = new NpgsqlCommand(
+                    "INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('t-car', 'wf:w@1:s1', 1)",
+                    conn,
+                    tx))
+                {
+                    await insGen.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var insRun = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_server.workflow_run
+                        (run_id, service_schema, tenant, workflow_name, workflow_version, scope, deployment_id, graph_digest,
+                         status, generation, revision, current_node, current_effect_scope, run_origin, started_at, updated_at)
+                    VALUES ($1, '', 't-car', 'w', 1, 's1', 'dep-1', 'dig-1', 'Running', 1, 1, 'n1', 'n1', '{}'::jsonb, clock_timestamp(), clock_timestamp())
+                    """,
+                    conn,
+                    tx))
+                {
+                    insRun.Parameters.AddWithValue(runId);
+                    await insRun.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var insQueue = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_server.workflow_queue
+                        (pool, queue_kind, tenant, workflow_name, workflow_version, scope, invocation_id, reserved_work_id, queued_at, not_before)
+                    VALUES ($1, 3, 't-car', 'w', 1, 's1', $2, $3, clock_timestamp(), clock_timestamp())
+                    """,
+                    conn,
+                    tx))
+                {
+                    insQueue.Parameters.AddWithValue(pool);
+                    insQueue.Parameters.AddWithValue(qInv);
+                    insQueue.Parameters.AddWithValue(reservedWork);
+                    await insQueue.ExecuteNonQueryAsync(ct);
+                }
+
+                string carrierJson = """
+                    {"s":"wf:w@1:s1","o":"op-car-1","p":"{}","d":60000000,"f":"0000000000000000000000000000000000000000000000000000000000000000","r":0,"k":"","t":-2,"c":false,"n":false,"cp":16,"ct":16,"fp":0,"fc":0,"vp":"fifo:1","rv":0,"rs":0,"re":false,"rn":0,"wc":16,"tc":16,"lp":4,"lt":4}
+                    """;
+                await using var admitCmd = new NpgsqlCommand(
+                    "SELECT bifrost_server.admit_queued_carrier_v1('', $1, 't-car', 'w', 1, 's1', 1, 1, $2, $3::jsonb)",
+                    conn,
+                    tx);
+                admitCmd.Parameters.AddWithValue(pool);
+                admitCmd.Parameters.AddWithValue(qInv);
+                admitCmd.Parameters.AddWithValue(carrierJson);
+                short code = (short)(await admitCmd.ExecuteScalarAsync(ct))!;
+                await Assert.That(code).IsEqualTo((short)1);
+                await tx.CommitAsync(ct);
+            }
+        }
+        finally
+        {
+            if (ds is not null)
+            {
+                await ds.DisposeAsync();
+            }
+
+            if (created)
+            {
+                await using var admin = new NpgsqlConnection(adminBuilder.ConnectionString);
+                await admin.OpenAsync();
+                await using var terminate = new NpgsqlCommand(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+                    admin);
+                terminate.Parameters.AddWithValue(dbName);
+                await terminate.ExecuteNonQueryAsync();
+                await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", admin);
+                await drop.ExecuteNonQueryAsync();
+            }
+        }
+    }
 }

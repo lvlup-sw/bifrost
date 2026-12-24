@@ -47,12 +47,12 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
             LANGUAGE plpgsql
             SET enable_seqscan = off
             SET jit = off
+            SET plan_cache_mode = force_custom_plan
             AS $fn$
             DECLARE
                 v_now timestamptz;
                 v_app_name text := nullif(current_setting('application_name', true), '');
                 v_replica_id bigint := bifrost_allocation.intern_claim_replica(v_app_name);
-                v_pool_active integer := 0;
                 v_ord_pool_cap integer := 0;
                 v_rec_tids tid[];
                 v_ord_intent_tids tid[];
@@ -76,7 +76,7 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 VALUES (p_pool, 0)
                 ON CONFLICT (pool) DO NOTHING;
 
-                SELECT active_count INTO v_pool_active
+                PERFORM 1
                 FROM bifrost_allocation.pool
                 WHERE pool = p_pool
                 FOR UPDATE;
@@ -84,7 +84,7 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
 
                 v_ord_pool_cap := CASE
                     WHEN p_pool_limit IS NULL THEN p_batch_cap
-                    ELSE greatest(0, least(p_batch_cap, p_pool_limit - COALESCE(v_pool_active, 0)))
+                    ELSE greatest(0, least(p_batch_cap, p_pool_limit - bifrost_allocation.locked_open_work_count(p_pool, p_pool_limit)))
                 END;
 
                 INSERT INTO bifrost_allocation.pool_ordinary_cursor (pool, last_tenant, updated_at)
@@ -132,13 +132,18 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                                 FROM bifrost_allocation.workflow_pending AS wp0
                                 JOIN bifrost_allocation.intent AS i0
                                   ON i0.tenant = wp0.tenant AND i0.invocation_id = wp0.invocation_id
+                                JOIN bifrost_allocation.generation AS g0
+                                  ON g0.tenant = i0.tenant AND g0.scope = i0.scope AND g0.generation = i0.generation
                                 WHERE wp0.pool = p_pool
+                                  AND wp0.dispatch_deadline > v_now
                                   AND i0.work_id IS NULL
                                   AND i0.outcome_kind IS NULL
                                   AND i0.deadline > v_now
                                   AND (i0.first_grant_after IS NULL OR i0.first_grant_after <= v_now)
+                                  AND i0.external_recheck_at IS NULL
                                 ORDER BY wp0.position ASC
                                 LIMIT v_ord_pool_cap
+                                FOR SHARE OF g0 SKIP LOCKED
                                 FOR UPDATE OF i0, wp0 SKIP LOCKED
                             ) AS o
                         ) AS oc;
@@ -159,29 +164,46 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                                            wp0.invocation_id,
                                            wp0.position AS pending_pos,
                                            row_number() OVER (PARTITION BY wp0.tenant ORDER BY wp0.position ASC) AS tenant_rn,
-                                           COALESCE(pta.active_count, 0) AS tenant_active
+                                           COALESCE(pta.active_count, 0) + COALESCE(tow.open_count, 0) AS tenant_active
                                     FROM bifrost_allocation.workflow_pending AS wp0
                                     JOIN bifrost_allocation.intent AS i0
                                       ON i0.tenant = wp0.tenant AND i0.invocation_id = wp0.invocation_id
+                                    JOIN bifrost_allocation.generation AS g0
+                                      ON g0.tenant = i0.tenant AND g0.scope = i0.scope AND g0.generation = i0.generation
                                     LEFT JOIN bifrost_allocation.pool_tenant_active AS pta
                                       ON pta.pool = p_pool AND pta.tenant = wp0.tenant
+                                    LEFT JOIN (
+                                        SELECT ow.tenant, count(*)::integer AS open_count
+                                        FROM bifrost_allocation.open_work AS ow
+                                        WHERE ow.pool = p_pool
+                                          AND (ow.supervisor_retry_at IS NULL OR ow.supervisor_retry_at <= v_now)
+                                        GROUP BY ow.tenant
+                                    ) AS tow
+                                      ON tow.tenant = wp0.tenant
                                     WHERE wp0.pool = p_pool
+                                      AND wp0.dispatch_deadline > v_now
                                       AND i0.work_id IS NULL
                                       AND i0.outcome_kind IS NULL
                                       AND i0.deadline > v_now
                                       AND (i0.first_grant_after IS NULL OR i0.first_grant_after <= v_now)
+                                      AND i0.external_recheck_at IS NULL
                                 ) AS pre
                                 JOIN bifrost_allocation.workflow_pending AS wp1
                                   ON wp1.tenant = pre.tenant AND wp1.invocation_id = pre.invocation_id
                                 JOIN bifrost_allocation.intent AS i1
                                   ON i1.tenant = pre.tenant AND i1.invocation_id = pre.invocation_id
+                                JOIN bifrost_allocation.generation AS g1
+                                  ON g1.tenant = i1.tenant AND g1.scope = i1.scope AND g1.generation = i1.generation
                                 WHERE pre.tenant_active + pre.tenant_rn <= p_per_tenant_limit
+                                  AND wp1.dispatch_deadline > v_now
                                   AND i1.work_id IS NULL
                                   AND i1.outcome_kind IS NULL
                                   AND i1.deadline > v_now
                                   AND (i1.first_grant_after IS NULL OR i1.first_grant_after <= v_now)
+                                  AND i1.external_recheck_at IS NULL
                                 ORDER BY pre.pending_pos ASC
                                 LIMIT v_ord_pool_cap
+                                FOR SHARE OF g1 SKIP LOCKED
                                 FOR UPDATE OF i1, wp1 SKIP LOCKED
                             ) AS o
                         ) AS oc;

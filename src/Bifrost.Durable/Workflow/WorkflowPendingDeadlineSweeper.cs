@@ -313,7 +313,8 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                     scope.ServiceProvider.GetService<WorkflowProgramResolver>(),
                     scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
                     scope.ServiceProvider.GetService<WorkflowTransactions>(),
-                    cancellationToken);
+                    cancellationToken,
+                    logger);
             }
         }
 
@@ -339,88 +340,99 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         WorkflowProgramResolver? programs,
         DurableDispatchRoutes? routes,
         WorkflowTransactions? transactions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ILogger? logger = null)
     {
         int settled = 0;
         var lapsed = await EmbeddedWorkflowKernelStore.ReadLapsedCarriersAsync(dataSource, serviceSchema, overdue, cancellationToken);
         foreach (var carrier in lapsed)
         {
-            if (carrier.Row is { } row && !string.Equals(row.ServiceSchema, serviceSchema, StringComparison.Ordinal))
+            try
             {
-                continue;
-            }
-
-            if (carrier.Row is not { Carried: true } carried)
-            {
-                if (await EmbeddedWorkflowKernelStore.RetireLapsedCarrierAsync(dataSource, serviceSchema, carrier, cancellationToken))
+                if (carrier.Row is { } row && !string.Equals(row.ServiceSchema, serviceSchema, StringComparison.Ordinal))
                 {
-                    settled++;
+                    continue;
                 }
 
-                continue;
-            }
+                if (carrier.Row is not { Carried: true } carried)
+                {
+                    if (await EmbeddedWorkflowKernelStore.RetireLapsedCarrierAsync(dataSource, serviceSchema, carrier, cancellationToken))
+                    {
+                        settled++;
+                    }
 
-            var candidate = new OverdueKernelQueueCandidate(
-                carrier.Pool,
-                0,
-                carrier.Address.InvocationId,
-                carrier.Run.Tenant,
-                carrier.Run.WorkflowName,
-                carrier.Run.WorkflowVersion,
-                carrier.Run.Scope,
-                carried.DeploymentId,
-                carried.GraphDigest,
-                carried.CurrentNode,
-                carried.EffectScope,
-                carried.StagedJson,
-                carried.RunOriginJson,
-                carried.StartedAt,
-                carried.StateJson,
-                carried.LoopsJson,
-                carried.Generation,
-                carried.Revision);
-            var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
-            if (planned.LeaveAlone || planned.Transition is not { } transition || activations is null ||
-                (transition.NextIntent is { } next && routes?.Find(carried.GraphDigest, next.Job) is { } nextRoute &&
-                    EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
-                    (transactions?.EmbeddedKernel is not { } embedded ||
-                        !embedded.TryGetPoolKernel(transition.TargetPool ?? carrier.Pool, out _))))
-            {
-                continue;
-            }
+                    continue;
+                }
 
-            var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
-                dataSource,
-                serviceSchema,
-                carrier.Pool,
-                carrier.Run.Tenant,
-                new Kernel.WorkflowKernel.Run(
+                var candidate = new OverdueKernelQueueCandidate(
+                    carrier.Pool,
+                    0,
+                    carrier.Address.InvocationId,
+                    carrier.Run.Tenant,
                     carrier.Run.WorkflowName,
                     carrier.Run.WorkflowVersion,
                     carrier.Run.Scope,
                     carried.DeploymentId,
                     carried.GraphDigest,
-                    carried.Generation),
-                carried.Revision,
-                carried.RunOriginJson,
-                transition,
-                activations,
-                routes,
-                transactions,
-                cutoff,
-                cancellationToken,
-                Kernel.WorkflowKernel.InvocationId.From(carrier.Address.InvocationId));
-            if (!applied.Applied)
-            {
-                continue;
-            }
+                    carried.CurrentNode,
+                    carried.EffectScope,
+                    carried.StagedJson,
+                    carried.RunOriginJson,
+                    carried.StartedAt,
+                    carried.StateJson,
+                    carried.LoopsJson,
+                    carried.Generation,
+                    carried.Revision);
+                var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
+                if (planned.LeaveAlone || planned.Transition is not { } transition || activations is null ||
+                    (transition.NextIntent is { } next && routes?.Find(carried.GraphDigest, next.Job) is { } nextRoute &&
+                        EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
+                        (transactions?.EmbeddedKernel is not { } embedded ||
+                            !embedded.TryGetPoolKernel(transition.TargetPool ?? carrier.Pool, out _))))
+                {
+                    continue;
+                }
 
-            if (transactions is not null)
-            {
-                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
-            }
+                var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
+                    dataSource,
+                    serviceSchema,
+                    carrier.Pool,
+                    carrier.Run.Tenant,
+                    new Kernel.WorkflowKernel.Run(
+                        carrier.Run.WorkflowName,
+                        carrier.Run.WorkflowVersion,
+                        carrier.Run.Scope,
+                        carried.DeploymentId,
+                        carried.GraphDigest,
+                        carried.Generation),
+                    carried.Revision,
+                    carried.RunOriginJson,
+                    transition,
+                    activations,
+                    routes,
+                    transactions,
+                    cutoff,
+                    cancellationToken,
+                    Kernel.WorkflowKernel.InvocationId.From(carrier.Address.InvocationId));
+                if (!applied.Applied)
+                {
+                    continue;
+                }
 
-            settled++;
+                if (transactions is not null)
+                {
+                    EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+                }
+
+                settled++;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                if (logger is not null)
+                {
+                    LogSweepFailure(logger, error);
+                }
+            }
         }
 
         return settled;
