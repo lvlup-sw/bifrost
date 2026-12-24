@@ -69,6 +69,17 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                 credited_at timestamptz NOT NULL DEFAULT clock_timestamp()
             );
 
+            CREATE TABLE bifrost_allocation.capacity_resize_decision (
+                pool text COLLATE "C" PRIMARY KEY,
+                target_revision bigint NOT NULL CHECK (target_revision >= 1),
+                new_total_budget integer NOT NULL CHECK (new_total_budget >= 0),
+                new_protected_floor integer NOT NULL CHECK (new_protected_floor >= 0),
+                retire_units text[] NOT NULL DEFAULT ARRAY[]::text[],
+                add_units text[] NOT NULL DEFAULT ARRAY[]::text[],
+                decided_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                CHECK (new_protected_floor <= new_total_budget)
+            );
+
             -- Grants up to p_count free local units in unit_id order while preserving protected_floor.
             CREATE FUNCTION bifrost_allocation.escrow_grant_local(
                 p_pool text,

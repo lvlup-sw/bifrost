@@ -391,11 +391,12 @@ public sealed class BucketOwnershipMoveTests
             int acceptedValue = await kernelA.ExecuteFencedProbeAsync(42, ct);
             await Assert.That(acceptedValue).IsEqualTo(42);
 
+            BucketSnapshotBundle snap;
             await using (var conn = await ds.OpenConnectionAsync(ct))
             await using (var tx = await conn.BeginTransactionAsync(ct))
             {
                 _ = await WorkflowKernel.PrepareBucketMoveAsync(tx, bucketId, 1, "cell-b", ct);
-                _ = await WorkflowKernel.SealBucketSourceAsync(tx, bucketId, "cell-a", 1, ct);
+                snap = await WorkflowKernel.SealBucketSourceAsync(tx, bucketId, "cell-a", 1, ct);
                 await tx.CommitAsync(ct);
             }
 
@@ -410,6 +411,141 @@ public sealed class BucketOwnershipMoveTests
             }
 
             await Assert.That(rejectedWithBucketFence).IsTrue();
+
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(tx, tx, "cell-b", snap, ct);
+                _ = await WorkflowKernel.DecideBucketMoveCasAsync(tx, bucketId, 1, "cell-b", snap.SnapshotDigest, ct);
+                await WorkflowKernel.EnableBucketTargetAsync(tx, tx, bucketId, "cell-b", 2, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            await cache.RefreshAsync(ds, ct);
+            await Assert.That(cache.GetActiveLocalFenceClaim("cell-a")).IsNull();
+
+            bool rejectedWhenZeroBucketsOwned = false;
+            try
+            {
+                _ = await kernelA.ExecuteFencedProbeAsync(101, ct);
+            }
+            catch (BucketEpochFenceException)
+            {
+                rejectedWhenZeroBucketsOwned = true;
+            }
+
+            await Assert.That(rejectedWhenZeroBucketsOwned).IsTrue();
+
+            const string stayingBucketId = "bkt-0007";
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await WorkflowKernel.InitializeBucketAsync(tx, stayingBucketId, "cell-a", "{}", 0, ct);
+                await tx.CommitAsync(ct);
+            }
+
+            await cache.RefreshAsync(ds, ct);
+            int stayingAccepted = await kernelA.ExecuteFencedProbeForBucketAsync(77, stayingBucketId, ct);
+            await Assert.That(stayingAccepted).IsEqualTo(77);
+
+            bool rejectedMovedBucketWhileOtherOwned = false;
+            try
+            {
+                _ = await kernelA.ExecuteFencedProbeForBucketAsync(88, bucketId, ct);
+            }
+            catch (BucketEpochFenceException)
+            {
+                rejectedMovedBucketWhileOtherOwned = true;
+            }
+
+            await Assert.That(rejectedMovedBucketWhileOtherOwned).IsTrue();
+        }
+        finally
+        {
+            await DropDatabaseAsync(baseConn, dbName);
+        }
+    }
+
+    [Test]
+    public async Task PromotionPreservesPreviousOwnerUncertainChargesAndCacheInvalidationDropsStaleEpoch(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        string dbName = $"bifrost_bktchg_{Guid.NewGuid():N}"[..31];
+        await CreateDatabaseAsync(baseConn, dbName, ct);
+        await using var ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString);
+
+        try
+        {
+            const string bucketId = "bkt-0099";
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), tx, ct);
+                await WorkflowKernel.InitializeBucketAsync(tx, bucketId, "cell-a", """{"seq":7}""", uncertainWorkCharges: 2, ct);
+                await using (var seedStale = new NpgsqlCommand(
+                    """
+                    INSERT INTO bifrost_recovery_control.local_bucket_gate
+                        (cell_id, bucket_id, epoch, accepting_writes, state_payload, uncertain_work_charges)
+                    VALUES ('cell-b', $1, 1, false, '{"seq":1}'::jsonb, 9)
+                    """,
+                    conn,
+                    tx))
+                {
+                    seedStale.Parameters.AddWithValue(bucketId);
+                    await seedStale.ExecuteNonQueryAsync(ct);
+                }
+
+                await tx.CommitAsync(ct);
+            }
+
+            await using (var conn = await ds.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                BucketRecoveryResult promotedToExisting = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
+                    tx,
+                    tx,
+                    bucketId,
+                    "cell-b",
+                    authorityPromotedReplica: true,
+                    uncertainPhysicalWorkCount: 3,
+                    ct,
+                    promotionId: "promo-b");
+                await Assert.That(promotedToExisting.Promoted).IsTrue();
+                await Assert.That(promotedToExisting.UncertainWorkChargesRemaining).IsEqualTo(5);
+                int storedB = await WorkflowKernel.ReadBucketUncertainChargesAsync(tx, "cell-b", bucketId, ct);
+                await Assert.That(storedB).IsEqualTo(5);
+
+                BucketRecoveryResult promotedToFresh = await WorkflowKernel.RecoverBucketFromProtectedPrefixAsync(
+                    tx,
+                    tx,
+                    bucketId,
+                    "cell-c",
+                    authorityPromotedReplica: true,
+                    uncertainPhysicalWorkCount: 1,
+                    ct,
+                    promotionId: "promo-c");
+                await Assert.That(promotedToFresh.Promoted).IsTrue();
+                await Assert.That(promotedToFresh.UncertainWorkChargesRemaining).IsEqualTo(6);
+                int storedC = await WorkflowKernel.ReadBucketUncertainChargesAsync(tx, "cell-c", bucketId, ct);
+                await Assert.That(storedC).IsEqualTo(6);
+                await tx.CommitAsync(ct);
+            }
+
+            var cache = new BucketEpochDirectoryCache();
+            cache.Upsert(new BucketDirectoryEntry(bucketId, "cell-c", 1, BucketMovePhase.Active, null, null, null));
+            BucketEpochFenceClaim? first = cache.GetActiveLocalFenceClaim("cell-c");
+            await Assert.That(first).IsNotNull();
+            await Assert.That(first!.ExpectedEpochs[0]).IsEqualTo(1L);
+
+            cache.Upsert(new BucketDirectoryEntry(bucketId, "cell-c", 3, BucketMovePhase.Active, null, null, null));
+            BucketEpochFenceClaim? updated = cache.GetActiveLocalFenceClaim("cell-c");
+            await Assert.That(updated).IsNotNull();
+            await Assert.That(updated!.ExpectedEpochs[0]).IsEqualTo(3L);
         }
         finally
         {
@@ -550,6 +686,16 @@ public sealed class BucketOwnershipMoveTests
         {
             await using var conn = await dataSource.OpenConnectionAsync(ct);
             await using var call = await this.EnterFenceAsync(ct);
+            await using var cmd = new NpgsqlCommand("SELECT $1::integer", conn);
+            cmd.Parameters.AddWithValue(value);
+            object? res = await call.ScalarStatementAsync(cmd, ct);
+            return Convert.ToInt32(res, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        internal async Task<int> ExecuteFencedProbeForBucketAsync(int value, string bucketId, CancellationToken ct)
+        {
+            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var call = await this.EnterFenceAsync(ct, [bucketId]);
             await using var cmd = new NpgsqlCommand("SELECT $1::integer", conn);
             cmd.Parameters.AddWithValue(value);
             object? res = await call.ScalarStatementAsync(cmd, ct);

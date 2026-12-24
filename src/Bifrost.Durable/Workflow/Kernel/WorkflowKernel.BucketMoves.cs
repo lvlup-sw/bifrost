@@ -716,9 +716,10 @@ internal abstract partial class WorkflowKernel
         }
 
         string? preservedStateJson = null;
+        int preservedCharges = 0;
         await using (var readPrevState = new NpgsqlCommand(
             """
-            SELECT state_payload::text
+            SELECT state_payload::text, uncertain_work_charges
             FROM bifrost_recovery_control.local_bucket_gate
             WHERE bucket_id = $1 AND cell_id IN ($2, $3)
             ORDER BY CASE WHEN cell_id = $2 THEN 0 ELSE 1 END
@@ -730,8 +731,15 @@ internal abstract partial class WorkflowKernel
             readPrevState.Parameters.AddWithValue(bucketId);
             readPrevState.Parameters.AddWithValue(previousOwner);
             readPrevState.Parameters.AddWithValue(promotedCell);
-            preservedStateJson = await readPrevState.ExecuteScalarAsync(ct) as string;
+            await using var prevReader = await readPrevState.ExecuteReaderAsync(ct);
+            if (await prevReader.ReadAsync(ct))
+            {
+                preservedStateJson = await prevReader.IsDBNullAsync(0, ct) ? null : prevReader.GetString(0);
+                preservedCharges = prevReader.GetInt32(1);
+            }
         }
+
+        int totalCharges = checked(preservedCharges + uncertainPhysicalWorkCount);
 
         long nextEpoch;
         await using (var bumpDir = new NpgsqlCommand(
@@ -779,7 +787,7 @@ internal abstract partial class WorkflowKernel
                 SET epoch = EXCLUDED.epoch,
                     accepting_writes = true,
                     state_payload = EXCLUDED.state_payload,
-                    uncertain_work_charges = bifrost_recovery_control.local_bucket_gate.uncertain_work_charges + EXCLUDED.uncertain_work_charges,
+                    uncertain_work_charges = EXCLUDED.uncertain_work_charges,
                     updated_at = clock_timestamp()
             """,
             promotedConn,
@@ -789,7 +797,7 @@ internal abstract partial class WorkflowKernel
             openPromoted.Parameters.AddWithValue(bucketId);
             openPromoted.Parameters.AddWithValue(nextEpoch);
             openPromoted.Parameters.AddWithValue(preservedStateJson ?? "{}");
-            openPromoted.Parameters.AddWithValue(uncertainPhysicalWorkCount);
+            openPromoted.Parameters.AddWithValue(totalCharges);
             await openPromoted.ExecuteNonQueryAsync(ct);
         }
 
@@ -980,7 +988,7 @@ internal sealed class BucketEpochDirectoryCache
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, BucketDirectoryEntry> entries =
         new(StringComparer.Ordinal);
-    private CachedLocalClaim? cachedLocalClaim;
+    private CacheState state = new(null);
 
     internal int Count => this.entries.Count;
 
@@ -991,7 +999,7 @@ internal sealed class BucketEpochDirectoryCache
     {
         ArgumentNullException.ThrowIfNull(entry);
         this.entries[entry.BucketId] = entry;
-        Volatile.Write(ref this.cachedLocalClaim, null);
+        Volatile.Write(ref this.state, new CacheState(null));
     }
 
     internal bool TryRemove(string bucketId)
@@ -999,7 +1007,7 @@ internal sealed class BucketEpochDirectoryCache
         bool removed = this.entries.TryRemove(bucketId, out _);
         if (removed)
         {
-            Volatile.Write(ref this.cachedLocalClaim, null);
+            Volatile.Write(ref this.state, new CacheState(null));
         }
 
         return removed;
@@ -1007,13 +1015,13 @@ internal sealed class BucketEpochDirectoryCache
 
     internal BucketEpochFenceClaim? GetActiveLocalFenceClaim(string localCellId)
     {
-        if (this.entries.IsEmpty || string.IsNullOrEmpty(localCellId))
+        if (string.IsNullOrEmpty(localCellId))
         {
             return null;
         }
 
-        CachedLocalClaim? snapshot = Volatile.Read(ref this.cachedLocalClaim);
-        if (snapshot is not null && string.Equals(snapshot.CellId, localCellId, StringComparison.Ordinal))
+        CacheState before = Volatile.Read(ref this.state);
+        if (before.Cached is { } snapshot && string.Equals(snapshot.CellId, localCellId, StringComparison.Ordinal))
         {
             return snapshot.Claim;
         }
@@ -1042,7 +1050,10 @@ internal sealed class BucketEpochDirectoryCache
             built = new BucketEpochFenceClaim(localCellId, ids, epochs);
         }
 
-        Volatile.Write(ref this.cachedLocalClaim, new CachedLocalClaim(localCellId, built));
+        Interlocked.CompareExchange(
+            ref this.state,
+            new CacheState(new CachedLocalClaim(localCellId, built)),
+            before);
         return built;
     }
 
@@ -1072,11 +1083,16 @@ internal sealed class BucketEpochDirectoryCache
                 }
             }
 
-            Volatile.Write(ref this.cachedLocalClaim, null);
+            Volatile.Write(ref this.state, new CacheState(null));
         }
         catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InvalidSchemaName)
         {
         }
+    }
+
+    private sealed class CacheState(CachedLocalClaim? cached)
+    {
+        internal CachedLocalClaim? Cached { get; } = cached;
     }
 
     private sealed record CachedLocalClaim(string CellId, BucketEpochFenceClaim? Claim);

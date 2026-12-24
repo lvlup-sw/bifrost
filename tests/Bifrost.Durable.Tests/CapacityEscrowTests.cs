@@ -292,6 +292,159 @@ public sealed class CapacityEscrowTests
         }
     }
 
+    [Test]
+    public async Task OnlineResizeRejectsCrossCellDuplicatesUnknownTargetAndRecoversInterruptedDecision(CancellationToken ct)
+    {
+        string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
+        if (string.IsNullOrWhiteSpace(baseConn))
+        {
+            throw new InvalidOperationException("Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        }
+
+        string dbA = $"bifrost_rsz_a_{Guid.NewGuid():N}"[..31];
+        string dbB = $"bifrost_rsz_b_{Guid.NewGuid():N}"[..31];
+        bool createdA = false;
+        bool createdB = false;
+        NpgsqlDataSource? dsA = null;
+        NpgsqlDataSource? dsB = null;
+
+        try
+        {
+            await CreateDatabaseAsync(baseConn, dbA, ct);
+            createdA = true;
+            await CreateDatabaseAsync(baseConn, dbB, ct);
+            createdB = true;
+
+            dsA = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
+            dsB = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
+            var cells = new Dictionary<string, NpgsqlDataSource>(StringComparer.Ordinal)
+            {
+                ["cell-a"] = dsA,
+                ["cell-b"] = dsB,
+            };
+
+            const string pool = "resize-guard-pool";
+            var coordinator = new CapacityEscrowCoordinator(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+
+            await using (var conn = await dsA.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, ["u1"], ct);
+                await tx.CommitAsync(ct);
+            }
+
+            await using (var conn = await dsB.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), tx, ct);
+                await WorkflowKernel.EscrowSeedPoolAsync(tx, pool, totalBudget: 2, "vip", protectedFloor: 1, ["u2"], ct);
+                await tx.CommitAsync(ct);
+            }
+
+            EscrowResizeOutcome dupAcrossCells = await coordinator.CoordinatedOnlineResizeAsync(
+                cells,
+                pool,
+                newTotalBudget: 3,
+                newProtectedFloor: 1,
+                targetCellForDelta: "cell-a",
+                unitsToAdd: ["u2"],
+                ct);
+            await Assert.That(dupAcrossCells.Applied).IsFalse();
+
+            EscrowResizeOutcome unknownTarget = await coordinator.CoordinatedOnlineResizeAsync(
+                cells,
+                pool,
+                newTotalBudget: 3,
+                newProtectedFloor: 1,
+                targetCellForDelta: "cell-missing",
+                unitsToAdd: ["u3"],
+                ct);
+            await Assert.That(unknownTarget.Applied).IsFalse();
+
+            HashSet<string> activeBefore = await ReadActiveUnitSetAsync(cells, pool, ct);
+            await Assert.That(activeBefore.Count).IsEqualTo(2);
+
+            await using (var connB = await dsB.OpenConnectionAsync(ct))
+            await using (var txB = await connB.BeginTransactionAsync(ct))
+            {
+                _ = await WorkflowKernel.EscrowTryAcquireFreezeAsync(txB, pool, ct);
+                await WorkflowKernel.EscrowUpsertResizeDecisionAsync(
+                    txB,
+                    pool,
+                    new WorkflowKernel.EscrowResizeDecisionRow(2, 3, 1, [], ["u3"]),
+                    ct);
+                await txB.CommitAsync(ct);
+            }
+
+            await using (var connA = await dsA.OpenConnectionAsync(ct))
+            await using (var txA = await connA.BeginTransactionAsync(ct))
+            {
+                _ = await WorkflowKernel.EscrowTryAcquireFreezeAsync(txA, pool, ct);
+                await WorkflowKernel.EscrowUpsertResizeDecisionAsync(
+                    txA,
+                    pool,
+                    new WorkflowKernel.EscrowResizeDecisionRow(2, 3, 1, [], []),
+                    ct);
+                await WorkflowKernel.EscrowApplyDecidedResizeCellAsync(txA, pool, "cell-a", 2, ct);
+                await txA.CommitAsync(ct);
+            }
+
+            await using (var connB = await dsB.OpenConnectionAsync(ct))
+            await using (var txB = await connB.BeginTransactionAsync(ct))
+            {
+                IReadOnlyList<string> frozenGrantOnB = await WorkflowKernel.EscrowGrantLocalAsync(txB, pool, "vip", Guid.CreateVersion7(), 1, ct);
+                await Assert.That(frozenGrantOnB.Count).IsEqualTo(0);
+                await txB.CommitAsync(ct);
+            }
+
+            EscrowResizeOutcome retried = await coordinator.CoordinatedOnlineResizeAsync(
+                cells,
+                pool,
+                newTotalBudget: 3,
+                newProtectedFloor: 1,
+                targetCellForDelta: "cell-b",
+                unitsToAdd: ["u3"],
+                ct);
+            await Assert.That(retried.Applied).IsTrue();
+            await Assert.That(retried.PolicyRevision).IsEqualTo(2L);
+
+            EscrowConservationSnapshot snap = await CapacityEscrowCoordinator.AuditConservationAsync(cells, pool, ["u1", "u2", "u3"], ct);
+            await Assert.That(snap.ConservationViolations).IsEqualTo(0);
+            await Assert.That(snap.OwnedFree).IsEqualTo(3);
+
+            await using (var connB = await dsB.OpenConnectionAsync(ct))
+            await using (var txB = await connB.BeginTransactionAsync(ct))
+            {
+                IReadOnlyList<string> unfrozenGrantOnB = await WorkflowKernel.EscrowGrantLocalAsync(txB, pool, "vip", Guid.CreateVersion7(), 2, ct);
+                await Assert.That(unfrozenGrantOnB.Count).IsEqualTo(2);
+                await txB.CommitAsync(ct);
+            }
+        }
+        finally
+        {
+            if (dsA is not null)
+            {
+                await dsA.DisposeAsync();
+            }
+
+            if (dsB is not null)
+            {
+                await dsB.DisposeAsync();
+            }
+
+            if (createdA)
+            {
+                await DropDatabaseAsync(baseConn, dbA);
+            }
+
+            if (createdB)
+            {
+                await DropDatabaseAsync(baseConn, dbB);
+            }
+        }
+    }
+
     private static async Task<HashSet<string>> ReadActiveUnitSetAsync(
         IReadOnlyDictionary<string, NpgsqlDataSource> cells,
         string pool,

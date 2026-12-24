@@ -337,7 +337,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(lease.LeaseId);
         cmd.Parameters.AddWithValue(nextLeaseId);
         cmd.Parameters.AddWithValue(this.StepLeaseDuration);
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
         return await call.ScalarStatementAsync(cmd, cancellationToken) switch
         {
             DateTimeOffset expiresAt => new AllocationLease(grant.WorkId, nextLeaseId, expiresAt, lease.Payload),
@@ -367,7 +367,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(grant.WorkId);
         cmd.Parameters.AddWithValue(lease.LeaseId);
         cmd.Parameters.AddWithValue(recheckAt);
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
         return await call.ExecuteStatementAsync(cmd, cancellationToken) > 0;
     }
 
@@ -510,7 +510,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, TypedValue = !this.PrefixGenerationScope });
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = [delay] });
 
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, grant.Tenant, run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
         if (!await fenced.Reader.ReadAsync(cancellationToken))
         {
@@ -1243,7 +1243,7 @@ internal abstract partial class WorkflowKernel
         AddCarrierClaim(cmd, expected);
         cmd.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, TypedValue = nextLeaseId });
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = this.StepLeaseDuration });
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, expected.Address.Tenant, expected.Run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
         if (!await fenced.Reader.ReadAsync(cancellationToken) || fenced.Reader.GetInt32(0) != 1)
         {
@@ -1272,7 +1272,7 @@ internal abstract partial class WorkflowKernel
         await using var cmd = new NpgsqlCommand(ParkCarrierCallSql, conn);
         AddCarrierClaim(cmd, expected);
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval, TypedValue = delay });
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, expected.Address.Tenant, expected.Run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
         if (!await fenced.Reader.ReadAsync(cancellationToken) || fenced.Reader.GetInt32(0) != 1)
         {
@@ -1302,7 +1302,7 @@ internal abstract partial class WorkflowKernel
             NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Interval,
             TypedValue = recheckAfter < TimeSpan.Zero ? TimeSpan.Zero : recheckAfter,
         });
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, expected.Address.Tenant, expected.Run.Scope);
         await using var fenced = await call.ReadFunctionAsync(cmd, cancellationToken);
         if (!await fenced.Reader.ReadAsync(cancellationToken) || fenced.Reader.GetInt32(0) != 1)
         {
@@ -1556,7 +1556,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = lapsed.Run.WorkflowVersion });
         cmd.Parameters.Add(new NpgsqlParameter<string> { TypedValue = lapsed.Run.Scope });
         cmd.Parameters.Add(new NpgsqlParameter<long> { TypedValue = lapsed.Address.Generation });
-        await using var call = await this.EnterFenceAsync(cancellationToken);
+        await using var call = await this.EnterFenceAsync(cancellationToken, lapsed.Address.Tenant, lapsed.Run.Scope);
         return await call.ExecuteStatementAsync(cmd, cancellationToken) > 0;
     }
 
@@ -1664,6 +1664,7 @@ internal abstract partial class WorkflowKernel
             cmd,
             callerTransaction: null,
             static async (reader, ct) => await reader.ReadAsync(ct) ? reader.GetInt16(0) : (short)0,
-            cancellationToken);
+            cancellationToken,
+            this.IsBucketFencingActive ? [this.BucketIdFor(tenant, run.Scope)] : null);
     }
 }

@@ -24,14 +24,21 @@ public sealed class CrossDomainInvocationTests
 
         string sourceDb = $"bifrost_xdsrc_{Guid.NewGuid():N}"[..31];
         string targetDb = $"bifrost_xdtgt_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, sourceDb, ct);
-        await CreateDatabaseAsync(baseConn, targetDb, ct);
-
-        var dsSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = sourceDb }.ConnectionString);
-        var dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = targetDb }.ConnectionString);
+        bool sourceCreated = false;
+        bool targetCreated = false;
+        NpgsqlDataSource? dsSource = null;
+        NpgsqlDataSource? dsTarget = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, sourceDb, ct);
+            sourceCreated = true;
+            await CreateDatabaseAsync(baseConn, targetDb, ct);
+            targetCreated = true;
+
+            dsSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = sourceDb }.ConnectionString);
+            dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = targetDb }.ConnectionString);
+
             foreach (NpgsqlDataSource ds in new[] { dsSource, dsTarget })
             {
                 await using var conn = await ds.OpenConnectionAsync(ct);
@@ -227,10 +234,25 @@ public sealed class CrossDomainInvocationTests
         }
         finally
         {
-            await dsSource.DisposeAsync();
-            await dsTarget.DisposeAsync();
-            await DropDatabaseAsync(baseConn, sourceDb);
-            await DropDatabaseAsync(baseConn, targetDb);
+            if (dsSource is not null)
+            {
+                await dsSource.DisposeAsync();
+            }
+
+            if (dsTarget is not null)
+            {
+                await dsTarget.DisposeAsync();
+            }
+
+            if (sourceCreated)
+            {
+                await DropDatabaseAsync(baseConn, sourceDb);
+            }
+
+            if (targetCreated)
+            {
+                await DropDatabaseAsync(baseConn, targetDb);
+            }
         }
     }
 
