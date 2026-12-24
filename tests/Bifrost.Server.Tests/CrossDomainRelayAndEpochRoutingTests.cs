@@ -311,8 +311,12 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 "sha256:default-r14",
                 "{\"ok\":true}",
                 ct);
-            using HttpResponseMessage invResp = await client.PostAsJsonAsync(CrossDomainRelayAndEpochRouting.InvocationsRoute, invDto, ct);
-            await Assert.That(invResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            using HttpResponseMessage unauthInvResp = await client.PostAsJsonAsync(CrossDomainRelayAndEpochRouting.InvocationsRoute, invDto, ct);
+            await Assert.That(unauthInvResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+            var relayClient = app.Services.GetRequiredService<CrossDomainHttpRelayClient>();
+            var (invStatus, _) = await relayClient.RelayInvocationAsync(client.BaseAddress!, invDto, maxAttempts: 1, ct);
+            await Assert.That(invStatus).IsEqualTo(HttpStatusCode.OK);
 
             using HttpResponseMessage auditResp = await client.GetAsync("/bifrost/v1/escrow/audit/default", ct);
             await Assert.That(auditResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -363,10 +367,13 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await tx.CommitAsync(ct);
             }
 
+            byte[] sharedKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             BifrostServerOptions? optsA = null;
             BifrostServerOptions? optsB = null;
             appB = await StartFullBifrostServerAsync(connB, opts =>
             {
+                opts.LeaseSigningKey = sharedKey;
+                opts.AllowEphemeralSigningKey = false;
                 opts.DomainId = "domain-b";
                 opts.CellId = "cell-b";
                 opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);
@@ -376,6 +383,8 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
             appA = await StartFullBifrostServerAsync(connA, opts =>
             {
+                opts.LeaseSigningKey = sharedKey;
+                opts.AllowEphemeralSigningKey = false;
                 opts.DomainId = "domain-a";
                 opts.CellId = "cell-a";
                 opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);

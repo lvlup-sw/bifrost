@@ -127,6 +127,7 @@ public sealed partial class ServerDeploymentRegistryTests
                 await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
             }
 
+            await shipper.WaitForCountAsync(static e => Event(e) == "attempt", 3);
             var counters = shipper.Events.Where(static e => Event(e) == "attempt").Select(static e => e.GetProperty("counters")).ToList();
             await Assert.That(counters.Count).IsEqualTo(3);
             var last = counters[^1];
@@ -184,6 +185,8 @@ public sealed partial class ServerDeploymentRegistryTests
             await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         }
 
+        await shipper.WaitForCountAsync(static e => Event(e) == "attempt", 4);
+        await shipper.WaitForCountAsync(static e => Event(e) == "stale", 3);
         var counters = shipper.Events.Where(static e => Event(e) == "attempt").Select(static e => e.GetProperty("counters")).ToList();
         await Assert.That(counters.Count).IsEqualTo(4);
         await Assert.That(counters[1].GetProperty("sessionStreams").GetInt32()).IsEqualTo(1);
@@ -216,6 +219,8 @@ public sealed partial class ServerDeploymentRegistryTests
             await registry.RegisterDeploymentAsync(Tenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-ts-shipper", BaseUri = shipper.Url });
             var settled = await StartAndSettleAsync(runtime, Tenant, "routed-flow", "memo-run");
             await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(Describe(shipper));
+            await shipper.WaitForCountAsync(static e => Event(e) == "attempt", 2);
+            await shipper.WaitForCountAsync(static e => Event(e) == "values", 2);
             await Assert.That(shipper.Count("attempt")).IsEqualTo(2);
             await Assert.That(shipper.Count("memo-computed")).IsEqualTo(1);
             await Assert.That(shipper.Count("effect-performed")).IsEqualTo(1);
@@ -232,6 +237,8 @@ public sealed partial class ServerDeploymentRegistryTests
             await registry.RegisterDeploymentAsync(Uncertain, new ServerRegisterDeploymentRequest { DeploymentId = "dep-ts-shipper", BaseUri = shipper.Url });
             var settled = await StartAndSettleAsync(runtime, Uncertain, "routed-flow", "uncertain-run");
             await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired).Because(Describe(shipper));
+            await shipper.WaitForCountAsync(static e => Event(e) == "attempt", 1);
+            await shipper.WaitForCountAsync(static e => Event(e) == "effect-performed", 1);
             await Assert.That(shipper.Count("attempt")).IsEqualTo(1);
             await Assert.That(shipper.Count("effect-performed")).IsEqualTo(1);
         }
@@ -310,6 +317,7 @@ public sealed partial class ServerDeploymentRegistryTests
             {
                 var settled = await StartAndSettleAsync(runtime, Tenant, "routed-flow", "deadline-run");
                 await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(Describe(shipper));
+                await shipper.WaitForCountAsync(static e => Event(e) == "late-finish", 1);
                 await Assert.That(shipper.Count("aborted")).IsEqualTo(0);
                 await Assert.That(shipper.Count("late-finish")).IsEqualTo(1);
             }
@@ -835,6 +843,32 @@ public sealed partial class ServerDeploymentRegistryTests
         public string ErrorText => this.Errors();
 
         public int Count(string name) => this.Events.Count(e => Event(e) == name);
+
+        public async Task WaitForCountAsync(Func<JsonElement, bool> match, int expectedCount)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            while (true)
+            {
+                if (this.Events.Count(match) >= expectedCount)
+                {
+                    return;
+                }
+
+                if (this.process.HasExited)
+                {
+                    throw new InvalidOperationException($"The Node worker exited with {this.process.ExitCode}: {this.Errors()}");
+                }
+
+                try
+                {
+                    await this.changed.WaitAsync(TimeSpan.FromMilliseconds(250), timeout.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new TimeoutException($"Timed out waiting for {expectedCount} matching events from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
+                }
+            }
+        }
 
         public async Task<JsonElement> WaitForAsync(Func<JsonElement, bool> match)
         {

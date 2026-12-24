@@ -26,10 +26,10 @@ A server that runs outside the Development environment checks its transport at s
 
 - Fill `AllowedHandlerAddresses` with the origin of each worker, for example `https://worker:8443`. The server sends no request to another address, and it does not follow redirects.
 - Use mutual TLS, or set `SingleTenant`. For mutual TLS, set `HandlerClientCertificate` and `RequireHandlerClientCertificate`. Add the private roots of your workers to `HandlerTrustedRootCertificates`, so step sessions keep working. With `SingleTenant`, every other tenant gets 403.
-- Authenticate worker callbacks with mutual TLS or with an HMAC key in `HandlerTransportSigningKey`. A server that has neither does not start, because a lease token alone does not authenticate a callback.
+- Authenticate worker callbacks with mutual TLS or with an HMAC key in `HandlerTransportSigningKey`. Give the HMAC key an id from the start in `HandlerTransportSigningKeyId` on the server and `TransportSigningKeyId` on the worker, so a later rotation can tell the old key from the new one. A server that has neither mutual TLS nor an HMAC key does not start, because a lease token alone does not authenticate a callback.
 - `UseInsecureDevelopmentDefaults` is for local work only. A host that has no `IHostEnvironment` counts as outside Development.
 - The `bifrost-aspire-server` template reads `BIFROST_SINGLE_TENANT`, `BIFROST_HANDLER_TRANSPORT_KEY` (base64, at least 32 bytes) and `BIFROST_ALLOWED_HANDLER_ADDRESSES` outside Development. The addresses are a list, so use the keys `BIFROST_ALLOWED_HANDLER_ADDRESSES__0`, `__1` and so on.
-- To rotate an HMAC key, add the new key under a new key id, and keep the old key as a verification key until each worker signs with the new one. The server and the SDK send the key id in `X-Bifrost-Key-Id`.
+- To rotate an HMAC key, first make sure both the server and each worker already assign an id to the old key (`HandlerTransportSigningKeyId` and `TransportSigningKeyId`), which they send in `X-Bifrost-Key-Id`. Next stage both the old key and the new key under their key ids in `HandlerTransportVerificationKeys` and `TransportVerificationKeys`. Then switch the active signing key and key id on each side, and remove the old verification key after every peer signs with the new one.
 
 ## Publish and run a portable workflow
 

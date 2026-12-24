@@ -408,7 +408,11 @@ export function subworkflow(
 export function end(
   key: string,
   options: StepSettings & {
-    readonly emit?: { readonly projection: Operand; readonly messageSchema: string; readonly messageVersion: number };
+    readonly emit?: {
+      readonly projection: Operand;
+      readonly messageSchema: string;
+      readonly messageVersion: number;
+    };
   } = {},
 ): WorkflowStep {
   const emission = options.emit;

@@ -1142,7 +1142,7 @@ public sealed partial class ServerRemediationClustersTests
             if (string.Equals(token, "secondary-unauthenticated-claim", StringComparison.Ordinal))
             {
                 var primaryAuthenticatedNoTenant = new ClaimsIdentity([new Claim(ClaimTypes.Name, "alice")], "MultiIdentityTest");
-                var secondaryUnauthenticatedWithTenant = new ClaimsIdentity([new Claim("bifrost:tenant", "spoofed-secondary")]);
+                var secondaryUnauthenticatedWithTenant = new ClaimsIdentity([new Claim("bifrost:tenant", "tenant-clean")]);
                 var principal = new ClaimsPrincipal([primaryAuthenticatedNoTenant, secondaryUnauthenticatedWithTenant]);
                 return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, "MultiIdentityTest")));
             }

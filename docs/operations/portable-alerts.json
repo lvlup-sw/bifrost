@@ -19,7 +19,7 @@
       "id": "BFA002",
       "name": "OverdueTimers",
       "kind": "sql",
-      "query": "SELECT coalesce(max(extract(epoch FROM clock_timestamp() - due)), 0)::double precision FROM (SELECT due_at AS due FROM bifrost_server.workflow_timer WHERE status = 'Pending' UNION ALL SELECT timeout_at FROM bifrost_server.workflow_approval WHERE status = 'Pending' AND timeout_at IS NOT NULL) AS waits WHERE due IS NOT NULL",
+      "query": "SELECT coalesce(max(extract(epoch FROM clock_timestamp() - due)), 0)::double precision FROM (SELECT timer.due_at AS due FROM bifrost_server.workflow_timer AS timer JOIN bifrost_server.workflow_run AS run ON run.tenant = timer.tenant AND run.workflow_name = timer.workflow_name AND run.workflow_version = timer.workflow_version AND run.scope = timer.scope AND run.generation = timer.generation AND run.revision = timer.revision WHERE timer.status = 'Pending' AND run.status = 'Waiting' UNION ALL SELECT approval.timeout_at AS due FROM bifrost_server.workflow_approval AS approval JOIN bifrost_server.workflow_run AS run ON run.tenant = approval.tenant AND run.workflow_name = approval.workflow_name AND run.workflow_version = approval.workflow_version AND run.scope = approval.scope AND run.generation = approval.generation AND run.revision = approval.revision WHERE approval.status = 'Pending' AND approval.timeout_at IS NOT NULL AND run.status = 'Waiting') AS waits WHERE due IS NOT NULL",
       "fires": "above",
       "threshold": 30,
       "unit": "seconds",

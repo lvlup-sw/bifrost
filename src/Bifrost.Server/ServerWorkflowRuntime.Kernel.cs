@@ -89,8 +89,8 @@ public sealed partial class ServerWorkflowRuntime
         ArgumentNullException.ThrowIfNull(directoryCache);
         for (int i = 0; i < this.lanes.Length; i++)
         {
-            this.lanes[i].Kernel.BucketDirectoryCache = directoryCache;
-            this.lanes[i].Kernel.LocalCellId = this.options.CellId;
+            this.lanes[i].Kernel.AttachAmbientBucketDirectoryCache(directoryCache, this.options.CellId);
+            this.lanes[i].Kernel.DefaultExecutionDomain = this.options.DomainId;
         }
     }
 
@@ -292,6 +292,7 @@ public sealed partial class ServerWorkflowRuntime
             this.snappedLoops = SnapshotLoopIterations(continuation.LoopIterations);
             this.Failure = failure;
             this.sideRecords = sideRecords;
+            this.SleepDelay = SleepDelayFromMs(continuation.SleepDurationMs);
         }
 
         /// <summary>Gets the checked state of the transition.</summary>
@@ -308,6 +309,9 @@ public sealed partial class ServerWorkflowRuntime
         /// pool. A run of a published program waits in the pool of the step that it leaves (DR-12).
         /// </summary>
         internal string? WaitPool { get; set; }
+
+        /// <summary>Gets the full sleep duration of a sleep wait, without clamping to <see cref="int.MaxValue"/> milliseconds.</summary>
+        internal TimeSpan? SleepDelay { get; init; }
 
         /// <summary>Gets the continuation that the transition commits.</summary>
         internal SpeculativeContinuationV1 Continuation => this.continuation;

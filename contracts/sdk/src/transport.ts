@@ -164,6 +164,10 @@ export class RequestBodyTooLargeError extends RangeError {
   }
 }
 
+type NonDestroyingIterable = AsyncIterable<Buffer | string> & {
+  iterator?: (options?: { destroyOnReturn?: boolean }) => AsyncIterableIterator<Buffer | string>;
+};
+
 /** Reads a whole stream into one buffer, refusing payloads larger than `maxBytes`. */
 export async function readAll(
   stream: AsyncIterable<Buffer | string>,
@@ -171,7 +175,11 @@ export async function readAll(
 ): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of stream) {
+  const source =
+    typeof (stream as NonDestroyingIterable).iterator === "function"
+      ? (stream as NonDestroyingIterable).iterator!({ destroyOnReturn: false })
+      : stream;
+  for await (const chunk of source) {
     const part = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
     total += part.byteLength;
     if (total > maxBytes) {

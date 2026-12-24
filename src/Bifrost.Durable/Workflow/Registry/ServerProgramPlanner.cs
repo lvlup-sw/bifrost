@@ -293,6 +293,36 @@ internal sealed class ServerProgram
             : planned;
     }
 
+    /// <summary>Evaluates the full <see cref="TimeSpan"/> duration of a sleep node of the program.</summary>
+    /// <param name="run">The run identity.</param>
+    /// <param name="node">The sleep node key.</param>
+    /// <param name="state">The state at the sleep node.</param>
+    /// <param name="now">The evaluation timestamp.</param>
+    /// <returns>The sleep duration, or null when the node is not a sleep node of the program.</returns>
+    internal TimeSpan? TryEvaluateSleepDuration(WorkflowRunIdentity run, string node, JsonElement state, DateTimeOffset now)
+    {
+        if (this.Table(run.Workflow.Name, run.Workflow.Version) is not { } table
+            || !table.Nodes.TryGetValue(node, out var definition)
+            || definition.Kind != NodeKind.Sleep)
+        {
+            return null;
+        }
+
+        if (definition.Timeout is { } authored)
+        {
+            return authored;
+        }
+
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, run, null, now);
+        if (execution is null)
+        {
+            return null;
+        }
+
+        using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
+        return execution.Walker.SleepDuration(node, definition, state);
+    }
+
     /// <summary>
     /// Plans the transition after a job of a run ran (DR-4, DR-5). A result that does not fit the result schema of the
     /// job is evidence, and the outcome becomes a failure. A decision that fails moves the run to review with the evidence.
@@ -319,7 +349,22 @@ internal sealed class ServerProgram
         AllocationOutcome outcome,
         DurableTypedResult? result,
         DateTimeOffset now)
+        => this.PlanStepOutcome(run, expectedRevision, node, state, loops, invocationId, workId, outcome, result, now, out _);
+
+    internal DurableCoordinator.EmbeddedKernelTransition? PlanStepOutcome(
+        WorkflowRunIdentity run,
+        int expectedRevision,
+        string node,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        Guid invocationId,
+        Guid workId,
+        AllocationOutcome outcome,
+        DurableTypedResult? result,
+        DateTimeOffset now,
+        out AllocationOutcome effectiveOutcome)
     {
+        effectiveOutcome = outcome;
         if (this.Activation.FindWorkflow(run.Workflow) is not { } table
             || !table.Nodes.TryGetValue(node, out var definition)
             || definition.Dispatch is not { } dispatch
@@ -340,6 +385,7 @@ internal sealed class ServerProgram
                 invocationId.ToString("D"),
                 result is { } unfit && unfit.Value.ValueKind != JsonValueKind.Undefined ? "{\"result\":" + unfit.Value.GetRawText() + "}" : null));
             outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "InvalidStepResult");
+            effectiveOutcome = outcome;
             result = null;
         }
         else if (result is { } accepted)

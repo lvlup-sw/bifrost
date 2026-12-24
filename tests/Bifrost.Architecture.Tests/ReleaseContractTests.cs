@@ -54,11 +54,36 @@ public sealed class ReleaseContractTests
     public async Task TheChangelogHasABreakingEntryForDocumentRunsAndEachRemovedMember()
     {
         string text = File.ReadAllText(RepoTree.RequireFile("CHANGELOG.md"));
-        int start = text.IndexOf("## [Unreleased]", StringComparison.Ordinal);
-        int end = text.IndexOf("\n## [", start + 1, StringComparison.Ordinal);
-        string unreleased = text[start..end];
-        await Assert.That(unreleased).Contains("**Breaking: runs of 4.1.0 that live in Marten documents do not continue.**");
-        await Assert.That(unreleased).Contains("**Breaking: one database cannot serve 4.1.0 and 4.2.0 hosts.**");
+        int promotedStart = text.IndexOf("\n## [4.2.0", StringComparison.Ordinal);
+        string targetSection;
+        if (promotedStart >= 0)
+        {
+            promotedStart++;
+            int cursor = promotedStart + 1;
+            int promotedEnd = -1;
+            while (true)
+            {
+                int nextHeading = text.IndexOf("\n## [", cursor, StringComparison.Ordinal);
+                if (nextHeading < 0 || !text.AsSpan(nextHeading).StartsWith("\n## [4.2.0", StringComparison.Ordinal))
+                {
+                    promotedEnd = nextHeading;
+                    break;
+                }
+
+                cursor = nextHeading + 1;
+            }
+
+            targetSection = promotedEnd >= 0 ? text[promotedStart..promotedEnd] : text[promotedStart..];
+        }
+        else
+        {
+            int start = text.IndexOf("## [Unreleased]", StringComparison.Ordinal);
+            int end = text.IndexOf("\n## [", start + 1, StringComparison.Ordinal);
+            targetSection = end >= 0 ? text[start..end] : text[start..];
+        }
+
+        await Assert.That(targetSection).Contains("**Breaking: runs of 4.1.0 that live in Marten documents do not continue.**");
+        await Assert.That(targetSection).Contains("**Breaking: one database cannot serve 4.1.0 and 4.2.0 hosts.**");
         string[] removed =
         [
             "AppendKernelHistoryInTxAsync",
@@ -72,7 +97,7 @@ public sealed class ReleaseContractTests
         ];
         foreach (string member in removed)
         {
-            await Assert.That(unreleased).Contains(member).Because($"The removed member {member} is not named in the changelog.");
+            await Assert.That(targetSection).Contains(member).Because($"The removed member {member} is not named in the changelog.");
         }
     }
 

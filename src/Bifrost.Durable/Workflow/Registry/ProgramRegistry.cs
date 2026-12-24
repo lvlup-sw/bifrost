@@ -97,20 +97,33 @@ internal readonly record struct ProgramService(string Schema, string Key);
 /// <param name="ActivationId">The identity of the activation. A run pins it with the digest.</param>
 /// <param name="ExpectedDigest">The program that the caller expects the pointer to name now, or null when the service has no pointer yet.</param>
 /// <param name="WorkflowNames">The workflow names of the program. The service takes them, and a name of another service refuses the activation.</param>
+/// <param name="ExpectedActivationId">The activation id that the caller expects the pointer to hold now, or null when not constrained by activation id.</param>
 internal sealed record ProgramActivation(
-    ProgramService Service, ProgramDigest Digest, string ActivationId, ProgramDigest? ExpectedDigest, ImmutableArray<string> WorkflowNames)
+    ProgramService Service,
+    ProgramDigest Digest,
+    string ActivationId,
+    ProgramDigest? ExpectedDigest,
+    ImmutableArray<string> WorkflowNames,
+    string? ExpectedActivationId = null)
 {
     /// <summary>Makes the command for a compiled program, with the names of its workflows.</summary>
     /// <param name="service">The service.</param>
     /// <param name="program">The compiled program.</param>
     /// <param name="activationId">The identity of the activation.</param>
     /// <param name="expectedDigest">The program that the pointer names now, or null.</param>
+    /// <param name="expectedActivationId">The activation id that the pointer holds now, or null.</param>
     /// <returns>The command.</returns>
-    internal static ProgramActivation For(ProgramService service, CompiledService program, string activationId, ProgramDigest? expectedDigest)
+    internal static ProgramActivation For(
+        ProgramService service,
+        CompiledService program,
+        string activationId,
+        ProgramDigest? expectedDigest,
+        string? expectedActivationId = null)
     {
         ArgumentNullException.ThrowIfNull(program);
         return new(service, ProgramDigest.From(program.Digest), activationId, expectedDigest,
-            [.. program.Graph.Workflows.Select(static workflow => workflow.Key.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
+            [.. program.Graph.Workflows.Select(static workflow => workflow.Key.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            expectedActivationId);
     }
 }
 
@@ -384,7 +397,7 @@ internal sealed class ProgramRegistry
         "SELECT o_code, o_epoch, o_stored_bytes, o_proof_status, o_unproved_actions FROM bifrost_server.publish_program_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     private const string ActivateSql =
-        "SELECT o_code, o_epoch, o_active_digest, o_activation_id, o_conflict_name, o_owner_schema, o_owner_key FROM bifrost_server.activate_program_v1($1, $2, $3, $4, $5, $6, $7, $8)";
+        "SELECT o_code, o_epoch, o_active_digest, o_activation_id, o_conflict_name, o_owner_schema, o_owner_key FROM bifrost_server.activate_program_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
     private const string ClaimNamesSql =
         "SELECT o_workflow_name, o_owned, o_owner_schema, o_owner_key FROM bifrost_server.claim_workflow_names_v1($1, $2, $3, $4)";
@@ -527,6 +540,7 @@ internal sealed class ProgramRegistry
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)activation.ExpectedDigest?.Value ?? DBNull.Value });
         command.Parameters.AddWithValue(principal.ActorId);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = activation.WorkflowNames.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)activation.ExpectedActivationId ?? DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {

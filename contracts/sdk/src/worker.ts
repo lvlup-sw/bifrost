@@ -279,7 +279,7 @@ export interface WorkerCounters {
 
 /** A frame writer of one stream. It writes nothing after the stream closes. */
 interface FrameSink {
-  write(frame: StepStreamFrameV1): void;
+  write(frame: StepStreamFrameV1, preSerializedLine?: string): void;
 }
 
 /** The frame writer of one attempt. It refuses each frame after `end`. */
@@ -373,7 +373,11 @@ async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerat
   const decoder = new StringDecoder("utf8");
   let pending = "";
   let pendingBytes = 0;
-  for await (const chunk of stream) {
+  const source =
+    typeof stream.iterator === "function"
+      ? (stream.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer | string>)
+      : stream;
+  for await (const chunk of source) {
     const isText = typeof chunk === "string";
     const chunkBytes = isText ? Buffer.byteLength(chunk, "utf8") : (chunk as Buffer).byteLength;
     const hasBreak = isText ? chunk.includes("\n") : (chunk as Buffer).includes(0x0a);
@@ -416,15 +420,16 @@ async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerat
 function answer(stream: ServerHttp2Stream, status: number): void {
   if (!stream.destroyed && !stream.headersSent) {
     stream.respond({ [constants.HTTP2_HEADER_STATUS]: status }, { endStream: true });
+    stream.resume();
   }
 }
 
 /** Gives a frame writer for one NDJSON stream. */
 function frameSink(stream: ServerHttp2Stream): FrameSink {
   return {
-    write(frame) {
+    write(frame, preSerializedLine) {
       if (!stream.destroyed && !stream.writableEnded) {
-        stream.write(JSON.stringify(frame) + "\n");
+        stream.write(preSerializedLine ?? JSON.stringify(frame) + "\n");
       }
     },
   };
@@ -847,6 +852,12 @@ export class BifrostWorker {
     this.server.on("stream", (stream, headers) => {
       stream.on("error", () => undefined);
       void this.serve(stream, headers).catch((error: unknown) => {
+        if (stream.headersSent) {
+          if (!stream.destroyed) {
+            stream.close(constants.NGHTTP2_INTERNAL_ERROR);
+          }
+          return;
+        }
         if (error instanceof RequestBodyTooLargeError) {
           answer(stream, 413);
           return;
@@ -1021,7 +1032,10 @@ export class BifrostWorker {
     const commands = lines(stream, this.maxInboundBytes);
     let command = await this.nextCommand(commands, true);
     if (command.kind !== "execute") {
-      answer(stream, command.kind === "refused" && command.code === "SessionCommandTooLarge" ? 413 : 400);
+      answer(
+        stream,
+        command.kind === "refused" && command.code === "SessionCommandTooLarge" ? 413 : 400,
+      );
       return;
     }
     let job = this.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
@@ -1064,6 +1078,7 @@ export class BifrostWorker {
           });
           if (!stream.destroyed) {
             stream.end();
+            stream.resume();
           }
           return;
         case "execute": {
@@ -1082,6 +1097,7 @@ export class BifrostWorker {
             });
             if (!stream.destroyed) {
               stream.end();
+              stream.resume();
             }
             return;
           }
@@ -1188,6 +1204,7 @@ export class BifrostWorker {
           )
         : undefined;
     let frame: StepStreamFrameV1;
+    let preSerializedLine: string | undefined;
     try {
       const context = new Attempt(request, deadline, controller.signal, this.callbacks, own);
       const stopped = new Promise<never>((_, reject) => {
@@ -1219,8 +1236,10 @@ export class BifrostWorker {
         result,
         resultSchemaId: job.contract.resultSchemaId,
       };
+      preSerializedLine = JSON.stringify(completed) + "\n";
       frame = completed;
     } catch (error) {
+      preSerializedLine = undefined;
       const reason: unknown = controller.signal.aborted ? controller.signal.reason : undefined;
       if (cancelled.aborted || reason instanceof AttemptCancelledError) {
         this.tally.cancelledAttempts += 1;
@@ -1235,7 +1254,7 @@ export class BifrostWorker {
       }
       cancelled.removeEventListener("abort", onCancel);
     }
-    sink.write(frame);
+    sink.write(frame, preSerializedLine);
     return frame;
   }
 

@@ -628,6 +628,18 @@ public sealed partial class ServerDeploymentRegistryTests
 
         await ExecuteAlertSetupAsync(
             connection,
+            "UPDATE bifrost_server.workflow_run SET status = 'Paused' WHERE tenant = $1 AND scope = 'alert-gate'",
+            PortableTenant);
+        await Assert.That(await AlertFiresAsync(connection, rules["OverdueTimers"])).IsFalse();
+
+        await ExecuteAlertSetupAsync(
+            connection,
+            "UPDATE bifrost_server.workflow_run SET status = 'Waiting' WHERE tenant = $1 AND scope = 'alert-gate'",
+            PortableTenant);
+        await Assert.That(await AlertFiresAsync(connection, rules["OverdueTimers"])).IsTrue();
+
+        await ExecuteAlertSetupAsync(
+            connection,
             "INSERT INTO bifrost_server.workflow_emission_receipt (emission_id, tenant, scope, generation, workflow_name, workflow_version, end_node, revision, message_schema, message_version, codec_digest, payload_digest, payload, recorded_at, relay_state) VALUES ($2, $1, 'alert-gate', 1, 'portable-flow', 1, 'finish', 1, 'alert.v1', 1, 'c', 'd', '{}'::jsonb, clock_timestamp() - interval '10 minutes', 0)",
             PortableTenant,
             Guid.NewGuid());
@@ -636,5 +648,103 @@ public sealed partial class ServerDeploymentRegistryTests
         await ExecuteAlertSetupAsync(connection, "DELETE FROM bifrost_server.portable_program_pointer WHERE tenant = $1", PortableTenant);
         await ExecuteAlertSetupAsync(connection, "DELETE FROM bifrost_server.portable_program WHERE tenant = $1", PortableTenant);
         await Assert.That(await AlertFiresAsync(connection, rules["MissingPrograms"])).IsTrue();
+    }
+
+    [Test]
+    public async Task LongPortableSleepsPublishedApprovalRestartsWorkerKeyIdValidationAndActivationIdCasHold()
+    {
+        var missingKeyServices = new ServiceCollection();
+        var keyIdError = Assert.Throws<InvalidOperationException>(() =>
+            missingKeyServices.AddBifrostHandlerSdk(
+                opts =>
+                {
+                    opts.TransportSigningKeyId = "k-1";
+                },
+                _ => { }));
+        await Assert.That(keyIdError).IsNotNull();
+        await Assert.That(keyIdError.Message).Contains("TransportSigningKeyId");
+        await Assert.That(keyIdError.Message).Contains("TransportSigningKey");
+
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartSdkWorkerAsync("portable-r2-worker", builder => builder
+            .AddJobContract(PortableContract())
+            .AddRawJobHandler("add", 1, (_, input, _) => ValueTask.FromResult(
+                JsonSerializer.SerializeToElement(new { count = input.GetProperty("count").GetInt32() + 1, tags = Array.Empty<int>() })), PortableSchema, PortableSchema));
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-portable-r2", BaseUri = worker.BaseUri });
+
+        string longSleepFlow =
+            $$$$"""
+            {"key":{"name":"long-sleep-flow","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"hibernate","steps":[
+             {"kind":"Sleep","key":"hibernate","routes":[{"kind":"Next","label":"next","target":"finish"}],"duration":{"kind":"literal","value":{"type":"duration","value":"PT2592000S"}}},
+             {"kind":"End","key":"finish"}]}
+            """;
+        var progA = PortableProgram(string.Join(',', PortableFlow(), longSleepFlow));
+        var progB = PortableProgram(ChainFlow());
+        await PublishAsync(server.BaseUri, progA);
+        await PublishAsync(server.BaseUri, progB);
+
+        using var publisherHttp = PublisherClient(server.BaseUri);
+        var client = new BifrostClient(publisherHttp);
+        var act1 = await client.ActivateProgramAsync(
+            new ProgramActivateRequestV1 { ServiceSchema = "accounts", ServiceKey = progA.Graph.ServiceKey, Digest = progA.Digest });
+        var act2 = await client.ActivateProgramAsync(
+            new ProgramActivateRequestV1 { ServiceSchema = "accounts", ServiceKey = progB.Graph.ServiceKey, Digest = progB.Digest, ExpectedActivationId = act1.ActivationId });
+        var act3 = await client.ActivateProgramAsync(
+            new ProgramActivateRequestV1 { ServiceSchema = "accounts", ServiceKey = progA.Graph.ServiceKey, Digest = progA.Digest, ExpectedActivationId = act2.ActivationId });
+        await Assert.That(act3.ActivationId).IsNotEqualTo(act1.ActivationId);
+
+        using var staleResp = await publisherHttp.PostAsync(
+            "/bifrost/v1/programs:activate",
+            new StringContent(
+                JsonSerializer.Serialize(new ProgramActivateRequestV1
+                {
+                    ServiceSchema = "accounts",
+                    ServiceKey = progA.Graph.ServiceKey,
+                    Digest = progA.Digest,
+                    ExpectedActivationId = act1.ActivationId,
+                }),
+                Encoding.UTF8,
+                "application/json"));
+        await Assert.That(staleResp.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("long-sleep-flow", "sleep-30d", count: 1));
+        await WaitForRunAsync(runtime, "long-sleep-flow", "sleep-30d", static run => run.CurrentNode == "hibernate" && run.Status == ServerWorkflowRunStatus.Waiting);
+        await Assert.That(await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope = 'sleep-30d' AND status = 'Pending' AND (due_at - opened_at) >= interval '29 days 23 hours'",
+            PortableTenant)).IsEqualTo(1L);
+
+        _ = await runtime.RestartWorkflowAsync(
+            PortableTenant,
+            "long-sleep-flow",
+            1,
+            "sleep-30d",
+            new ServerWorkflowRestartRequest { FromNode = "hibernate", Reason = "verify 30-day sleep restart" });
+        await Assert.That(await CountAsync(
+            db.ConnectionString,
+            "SELECT count(*) FROM bifrost_server.workflow_timer WHERE tenant = $1 AND scope = 'sleep-30d' AND status = 'Pending' AND generation = 2 AND (due_at - opened_at) >= interval '29 days 23 hours'",
+            PortableTenant)).IsEqualTo(1L);
+
+        await runtime.StartWorkflowAsync(PortableTenant, PortableStart("portable-flow", "restart-approval", count: 1));
+        await WaitForRunAsync(runtime, "portable-flow", "restart-approval", static run => run.CurrentNode == "gate" && run.Status == ServerWorkflowRunStatus.Waiting);
+        _ = await runtime.RestartWorkflowAsync(
+            PortableTenant,
+            "portable-flow",
+            1,
+            "restart-approval",
+            new ServerWorkflowRestartRequest { FromNode = "gate", Reason = "verify published approval restart" });
+        Guid restartedApproval = await PendingApprovalAsync(db.ConnectionString, PortableTenant, "restart-approval");
+        var approvalDecided = await runtime.DecideTenantApprovalAsync(
+            PortableTenant,
+            restartedApproval,
+            Guid.NewGuid(),
+            "approver-1",
+            approved: true,
+            new HashSet<string>(StringComparer.Ordinal) { "acct.approve" },
+            CancellationToken.None);
+        await Assert.That(approvalDecided.Match(static _ => true, static _ => false, static _ => false, static () => false, static () => false)).IsTrue();
     }
 }
