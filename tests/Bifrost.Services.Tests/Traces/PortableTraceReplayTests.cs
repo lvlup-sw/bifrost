@@ -182,9 +182,21 @@ public static class TracePortableProgram
         var service = compilation.Service
             ?? throw new InvalidOperationException("The portable form of '" + document.Name + "' does not compile: " + string.Join("; ", compilation.Diagnostics));
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (graph.Workflows.Length != service.Graph.Workflows.Length)
+        {
+            throw new InvalidOperationException("The portable form of '" + document.Name + "' does not have the workflow count of the legacy form.");
+        }
+
         for (int index = 0; index < graph.Workflows.Length; index++)
         {
-            foreach (var (was, now) in Functions(graph.Workflows[index]).Zip(Functions(service.Graph.Workflows[index])))
+            var legacyFunctions = Functions(graph.Workflows[index]).ToArray();
+            var portableFunctions = Functions(service.Graph.Workflows[index]).ToArray();
+            if (legacyFunctions.Length != portableFunctions.Length)
+            {
+                throw new InvalidOperationException("The portable form of '" + document.Name + "' does not have the function positions of the legacy form.");
+            }
+
+            foreach (var (was, now) in legacyFunctions.Zip(portableFunctions))
             {
                 if ((was is null) != (now is null))
                 {

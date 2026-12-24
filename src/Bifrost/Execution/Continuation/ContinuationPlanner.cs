@@ -169,7 +169,7 @@ public sealed class ContinuationPlanner : IWorkflowIdentitySource
             throw new ArgumentException("The node must declare a compiled compensating job contract.", nameof(node));
         }
 
-        var contextJson = JsonSerializer.SerializeToElement(context, ContinuationJsonContext.Default.CompensationContext);
+        var contextJson = this.planner.CompensationArgument(context);
         var prepared = this.planner.PrepareCompensation(compDispatch, node, state, contextJson, attempt, defaultDeadline, this);
         byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
         return new DispatchIntent(run, node, cursorId, prepared.InvocationId, job.Key, job.InputSchema, job.ResultSchema,

@@ -95,15 +95,18 @@ internal static class PortableServiceWriter
             : throw new InvalidOperationException("The format 4 document is not valid JSON.");
     }
 
+    private const long MaximumDurationMilliseconds = 99_999_999_999_999;
+
     /// <summary>Writes a duration in its one portable text form.</summary>
     /// <param name="span">The duration.</param>
     /// <returns>The text, such as <c>PT1.5S</c>.</returns>
-    /// <exception cref="InvalidOperationException">The duration is negative or finer than one millisecond.</exception>
+    /// <exception cref="InvalidOperationException">The duration is negative, finer than one millisecond, or longer than <c>PT99999999999.999S</c>.</exception>
     internal static string Duration(TimeSpan span)
     {
-        if (span < TimeSpan.Zero || span.Ticks % TimeSpan.TicksPerMillisecond != 0)
+        if (span < TimeSpan.Zero || span.Ticks % TimeSpan.TicksPerMillisecond != 0
+            || span.Ticks / TimeSpan.TicksPerMillisecond > MaximumDurationMilliseconds)
         {
-            throw new InvalidOperationException("Portable durations cannot be negative or finer than one millisecond.");
+            throw new InvalidOperationException("Portable durations cannot be negative, finer than one millisecond, or longer than PT99999999999.999S.");
         }
 
         var milliseconds = span.Ticks / TimeSpan.TicksPerMillisecond;

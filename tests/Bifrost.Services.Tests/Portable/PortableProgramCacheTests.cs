@@ -25,6 +25,7 @@ public sealed class PortableProgramCacheTests
     [Test]
     public async Task ConcurrentMisses_CompileOnce()
     {
+        var waitLimit = TimeSpan.FromSeconds(15);
         using var start = new ManualResetEventSlim(false);
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
@@ -34,7 +35,11 @@ public sealed class PortableProgramCacheTests
             compiled =>
             {
                 entered.Set();
-                release.Wait();
+                if (!release.Wait(waitLimit))
+                {
+                    throw new TimeoutException("Timed out waiting for compile release.");
+                }
+
                 return new PortableFunctions(compiled);
             });
         var service = Service("once", 3);
@@ -42,7 +47,11 @@ public sealed class PortableProgramCacheTests
         var tasks = Enumerable.Range(0, Misses).Select(_ => Task.Factory.StartNew(
             () =>
             {
-                start.Wait();
+                if (!start.Wait(waitLimit))
+                {
+                    throw new TimeoutException("Timed out waiting for concurrent miss start signal.");
+                }
+
                 Interlocked.Increment(ref calling);
                 using var lease = cache.Acquire(key, service);
                 return lease.Functions;
@@ -50,16 +59,26 @@ public sealed class PortableProgramCacheTests
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default)).ToArray();
-        start.Set();
-        entered.Wait();
-        SpinWait.SpinUntil(() => Volatile.Read(ref calling) == Misses);
-        for (int yield = 0; yield < 200; yield++)
-        {
-            Thread.Yield();
-        }
 
-        release.Set();
-        var results = await Task.WhenAll(tasks);
+        PortableFunctions[] results;
+        try
+        {
+            start.Set();
+            await Assert.That(entered.Wait(waitLimit)).IsTrue();
+            await Assert.That(SpinWait.SpinUntil(() => Volatile.Read(ref calling) == Misses, waitLimit)).IsTrue();
+            for (int yield = 0; yield < 200; yield++)
+            {
+                Thread.Yield();
+            }
+
+            release.Set();
+            results = await Task.WhenAll(tasks);
+        }
+        finally
+        {
+            start.Set();
+            release.Set();
+        }
 
         await Assert.That(cache.Compiles).IsEqualTo(1L);
         await Assert.That(results.Distinct().Count()).IsEqualTo(1);

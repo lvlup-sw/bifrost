@@ -1228,6 +1228,11 @@ internal static class PortableCostModel
             }
 
             using var document = JsonDocument.Parse(binding.Expression);
+            if (!IsStateForm(document.RootElement) || StateOps(document.RootElement) > PortableLimits.MaximumNodes)
+            {
+                return;
+            }
+
             this.CollectState(document.RootElement, Typed.For(binding, this.schemas));
         }
 
@@ -1246,11 +1251,14 @@ internal static class PortableCostModel
                             segments[index++] = segment.GetString()!;
                         }
 
-                        this.assigned.Add(segments);
                         var key = EncodePath(segments);
-                        if (this.distinct.Add(key) && typed?.Bound("state", segments) is { } size)
+                        if (this.distinct.Add(key))
                         {
-                            this.scalars = Saturate.Add(this.scalars, Saturate.Add(size, Sizes.PathBytes(segments)));
+                            this.assigned.Add(segments);
+                            if (typed?.Bound("state", segments) is { } size)
+                            {
+                                this.scalars = Saturate.Add(this.scalars, Saturate.Add(size, Sizes.PathBytes(segments)));
+                            }
                         }
                     }
 

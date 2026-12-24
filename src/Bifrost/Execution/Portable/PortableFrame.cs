@@ -971,12 +971,28 @@ internal sealed class PortableFrame
     /// <summary>Copies a value and sets members of the copy, in order. A later member wins over an earlier one.</summary>
     private PortableValue MakeUpdate(in PortableValue target, PortableAssignments assignments, ReadOnlySpan<PortableValue> values)
     {
+        if (!this.IsObject(in target))
+        {
+            throw Fault(PortableFaultKind.Type, "An update sets a member of an object.");
+        }
+
+        for (int index = 0; index < values.Length; index++)
+        {
+            this.Check(in values[index], assignments.Shapes[index]);
+        }
+
         var current = target;
         int held = 0;
         try
         {
             for (int index = 0; index < values.Length; index++)
             {
+                var path = assignments.Paths[index];
+                if (path.Length > 1 && !this.HasParentIn(in current, this.local.AsSpan(0, held), path))
+                {
+                    throw Fault(PortableFaultKind.Missing, "An update sets a member of an object that is absent.");
+                }
+
                 if (held == MaximumEntries)
                 {
                     current = this.Updated(in current, this.local.AsSpan(0, held), 0);
@@ -984,7 +1000,7 @@ internal sealed class PortableFrame
                     held = 0;
                 }
 
-                this.Set(this.local, ref held, assignments.Paths[index], in values[index], assignments.Shapes[index]);
+                this.Set(this.local, ref held, path, in values[index], assignments.Shapes[index]);
             }
 
             return this.Updated(in current, this.local.AsSpan(0, held), 0);
@@ -1059,12 +1075,15 @@ internal sealed class PortableFrame
     }
 
     /// <summary>Tells whether the object that holds an assigned member exists in the state.</summary>
-    private bool HasParent(byte[][] path)
+    private bool HasParent(byte[][] path) =>
+        this.HasParentIn(in this.root, this.entries.AsSpan(0, this.count), path);
+
+    private bool HasParentIn(in PortableValue rootValue, ReadOnlySpan<Entry> entriesSpan, byte[][] path)
     {
         int parent = path.Length - 1;
-        for (int index = 0; index < this.count; index++)
+        for (int index = 0; index < entriesSpan.Length; index++)
         {
-            ref var entry = ref this.entries[index];
+            ref readonly var entry = ref entriesSpan[index];
             int shared = SharedPrefix(entry.Path, path);
             if (shared >= parent && entry.Path.Length > parent)
             {
@@ -1077,7 +1096,7 @@ internal sealed class PortableFrame
             }
         }
 
-        return this.IsObject(this.Walk(this.root, path, 0, parent, null, PortableStringFormat.None));
+        return this.IsObject(this.Walk(rootValue, path, 0, parent, null, PortableStringFormat.None));
     }
 
     private bool IsObject(in PortableValue value) => value.Kind switch
