@@ -53,12 +53,12 @@ internal static class ClosedOutcomeRule
         }
 
         var covered = new HashSet<object>();
-        foreach (var arm in switchExpression.Arms.Where(arm => arm.Guard is null))
+        foreach (var arm in switchExpression.Arms.Where(arm => IsUnguarded(arm.Guard)))
         {
             CollectConstants(arm.Pattern, covered);
         }
 
-        foreach (var arm in switchExpression.Arms.Where(arm => arm.Guard is null && IsCatchAll(arm.Pattern, outcome)))
+        foreach (var arm in switchExpression.Arms.Where(arm => IsUnguarded(arm.Guard) && IsCatchAll(arm.Pattern, outcome)))
         {
             var missing = Missing(outcome, covered);
             if (outcome.TypeKind == TypeKind.Enum && missing.Count == 0 && Unwrap(arm.Value) is IThrowOperation)
@@ -93,10 +93,10 @@ internal static class ClosedOutcomeRule
                     case ISingleValueCaseClauseOperation { Value.ConstantValue: { HasValue: true, Value: { } value } }:
                         covered.Add(value);
                         break;
-                    case IPatternCaseClauseOperation { Guard: null } pattern when IsCatchAll(pattern.Pattern, outcome):
+                    case IPatternCaseClauseOperation pattern when IsUnguarded(pattern.Guard) && IsCatchAll(pattern.Pattern, outcome):
                         fallbacks.Add((clause, section));
                         break;
-                    case IPatternCaseClauseOperation { Guard: null } pattern:
+                    case IPatternCaseClauseOperation pattern when IsUnguarded(pattern.Guard):
                         CollectConstants(pattern.Pattern, covered);
                         break;
                 }
@@ -120,6 +120,9 @@ internal static class ClosedOutcomeRule
         }
     }
 
+    private static bool IsUnguarded(IOperation? guard) =>
+        guard is null || guard.ConstantValue is { HasValue: true, Value: true };
+
     private static INamedTypeSymbol? ClosedType(ITypeSymbol? type, HashSet<string> closed)
     {
         if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
@@ -141,6 +144,10 @@ internal static class ClosedOutcomeRule
         IDiscardPatternOperation => true,
         IDeclarationPatternOperation declaration => declaration.MatchesNull || SameType(declaration.MatchedType, outcome),
         ITypePatternOperation typePattern => SameType(typePattern.MatchedType, outcome),
+        IRecursivePatternOperation recursive =>
+            (recursive.MatchedType is null || SameType(recursive.MatchedType, outcome)) &&
+            recursive.DeconstructionSubpatterns.Length == 0 &&
+            recursive.PropertySubpatterns.Length == 0,
         IBinaryPatternOperation { OperatorKind: BinaryOperatorKind.Or } binary => IsCatchAll(binary.LeftPattern, outcome) || IsCatchAll(binary.RightPattern, outcome),
         _ => false,
     };

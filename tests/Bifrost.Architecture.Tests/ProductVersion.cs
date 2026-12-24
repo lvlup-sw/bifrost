@@ -56,7 +56,7 @@ internal sealed record ProductVersion(int Major, int Minor, int Patch, string Pr
             .OfType<ProductVersion>()
             .ToList();
 
-        return tags.Count == 0 ? new ProductVersion(0, 0, 0, "alpha.0") : tags.Max()!;
+        return tags.Max() ?? new ProductVersion(0, 0, 0, "alpha.0");
     }
 
     /// <summary>Gets a value indicating whether this version is later than <paramref name="other"/>.</summary>

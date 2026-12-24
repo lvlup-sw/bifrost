@@ -18,7 +18,7 @@ namespace Bifrost.Analyzers.Configuration;
 /// </summary>
 /// <remarks>
 /// Objects become <see cref="Dictionary{TKey, TValue}"/> with ordinal keys, arrays become
-/// <see cref="List{T}"/>, strings stay strings, numbers stay their source text, and
+/// <see cref="List{T}"/>, strings stay strings, numbers become <see cref="double"/>, and
 /// literals become <see cref="bool"/> or <see langword="null"/>. A duplicate key, a
 /// trailing comma or trailing content is a <see cref="FormatException"/>.
 /// </remarks>
@@ -224,7 +224,7 @@ internal sealed class JsonReader
         return (char)code;
     }
 
-    private string ReadNumber()
+    private double ReadNumber()
     {
         var start = this.position;
         while (this.position < this.text.Length && "+-0123456789.eE".IndexOf(this.text[this.position]) >= 0)
@@ -233,12 +233,12 @@ internal sealed class JsonReader
         }
 
         var number = this.text.Substring(start, this.position - start);
-        if (number.Length == 0 || !double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+        if (number.Length == 0 || !double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
         {
             throw this.Error("unexpected character");
         }
 
-        return number;
+        return parsed;
     }
 
     private void Expect(string literal)

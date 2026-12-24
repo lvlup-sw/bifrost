@@ -105,13 +105,16 @@ internal static class ConventionExceptions
 
     /// <summary>Finds the highest release tag reachable from HEAD, the release whose exception list stays fixed.</summary>
     /// <returns>The tag, or <see langword="null"/> when no release tag exists.</returns>
-    public static string? LastReleaseTag() =>
-        ProductVersion.RunGit("tag", "--merged", "HEAD", "--list", "v[0-9]*")
+    public static string? LastReleaseTag()
+    {
+        var releases = ProductVersion.RunGit("tag", "--merged", "HEAD", "--list", "v[0-9]*")
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(tag => (Tag: tag.Trim(), Version: ProductVersion.TryParse(tag)))
             .Where(item => item.Version is { PreRelease.Length: 0 })
-            .MaxBy(item => item.Version)
-            .Tag;
+            .ToList();
+
+        return releases.Count == 0 ? null : releases.MaxBy(item => item.Version).Tag;
+    }
 
     /// <summary>
     /// Discovers every project under <c>src/</c> whose restored reference closure contains the Npgsql package.

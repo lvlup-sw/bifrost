@@ -409,18 +409,58 @@ public sealed class AgentSessionLeaseLockWaitTests
             string databaseName = "agent_lease_" + Guid.NewGuid().ToString("N");
             await ExecuteAsync(admin.ConnectionString, $"CREATE DATABASE \"{databaseName}\"");
             string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName, Pooling = false }.ConnectionString;
-            await using (NpgsqlDataSource ownerSource = NpgsqlDataSource.Create(owner))
-            await using (PostgresDurableAgentSessionStore installer = new(ownerSource))
-            await using (NpgsqlConnection connection = await ownerSource.OpenConnectionAsync())
-            await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            LockWaitWorkloadRole? role = null;
+            NpgsqlDataSource? workloadSource = null;
+            try
             {
-                await new PostgresAllocator().InitializeAsync(transaction);
-                await installer.InitializeAsync(transaction);
-                await transaction.CommitAsync();
-            }
+                await using (NpgsqlDataSource ownerSource = NpgsqlDataSource.Create(owner))
+                await using (PostgresDurableAgentSessionStore installer = new(ownerSource))
+                await using (NpgsqlConnection connection = await ownerSource.OpenConnectionAsync())
+                await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+                {
+                    await new PostgresAllocator().InitializeAsync(transaction);
+                    await installer.InitializeAsync(transaction);
+                    await transaction.CommitAsync();
+                }
 
-            LockWaitWorkloadRole role = await LockWaitWorkloadRole.CreateAsync(owner, "bifrost_effects");
-            return new SessionBench(admin.ConnectionString, databaseName, owner, role, NpgsqlDataSource.Create(role.ConnectionString), leaseDuration);
+                role = await LockWaitWorkloadRole.CreateAsync(owner, "bifrost_effects");
+                workloadSource = NpgsqlDataSource.Create(role.ConnectionString);
+                return new SessionBench(admin.ConnectionString, databaseName, owner, role, workloadSource, leaseDuration);
+            }
+            catch
+            {
+                if (workloadSource is not null)
+                {
+                    try
+                    {
+                        await workloadSource.DisposeAsync();
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (role is not null)
+                {
+                    try
+                    {
+                        await role.DisposeAsync();
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                try
+                {
+                    await ExecuteAsync(admin.ConnectionString, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)");
+                }
+                catch
+                {
+                }
+
+                throw;
+            }
         }
 
         /// <summary>Builds the lock-wait case of one write: the holder locks the session row and changes nothing.</summary>

@@ -246,9 +246,9 @@ public class NpgsqlBoundaryInventoryTests
     [Test]
     public async Task ProductVersion_OrdersPreReleasesBeforeTheirRelease()
     {
-        var rc = ProductVersion.TryParse("v4.2.0-rc.2")!;
-        var release = ProductVersion.TryParse("v4.2.0")!;
-        var next = ProductVersion.TryParse("4.3.0")!;
+        var rc = ProductVersion.TryParse("v4.2.0-rc.2") ?? throw new InvalidOperationException("Expected v4.2.0-rc.2 to parse.");
+        var release = ProductVersion.TryParse("v4.2.0") ?? throw new InvalidOperationException("Expected v4.2.0 to parse.");
+        var next = ProductVersion.TryParse("4.3.0") ?? throw new InvalidOperationException("Expected 4.3.0 to parse.");
 
         await Assert.That(rc.IsGreaterThan(release)).IsFalse();
         await Assert.That(release.IsGreaterThan(rc)).IsTrue();

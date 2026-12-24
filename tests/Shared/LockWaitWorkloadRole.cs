@@ -41,23 +41,29 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
         NpgsqlConnectionStringBuilder owner = new(ownerConnectionString) { Pooling = false };
         await using NpgsqlConnection connection = new(owner.ConnectionString);
         await connection.OpenAsync();
-        await ExecuteAsync(connection, $"CREATE ROLE {name} LOGIN PASSWORD '{password}'");
-        await ExecuteAsync(connection, $"GRANT CONNECT ON DATABASE \"{connection.Database}\" TO {name}");
-        foreach (string schema in schemas)
+        await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync())
         {
-            await ExecuteAsync(
-                connection,
-                $"GRANT USAGE ON SCHEMA \"{schema}\" TO {name}; " +
-                $"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{schema}\" TO {name}; " +
-                $"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{schema}\" TO {name}");
-            await using NpgsqlCommand check = new("SELECT has_schema_privilege(@role, @schema, 'CREATE')", connection);
-            check.Parameters.AddWithValue("role", name);
-            check.Parameters.AddWithValue("schema", schema);
-            if (await check.ExecuteScalarAsync() is true)
+            await ExecuteAsync(connection, $"CREATE ROLE {name} LOGIN PASSWORD '{password}'", transaction);
+            await ExecuteAsync(connection, $"GRANT CONNECT ON DATABASE \"{connection.Database}\" TO {name}", transaction);
+            foreach (string schema in schemas)
             {
-                throw new LockWaitHarnessException(
-                    string.Create(CultureInfo.InvariantCulture, $"The role {name} can create objects in schema {schema}, so it is no workload role."));
+                await ExecuteAsync(
+                    connection,
+                    $"GRANT USAGE ON SCHEMA \"{schema}\" TO {name}; " +
+                    $"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{schema}\" TO {name}; " +
+                    $"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{schema}\" TO {name}",
+                    transaction);
+                await using NpgsqlCommand check = new("SELECT has_schema_privilege(@role, @schema, 'CREATE')", connection, transaction);
+                check.Parameters.AddWithValue("role", name);
+                check.Parameters.AddWithValue("schema", schema);
+                if (await check.ExecuteScalarAsync() is true)
+                {
+                    throw new LockWaitHarnessException(
+                        string.Create(CultureInfo.InvariantCulture, $"The role {name} can create objects in schema {schema}, so it is no workload role."));
+                }
             }
+
+            await transaction.CommitAsync();
         }
 
         NpgsqlConnectionStringBuilder workload = new(ownerConnectionString) { Username = name, Password = password };
@@ -79,9 +85,9 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
         await ExecuteAsync(connection, $"DROP OWNED BY {this.Name}; DROP ROLE {this.Name}");
     }
 
-    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql)
+    private static async Task ExecuteAsync(NpgsqlConnection connection, string sql, NpgsqlTransaction? transaction = null)
     {
-        await using NpgsqlCommand command = new(sql, connection);
+        await using NpgsqlCommand command = new(sql, connection, transaction);
         await command.ExecuteNonQueryAsync();
     }
 }
