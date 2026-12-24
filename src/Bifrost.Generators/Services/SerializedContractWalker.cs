@@ -306,6 +306,11 @@ internal sealed class SerializedContractWalker(Compilation compilation)
                 return null;
         }
 
+        if (type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte })
+        {
+            return $"'{type.ToDisplayString()}' is encoded as base64 and has no portable shape";
+        }
+
         if (ElementOf(type) is { } element)
         {
             Start("array");
@@ -343,13 +348,16 @@ internal sealed class SerializedContractWalker(Compilation compilation)
                 var ignored = attributes.FirstOrDefault(a => AuthoringSymbols.Is(a.AttributeClass, ignore));
                 if (ignored is not null)
                 {
-                    if (ignored.NamedArguments.Any(pair => pair.Key == nameof(JsonIgnoreAttribute.Condition) &&
-                        pair.Value.Value is int condition && condition != (int)JsonIgnoreCondition.Always))
+                    var conditionArg = ignored.NamedArguments.FirstOrDefault(pair => pair.Key == nameof(JsonIgnoreAttribute.Condition));
+                    if (conditionArg.Key is null || conditionArg.Value.Value is int and (int)JsonIgnoreCondition.Always)
+                    {
+                        continue;
+                    }
+
+                    if (conditionArg.Value.Value is not (int and (int)JsonIgnoreCondition.Never))
                     {
                         return $"'{type.Name}.{member.Name}' is ignored under a condition";
                     }
-
-                    continue;
                 }
 
                 var included = attributes.Any(a => AuthoringSymbols.Is(a.AttributeClass, include));

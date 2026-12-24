@@ -4,6 +4,10 @@ using System.Text.Json.Serialization;
 
 namespace Bifrost.Tests.Traces;
 
+/// <summary>Thrown when a mutated trace visits a dispatch or approval step beyond its recorded script.</summary>
+public sealed class TraceScriptExhaustedException(string node)
+    : InvalidOperationException($"Mutated trace visited unscripted step '{node}'.");
+
 /// <summary>
 /// One golden trace. It holds a small workflow program, the scripted behaviour of the world around it
 /// (job results, approval decisions, first-child gates), and what each host did with it.

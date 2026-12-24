@@ -444,47 +444,43 @@ public sealed class PortableLocalHostTests
         + "\",\"steps\":[" + string.Join(",", steps) + "]}],\"schedules\":[],\"requiredCapabilities\":[],\"roleContracts\":[],\"imports\":[]}";
 
     /// <summary>A local dispatcher, a worker for the job <c>bump</c> when the program has it, and a runner over a format 4 program.</summary>
-    private sealed class Host : IAsyncDisposable
+    private sealed class Host(LocalDispatcher dispatcher, LocalWorkflowRunner runner, int[] calls) : IAsyncDisposable
     {
-        private int calls;
+        public LocalDispatcher Dispatcher { get; } = dispatcher;
 
-        private Host(LocalDispatcher dispatcher) => this.Dispatcher = dispatcher;
+        public LocalWorkflowRunner Runner { get; } = runner;
 
-        public LocalDispatcher Dispatcher { get; }
-
-        public LocalWorkflowRunner Runner { get; private set; } = null!;
-
-        public int Calls => Volatile.Read(ref this.calls);
+        public int Calls => Volatile.Read(ref calls[0]);
 
         public static Host Create(CompiledService service, Func<int, int>? handler = null, LocalApprovalDecision decision = LocalApprovalDecision.Approved, bool ignoreBudget = false)
         {
             var worker = new WorkerBindings(service.Worker, service.Worker.Header.GraphDigest);
             var jobs = new LocalWorkflowJobs();
             var limits = new Dictionary<string, LocalPoolLimits>();
-            Host? host = null;
+            int[] calls = [0];
             if (!service.Graph.Jobs.IsDefaultOrEmpty)
             {
                 var typed = new TypedJob<int, int>(new VersionedKey("bump", 1), new Schema<int>("bump.request"), new Schema<int>("bump.result"));
                 worker.Bind(typed, "bump", (_, input, _) =>
                 {
-                    Interlocked.Increment(ref host!.calls);
+                    Interlocked.Increment(ref calls[0]);
                     return ValueTask.FromResult((handler ?? (value => value))(input));
                 });
                 jobs.Bind(typed, PortableHostJsonContext.Default.Int32, PortableHostJsonContext.Default.Int32);
                 limits["work"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 };
             }
 
-            host = new Host(new LocalDispatcher(service.Dispatcher, worker.Build(), service.Dispatcher.Header.GraphDigest, limits));
-            host.Runner = new LocalWorkflowRunner(
+            var dispatcher = new LocalDispatcher(service.Dispatcher, worker.Build(), service.Dispatcher.Header.GraphDigest, limits);
+            var runner = new LocalWorkflowRunner(
                 service,
                 new PortableFunctions(service),
-                host.Dispatcher,
+                dispatcher,
                 jobs,
                 approvalHandler: (_, _) => ValueTask.FromResult(decision))
             {
                 FoldIgnoresBudget = ignoreBudget,
             };
-            return host;
+            return new Host(dispatcher, runner, calls);
         }
 
         public ValueTask DisposeAsync() => this.Dispatcher.DisposeAsync();

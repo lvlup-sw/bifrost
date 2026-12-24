@@ -41,19 +41,19 @@ public sealed class PortableTraceReplayTests
     [Test]
     public async Task NegatedGuardExpressionFailsTheReplayOfEveryGuardedTrace()
     {
-        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var guarded = TraceFiles.LoadAll(typeof(PortableTraceReplayTests).Assembly)
             .Where(trace => trace.Hosts.Contains(Host) && trace.Workflows.SelectMany(w => w.Nodes).Any(n => n.Kind is "branch" or "loop"))
             .ToArray();
         await Assert.That(guarded.Length).IsGreaterThanOrEqualTo(4);
         foreach (var trace in guarded)
         {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             TraceObservation? broken;
             try
             {
                 broken = await LocalTraceHost.ReplayAsync(trace, cancel.Token, TraceMutation.FlipGuards, portable: true);
             }
-            catch (Exception)
+            catch (TraceScriptExhaustedException)
             {
                 continue;
             }

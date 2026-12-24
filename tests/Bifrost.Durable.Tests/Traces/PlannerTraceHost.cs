@@ -59,7 +59,12 @@ internal static class PlannerTraceHost
             var node = nodes[intent.Node];
             int index = cursors.GetValueOrDefault(intent.Node);
             cursors[intent.Node] = index + 1;
-            string outcome = document.Script[intent.Node][index];
+            if (!document.Script.TryGetValue(intent.Node, out var steps) || index >= steps.Length)
+            {
+                throw new TraceScriptExhaustedException(intent.Node);
+            }
+
+            string outcome = steps[index];
             var payload = new EmbeddedKernelStepPayload(
                 run,
                 execution.Inputs,

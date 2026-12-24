@@ -90,13 +90,26 @@ internal sealed partial class DeclarationInterpreter
     internal ImmutableArray<(string Id, string Expression)> LowerPortable(CompiledService service, List<Diagnostic> diagnostics, Location fallback)
     {
         var lowered = ImmutableArray.CreateBuilder<(string Id, string Expression)>();
-        foreach (var position in PortablePositions(service.Graph).OrderBy(static p => p.Key, StringComparer.Ordinal))
+        var positions = PortablePositions(service.Graph, out var conflictingIds);
+        foreach (var position in positions.OrderBy(static p => p.Key, StringComparer.Ordinal))
         {
             var (workflow, inputs, childState) = position.Value;
-            var implementation = this.bindings.Where(pair => pair.Key.Id == position.Key).Select(static pair => pair.Value).FirstOrDefault();
+            var matches = this.bindings.Where(pair => pair.Key.Id == position.Key).Select(static pair => pair.Value).ToArray();
+            var implementation = matches.FirstOrDefault();
+            bool crossRoleMismatch = matches.Length > 1 && matches.Skip(1).Any(other => !matches[0].SameSource(other));
             this.RouteGuards.TryGetValue(position.Key, out var route);
             try
             {
+                if (conflictingIds.Contains(position.Key) || crossRoleMismatch)
+                {
+                    var conflictLocation = this.locations
+                        .Where(pair => pair.Key.EndsWith("/" + position.Key, StringComparison.Ordinal))
+                        .Select(static pair => pair.Value)
+                        .FirstOrDefault() ?? fallback;
+                    throw new CheckedInlineExpression.PortableRefusal(
+                        "a binding identifier shared across positions with different portable inputs", conflictLocation, false);
+                }
+
                 var expression = implementation switch
                 {
                     CheckedInlineExpression inline => inline,
@@ -283,13 +296,26 @@ internal sealed partial class DeclarationInterpreter
     /// Gives the named inputs of each function position of a graph, by binding identifier (DR-3). The rule is the one
     /// that the evaluator applies when it compiles a format 4 program, so a lowered expression reads the same inputs.
     /// </summary>
-    private static Dictionary<string, (string Workflow, ImmutableArray<string> Inputs, bool ChildState)> PortablePositions(ServiceDefinition graph)
+    private static Dictionary<string, (string Workflow, ImmutableArray<string> Inputs, bool ChildState)> PortablePositions(
+        ServiceDefinition graph,
+        out HashSet<string> conflicts)
     {
-        var positions = new Dictionary<string, (string, ImmutableArray<string>, bool)>(StringComparer.Ordinal);
+        var positions = new Dictionary<string, (string Workflow, ImmutableArray<string> Inputs, bool ChildState)>(StringComparer.Ordinal);
+        var conflicting = new HashSet<string>(StringComparer.Ordinal);
         void Add(BindingReference? function, string workflow, bool childState, params string[] inputs)
         {
             if (function is not null)
             {
+                if (positions.TryGetValue(function.Id, out var existing))
+                {
+                    if (existing.ChildState != childState || !existing.Inputs.AsSpan().SequenceEqual(inputs))
+                    {
+                        conflicting.Add(function.Id);
+                    }
+
+                    return;
+                }
+
                 positions[function.Id] = (workflow, [.. inputs], childState);
             }
         }
@@ -363,6 +389,7 @@ internal sealed partial class DeclarationInterpreter
             }
         }
 
+        conflicts = conflicting;
         return positions;
     }
 

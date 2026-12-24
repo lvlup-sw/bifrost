@@ -130,7 +130,7 @@ internal sealed partial class DeclarationInterpreter
                 ? this.Parameters.Select(static p => p.Name).ToImmutableArray()
                 : this.SyntheticParameters.Select(static p => p.Name).ToImmutableArray();
             var writer = new PortableWriter(names, !this.SyntheticParameters.IsDefaultOrEmpty, inputs, childState);
-            var body = writer.Lower(this.Body);
+            var body = writer.Lower(this.Body, route is null ? PortableWriter.IntegralWidth(this.ReturnType) : SpecialType.None);
             if (route is not null)
             {
                 body = writer.TryFoldRouteSwitch(this.Body, route, out var folded)
@@ -194,6 +194,9 @@ internal sealed partial class DeclarationInterpreter
             private const long MaximumDurationMilliseconds = 99999999999999;
             private Location? at;
 
+            internal static SpecialType IntegralWidth(ITypeSymbol? type) =>
+                IsIntegral(type) ? Underlying(type)!.SpecialType : SpecialType.None;
+
             internal static Dictionary<string, object?> Expression(string kind, params (string Name, object? Value)[] members)
             {
                 var expression = new Dictionary<string, object?>(StringComparer.Ordinal) { ["kind"] = kind };
@@ -226,13 +229,13 @@ internal sealed partial class DeclarationInterpreter
                     : throw new InvalidOperationException("The portable expression is not valid JSON.");
             }
 
-            internal object Lower(Node node)
+            internal object Lower(Node node, SpecialType checkedWidth = SpecialType.None)
             {
                 var previous = this.at;
                 this.at = node.Location ?? this.at;
                 try
                 {
-                    return this.LowerNode(node);
+                    return this.LowerNode(node, checkedWidth);
                 }
                 finally
                 {
@@ -456,7 +459,7 @@ internal sealed partial class DeclarationInterpreter
 
             private PortableRefusal Refuse(string construct) => new(construct, this.at, false);
 
-            private object LowerNode(Node node)
+            private object LowerNode(Node node, SpecialType checkedWidth)
             {
                 var parts = node.Children;
                 if (IsFloating(node.Type))
@@ -483,27 +486,27 @@ internal sealed partial class DeclarationInterpreter
                     case OperationKind.DefaultValue:
                         return this.Default(node.Type);
                     case OperationKind.Argument:
-                        return this.Lower(parts[0]);
+                        return this.Lower(parts[0], checkedWidth);
                     case OperationKind.Conversion:
-                        return this.Conversion(node);
+                        return this.Conversion(node, checkedWidth);
                     case OperationKind.Coalesce:
-                        var value = this.Lower(parts[0]);
-                        return Expression("if", ("condition", Binary("equal", value, Literal("null"))), ("then", this.Lower(parts[1])), ("else", value));
+                        var value = this.Lower(parts[0], checkedWidth);
+                        return Expression("if", ("condition", Binary("equal", value, Literal("null"))), ("then", this.Lower(parts[1], checkedWidth)), ("else", value));
                     case OperationKind.Binary:
-                        return this.BinaryNode(node);
+                        return this.BinaryNode(node, checkedWidth);
                     case OperationKind.Unary:
-                        return this.UnaryNode(node);
+                        return this.UnaryNode(node, checkedWidth);
                     case OperationKind.Conditional:
-                        return Expression("if", ("condition", this.Lower(parts[0])), ("then", this.Lower(parts[1])), ("else", this.Lower(parts[2])));
+                        return Expression("if", ("condition", this.Lower(parts[0])), ("then", this.Lower(parts[1], checkedWidth)), ("else", this.Lower(parts[2], checkedWidth)));
                     case OperationKind.IsPattern:
                         return this.Pattern(this.Lower(parts[0]), parts[1]);
                     case OperationKind.SwitchExpression:
                         var subject = this.Lower(parts[0]);
-                        object choice = this.Lower(parts[parts.Length - 1].Children[1]);
+                        object choice = this.Lower(parts[parts.Length - 1].Children[1], checkedWidth);
                         for (int arm = parts.Length - 2; arm >= 1; arm--)
                         {
                             choice = Expression("if", ("condition", this.Pattern(subject, parts[arm].Children[0])),
-                                ("then", this.Lower(parts[arm].Children[1])), ("else", choice));
+                                ("then", this.Lower(parts[arm].Children[1], checkedWidth)), ("else", choice));
                         }
 
                         return choice;
@@ -515,10 +518,11 @@ internal sealed partial class DeclarationInterpreter
                         var set = new List<object?>();
                         foreach (var assignment in parts[1].Children)
                         {
+                            var property = (IPropertySymbol)assignment.Children[0].Symbol!;
                             set.Add(new Dictionary<string, object?>(StringComparer.Ordinal)
                             {
-                                ["path"] = new List<object?> { JsonName((IPropertySymbol)assignment.Children[0].Symbol!) },
-                                ["value"] = this.Lower(assignment.Children[1]),
+                                ["path"] = new List<object?> { JsonName(property) },
+                                ["value"] = this.Lower(assignment.Children[1], IntegralWidth(property.Type)),
                             });
                         }
 
@@ -600,17 +604,18 @@ internal sealed partial class DeclarationInterpreter
             /// Lowers a conversion. An implicit conversion keeps the value: a widening to an integer or a decimal, a
             /// nullable or a reference conversion. A conversion to a floating-point type is refused by its type.
             /// </summary>
-            private object Conversion(Node node)
+            private object Conversion(Node node, SpecialType checkedWidth)
             {
                 if (node.Implicit || node.Conversion?.IsIdentity == true)
                 {
-                    return this.Lower(node.Children[0]);
+                    var childWidth = IntegralWidth(node.Type) == IntegralWidth(node.Children[0].Type) ? checkedWidth : SpecialType.None;
+                    return this.Lower(node.Children[0], childWidth);
                 }
 
                 throw this.Refuse("an explicit conversion");
             }
 
-            private object BinaryNode(Node node)
+            private object BinaryNode(Node node, SpecialType checkedWidth)
             {
                 var parts = node.Children;
                 switch (node.Token)
@@ -637,7 +642,7 @@ internal sealed partial class DeclarationInterpreter
                         return this.Text(parts);
                     case SyntaxKind.PlusToken:
                     case SyntaxKind.MinusToken:
-                        this.RequireArithmetic(node);
+                        this.RequireArithmetic(node, checkedWidth);
                         return Binary(node.Token == SyntaxKind.PlusToken ? "add" : "subtract", this.Lower(parts[0]), this.Lower(parts[1]));
                     case SyntaxKind.AsteriskToken:
                         throw this.Refuse("multiplication");
@@ -650,16 +655,24 @@ internal sealed partial class DeclarationInterpreter
                 }
             }
 
-            private void RequireArithmetic(Node node)
+            private void RequireArithmetic(Node node, SpecialType checkedWidth)
             {
                 if (node.Lifted)
                 {
                     throw this.Refuse("arithmetic on a value that can be null");
                 }
 
-                if (IsIntegral(node.Type) && !node.Checked)
+                if (IsIntegral(node.Type))
                 {
-                    throw new PortableRefusal("arithmetic", this.at, true);
+                    if (!node.Checked)
+                    {
+                        throw new PortableRefusal("arithmetic", this.at, true);
+                    }
+
+                    if (IntegralWidth(node.Type) != checkedWidth)
+                    {
+                        throw this.Refuse("checked integer arithmetic outside a member or result of the same integer type");
+                    }
                 }
             }
 
@@ -712,7 +725,7 @@ internal sealed partial class DeclarationInterpreter
                 return Expression("text", ("parts", pieces));
             }
 
-            private object UnaryNode(Node node)
+            private object UnaryNode(Node node, SpecialType checkedWidth)
             {
                 var operand = node.Children[0];
                 switch (node.Token)
@@ -720,11 +733,11 @@ internal sealed partial class DeclarationInterpreter
                     case SyntaxKind.ExclamationToken:
                         return Unary("not", this.Lower(operand));
                     case SyntaxKind.PlusToken:
-                        return this.Lower(operand);
+                        return this.Lower(operand, checkedWidth);
                     case SyntaxKind.MinusToken when operand.Kind == OperationKind.Literal && operand.Constant is int or long or short or sbyte or decimal:
                         return this.Constant(operand.Constant is decimal number ? -number : (object)(-Convert.ToInt64(operand.Constant, CultureInfo.InvariantCulture)));
                     case SyntaxKind.MinusToken:
-                        this.RequireArithmetic(node);
+                        this.RequireArithmetic(node, checkedWidth);
                         return Binary("subtract", Literal("integer", 0L), this.Lower(operand));
                     default:
                         throw this.Refuse("the operator " + SyntaxFacts.GetText(node.Token));
@@ -800,7 +813,7 @@ internal sealed partial class DeclarationInterpreter
 
                     var ignore = property.GetAttributes().FirstOrDefault(static a =>
                         a.AttributeClass?.ToDisplayString() == "System.Text.Json.Serialization.JsonIgnoreAttribute");
-                    if (ignore is null)
+                    if (ignore is null || ignore.NamedArguments.Any(static pair => pair.Key == "Condition" && pair.Value.Value is 0))
                     {
                         serialized.Add(property);
                     }
@@ -817,13 +830,14 @@ internal sealed partial class DeclarationInterpreter
                     {
                         var property = serialized.FirstOrDefault(p => p.Name == part.Symbol!.Name)
                             ?? throw this.Refuse("a constructor argument that is not a serialized member");
-                        members[JsonName(property)] = this.Lower(part);
+                        members[JsonName(property)] = this.Lower(part, IntegralWidth(property.Type));
                         continue;
                     }
 
                     foreach (var assignment in part.Children)
                     {
-                        members[JsonName((IPropertySymbol)assignment.Children[0].Symbol!)] = this.Lower(assignment.Children[1]);
+                        var property = (IPropertySymbol)assignment.Children[0].Symbol!;
+                        members[JsonName(property)] = this.Lower(assignment.Children[1], IntegralWidth(property.Type));
                     }
                 }
 
@@ -975,7 +989,8 @@ internal sealed partial class DeclarationInterpreter
                 return new(kind, result, [left, right], binary.OperatorMethod, Token: syntax.OperatorToken.Kind(), Checked: binary.IsChecked,
                     Lifted: binary.IsLifted);
             case IUnaryOperation unary when unary.OperatorMethod is null && unary.Syntax is PrefixUnaryExpressionSyntax prefix:
-                return new(kind, result, [Lower(unary.Operand)], Token: prefix.OperatorToken.Kind(), Checked: unary.IsChecked);
+                return new(kind, result, [Lower(unary.Operand)], Token: prefix.OperatorToken.Kind(), Checked: unary.IsChecked,
+                    Lifted: unary.IsLifted);
             case IConditionalOperation { WhenFalse: { } otherwise, IsRef: false } conditional:
                 return new(kind, result, [Lower(conditional.Condition), Lower(conditional.WhenTrue), Lower(otherwise)]);
             case IIsPatternOperation test:

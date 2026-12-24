@@ -106,7 +106,8 @@ public sealed partial class SerializerContractTests
 
     private static HostPreflightReport CheckPortable(JsonTypeInfo reader)
     {
-        var compiled = ServiceCompiler.CompileJson(EmptyProgram).Service!;
+        var compiled = ServiceCompiler.CompileJson(EmptyProgram).Service
+            ?? throw new InvalidOperationException("EmptyProgram must compile.");
         var requirements = RoleArtifacts.Requirements(compiled.Worker);
         var registration = new HostRegistration(HostExecutionMode.Local, requirements.Bindings, requirements.SchemaIds,
             requirements.Header.RequiredCapabilities, requirements.Resources);
@@ -153,14 +154,15 @@ public sealed partial class SerializerContractTests
             _ => Portable(o => o.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull),
         };
 
-        var error = await Assert.That(() => HostPreflight.ValidatePortableProfile(options.GetTypeInfo(typeof(Order)))).Throws<InvalidOperationException>();
-        await Assert.That(reason.Split('|').Any(part => error!.Message.Contains(part, StringComparison.Ordinal))).IsTrue().Because(error!.Message);
-        await Assert.That(error!.Message).Contains("BF119");
+        var error = await Assert.That(() => HostPreflight.ValidatePortableProfile(options.GetTypeInfo(typeof(Order)))).Throws<InvalidOperationException>()
+            ?? throw new InvalidOperationException("Expected ValidatePortableProfile to throw.");
+        await Assert.That(reason.Split('|').Any(part => error.Message.Contains(part, StringComparison.Ordinal))).IsTrue().Because(error.Message);
+        await Assert.That(error.Message).Contains("BF119");
 
         var refused = Check(options.GetTypeInfo(typeof(Order)), format4: true);
         await Assert.That(refused.ConfigurationErrors.Select(e => e.Code)).Contains("BF119");
         var legacy = Check(options.GetTypeInfo(typeof(Order)), format4: false);
-        await Assert.That(legacy.ConfigurationErrors.Any(e => e.Message.Contains("data profile", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(legacy.IsReady).IsTrue();
     }
 
     /// <summary>Generated metadata with another naming policy fails too, so the check does not depend on reflection.</summary>
@@ -176,13 +178,15 @@ public sealed partial class SerializerContractTests
     public async Task AConverterThatChangesTheFormOfANumberFailsAtStartup()
     {
         var options = Portable(o => o.Converters.Add(new TextIntegerConverter()));
-        var error = await Assert.That(() => HostPreflight.ValidatePortableProfile(options.GetTypeInfo(typeof(Order)))).Throws<InvalidOperationException>();
-        await Assert.That(error!.Message).Contains("BF119");
+        var error = await Assert.That(() => HostPreflight.ValidatePortableProfile(options.GetTypeInfo(typeof(Order)))).Throws<InvalidOperationException>()
+            ?? throw new InvalidOperationException("Expected ValidatePortableProfile to throw.");
+        await Assert.That(error.Message).Contains("BF119");
     }
 
     private sealed class TextIntegerConverter : JsonConverter<int>
     {
-        public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => int.Parse(reader.GetString()!);
+        public override int Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            int.Parse(reader.GetString() ?? throw new JsonException("Expected string token."), System.Globalization.CultureInfo.InvariantCulture);
 
         public override void Write(Utf8JsonWriter writer, int value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString());
     }
@@ -191,7 +195,8 @@ public sealed partial class SerializerContractTests
     {
         var builder = Service.Create("order-export");
         OrderExportDeclaration.Define(builder);
-        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service
+            ?? throw new InvalidOperationException("OrderExportDeclaration must compile.");
         var requirements = RoleArtifacts.Requirements(compiled.Worker);
         var registration = new HostRegistration(HostExecutionMode.Local, requirements.Bindings, requirements.SchemaIds,
             requirements.Header.RequiredCapabilities, requirements.Resources);

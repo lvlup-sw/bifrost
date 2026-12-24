@@ -11,9 +11,15 @@ public static class TraceChecks
         await Assert.That(actual.Terminal).IsEqualTo(expected.Terminal).Because(trace);
         await Assert.That(actual.State).IsEqualTo(expected.State).Because(trace);
         await Assert.That(actual.RolledBack).IsEqualTo(expected.RolledBack).Because(trace);
-        await Assert.That(actual.Operations).IsEquivalentTo(expected.Operations).Because(trace);
+        await Assert.That(PerNodeOrder(actual.Operations)).IsEqualTo(PerNodeOrder(expected.Operations)).Because(trace);
         await Assert.That(string.Join(",", actual.Calls)).IsEqualTo(string.Join(",", expected.Calls)).Because(trace);
     }
+
+    private static string PerNodeOrder(string[] operations) =>
+        string.Join(";", operations
+            .GroupBy(operation => operation.Split('=')[0])
+            .OrderBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => group.Key + ":" + string.Join(",", group)));
 
     /// <summary>The node visits that a list of binding ids implies, as <c>workflow.node</c> labels. A repeat in a row counts once.</summary>
     public static string[] VisitsOfCalls(IEnumerable<string> bindingIds, bool unordered) =>

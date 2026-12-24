@@ -282,7 +282,15 @@ internal sealed class PortableProgramCache
             this.admitted.Remove(oldest);
             this.entries.TryRemove(new KeyValuePair<PortableProgramKey, Entry>(oldest.Key, oldest));
             this.hostBytes -= oldest.Bytes;
-            this.tenantBytes[oldest.Key.Tenant] = this.tenantBytes.GetValueOrDefault(oldest.Key.Tenant) - oldest.Bytes;
+            long remaining = this.tenantBytes.GetValueOrDefault(oldest.Key.Tenant) - oldest.Bytes;
+            if (remaining <= 0)
+            {
+                this.tenantBytes.Remove(oldest.Key.Tenant);
+            }
+            else
+            {
+                this.tenantBytes[oldest.Key.Tenant] = remaining;
+            }
         }
     }
 

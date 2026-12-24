@@ -630,7 +630,7 @@ internal sealed class PortableFrame
                     break;
                 case PortableOpCode.Index:
                     top--;
-                    values[top - 1] = this.ElementAt(in values[top - 1], in values[top]);
+                    values[top - 1] = this.ElementAt(in values[top - 1], in values[top], (PortableStringFormat)op.A);
                     break;
                 case PortableOpCode.Jump:
                     at = op.A - 1;
@@ -821,7 +821,7 @@ internal sealed class PortableFrame
     }
 
     /// <summary>Decodes the value at the reader, which reads a part of the work buffer that starts at <paramref name="origin"/>.</summary>
-    private PortableValue DecodeMade(ref Utf8JsonReader reader, int origin)
+    private PortableValue DecodeMade(ref Utf8JsonReader reader, int origin, PortableStringFormat format = PortableStringFormat.None)
     {
         switch (reader.TokenType)
         {
@@ -836,7 +836,8 @@ internal sealed class PortableFrame
                     ? number
                     : throw Fault(PortableFaultKind.Form, "A number is finer or larger than an exact decimal of the contract.");
             case JsonTokenType.String:
-                return PortableValue.Text(reader.GetString()!);
+                var text = PortableValue.Text(reader.GetString()!);
+                return format == PortableStringFormat.None ? text : Formatted(in text, format);
             default:
                 int start = (int)reader.TokenStartIndex;
                 reader.Skip();
@@ -848,7 +849,7 @@ internal sealed class PortableFrame
     /// Reads an array. With a position that is not negative it gives the element there.
     /// It always gives the number of elements.
     /// </summary>
-    private long Element(in PortableValue array, long position, out PortableValue element)
+    private long Element(in PortableValue array, long position, out PortableValue element, PortableStringFormat format = PortableStringFormat.None)
     {
         element = default;
         if (array.Kind == PortableValueKind.Json && array.Element.ValueKind == JsonValueKind.Array)
@@ -856,7 +857,7 @@ internal sealed class PortableFrame
             int length = array.Element.GetArrayLength();
             if (position >= 0 && position < length)
             {
-                element = Decode(array.Element[(int)position], PortableStringFormat.None);
+                element = Decode(array.Element[(int)position], format);
             }
 
             return length;
@@ -878,7 +879,7 @@ internal sealed class PortableFrame
         {
             if (count == position)
             {
-                element = this.DecodeMade(ref reader, array.Offset);
+                element = this.DecodeMade(ref reader, array.Offset, format);
             }
             else
             {
@@ -891,7 +892,7 @@ internal sealed class PortableFrame
         return count;
     }
 
-    private PortableValue ElementAt(in PortableValue array, in PortableValue position)
+    private PortableValue ElementAt(in PortableValue array, in PortableValue position, PortableStringFormat format)
     {
         if (position.Kind != PortableValueKind.Integer)
         {
@@ -899,7 +900,7 @@ internal sealed class PortableFrame
         }
 
         long at = position.IsBig || position.Small < 0 || position.Small > int.MaxValue ? long.MaxValue : (long)position.Small;
-        return at < this.Element(in array, at, out var element)
+        return at < this.Element(in array, at, out var element, format)
             ? element
             : throw Fault(PortableFaultKind.Missing, "The array has no element at the position.");
     }
@@ -1289,13 +1290,17 @@ internal sealed class PortableFrame
                 return;
             case PortableValueKind.Integer:
                 bool safe = !value.IsBig && value.Small >= -PortableText.MaximumSafeInteger && value.Small <= PortableText.MaximumSafeInteger;
+                bool outOfBounds = (shape?.Minimum is { } least && (value.IsBig ? value.Big < least : value.Small < least))
+                    || (shape?.Maximum is { } most && (value.IsBig ? value.Big > most : value.Small > most));
                 Require(
                     type is PortableShapeType.Any or PortableShapeType.Integer or PortableShapeType.Number
                     || (quoted && format is PortableStringFormat.Integer or PortableStringFormat.Decimal),
                     in value,
                     type);
                 var whole = value;
-                if ((type == PortableShapeType.Integer && !safe) || (format == PortableStringFormat.Decimal && !PortableText.Promote(ref whole)))
+                if ((type == PortableShapeType.Integer && (!safe || outOfBounds))
+                    || (quoted && format == PortableStringFormat.Integer && outOfBounds)
+                    || (format == PortableStringFormat.Decimal && !PortableText.Promote(ref whole)))
                 {
                     throw Fault(PortableFaultKind.Overflow, "An integer is outside the range of the form that its schema gives it.");
                 }
@@ -1323,7 +1328,10 @@ internal sealed class PortableFrame
                     || (integral && (type == PortableShapeType.Integer || (quoted && format == PortableStringFormat.Integer))),
                     in value,
                     type);
-                if (type == PortableShapeType.Integer && (number < -PortableText.MaximumSafeInteger || number > PortableText.MaximumSafeInteger))
+                bool decOutOfBounds = (shape?.Minimum is { } decLeast && number < decLeast)
+                    || (shape?.Maximum is { } decMost && number > decMost);
+                if ((type == PortableShapeType.Integer && (number < -PortableText.MaximumSafeInteger || number > PortableText.MaximumSafeInteger || decOutOfBounds))
+                    || (quoted && format == PortableStringFormat.Integer && decOutOfBounds))
                 {
                     throw Fault(PortableFaultKind.Overflow, "An integer is outside the range of the form that its schema gives it.");
                 }

@@ -401,7 +401,23 @@ internal static class PortableServiceWriter
                     this.Expression("expression", node.Function);
                     break;
                 case NodeKind.Sleep:
-                    this.Expression("duration", node.Function);
+                    if (node.Function is null && node.Timeout is { } fixedSleep)
+                    {
+                        json.WritePropertyName("duration");
+                        json.WriteStartObject();
+                        json.WriteString("kind", "literal");
+                        json.WritePropertyName("value");
+                        json.WriteStartObject();
+                        json.WriteString("type", "duration");
+                        json.WriteString("value", Duration(fixedSleep));
+                        json.WriteEndObject();
+                        json.WriteEndObject();
+                    }
+                    else
+                    {
+                        this.Expression("duration", node.Function);
+                    }
+
                     break;
                 case NodeKind.Join:
                     this.Array("joinSources", node.JoinSources, text => json.WriteStringValue(text));

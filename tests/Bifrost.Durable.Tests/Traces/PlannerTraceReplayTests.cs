@@ -43,7 +43,7 @@ public sealed class PlannerTraceReplayTests
             {
                 broken = PlannerTraceHost.Replay(trace, TraceMutation.FlipGuards);
             }
-            catch (Exception)
+            catch (TraceScriptExhaustedException)
             {
                 continue;
             }

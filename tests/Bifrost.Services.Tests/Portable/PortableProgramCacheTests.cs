@@ -71,15 +71,30 @@ public sealed class PortableProgramCacheTests
     [Test]
     public async Task FailedCompile_IsNotCached()
     {
-        var cache = new PortableProgramCache(Roomy);
-        var service = Service("bad", 2);
-        var broken = service with { Graph = service.Graph with { Schemas = [service.Graph.Schemas[0] with { Shape = "[" }] } };
-        var key = Key("tenant-a", broken);
+        int attempts = 0;
+        var cache = new PortableProgramCache(
+            Roomy,
+            compiled =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    throw new PortablePlanException("simulated transient plan refusal");
+                }
 
-        await Assert.That(() => cache.Acquire(key, broken)).Throws<Exception>();
+                return new PortableFunctions(compiled);
+            });
+        var service = Service("bad", 2);
+        var key = Key("tenant-a", service);
+
+        await Assert.That(() => cache.Acquire(key, service)).Throws<PortablePlanException>();
         await Assert.That(cache.Count).IsEqualTo(0);
         await Assert.That(cache.HostBytes).IsEqualTo(0L);
         await Assert.That(cache.TryAcquire(key, out _)).IsFalse();
+
+        using var recovered = cache.Acquire(key, service);
+        await Assert.That(recovered.Functions).IsNotNull();
+        await Assert.That(attempts).IsEqualTo(2);
+        await Assert.That(cache.Count).IsEqualTo(1);
     }
 
     /// <summary>Tests that a hit after the first call allocates nothing and does not compile.</summary>
@@ -120,9 +135,7 @@ public sealed class PortableProgramCacheTests
         var other = Service("t4", 2);
 
         cache.Acquire(Key("a", first), first).Dispose();
-        await Task.Delay(5);
         cache.Acquire(Key("a", second), second).Dispose();
-        await Task.Delay(5);
         cache.Acquire(Key("a", third), third).Dispose();
         cache.Acquire(Key("b", other), other).Dispose();
 
@@ -198,9 +211,7 @@ public sealed class PortableProgramCacheTests
 
         using (var held = cache.Acquire(Key("a", first), first))
         {
-            await Task.Delay(5);
             cache.Acquire(Key("a", second), second).Dispose();
-            await Task.Delay(5);
             cache.Acquire(Key("a", third), third).Dispose();
 
             await Assert.That(Has(cache, Key("a", first))).IsTrue();

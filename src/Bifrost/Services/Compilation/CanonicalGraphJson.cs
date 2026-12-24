@@ -391,9 +391,10 @@ internal static class CanonicalGraphJson
                 index++;
             }
 
+            var scaleLimit = (long)integerLength + fractionLength + ExponentLimit;
             for (; index < body.Length; index++)
             {
-                scale = Math.Min((scale * 10) + (body[index] - (byte)'0'), ExponentLimit);
+                scale = Math.Min((scale * 10) + (body[index] - (byte)'0'), scaleLimit);
             }
 
             scale = negativeScale ? -scale : scale;
