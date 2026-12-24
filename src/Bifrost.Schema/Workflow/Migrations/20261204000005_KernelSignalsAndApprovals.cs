@@ -126,6 +126,7 @@ internal sealed class KernelSignalsAndApprovals : Microsoft.EntityFrameworkCore.
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_custom_plan
         AS $kernel$
         #variable_conflict use_column
         BEGIN

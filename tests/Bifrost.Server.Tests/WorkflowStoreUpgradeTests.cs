@@ -38,7 +38,7 @@ public sealed class WorkflowStoreUpgradeTests
 
         var current = await PlanAsync(source);
         await Assert.That(current.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(8L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(9L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_run")).IsEqualTo(2L);
         await Assert.That(await ScalarAsync<bool>(
             source,

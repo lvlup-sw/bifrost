@@ -1378,9 +1378,17 @@ public sealed partial class WorkflowKernelProtocolSqlTests
 
             var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
             var database = new KernelDatabase(baseConnection, name, source);
-            await ServerWorkflowRuntime.InitializeStorageAsync(source);
-            await database.ExecuteAsync(Fixture);
-            return database;
+            try
+            {
+                await ServerWorkflowRuntime.InitializeStorageAsync(source);
+                await database.ExecuteAsync(Fixture);
+                return database;
+            }
+            catch
+            {
+                await database.DisposeAsync();
+                throw;
+            }
         }
 
         public async Task ExecuteAsync(string sql, params object[] arguments)

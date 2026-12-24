@@ -2285,81 +2285,99 @@ public sealed partial class DurableCoordinator
 
         int? currentPrevOutcome = previousStepOutcome;
         int simulatedRevision = expectedRunRevision + 1;
-        for (int hop = 0; hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
+        var portableCost = execution.Bindings is PortableFunctions pf ? pf.CostOf(execution.Table) : null;
+        PortableBudget.Scope rolloverBudget = default;
+        try
         {
-            var expiredNotice = new OutcomeNotification(nextIntent.Address, workId, 1);
-            var expiredVisit = new DispatchVisit(nextIntent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
-            var expiredOutcome = new CommittedDispatchOutcome(expiredNotice, EdgeKind.Failure, Detail: "DeadlineElapsed");
-            var expiredDecision = execution.Planner.Plan(
-                expiredNotice,
-                new ContinuationObservation(
-                    simulatedRevision,
-                    runIdentity.Generation,
-                    expiredVisit,
-                    cursor.State,
-                    CurrentWorkRevision: 1,
-                    expiredOutcome));
-            if (expiredDecision.Mutation is not { } expiredMutation)
+            for (int hop = 0; hop < 64 && nextIntent.AdmissionDeadline <= now; hop++, simulatedRevision++)
             {
-                return new EmbeddedKernelTransition(
+                if (portableCost is not null
+                    && PortableBudget.Current is { } activeBudget
+                    && execution.Table.FindEdge(nextIntent.Node, EdgeKind.Failure) is not null
+                    && !activeBudget.Fits(portableCost.Hop(nextIntent.Node, EdgeKind.Failure)))
+                {
+                    rolloverBudget.Dispose();
+                    rolloverBudget = PortableBudget.Begin();
+                }
+
+                var expiredNotice = new OutcomeNotification(nextIntent.Address, workId, 1);
+                var expiredVisit = new DispatchVisit(nextIntent, DispatchPhase.AwaitingOutcome) { WorkId = workId };
+                var expiredOutcome = new CommittedDispatchOutcome(expiredNotice, EdgeKind.Failure, Detail: "DeadlineElapsed");
+                var expiredDecision = execution.Planner.Plan(
+                    expiredNotice,
+                    new ContinuationObservation(
+                        simulatedRevision,
+                        runIdentity.Generation,
+                        expiredVisit,
+                        cursor.State,
+                        CurrentWorkRevision: 1,
+                        expiredOutcome));
+                if (expiredDecision.Mutation is not { } expiredMutation)
+                {
+                    return new EmbeddedKernelTransition(
+                        expectedRunRevision,
+                        runIdentity,
+                        inputs,
+                        ingressActor,
+                        workClass,
+                        "Failed",
+                        cursor.State,
+                        cursor.Iterations,
+                        nextCursorId: null,
+                        nextIntent: null,
+                        deterministicRunId: null,
+                        originJson: null,
+                        previousStepOutcome: currentPrevOutcome);
+                }
+
+                cursor = ResolveCursor(execution, expiredMutation.NextNode, expiredMutation.State, cursor.Iterations, stateAlreadyCloned: true);
+                if (cursor.Node is null)
+                {
+                    return new EmbeddedKernelTransition(
+                        expectedRunRevision,
+                        runIdentity,
+                        inputs,
+                        ingressActor,
+                        workClass,
+                        "Failed",
+                        cursor.State,
+                        cursor.Iterations,
+                        nextCursorId: null,
+                        nextIntent: null,
+                        deterministicRunId: null,
+                        originJson: null,
+                        terminalEndNode: cursor.End,
+                        terminalDispatch: cursor.End is not null ? expiredNotice : null,
+                        previousStepOutcome: currentPrevOutcome);
+                }
+
+                currentPrevOutcome = (int)AllocationOutcomeKind.Failed;
+                nextCursorId = expiredMutation.NextCursorId ?? Guid.CreateVersion7();
+                if (TryPlanNonDispatchWaitTransition(
+                    execution,
                     expectedRunRevision,
                     runIdentity,
                     inputs,
                     ingressActor,
                     workClass,
-                    "Failed",
-                    cursor.State,
-                    cursor.Iterations,
-                    nextCursorId: null,
-                    nextIntent: null,
-                    deterministicRunId: null,
-                    originJson: null,
-                    previousStepOutcome: currentPrevOutcome);
-            }
+                    cursor,
+                    nextCursorId,
+                    now,
+                    currentPrevOutcome) is { } fallbackWaitTransition)
+                {
+                    return fallbackWaitTransition;
+                }
 
-            cursor = ResolveCursor(execution, expiredMutation.NextNode, expiredMutation.State, cursor.Iterations, stateAlreadyCloned: true);
-            if (cursor.Node is null)
-            {
-                return new EmbeddedKernelTransition(
-                    expectedRunRevision,
-                    runIdentity,
-                    inputs,
-                    ingressActor,
-                    workClass,
-                    "Failed",
-                    cursor.State,
-                    cursor.Iterations,
-                    nextCursorId: null,
-                    nextIntent: null,
-                    deterministicRunId: null,
-                    originJson: null,
-                    terminalEndNode: cursor.End,
-                    terminalDispatch: cursor.End is not null ? expiredNotice : null,
-                    previousStepOutcome: currentPrevOutcome);
+                nextIntent = expiredMutation.NextIntent ?? Prepare(execution, runIdentity, cursor, nextCursorId);
+                if (nextIntent is null)
+                {
+                    return null;
+                }
             }
-
-            currentPrevOutcome = (int)AllocationOutcomeKind.Failed;
-            nextCursorId = expiredMutation.NextCursorId ?? Guid.CreateVersion7();
-            if (TryPlanNonDispatchWaitTransition(
-                execution,
-                expectedRunRevision,
-                runIdentity,
-                inputs,
-                ingressActor,
-                workClass,
-                cursor,
-                nextCursorId,
-                now,
-                currentPrevOutcome) is { } fallbackWaitTransition)
-            {
-                return fallbackWaitTransition;
-            }
-
-            nextIntent = expiredMutation.NextIntent ?? Prepare(execution, runIdentity, cursor, nextCursorId);
-            if (nextIntent is null)
-            {
-                return null;
-            }
+        }
+        finally
+        {
+            rolloverBudget.Dispose();
         }
 
         if (nextIntent.AdmissionDeadline <= now)

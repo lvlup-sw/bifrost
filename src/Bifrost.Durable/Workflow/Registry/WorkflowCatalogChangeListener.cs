@@ -80,7 +80,7 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
             {
                 return;
             }
-            catch (NpgsqlException exception)
+            catch (Exception exception)
             {
                 LogListenConnectionFailed(this.logger, exception);
                 await DelayAsync(stoppingToken);
@@ -128,6 +128,17 @@ internal sealed partial class WorkflowCatalogChangeListener : BackgroundService
         {
             connection.Notification -= this.OnNotification;
             Interlocked.Exchange(ref this.listening, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (connection.FullState == System.Data.ConnectionState.Open)
+            {
+                try
+                {
+                    await using var unlisten = new NpgsqlCommand("UNLISTEN *", connection);
+                    await unlisten.ExecuteNonQueryAsync(CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
     }
 

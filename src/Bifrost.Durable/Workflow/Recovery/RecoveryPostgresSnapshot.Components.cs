@@ -56,7 +56,7 @@ internal static partial class RecoveryPostgresSnapshot
                 bool serverSchemaEnrolled = witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal);
                 await using var kernelCmd = Command(
                     snapshot,
-                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1");
+                    "SELECT DISTINCT tenant, deployment_id, graph_digest FROM bifrost_server.workflow_run WHERE service_schema = $1 AND format <> 4 AND deployment_id NOT LIKE 'program:%'");
                 kernelCmd.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
                 await using var kRows = await kernelCmd.ExecuteReaderAsync(cancellationToken);
                 while (await kRows.ReadAsync(cancellationToken))
@@ -97,7 +97,8 @@ internal static partial class RecoveryPostgresSnapshot
             {
                 await using var sqlCmd = Command(
                     snapshot,
-                    "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation");
+                    "SELECT activation_id, canonical_json FROM bifrost_server.workflow_activation WHERE service_schema = $1");
+                sqlCmd.Parameters.AddWithValue(serviceSchema);
                 await using var sqlRows = await sqlCmd.ExecuteReaderAsync(cancellationToken);
                 while (await sqlRows.ReadAsync(cancellationToken))
                 {

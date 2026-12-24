@@ -850,7 +850,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             var syncFn = compDef.Function
                 ?? throw new InvalidOperationException($"Node '{entry.NodeKey}' declares neither a synchronous nor an asynchronous compensation.");
-            var ctxElem = JsonSerializer.SerializeToElement(compContext, DurableWebJsonContext.Default.CompensationContext);
+            var ctxElem = execution.Walker.CompensationArgument(compContext);
             JsonElement reduced = execution.Bindings.Invoke(syncFn, [state, ctxElem]).Clone();
             if (reduced.ValueKind == JsonValueKind.Undefined)
             {
@@ -1258,16 +1258,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         using var st = JsonDocument.Parse(stateJson);
-        var ctxJson = JsonSerializer.SerializeToElement(
-            new CompensationContext(compensation.Invocation, compensation.Effect),
-            DurableWebJsonContext.Default.CompensationContext);
+        var ctxJson = execution.Walker.CompensationArgument(new CompensationContext(compensation.Invocation, compensation.Effect));
         JsonElement compState = execution.Bindings.Invoke(compFn, [st.RootElement, ctxJson]).Clone();
         if (compState.ValueKind == JsonValueKind.Undefined)
         {
             throw new InvalidOperationException("The compensation requires a valid workflow state result.");
         }
 
-        DateTimeOffset recordedAt = transactions.Clock.GetUtcNow();
         await using var writeTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using (var lockRun = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 AND revision = $2 AND status = 'Succeeded' FOR UPDATE",
@@ -1282,6 +1279,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return new DurableCompensationResult(false, Reason: "The workflow moved while its compensation was planned.");
             }
         }
+
+        DateTimeOffset recordedAt = transactions.Clock.GetUtcNow();
 
         await using (var insRec = new NpgsqlCommand(
             """
@@ -1729,6 +1728,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Ineligible);
         }
 
+        string lockedStatus;
+        Guid? lockedStopDecisionId;
+        await using (var lockRunCmd = new NpgsqlCommand(
+            "SELECT status, stop_decision_id FROM bifrost_server.workflow_run WHERE run_id = $1 FOR UPDATE",
+            conn,
+            tx))
+        {
+            lockRunCmd.Parameters.AddWithValue(WorkflowRunDocument.Key(originalIntent.Run));
+            await using var lockReader = await lockRunCmd.ExecuteReaderAsync(cancellationToken);
+            if (!await lockReader.ReadAsync(cancellationToken))
+            {
+                return new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.NotFound);
+            }
+
+            lockedStatus = lockReader.GetString(0);
+            lockedStopDecisionId = await lockReader.IsDBNullAsync(1, cancellationToken) ? null : lockReader.GetGuid(1);
+        }
+
         DateTimeOffset rawNow = transactions.Clock.GetUtcNow();
         DateTimeOffset nowUtc = new(rawNow.UtcTicks - (rawNow.UtcTicks % TimeSpan.TicksPerMicrosecond), TimeSpan.Zero);
         if (originalIntent.AdmissionDeadline <= nowUtc)
@@ -1737,8 +1754,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         bool isCancelled = kernelWork.TerminalOutcome == AllocationOutcomeKind.Cancelled &&
-            (row.Status is "Cancelled" or "Stopped");
-        bool isReview = row.Status == "ReviewRequired" &&
+            (lockedStatus is "Cancelled" or "Stopped");
+        bool isReview = lockedStatus == "ReviewRequired" &&
             !string.IsNullOrEmpty(kernelWork.StepNode);
 
         if (!isCancelled && !isReview)
@@ -1755,7 +1772,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             if (request.ExternalEffect is not null ||
                 kernelWork.StepStaged?.EffectTransfer is not null ||
                 kernelWork.Attempt > 0 ||
-                row.StopDecisionId is null ||
+                lockedStopDecisionId is null ||
                 TryParseForkArmScope(row.Scope, out _, out _, out _) ||
                 row.Scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) ||
                 await WorkflowEffectJournal.HasVisitEffectCasesAsync(context, address, cancellationToken, unclaimed: true))

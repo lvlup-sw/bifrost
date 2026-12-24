@@ -78,6 +78,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             locks.Add((Lock)field!.GetValue(kernel)!);
         }
 
+        var waitLimit = TestTiming.Deadline(TimeSpan.FromSeconds(30));
         using var held = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var holder = new Thread(() =>
@@ -87,25 +88,31 @@ public sealed class WorkflowKernelLaneProtocolTests
                 gate.Enter();
             }
 
-            held.Set();
-            release.Wait();
-            foreach (Lock gate in locks)
+            try
             {
-                gate.Exit();
+                held.Set();
+                _ = release.Wait(waitLimit);
+            }
+            finally
+            {
+                foreach (Lock gate in locks)
+                {
+                    gate.Exit();
+                }
             }
         });
         holder.Start();
         try
         {
-            held.Wait();
-            bool below = await Task.Run(() => kernel.IsActiveAndQueuedBelowRoundMinimum()).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+            await Assert.That(held.Wait(waitLimit)).IsTrue();
+            bool below = await Task.Run(() => kernel.IsActiveAndQueuedBelowRoundMinimum()).WaitAsync(waitLimit);
             await Assert.That(below).IsTrue();
             await Assert.That(kernel.QueuedLaneDepth).IsEqualTo(0);
         }
         finally
         {
             release.Set();
-            holder.Join();
+            _ = holder.Join(waitLimit);
         }
     }
 

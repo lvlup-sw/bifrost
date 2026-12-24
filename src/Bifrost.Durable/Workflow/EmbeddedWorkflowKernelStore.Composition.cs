@@ -52,7 +52,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         WorkflowKernel.RunEnd? end = status switch
         {
             "Succeeded" => WorkflowKernel.RunEnd.Completed,
-            "Failed" => WorkflowKernel.RunEnd.Failed,
+            "Failed" or "TimedOut" => WorkflowKernel.RunEnd.Failed,
             "Cancelled" or "Stopped" => WorkflowKernel.RunEnd.Cancelled,
             _ => null,
         };
@@ -131,6 +131,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 return null;
             }
+
+            using var hopBudget = DurableCoordinator.BeginTransitionBudget(parent.Bindings);
 
             if (current.WaitKind == KernelWaitKind.Subworkflow)
             {
@@ -401,6 +403,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new KernelParentWake.Nothing();
         }
 
+        using var wakeBudget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
         JsonElement state = ParseState(view.StateJson);
         var loops = ParseLoops(view.LoopsJson);
         bool openLedger = view.Ledger.Any(static entry => !entry.RolledBack);
@@ -502,7 +505,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         DurableCoordinator.EmbeddedKernelTransition? next;
         if (outcome == EdgeKind.Success)
         {
-            JsonElement folded = execution.Bindings.Invoke(link.Completion, [state, childState]).Clone();
+            JsonElement folded = execution.Walker.FoldChild(link, state, winner.Call.Value, outcome, childState);
             var resolved = DurableCoordinator.ResolveKernelCursorStatic(
                 execution, execution.Table.FindEdge(node, EdgeKind.Next)?.Target, folded, loops, stateAlreadyCloned: true);
             next = DurableCoordinator.PlanResolvedKernelCursorStatic(
