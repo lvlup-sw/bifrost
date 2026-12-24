@@ -560,6 +560,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                         }
 
                         settleConn ??= await dataSource.OpenConnectionAsync(cancellationToken);
+                        await using var fence = await Kernel.WorkflowKernel.EnterFenceAsync(
+                            Recovery.KernelRecoveryFence.Of(dataSource),
+                            cancellationToken);
                         await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, settleConn);
                         settleCmd.Parameters.AddWithValue(candidate.Pool);
                         settleCmd.Parameters.AddWithValue(candidate.QueuedSeq);
@@ -571,7 +574,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                         settleCmd.Parameters.AddWithValue(serviceSchema);
                         settleCmd.Parameters.AddWithValue(planned.StateJson);
                         settleCmd.Parameters.AddWithValue(planned.LoopsJson);
-                        if (await settleCmd.ExecuteScalarAsync(cancellationToken) is true)
+                        if (await fence.ScalarStatementAsync(settleCmd, cancellationToken) is true)
                         {
                             settled++;
                         }

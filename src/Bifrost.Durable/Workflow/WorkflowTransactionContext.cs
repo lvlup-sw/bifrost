@@ -19,6 +19,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     private List<(Supervisor.SupervisorRefillSlot Slot, Supervisor.SupervisedClaim Claim)>? refills;
     private List<AdmissionResult>? stagedAdmissions;
     private HashSet<string>? stagedPoolWakes;
+    private HashSet<string>? stagedQueuedCarrierWakes;
     private List<OutcomeNotification>? stagedOutcomeResumes;
     private List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
     private List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
@@ -133,6 +134,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void StagePoolWake(string pool) =>
         (this.stagedPoolWakes ??= new HashSet<string>(StringComparer.Ordinal)).Add(pool);
 
+    internal void StageQueuedCarrierWake(string pool) =>
+        (this.stagedQueuedCarrierWakes ??= new HashSet<string>(StringComparer.Ordinal)).Add(pool);
+
     internal void StageEagerOutcomeResume(OutcomeNotification notice) =>
         (this.stagedOutcomeResumes ??= []).Add(notice);
 
@@ -164,6 +168,13 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         var items = this.stagedPoolWakes;
         this.stagedPoolWakes = null;
+        return items;
+    }
+
+    internal HashSet<string>? TakeStagedQueuedCarrierWakes()
+    {
+        var items = this.stagedQueuedCarrierWakes;
+        this.stagedQueuedCarrierWakes = null;
         return items;
     }
 

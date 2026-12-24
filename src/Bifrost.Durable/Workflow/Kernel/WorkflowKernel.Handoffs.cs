@@ -307,8 +307,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                             this.ObserveDatabaseTime(rotatedAt);
                         }
                     }
-
-                    await reader.CloseAsync();
                 }
 
                 connectionReturned = true;

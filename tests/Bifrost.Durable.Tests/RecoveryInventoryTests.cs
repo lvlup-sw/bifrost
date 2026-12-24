@@ -93,9 +93,10 @@ public sealed class RecoveryInventoryTests
         byte[] selected = "program selected by the pointer"u8.ToArray();
         byte[] pinned = "program pinned by a run"u8.ToArray();
         byte[] other = "program of another service"u8.ToArray();
+        byte[] foreignOnly = "program referenced only by another service"u8.ToArray();
         string selectedKey = Convert.ToHexStringLower(SHA256.HashData(selected));
         string pinnedKey = Convert.ToHexStringLower(SHA256.HashData(pinned));
-        foreach (var bytes in new[] { selected, pinned, other })
+        foreach (var bytes in new[] { selected, pinned, other, foreignOnly })
         {
             await using var publish = source.CreateCommand("""
                 INSERT INTO bifrost_server.portable_program (tenant, graph_digest, program, format, semantics_version, publisher)
@@ -107,11 +108,14 @@ public sealed class RecoveryInventoryTests
 
         await using (var pointer = source.CreateCommand("""
             INSERT INTO bifrost_server.portable_program_pointer (tenant, service_schema, service_key, graph_digest, activation_id, activated_by)
-            VALUES ('t', 'svc', 'orders', $1, 'a1', 'amy'), ('t', 'elsewhere', 'other', encode(sha256($2), 'hex'), 'a2', 'amy')
+            VALUES ('t', 'svc', 'orders', $1, 'a1', 'amy'),
+                   ('t', 'elsewhere', 'other', encode(sha256($2), 'hex'), 'a2', 'amy'),
+                   ('t', 'elsewhere', 'foreign-only', encode(sha256($3), 'hex'), 'a3', 'amy')
             """))
         {
             pointer.Parameters.AddWithValue(selectedKey);
             pointer.Parameters.AddWithValue(other);
+            pointer.Parameters.AddWithValue(foreignOnly);
             await pointer.ExecuteNonQueryAsync(token);
         }
 
@@ -120,11 +124,13 @@ public sealed class RecoveryInventoryTests
                 (run_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, deployment_id, graph_digest, status, revision, format)
             VALUES (gen_random_uuid(), 'svc', 't', 'flow', 1, 'pinned', 1, 'a0', $1, 'Waiting', 1, 4),
                    (gen_random_uuid(), 'svc', 't', 'flow', 1, 'kernel-pinned', 1, 'a0', encode(sha256($2), 'hex'), 'Running', 1, 0),
-                   (gen_random_uuid(), 'svc', 't', 'compiled', 1, 'compiled-only', 1, 'a-compiled', repeat('f', 64), 'Running', 1, 0)
+                   (gen_random_uuid(), 'svc', 't', 'compiled', 1, 'compiled-only', 1, 'a-compiled', repeat('f', 64), 'Running', 1, 0),
+                   (gen_random_uuid(), 'elsewhere', 't', 'foreign-flow', 1, 'foreign-pinned', 1, 'a3', encode(sha256($3), 'hex'), 'Running', 1, 4)
             """))
         {
             run.Parameters.AddWithValue(pinnedKey);
             run.Parameters.AddWithValue(other);
+            run.Parameters.AddWithValue(foreignOnly);
             await run.ExecuteNonQueryAsync(token);
         }
 

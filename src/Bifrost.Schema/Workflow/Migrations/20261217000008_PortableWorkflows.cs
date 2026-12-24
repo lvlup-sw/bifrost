@@ -1282,8 +1282,18 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             v_active uuid;
             v_lease uuid;
             v_q_inv uuid;
+            v_q_reserved uuid;
             v_now timestamptz;
             v_refusal smallint;
+            v_deadline timestamptz;
+            v_fkey text;
+            v_pool_limit integer;
+            v_tenant_limit integer;
+            v_key_limit integer;
+            v_total_open bigint;
+            v_tenant_open bigint;
+            v_key_open bigint;
+            v_rows integer;
         BEGIN
             IF p_recovery_installation IS NOT NULL THEN
                 PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
@@ -1311,10 +1321,10 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 RETURN 10;
             END IF;
 
-            SELECT q.invocation_id INTO v_q_inv
+            SELECT q.invocation_id, q.reserved_work_id INTO v_q_inv, v_q_reserved
             FROM bifrost_server.workflow_queue AS q
             WHERE q.tenant = p_tenant AND q.workflow_name = p_wf_name AND q.workflow_version = p_wf_ver AND q.scope = p_scope
-              AND q.pool = p_pool AND q.queue_kind = 0
+              AND q.pool = p_pool AND q.queue_kind IN (0, 3)
             FOR UPDATE;
 
             PERFORM 1 FROM bifrost_allocation.pool AS p WHERE p.pool = p_pool FOR NO KEY UPDATE;
@@ -1330,13 +1340,104 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 RETURN 6;
             END IF;
 
-            v_refusal := bifrost_server.kernel_carrier_refusal_v1(p_tenant, v_gscope, p_pool, p_carrier);
-            IF v_refusal IS NOT NULL THEN
-                RETURN v_refusal;
-            END IF;
+            IF v_q_reserved IS NULL THEN
+                v_refusal := bifrost_server.kernel_carrier_refusal_v1(p_tenant, v_gscope, p_pool, p_carrier);
+                IF v_refusal IS NOT NULL THEN
+                    RETURN v_refusal;
+                END IF;
 
-            IF NOT bifrost_server.kernel_carrier_write_v1(p_tenant, v_gscope, p_expected_gen, p_pool, p_invocation, p_carrier, v_now) THEN
-                RETURN 8;
+                IF NOT bifrost_server.kernel_carrier_write_v1(p_tenant, v_gscope, p_expected_gen, p_pool, p_invocation, p_carrier, v_now) THEN
+                    RETURN 8;
+                END IF;
+            ELSE
+                IF NOT EXISTS (
+                    SELECT 1 FROM bifrost_allocation.pool AS p
+                    WHERE p.pool = p_pool
+                      AND p.relaxed_version = (p_carrier->>'rv')::integer
+                      AND p.relaxed_sizing = (p_carrier->>'rs')::integer
+                      AND p.relaxed_explicit = (p_carrier->>'re')::boolean
+                      AND p.relaxed_stripes = (p_carrier->>'rn')::integer
+                      AND p.virtual_policy = p_carrier->>'vp'
+                      AND p.fairness_pending = (p_carrier->>'fp')::integer
+                      AND p.fairness_concurrency = (p_carrier->>'fc')::integer
+                      AND p.workflow_pending_ceiling = (p_carrier->>'wc')::integer
+                      AND p.workflow_pending_tenant_ceiling = (p_carrier->>'tc')::integer) THEN
+                    RETURN 16;
+                END IF;
+
+                IF EXISTS (
+                    SELECT 1 FROM bifrost_allocation.intent AS i
+                    WHERE i.tenant = p_tenant AND i.pool = p_pool AND i.scope = v_gscope AND i.operation_key = p_carrier->>'o') THEN
+                    RETURN 8;
+                END IF;
+
+                v_deadline := v_now + (p_carrier->>'d')::bigint * interval '1 microsecond';
+                v_fkey := NULLIF(p_carrier->>'q', '');
+                v_pool_limit := COALESCE((p_carrier->>'lp')::integer, 1);
+                v_tenant_limit := COALESCE((p_carrier->>'lt')::integer, 1);
+                v_key_limit := COALESCE((p_carrier->>'fc')::integer, 0);
+
+                SELECT count(*) FILTER (WHERE counts_pool),
+                       count(*) FILTER (WHERE tenant = p_tenant AND (supervisor_retry_at IS NULL OR supervisor_retry_at <= v_now)),
+                       count(*) FILTER (WHERE tenant = p_tenant AND fairness_key = v_fkey AND (supervisor_retry_at IS NULL OR supervisor_retry_at <= v_now))
+                INTO v_total_open, v_tenant_open, v_key_open
+                FROM (
+                    SELECT ow.tenant, ow.fairness_key, ow.supervisor_retry_at, true AS counts_pool
+                    FROM bifrost_allocation.open_work AS ow
+                    WHERE ow.pool = p_pool
+                    UNION ALL
+                    SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    FROM bifrost_allocation.pool_tenant_active AS pta
+                    CROSS JOIN LATERAL generate_series(1, pta.active_count)
+                    WHERE pta.pool = p_pool AND pta.active_count > 0
+                    UNION ALL
+                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                    FROM bifrost_allocation.pool AS pl
+                    CROSS JOIN LATERAL generate_series(1, pl.active_count)
+                    WHERE pl.pool = p_pool AND pl.active_count > 0
+                    UNION ALL
+                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    FROM bifrost_allocation.pool_shard_key AS psk
+                    CROSS JOIN LATERAL generate_series(1, psk.active_count)
+                    WHERE psk.pool = p_pool AND psk.active_count > 0
+                    UNION ALL
+                    SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    FROM bifrost_allocation.shard_held_work AS sw
+                    JOIN bifrost_allocation.intent AS i ON i.tenant = sw.tenant AND i.invocation_id = sw.invocation_id
+                    WHERE sw.pool = p_pool AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
+                      AND i.supervisor_retry_at IS NOT NULL AND i.supervisor_retry_at <= v_now
+                    UNION ALL
+                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                    FROM bifrost_allocation.pool_shard AS ps
+                    CROSS JOIN LATERAL generate_series(1, ps.active_count)
+                    WHERE ps.pool = p_pool AND ps.active_count > 0
+                ) AS combined_open;
+
+                IF v_total_open >= v_pool_limit
+                   OR v_tenant_open >= v_tenant_limit
+                   OR (v_fkey IS NOT NULL AND v_key_open >= v_key_limit) THEN
+                    RETURN 17;
+                END IF;
+
+                INSERT INTO bifrost_allocation.intent
+                    (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
+                     fairness_key, first_grant_after, is_continuation)
+                VALUES (p_tenant, p_invocation, v_gscope, p_expected_gen, p_pool, p_carrier->>'o',
+                        decode(p_carrier->>'f', 'hex'), p_carrier->>'p', v_deadline,
+                        v_fkey,
+                        CASE WHEN p_carrier ? 'a' THEN v_now + (p_carrier->>'a')::bigint * interval '1 microsecond' END,
+                        COALESCE((p_carrier->>'n')::boolean, false))
+                ON CONFLICT DO NOTHING;
+                GET DIAGNOSTICS v_rows = ROW_COUNT;
+                IF v_rows = 0 THEN
+                    RETURN 8;
+                END IF;
+
+                UPDATE bifrost_allocation.intent AS i
+                SET work_id = v_q_reserved,
+                    admitted_at = v_now,
+                    supervisor_waiting = false
+                WHERE i.tenant = p_tenant AND i.invocation_id = p_invocation AND i.work_id IS NULL;
             END IF;
 
             DELETE FROM bifrost_server.workflow_queue AS q
@@ -1921,7 +2022,6 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             v_si_pool text;
             v_i_rev bigint;
             v_i_fast boolean;
-            v_i_counted boolean;
             v_refusal smallint;
         BEGIN
             IF p_recovery_installation IS NOT NULL THEN
@@ -2133,18 +2233,13 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                     completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN v_now ELSE i.completed_at END,
                     outcome_reason = NULL
                 WHERE i.tenant = p_tenant AND i.work_id = p_work_id AND i.lease_id = p_lease_id AND i.outcome_kind IS NULL
-                RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL),
-                          (i.work_id IS NOT NULL AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL)
-                INTO v_i_rev, v_i_fast, v_i_counted;
+                RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL)
+                INTO v_i_rev, v_i_fast;
 
                 IF NOT (v_i_fast AND v_i_rev = 1) THEN
                     INSERT INTO bifrost_allocation.outcome
                         (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
                     VALUES (p_tenant, p_work_id, v_i_rev, 1, NULL, NULL, p_lease_id, v_now);
-                END IF;
-
-                IF v_i_counted THEN
-                    PERFORM bifrost_server.lower_pool_counts_v1(ARRAY[v_si_pool], ARRAY[p_tenant]);
                 END IF;
             END IF;
 
@@ -5292,7 +5387,6 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             v_i_pool text;
             v_i_rev bigint;
             v_i_fast boolean;
-            v_i_counted boolean;
             v_rows integer;
             v_vt bigint;
             v_deadline timestamptz;
@@ -5597,18 +5691,13 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                         completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN v_now ELSE i.completed_at END,
                         outcome_reason = NULL
                     WHERE i.tenant = it.tenant AND i.work_id = it.work_id AND i.lease_id = it.prev_lease_id AND i.outcome_kind IS NULL
-                    RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL),
-                              (i.work_id IS NOT NULL AND i.dispatch_shard IS NULL AND i.fast_claim AND i.fairness_key IS NULL)
-                    INTO v_i_rev, v_i_fast, v_i_counted;
+                    RETURNING i.revision, (i.fast_claim AND i.fast_lease_id IS NOT NULL)
+                    INTO v_i_rev, v_i_fast;
 
                     IF NOT (v_i_fast AND v_i_rev = 1) THEN
                         INSERT INTO bifrost_allocation.outcome
                             (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
                         VALUES (it.tenant, it.work_id, v_i_rev, 1, NULL, NULL, it.prev_lease_id, v_now);
-                    END IF;
-
-                    IF v_i_counted THEN
-                        PERFORM bifrost_server.lower_pool_counts_v1(ARRAY[v_i_pool], ARRAY[it.tenant]);
                     END IF;
                 ELSE
                     DELETE FROM bifrost_server.workflow_slot AS s

@@ -108,7 +108,8 @@ internal abstract partial class WorkflowKernel
         string StateJson,
         string LoopsJson,
         string? StagedJson,
-        string? RunOriginJson = null);
+        string? RunOriginJson = null,
+        short QueueKind = 0);
 
     /// <summary>Claims expired or due kernel leases across every registered kernel pool using keyset paging.</summary>
     internal async Task<List<RecoveredStep>> ClaimExpiredLeasesAsync(
@@ -604,6 +605,7 @@ internal abstract partial class WorkflowKernel
         FROM bifrost_allocation.open_work AS ow
         JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
         WHERE ow.pool = $1
+          AND ($3::uuid IS NULL OR ow.work_id > $3)
           AND i.outcome_kind IS NULL
           AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())
           AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
@@ -773,6 +775,15 @@ internal abstract partial class WorkflowKernel
         }
 
         DateTimeOffset? earliest = probe[2] < 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds(probe[2]);
+        for (int i = 0; i < taken.Count; i++)
+        {
+            if (taken[i].Step.Grant.Lease?.ExpiresAt is { } leaseEnd &&
+                (earliest is null || leaseEnd < earliest.Value))
+            {
+                earliest = leaseEnd;
+            }
+        }
+
         return new CarrierIntake(taken, earliest, probe[0] == 1);
     }
 
@@ -878,52 +889,73 @@ internal abstract partial class WorkflowKernel
         List<CarriedStep> taken,
         CancellationToken cancellationToken)
     {
+        Guid? afterWorkId = null;
         var candidates = new List<(DispatchAddress Address, Guid WorkId, DateTimeOffset AdmittedAt, bool Retry, string? FairnessKey)>();
-        await using (var read = new NpgsqlCommand(ExpiredKernelCarriersSql, transaction.Connection, transaction))
+        while (taken.Count < maxCount)
         {
-            read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pool });
-            read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = maxCount });
-            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            candidates.Clear();
+            int pageLimit = Math.Max(maxCount - taken.Count, 16);
+            int rowsRead = 0;
+            await using (var read = new NpgsqlCommand(ExpiredKernelCarriersSql, transaction.Connection, transaction))
             {
-                if (CarrierIntent.TryReadKernelPayload(reader.GetString(5), out _, out _, out _))
+                read.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pool });
+                read.Parameters.Add(new NpgsqlParameter<int> { TypedValue = pageLimit });
+                read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = afterWorkId is { } cursor ? cursor : DBNull.Value });
+                await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
-                    candidates.Add((
-                        new DispatchAddress(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3)),
-                        reader.GetGuid(4),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
-                        reader.GetBoolean(7),
-                        await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8)));
+                    rowsRead++;
+                    Guid candidateWorkId = reader.GetGuid(4);
+                    afterWorkId = candidateWorkId;
+                    if (CarrierIntent.TryReadKernelPayload(reader.GetString(5), out _, out _, out _))
+                    {
+                        candidates.Add((
+                            new DispatchAddress(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3)),
+                            candidateWorkId,
+                            await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
+                            reader.GetBoolean(7),
+                            await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8)));
+                    }
                 }
             }
-        }
 
-        foreach (var (address, workId, admittedAt, retry, fairnessKey) in candidates)
-        {
-            if (retry &&
-                !await PostgresAllocator.DueRetryHasPlaceAsync(transaction, pool, address.Tenant, workId, fairnessKey, limits, cancellationToken))
+            foreach (var (address, workId, admittedAt, retry, fairnessKey) in candidates)
             {
-                continue;
+                if (taken.Count >= maxCount)
+                {
+                    break;
+                }
+
+                if (retry &&
+                    !await PostgresAllocator.DueRetryHasPlaceAsync(transaction, pool, address.Tenant, workId, fairnessKey, limits, cancellationToken))
+                {
+                    continue;
+                }
+
+                var lease = await CarrierAllocator.ClaimAsync(transaction, address.Tenant, workId, leaseDuration, cancellationToken);
+                if (lease is null)
+                {
+                    continue;
+                }
+
+                if (retry)
+                {
+                    await using var clear = new NpgsqlCommand(ClearCarrierRetryMarkSql, transaction.Connection, transaction);
+                    clear.Parameters.Add(new NpgsqlParameter<string> { TypedValue = address.Tenant });
+                    clear.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = workId });
+                    clear.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = lease.LeaseId });
+                    await clear.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                if (await this.ReadCarriedStepAsync(transaction, address, workId, admittedAt, lease, recovered: true, cancellationToken) is { } carried)
+                {
+                    taken.Add(carried);
+                }
             }
 
-            var lease = await CarrierAllocator.ClaimAsync(transaction, address.Tenant, workId, leaseDuration, cancellationToken);
-            if (lease is null)
+            if (rowsRead < pageLimit)
             {
-                continue;
-            }
-
-            if (retry)
-            {
-                await using var clear = new NpgsqlCommand(ClearCarrierRetryMarkSql, transaction.Connection, transaction);
-                clear.Parameters.Add(new NpgsqlParameter<string> { TypedValue = address.Tenant });
-                clear.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = workId });
-                clear.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = lease.LeaseId });
-                await clear.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            if (await this.ReadCarriedStepAsync(transaction, address, workId, admittedAt, lease, recovered: true, cancellationToken) is { } carried)
-            {
-                taken.Add(carried);
+                break;
             }
         }
     }
@@ -1537,7 +1569,8 @@ internal abstract partial class WorkflowKernel
     private const string QueuedCarrierStartsSql = """
         SELECT q.tenant, q.workflow_name, q.workflow_version, q.scope, q.invocation_id, q.queued_at,
                wr.deployment_id, wr.graph_digest, wr.generation, wr.revision, wr.current_node, wr.current_effect_scope,
-               cp.state_envelope::text, cp.loop_iterations::text, cp.staged_dispatch::text, wr.run_origin::text
+               cp.state_envelope::text, cp.loop_iterations::text, cp.staged_dispatch::text, wr.run_origin::text,
+               q.queue_kind
         FROM bifrost_server.workflow_queue AS q
         JOIN bifrost_server.workflow_run AS wr
           ON wr.tenant = q.tenant AND wr.workflow_name = q.workflow_name
@@ -1545,7 +1578,7 @@ internal abstract partial class WorkflowKernel
         JOIN bifrost_server.workflow_checkpoint AS cp
           ON cp.run_id = wr.run_id AND cp.revision = wr.revision
         WHERE q.pool = $1
-          AND q.queue_kind = 0
+          AND q.queue_kind IN (0, 3)
           AND wr.service_schema = $2
           AND wr.status = 'Running'
           AND wr.active_work_id IS NULL
@@ -1588,13 +1621,14 @@ internal abstract partial class WorkflowKernel
             string loopsJson = reader.GetString(13);
             string? stagedJson = await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetString(14);
             string? originJson = await reader.IsDBNullAsync(15, cancellationToken) ? null : reader.GetString(15);
+            short queueKind = reader.GetInt16(16);
 
             var grant = new AllocatedWorkGrant(tenant, invocationId, Guid.Empty, queuedAt, null)
             {
                 KernelLease = false,
             };
             var run = new Run(wfName, wfVer, scope, deploymentId, graphDigest, generation);
-            list.Add(new RecoveredStep(grant, run, 0, revision, currentNode, effectScope, stateJson, loopsJson, stagedJson, originJson));
+            list.Add(new RecoveredStep(grant, run, 0, revision, currentNode, effectScope, stateJson, loopsJson, stagedJson, originJson, queueKind));
         }
 
         return list;

@@ -1916,17 +1916,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             await recCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        if (transactions.EmbeddedKernel is { IsReady: true } kernelSvc &&
-            kernelSvc.TryGetPoolKernel(route.Pool, out var poolKernel))
-        {
-            poolKernel.RecordQueuedWaiterAdded();
-            var owner = poolKernel.Generation;
-            _ = owner.Run(async () =>
-            {
-                await Task.Delay(15, owner.Token);
-                _ = kernelSvc.TriggerTimedPoolSweep(route.Pool, owner);
-            });
-        }
+        context.StageQueuedCarrierWake(route.Pool);
 
         var issuedReceipt = new WorkflowWorkRerunReceipt(
             new WorkflowWorkLineage(request.ParentWorkId, rootWork),

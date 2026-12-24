@@ -100,6 +100,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private IDurableResultReader? resultReader;
     private IWorkerEffectPlan? effectPlan;
     private bool customEffectReconciler;
+    private bool hasCompensableEffectPlan;
     private CancellationTokenSource? executionCts;
     private KernelGeneration? generation;
     private TimeSpan leaseDuration = TimeSpan.FromSeconds(30);
@@ -108,9 +109,66 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal bool IsReady => this.isReady && this.drain is not { IsAccepting: false };
 
+    internal NpgsqlDataSource? WorkloadDataSource => this.dataSource;
+
     internal TimeProvider Clock => clock;
 
     internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier)?.PoolName;
+
+    internal static string QueuedCarrierWakeKey(string pool) => "__queued_carrier:" + pool;
+
+    internal static void NotifyRemoteQueuedCarrierStart(NpgsqlDataSource dataSource, string pool)
+    {
+        if (string.IsNullOrEmpty(pool))
+        {
+            return;
+        }
+
+        var notifier = PostgresWakeNotifier.SharedFor(dataSource);
+        notifier.ScheduleNotify(QueuedCarrierWakeKey(pool));
+        notifier.ScheduleNotify(pool);
+    }
+
+    internal static void WakeQueuedCarrierPool(
+        EmbeddedWorkflowKernelService? kernelService,
+        NpgsqlDataSource dataSource,
+        string pool)
+    {
+        if (string.IsNullOrEmpty(pool))
+        {
+            return;
+        }
+
+        if (kernelService is { IsReady: true } &&
+            kernelService.TryGetPoolKernel(pool, out var poolKernel))
+        {
+            if (poolKernel.Supervised || poolKernel.NeedsCarrier)
+            {
+                poolKernel.MarkQueuedCarrierStarts();
+            }
+            else
+            {
+                poolKernel.RecordQueuedWaiterAdded();
+            }
+
+            kernelService.TriggerTimedPoolSweep(pool);
+        }
+
+        NotifyRemoteQueuedCarrierStart(dataSource, pool);
+    }
+
+    internal async Task DrainSupervisedPoolsIfDueAsync(string[] pools, CancellationToken cancellationToken)
+    {
+        for (int i = 0; i < pools.Length; i++)
+        {
+            if (this.poolKernels.TryGetValue(pools[i], out var poolKernel) &&
+                poolKernel.Supervised &&
+                (poolKernel.ConsumeQueuedCarrierWake() || poolKernel.HasQueuedCarrierStarts))
+            {
+                await this.SweepPoolAsync(pools[i], reclaimExpired: false, cancellationToken, checkTimedHorizon: false);
+            }
+        }
+    }
 
     /// <summary>Gives the services of a wait call that this host sends for a run of <paramref name="poolKernel"/>.</summary>
     internal EmbeddedWorkflowKernelStore.KernelWaitHost CreateWaitHost(EmbeddedPoolKernel poolKernel) =>
@@ -328,6 +386,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         this.resultReader = resolvedReader;
         this.effectPlan = rootServices.GetService<IWorkerEffectPlan>();
         this.customEffectReconciler = hasCustomReconciler;
+        this.hasCompensableEffectPlan = DurableDispatchRoutes.HasCompensableEffectSelector(this.effectPlan) ||
+            await DurableDispatchRoutes.HasCompensableEffectSelectorAsync(rootServices);
         var started = new KernelGeneration();
         this.executionCts = started.Cancellation;
         Volatile.Write(ref this.generation, started);
@@ -376,7 +436,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         foreach (string pool in supervisedPools)
         {
-            if (resolvedRoutes!.SupervisedKernelPoolLimits(pool, resolvedActivations, hasCustomReconciler) is not { } supervisedLimits ||
+            if (resolvedRoutes!.SupervisedKernelPoolLimits(pool, resolvedActivations, hasCustomReconciler, this.hasCompensableEffectPlan) is not { } supervisedLimits ||
                 !await EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync(resolvedDataSource, pool, supervisedLimits.Pending, supervisedLimits.Limits, cancellationToken))
             {
                 continue;
@@ -632,7 +692,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private bool CarriesSupervisedStep(string graphDigest, VersionedKey job, DurableJobRoute route, EmbeddedPoolKernel poolKernel) =>
         !this.SupervisedKernelAdmissionOff &&
         poolKernel.Supervised &&
-        this.routes!.SupervisedKernelCarries((graphDigest, job), route, this.activations, this.customEffectReconciler);
+        this.routes!.SupervisedKernelCarries((graphDigest, job), route, this.activations, this.customEffectReconciler, this.hasCompensableEffectPlan);
 
     /// <summary>
     /// Gets or sets a value indicating whether the kernel keeps a graph that uses a carrier on the document path when it
@@ -1172,6 +1232,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 await this.RefreshCarrierPoolTimedWakeAsync(poolKernel, cancellationToken);
             }
 
+            _ = poolKernel.ConsumeQueuedCarrierWake();
             if (poolKernel.HasQueuedCarrierStarts)
             {
                 _ = await this.DrainQueuedCarrierStartsOnPoolAsync(poolKernel, cancellationToken);
@@ -1180,6 +1241,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             if (!poolKernel.Supervised)
             {
                 await this.TakeCarriedStepsAsync(poolKernel, refreshTimedHorizon, cancellationToken);
+                _ = poolKernel.ConsumeQueuedCarrierWake();
                 if (poolKernel.HasQueuedCarrierStarts &&
                     await this.DrainQueuedCarrierStartsOnPoolAsync(poolKernel, cancellationToken) > 0)
                 {
@@ -1412,74 +1474,111 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task<int> DrainQueuedCarrierStartsOnPoolAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
+        _ = poolKernel.ConsumeQueuedCarrierWake();
         if (!poolKernel.HasQueuedCarrierStarts)
         {
             return 0;
         }
 
-        var candidates = await poolKernel.ReadQueuedCarrierStartsAsync(poolKernel.PoolName, 32, cancellationToken);
+        poolKernel.ClearQueuedCarrierStarts();
+        List<WorkflowKernel.RecoveredStep> candidates;
+        try
+        {
+            candidates = await poolKernel.ReadQueuedCarrierStartsAsync(poolKernel.PoolName, 32, cancellationToken);
+        }
+        catch
+        {
+            poolKernel.MarkQueuedCarrierStarts();
+            throw;
+        }
+
         if (candidates.Count == 0)
         {
-            poolKernel.ClearQueuedCarrierStarts();
             return 0;
         }
 
         int admitted = 0;
         bool stillBlocked = false;
-        for (int i = 0; i < candidates.Count; i++)
+        bool anyRemaining = candidates.Count >= 32;
+        try
         {
-            var candidate = candidates[i];
-            if (this.TryReconstructRecoveredStepPayload(candidate, out var payload) != PayloadReconstructionStatus.Success ||
-                payload is null)
+            for (int i = 0; i < candidates.Count; i++)
             {
-                continue;
-            }
+                var candidate = candidates[i];
+                if (this.TryReconstructRecoveredStepPayload(candidate, out var payload) != PayloadReconstructionStatus.Success ||
+                    payload is null)
+                {
+                    anyRemaining = true;
+                    continue;
+                }
 
-            EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)
-                ? null
-                : JsonSerializer.Deserialize(candidate.StagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
-            var carrier = this.CarrierFor(
-                poolKernel,
-                candidate.Grant.Tenant,
-                candidate.Run,
-                payload.Intent,
-                staged?.InheritedEffectId,
-                continuation: false);
-            if (carrier is null)
-            {
-                continue;
-            }
+                EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)
+                    ? null
+                    : JsonSerializer.Deserialize(candidate.StagedJson, DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+                var carrier = this.CarrierFor(
+                    poolKernel,
+                    candidate.Grant.Tenant,
+                    candidate.Run,
+                    payload.Intent,
+                    staged?.InheritedEffectId,
+                    continuation: candidate.QueueKind == 3);
+                if (carrier is null)
+                {
+                    anyRemaining = true;
+                    continue;
+                }
 
-            short code = await poolKernel.TryAdmitQueuedCarrierStartAsync(
-                poolKernel.PoolName,
-                candidate.Grant.Tenant,
-                candidate.Run,
-                candidate.Revision,
-                candidate.Grant.InvocationId,
-                carrier,
-                cancellationToken);
-            if (code == 1)
-            {
-                admitted++;
-            }
-            else if (code == 17)
-            {
-                stillBlocked = true;
+                short code = await poolKernel.TryAdmitQueuedCarrierStartAsync(
+                    poolKernel.PoolName,
+                    candidate.Grant.Tenant,
+                    candidate.Run,
+                    candidate.Revision,
+                    candidate.Grant.InvocationId,
+                    carrier,
+                    cancellationToken);
+                if (code == 1)
+                {
+                    admitted++;
+                }
+                else if (code == 17)
+                {
+                    stillBlocked = true;
+                }
+                else if (code is 16)
+                {
+                    anyRemaining = true;
+                }
             }
         }
-
-        if (!stillBlocked && candidates.Count < 32)
+        catch
         {
-            poolKernel.ClearQueuedCarrierStarts();
+            poolKernel.MarkQueuedCarrierStarts();
+            throw;
         }
-        else if (stillBlocked && poolKernel.Supervised)
+
+        if (stillBlocked || anyRemaining)
+        {
+            poolKernel.MarkQueuedCarrierStarts();
+        }
+
+        if (stillBlocked)
         {
             poolKernel.ArmLocalWakeTimer(clock.GetUtcNow().AddMilliseconds(25), notifyPeers: false);
         }
 
-        if (admitted > 0 && !poolKernel.Supervised)
+        if (admitted > 0)
         {
-            poolKernel.CarrierHint = true;
+            if (poolKernel.Supervised)
+            {
+                if (this.dataSource is { } ds)
+                {
+                    PostgresWakeNotifier.SharedFor(ds).PulseLocal(poolKernel.PoolName);
+                }
+            }
+            else
+            {
+                poolKernel.CarrierHint = true;
+            }
         }
 
         return admitted;
@@ -2940,6 +3039,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             {
                 var failed = DurableCoordinator.ReviewEmbeddedKernelStep(payload, WorkflowKernel.DecisionFailure.Of(
                     error, WorkflowKernel.DecisionInputKind.Job, payload.Intent.Node, payload.Intent.InvocationId.ToString("D")));
+                if (transition.SideRecords is { Count: > 0 } priorRecords)
+                {
+                    failed.Carry(priorRecords);
+                }
+
                 composition = new EmbeddedWorkflowKernelStore.KernelCompositionPlan.Folded(failed, []);
             }
 
@@ -4116,6 +4220,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private long carrierIntakes;
         private bool carrierHint = true;
         private bool hasQueuedCarrierStarts;
+        private long observedQueuedCarrierWakeEpoch;
 
         public EmbeddedPoolKernel(
             EmbeddedWorkflowKernelService host,
@@ -4144,6 +4249,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             this.CarrierPoolCeiling = poolCeiling;
             this.Supervised = supervised;
             this.hasQueuedCarrierStarts = poolCeiling > 0 || supervised;
+            if (poolCeiling > 0 || supervised)
+            {
+                this.observedQueuedCarrierWakeEpoch = PostgresWakeNotifier.SharedFor(dataSource).ReadEpoch(QueuedCarrierWakeKey(pool));
+            }
         }
 
         internal string PoolName => this.pool;
@@ -4171,6 +4280,24 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         internal void MarkQueuedCarrierStarts() => Volatile.Write(ref this.hasQueuedCarrierStarts, true);
 
         internal void ClearQueuedCarrierStarts() => Volatile.Write(ref this.hasQueuedCarrierStarts, false);
+
+        internal bool ConsumeQueuedCarrierWake()
+        {
+            if (!this.Supervised && !this.NeedsCarrier)
+            {
+                return false;
+            }
+
+            long current = PostgresWakeNotifier.SharedFor(this.dataSource).ReadEpoch(QueuedCarrierWakeKey(this.pool));
+            long previous = Interlocked.Exchange(ref this.observedQueuedCarrierWakeEpoch, current);
+            if (current == previous)
+            {
+                return false;
+            }
+
+            this.MarkQueuedCarrierStarts();
+            return true;
+        }
 
         /// <summary>
         /// Gets or sets a value indicating whether the last intake left a hint of more carried work: an intent that waited

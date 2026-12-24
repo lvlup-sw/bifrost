@@ -603,6 +603,31 @@ public sealed class DurableDispatchRoutes
         return HasCustomWorkerEffectReconcilerInScope(scope.ServiceProvider);
     }
 
+    internal static async ValueTask<bool> HasCompensableEffectSelectorAsync(IServiceProvider services)
+    {
+        await using var scope = services.CreateAsyncScope();
+        return HasCompensableEffectSelector(scope.ServiceProvider.GetService<IWorkerEffectPlan>());
+    }
+
+    internal static bool HasCompensableEffectSelector(IWorkerEffectPlan? effectPlan)
+    {
+        if (effectPlan is null)
+        {
+            return false;
+        }
+
+        var map = effectPlan.GetType().GetInterfaceMap(typeof(IWorkerEffectPlan));
+        for (int i = 0; i < map.InterfaceMethods.Length; i++)
+        {
+            if (string.Equals(map.InterfaceMethods[i].Name, nameof(IWorkerEffectPlan.SelectCompensableEffect), StringComparison.Ordinal))
+            {
+                return map.TargetMethods[i].DeclaringType != typeof(IWorkerEffectPlan);
+            }
+        }
+
+        return false;
+    }
+
     internal static bool HasCustomWorkerEffectReconcilerInScope(IServiceProvider scopedServices)
     {
         try
@@ -994,9 +1019,10 @@ public sealed class DurableDispatchRoutes
         (string Graph, VersionedKey Job) key,
         DurableJobRoute route,
         Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
-        bool customEffectReconciler)
+        bool customEffectReconciler,
+        bool hasCompensableEffectPlan = false)
     {
-        if (customEffectReconciler || route.HandlerReentryPolicy is not null ||
+        if (customEffectReconciler || hasCompensableEffectPlan || route.HandlerReentryPolicy is not null ||
             route.StandaloneRetry is { MaxAttempts: > 1 } || route.OperationBindings.Count > 0 ||
             (this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) ||
             (this.fairness.ContainsKey(key) && route.Limits.FairnessKey is null))
@@ -1029,11 +1055,13 @@ public sealed class DurableDispatchRoutes
     /// <param name="physicalPool">The pool.</param>
     /// <param name="activations">The activations of the host.</param>
     /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
+    /// <param name="hasCompensableEffectPlan">True when the host effect plan selects compensable effects.</param>
     /// <returns>The pending limits and the dispatch policy of the pool, or null.</returns>
     internal (WorkflowPendingLimits Pending, AllocationLimits Limits)? SupervisedKernelPoolLimits(
         string physicalPool,
         Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
-        bool customEffectReconciler)
+        bool customEffectReconciler,
+        bool hasCompensableEffectPlan = false)
     {
         if (this.GetUniformPendingLimits(physicalPool) is not { } pending)
         {
@@ -1048,7 +1076,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route, activations, customEffectReconciler)) ||
+            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route, activations, customEffectReconciler, hasCompensableEffectPlan)) ||
                 (limits is { } seen && seen != route.Limits))
             {
                 return null;

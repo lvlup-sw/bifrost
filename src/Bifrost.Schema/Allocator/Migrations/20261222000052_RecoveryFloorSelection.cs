@@ -31,7 +31,9 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 p_pool text,
                 p_batch_cap integer,
                 p_recovery_floor integer,
-                p_lease_duration interval)
+                p_lease_duration interval,
+                p_pool_limit integer DEFAULT NULL,
+                p_per_tenant_limit integer DEFAULT NULL)
             RETURNS TABLE(
                 o_class smallint,
                 o_tenant text,
@@ -50,6 +52,8 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 v_now timestamptz;
                 v_app_name text := nullif(current_setting('application_name', true), '');
                 v_replica_id bigint := bifrost_allocation.intern_claim_replica(v_app_name);
+                v_pool_active integer := 0;
+                v_ord_pool_cap integer := 0;
                 v_rec_tids tid[];
                 v_ord_intent_tids tid[];
                 v_ord_pending_tids tid[];
@@ -72,8 +76,16 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 VALUES (p_pool, 0)
                 ON CONFLICT (pool) DO NOTHING;
 
-                PERFORM 1 FROM bifrost_allocation.pool WHERE pool = p_pool FOR NO KEY UPDATE;
+                SELECT active_count INTO v_pool_active
+                FROM bifrost_allocation.pool
+                WHERE pool = p_pool
+                FOR UPDATE;
                 v_now := clock_timestamp();
+
+                v_ord_pool_cap := CASE
+                    WHEN p_pool_limit IS NULL THEN p_batch_cap
+                    ELSE greatest(0, least(p_batch_cap, p_pool_limit - COALESCE(v_pool_active, 0)))
+                END;
 
                 INSERT INTO bifrost_allocation.pool_ordinary_cursor (pool, last_tenant, updated_at)
                 VALUES (p_pool, NULL, v_now)
@@ -104,30 +116,77 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 ) AS rc;
                 v_rec_avail := COALESCE(cardinality(v_rec_tids), 0);
 
-                SELECT array_agg(oc.intent_tid ORDER BY oc.ord),
-                       array_agg(oc.pending_tid ORDER BY oc.ord)
-                INTO v_ord_intent_tids, v_ord_pending_tids
-                FROM (
-                    SELECT o.intent_tid,
-                           o.pending_tid,
-                           row_number() OVER (ORDER BY o.pending_pos ASC) AS ord
-                    FROM (
-                        SELECT i0.ctid AS intent_tid,
-                               wp0.ctid AS pending_tid,
-                               wp0.position AS pending_pos
-                        FROM bifrost_allocation.workflow_pending AS wp0
-                        JOIN bifrost_allocation.intent AS i0
-                          ON i0.tenant = wp0.tenant AND i0.invocation_id = wp0.invocation_id
-                        WHERE wp0.pool = p_pool
-                          AND i0.work_id IS NULL
-                          AND i0.outcome_kind IS NULL
-                          AND i0.deadline > v_now
-                          AND (i0.first_grant_after IS NULL OR i0.first_grant_after <= v_now)
-                        ORDER BY wp0.position ASC
-                        LIMIT p_batch_cap
-                        FOR UPDATE OF i0, wp0 SKIP LOCKED
-                    ) AS o
-                ) AS oc;
+                IF v_ord_pool_cap > 0 THEN
+                    IF p_per_tenant_limit IS NULL THEN
+                        SELECT array_agg(oc.intent_tid ORDER BY oc.ord),
+                               array_agg(oc.pending_tid ORDER BY oc.ord)
+                        INTO v_ord_intent_tids, v_ord_pending_tids
+                        FROM (
+                            SELECT o.intent_tid,
+                                   o.pending_tid,
+                                   row_number() OVER (ORDER BY o.pending_pos ASC) AS ord
+                            FROM (
+                                SELECT i0.ctid AS intent_tid,
+                                       wp0.ctid AS pending_tid,
+                                       wp0.position AS pending_pos
+                                FROM bifrost_allocation.workflow_pending AS wp0
+                                JOIN bifrost_allocation.intent AS i0
+                                  ON i0.tenant = wp0.tenant AND i0.invocation_id = wp0.invocation_id
+                                WHERE wp0.pool = p_pool
+                                  AND i0.work_id IS NULL
+                                  AND i0.outcome_kind IS NULL
+                                  AND i0.deadline > v_now
+                                  AND (i0.first_grant_after IS NULL OR i0.first_grant_after <= v_now)
+                                ORDER BY wp0.position ASC
+                                LIMIT v_ord_pool_cap
+                                FOR UPDATE OF i0, wp0 SKIP LOCKED
+                            ) AS o
+                        ) AS oc;
+                    ELSIF p_per_tenant_limit > 0 THEN
+                        SELECT array_agg(oc.intent_tid ORDER BY oc.ord),
+                               array_agg(oc.pending_tid ORDER BY oc.ord)
+                        INTO v_ord_intent_tids, v_ord_pending_tids
+                        FROM (
+                            SELECT o.intent_tid,
+                                   o.pending_tid,
+                                   row_number() OVER (ORDER BY o.pending_pos ASC) AS ord
+                            FROM (
+                                SELECT i1.ctid AS intent_tid,
+                                       wp1.ctid AS pending_tid,
+                                       pre.pending_pos
+                                FROM (
+                                    SELECT wp0.tenant,
+                                           wp0.invocation_id,
+                                           wp0.position AS pending_pos,
+                                           row_number() OVER (PARTITION BY wp0.tenant ORDER BY wp0.position ASC) AS tenant_rn,
+                                           COALESCE(pta.active_count, 0) AS tenant_active
+                                    FROM bifrost_allocation.workflow_pending AS wp0
+                                    JOIN bifrost_allocation.intent AS i0
+                                      ON i0.tenant = wp0.tenant AND i0.invocation_id = wp0.invocation_id
+                                    LEFT JOIN bifrost_allocation.pool_tenant_active AS pta
+                                      ON pta.pool = p_pool AND pta.tenant = wp0.tenant
+                                    WHERE wp0.pool = p_pool
+                                      AND i0.work_id IS NULL
+                                      AND i0.outcome_kind IS NULL
+                                      AND i0.deadline > v_now
+                                      AND (i0.first_grant_after IS NULL OR i0.first_grant_after <= v_now)
+                                ) AS pre
+                                JOIN bifrost_allocation.workflow_pending AS wp1
+                                  ON wp1.tenant = pre.tenant AND wp1.invocation_id = pre.invocation_id
+                                JOIN bifrost_allocation.intent AS i1
+                                  ON i1.tenant = pre.tenant AND i1.invocation_id = pre.invocation_id
+                                WHERE pre.tenant_active + pre.tenant_rn <= p_per_tenant_limit
+                                  AND i1.work_id IS NULL
+                                  AND i1.outcome_kind IS NULL
+                                  AND i1.deadline > v_now
+                                  AND (i1.first_grant_after IS NULL OR i1.first_grant_after <= v_now)
+                                ORDER BY pre.pending_pos ASC
+                                LIMIT v_ord_pool_cap
+                                FOR UPDATE OF i1, wp1 SKIP LOCKED
+                            ) AS o
+                        ) AS oc;
+                    END IF;
+                END IF;
                 v_ord_avail := COALESCE(cardinality(v_ord_intent_tids), 0);
 
                 v_ord_take := least(v_ord_avail, p_batch_cap - least(p_recovery_floor, v_rec_avail));
@@ -233,12 +292,6 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                         DELETE FROM bifrost_allocation.workflow_pending AS wp
                         USING ord_upd AS ou
                         WHERE wp.ctid = ou.pending_tid
-                    ),
-                    bump_pool AS (
-                        UPDATE bifrost_allocation.pool
-                        SET active_count = active_count + (SELECT count(*)::integer FROM ord_upd)
-                        WHERE pool = p_pool
-                          AND EXISTS (SELECT 1 FROM ord_upd)
                     ),
                     next_cur AS (
                         UPDATE bifrost_allocation.pool_ordinary_cursor

@@ -63,8 +63,8 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000048_LastClaim", "8781302190529e6e52ef8d492697b9617a53b1feacb59e1a417092befaf0e7e3"),
                 ("20261204000049_ContinuationTurns", "32f29aefe4fcdf3738aaf0ef926151b75fd20dca47a95babe23fa764ace9c944"),
                 ("20261217000050_OperatorQueues", "59cf37211ddb3e0aaedba116e32204bc35278f42f66ba56dd62287f8009953a0"),
-                ("20261222000051_SetBasedClaimAndOperatorGuard", "c531d7c19fc8d897f294acd115940e576920c807fe1da4637da46834e2b035df"),
-                ("20261222000052_RecoveryFloorSelection", "f5b06acdcaef1d9826e35a67be5974b47606e301e1fed1383309870b4b061120"),
+                ("20261222000051_SetBasedClaimAndOperatorGuard", "f034c6b282aa72a48d123ae0afaae01a4389a490147bb373846d2b626ed3c2e9"),
+                ("20261222000052_RecoveryFloorSelection", "50a280ef87ab80f6914af60b4873a6076e3bed09f2bb1134fe666abf322ee0f0"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -130,8 +130,8 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000005_KernelSignalsAndApprovals", "c4cd4eeb94c7226058276aa8f1acb2434f7447bd2eb77157065a2863b78b8a56"),
                 ("20261204000006_KernelCompositionAndCompensation", "aa4e9b3a43246236711dbbbdb4da2d3828f8615c2084358b2e7c9d79a0f889fb"),
                 ("20261204000007_KernelEmissionAndDeliveryReceipts", "29e8953f51f6b44a86a10960ba465b013a01292f66535065150ef9909db0453c"),
-                ("20261217000008_PortableWorkflows", "48abe078bac23bb60d6b74627753afcdc8dea824f712bdaa0c9cfdb89249a732"),
-                ("20261222000009_AdaptiveLaneCursor", "6e27bfe2ca5f4ecaf8d595e0a8d127430a699819b6bd208ca77c9d2c215008ca"),
+                ("20261217000008_PortableWorkflows", "358b8dc83303f87baeb7f0380966087ebad88575779cc292cdf1faafc05f6acb"),
+                ("20261222000009_AdaptiveLaneCursor", "95df1fbaaafb3722def55005fd53423696075ddb61d14968385bac5cd10ed61a"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };
