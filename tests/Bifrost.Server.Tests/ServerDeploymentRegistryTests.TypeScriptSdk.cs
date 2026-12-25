@@ -102,8 +102,8 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task TheTypeScriptWorkerRunsStepsOfARealServerOnOneReusableSession()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var server = await StartServerHostAsync(db.ConnectionString);
         await using var coordinator = await StartCoordinatorAsync("ts-session-coordinator", RoutedFlowEvaluator(ChargeJob));
+        await using var server = await StartServerHostAsync(db.ConnectionString);
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
@@ -157,8 +157,8 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task ATypeScriptSessionStreamHasAMaximumAgeAndAnEndedAttemptSendsNothing()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var server = await StartServerHostAsync(db.ConnectionString);
         await using var coordinator = await StartCoordinatorAsync("ts-aging-coordinator", RoutedFlowEvaluator(ChargeJob));
+        await using var server = await StartServerHostAsync(db.ConnectionString);
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var executor = server.App.Services.GetRequiredService<HttpStepExecutor>();
@@ -207,8 +207,8 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task MemoReplayAndEffectPermitsHoldForATypeScriptWorkerOnARealServer()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var server = await StartServerHostAsync(db.ConnectionString);
         await using var coordinator = await StartCoordinatorAsync("ts-memo-coordinator", RoutedFlowEvaluator(ChargeJob));
+        await using var server = await StartServerHostAsync(db.ConnectionString);
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
@@ -252,8 +252,8 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task ACancelledStepAbortsTheTypeScriptHandlerOnARealServer()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        await using var server = await StartServerHostAsync(db.ConnectionString);
         await using var coordinator = await StartCoordinatorAsync("ts-cancel-coordinator", RoutedFlowEvaluator(ChargeJob));
+        await using var server = await StartServerHostAsync(db.ConnectionString);
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         const string Tenant = "tenant-ts-cancel";
@@ -285,10 +285,10 @@ public sealed partial class ServerDeploymentRegistryTests
         {
             await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
             var lease = shortLease ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(30);
+            await using var coordinator = await StartCoordinatorAsync($"ts-deadline-{shortLease}", RoutedFlowEvaluator(ChargeJob));
             await using var server = await StartServerHostAsync(db.ConnectionString, lease);
             var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
             var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
-            await using var coordinator = await StartCoordinatorAsync($"ts-deadline-{shortLease}", RoutedFlowEvaluator(ChargeJob));
             await using var shipper = await NodeProcess.StartWorkerAsync(new { Behaviour = "hold-ignore", ServerUrl = server.BaseUri.ToString() });
             const string Tenant = "tenant-ts-deadline";
             await registry.RegisterDeploymentAsync(Tenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-coordinator", BaseUri = coordinator.BaseUri });
