@@ -55,43 +55,55 @@ public sealed partial class ServerStepStore
         ORDER BY step_key
         """;
 
-    // A step lease has one of two forms (#533 DR-10): an intent row (a carrier lease), or the run row with a slot row
-    // (a kernel lease). Each fence below accepts either; a run never has both.
+    /// <summary>
+    /// Inserts one memo under the lease of the step. A step lease has one of two forms (#533 DR-10): an intent row
+    /// (a carrier lease), or the run row with a slot row (a kernel lease). The fence accepts either, and a run
+    /// never has both. The statement follows the ownership protocol of U-10. Each lease form first locks its row
+    /// by its identity. Then <c>checked</c> samples <c>clock_timestamp()</c> once, after the lock. Only a lease
+    /// whose expiry is later than that sample is active, so an expiry equal to the sample is stale, and a lease
+    /// that expires during the lock wait inserts nothing. A check of the expiry in the scan that finds the row
+    /// runs before the lock and is not enough. The share lock stays until the insert commits, so no other owner
+    /// can take the lease between the decision and the insert.
+    /// </summary>
     private const string FencedWriteMemoSql = """
-        WITH active_lease AS (
-            SELECT ok
-            FROM (
-                SELECT 1 AS ok
-                FROM bifrost_allocation.intent
-                WHERE tenant = $1
-                  AND invocation_id = $2
-                  AND generation = $3
-                  AND work_id = $4
-                  AND lease_id = $5
-                  AND outcome_kind IS NULL
-                  AND lease_expires_at > clock_timestamp()
-                FOR SHARE
-            ) AS carrier_lease
+        WITH carrier_lease AS MATERIALIZED (
+            SELECT i.lease_expires_at
+            FROM bifrost_allocation.intent AS i
+            WHERE i.tenant = $1
+              AND i.invocation_id = $2
+              AND i.generation = $3
+              AND i.work_id = $4
+              AND i.lease_id = $5
+              AND i.outcome_kind IS NULL
+            FOR SHARE
+        ),
+        kernel_lease AS MATERIALIZED (
+            SELECT wr.lease_expires_at
+            FROM bifrost_server.workflow_slot AS s
+            JOIN bifrost_server.workflow_run AS wr
+              ON wr.tenant = s.tenant
+             AND wr.workflow_name = s.workflow_name
+             AND wr.workflow_version = s.workflow_version
+             AND wr.scope = s.scope
+            WHERE s.tenant = $1
+              AND s.work_id = $4
+              AND s.invocation_id = $2
+              AND wr.active_work_id = s.work_id
+              AND wr.generation = $3
+              AND wr.status = 'Running'
+              AND wr.lease_id = $5
+            FOR SHARE OF wr
+        ),
+        locked AS MATERIALIZED (
+            SELECT lease_expires_at FROM carrier_lease
             UNION ALL
-            SELECT ok
-            FROM (
-                SELECT 1 AS ok
-                FROM bifrost_server.workflow_slot AS s
-                JOIN bifrost_server.workflow_run AS wr
-                  ON wr.tenant = s.tenant
-                 AND wr.workflow_name = s.workflow_name
-                 AND wr.workflow_version = s.workflow_version
-                 AND wr.scope = s.scope
-                WHERE s.tenant = $1
-                  AND s.work_id = $4
-                  AND s.invocation_id = $2
-                  AND wr.active_work_id = s.work_id
-                  AND wr.generation = $3
-                  AND wr.status = 'Running'
-                  AND wr.lease_id = $5
-                  AND wr.lease_expires_at > clock_timestamp()
-                FOR SHARE OF wr
-            ) AS kernel_lease
+            SELECT lease_expires_at FROM kernel_lease
+        ),
+        checked AS MATERIALIZED (
+            SELECT locked.lease_expires_at, clock_timestamp() AS observed_at FROM locked
+        ),
+        active_lease AS MATERIALIZED (
+            SELECT 1 AS ok FROM checked WHERE lease_expires_at > observed_at
         ),
         inserted AS (
             INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
@@ -121,22 +133,17 @@ public sealed partial class ServerStepStore
             ) ELSE false END
         """;
 
+    /// <summary>
+    /// Locks the carrier lease of an effect permit or observation and decides whether it is active. The statement
+    /// follows the ownership protocol of U-10. <c>locked</c> first locks the intent row by its identity. Then
+    /// <c>checked</c> samples <c>clock_timestamp()</c> once, after the lock, and only a lease whose expiry is later
+    /// than that sample is active. A check of the expiry in the scan that finds the row runs before the lock: after a
+    /// lock wait it can accept a lease that expired during the wait, so the time check is outside that scan. The lock
+    /// stays until the transaction ends, so no other owner can take the lease before the permit or observation commits.
+    /// </summary>
     private const string LockActiveLeaseSql = """
-        SELECT 1
-        FROM bifrost_allocation.intent
-        WHERE tenant = $1
-          AND invocation_id = $2
-          AND generation = $3
-          AND work_id = $4
-          AND lease_id = $5
-          AND outcome_kind IS NULL
-          AND lease_expires_at > clock_timestamp()
-        FOR NO KEY UPDATE
-        """;
-
-    private const string ActiveLeaseCheckSql = """
-        SELECT EXISTS (
-            SELECT 1
+        WITH locked AS MATERIALIZED (
+            SELECT lease_expires_at
             FROM bifrost_allocation.intent
             WHERE tenant = $1
               AND invocation_id = $2
@@ -144,24 +151,12 @@ public sealed partial class ServerStepStore
               AND work_id = $4
               AND lease_id = $5
               AND outcome_kind IS NULL
-              AND lease_expires_at > clock_timestamp()
-        ) OR EXISTS (
-            SELECT 1
-            FROM bifrost_server.workflow_slot AS s
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = s.tenant
-             AND wr.workflow_name = s.workflow_name
-             AND wr.workflow_version = s.workflow_version
-             AND wr.scope = s.scope
-            WHERE s.tenant = $1
-              AND s.work_id = $4
-              AND s.invocation_id = $2
-              AND wr.active_work_id = s.work_id
-              AND wr.generation = $3
-              AND wr.status = 'Running'
-              AND wr.lease_id = $5
-              AND wr.lease_expires_at > clock_timestamp()
+            FOR NO KEY UPDATE
+        ),
+        checked AS MATERIALIZED (
+            SELECT locked.lease_expires_at, clock_timestamp() AS observed_at FROM locked
         )
+        SELECT 1 FROM checked WHERE lease_expires_at > observed_at
         """;
 
     // An effect permit refers to an intent row, and recovery finds an unconfirmed effect through that row. A run with
@@ -344,7 +339,7 @@ public sealed partial class ServerStepStore
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await LockActiveLeaseAsync(tx, claims, cancellationToken) &&
-            !await IsLeaseActiveAsync(tx, claims, cancellationToken, MaterializeCarrierSql) &&
+            !await MaterializeCarrierAsync(tx, claims, cancellationToken) &&
             !await LockActiveLeaseAsync(tx, claims, cancellationToken))
         {
             return (LeaseFenceStatus.StaleLease, null);
@@ -785,13 +780,12 @@ public sealed partial class ServerStepStore
         return await reader.ReadAsync(cancellationToken);
     }
 
-    private static async Task<bool> IsLeaseActiveAsync(
+    private static async Task<bool> MaterializeCarrierAsync(
         NpgsqlTransaction tx,
         ScopedLeaseTokenClaims claims,
-        CancellationToken cancellationToken,
-        string sql = ActiveLeaseCheckSql)
+        CancellationToken cancellationToken)
     {
-        await using var cmd = new NpgsqlCommand(sql, tx.Connection, tx);
+        await using var cmd = new NpgsqlCommand(MaterializeCarrierSql, tx.Connection, tx);
         cmd.Parameters.AddWithValue(claims.Tenant);
         cmd.Parameters.AddWithValue(claims.InvocationId);
         cmd.Parameters.AddWithValue(claims.Generation);

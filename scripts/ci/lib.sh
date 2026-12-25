@@ -24,6 +24,25 @@ die() {
   exit 1
 }
 
+# Fail unless the ledger of the lock-wait harness (tests/Shared/LockWaitHarness.cs) has every case that
+# scripts/ci/lock-wait-cases.tsv names for an assembly. A case enters the ledger only after it saw the write blocked
+# and database time pass the lease expiry. A missing database, a filter that selects no case, or a skipped, deleted or
+# renamed case leaves its line missing and fails the job. The self-tests of the harness record other names, so they
+# never count toward the gate.
+require_lock_wait_cases() {
+  local ledger=$1 assembly=$2 manifest=${3:-scripts/ci/lock-wait-cases.tsv} expected name missing=0
+  expected=$(awk -F '\t' -v assembly="$assembly" '!/^#/ && $1 == assembly { print $2 }' "$manifest")
+  [[ -n "$expected" ]] || die "$manifest names no lock-wait case for $assembly"
+  [[ -s "$ledger" ]] || die "no lock-wait case ran for $assembly; the job needs a PostgreSQL database (BIFROST_ALLOCATION_TEST_CONN)"
+  while IFS= read -r name; do
+    if ! grep -q -x -F "$assembly"$'\t'"$name" "$ledger"; then
+      echo "error: the lock-wait case '$name' of $assembly did not run to its release" >&2
+      missing=1
+    fi
+  done <<<"$expected"
+  (( missing == 0 )) || die "a lock-wait case named in $manifest is missing from the ledger of $assembly"
+}
+
 base_sha() {
   if [[ -n "${BASE_SHA:-}" ]]; then
     git rev-parse --verify "${BASE_SHA}^{commit}"

@@ -4,7 +4,7 @@ Mechanical grep / structural patterns that this skill can run against the diff o
 
 Coverage is limited to invariants where mechanical detection adds value. The remaining invariants are reasoning-driven; their checks live in the corresponding `U-N-*.md` reference files.
 
-Checks 1.1–1.4, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual.
+Checks 1.1–1.4, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual. Checks 10.1 to 10.5 run as `ConventionRegistrationTests` and `NpgsqlBoundaryInventoryTests` in the same project.
 
 ## U-1: Workflows → service graphs → Bifrost.Durable
 
@@ -189,12 +189,13 @@ The explicit controls pin the UTF-8 portable digest, three role manifest hashes,
 
 ### Check 5.1: Duplicate diagnostic IDs in the authoritative catalog
 
-A duplicate ID is a contract violation — consumers suppress by ID. AGWF identities live in the generated catalog; AONT identities are still authored constants.
+A duplicate ID is a contract violation — consumers suppress by ID. AGWF identities live in the generated catalog; AONT identities are still authored constants; BFI identities of the internal analyzer live in `eng/Bifrost.Analyzers/BfiCatalog.cs`, the only file that quotes them.
 
 ```bash
-grep -rhoE '"(AGWF|AONT)[0-9]{3,}"' \
+grep -rhoE '"(AGWF|AONT|BFI)[0-9]{3,}"' \
   src/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs \
   src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs \
+  eng/Bifrost.Analyzers/BfiCatalog.cs \
   | sort | uniq -d
 ```
 
@@ -423,3 +424,58 @@ current_api | grep -P '^static [\w.]+(<[^>]*>)?\(this ' # then flag two adjacent
 ```
 
 Expected: no public extension method, the shape every registration and getting-started call takes, has two adjacent parameters of the same primitive type. `UseBifrostDurableWorkflow(connection, "docs", "messages", "queues", ...)` compiled with the schemas in any order (#441 audit); it takes a `DurableWorkflowSchemas` now. The test lists the signatures it accepts, each with its reason.
+
+## U-10 to U-19: the engineering convention
+
+U-10 to U-19 come from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). The registration checks below apply to the whole group and are filed under U-10. The per-invariant rules are analyzer diagnostics (`BFI*`, active through `eng/Bifrost.Analyzers/scopes.json`) and conformance suites; a rule that the analyzer does not yet enforce for a project is covered by the exception list.
+
+### Check 10.1: Each of U-10 to U-19 states an owner, three answers and a scope
+
+Each prose file `U-10-*.md` to `U-19-*.md` has a non-empty `## Owner` section, a `## Three answers` section with one bullet each for **Construction**, **Compilation** and **Conformance**, and an `## Enforcement scope` section with a **v4.2.0** bullet and a **Second stack** bullet.
+
+Expected: no entry lacks any of them. The test also runs the same check on a deliberately incomplete entry held in the test, and requires that entry to fail.
+
+### Check 10.2: Every Npgsql boundary is converted or listed
+
+The test reads the restored reference closure of every project under `src/` (`obj/project.assets.json`). A project has Npgsql when the closure contains the `Npgsql` package, through a direct reference, a project reference or another package. A project without restore output fails the check. Each such project that names Npgsql in its own source, or in a file that it links in, is either in the workflow path (`src/Bifrost`, `src/Bifrost.Durable`, `src/Bifrost.Server`) or has an entry in `eng/conventions/exceptions.json`. A project that only carries the reference and names no Npgsql symbol runs no SQL of its own. It is reported as soon as its source names Npgsql.
+
+```bash
+grep -lE '"Npgsql/' src/*/obj/project.assets.json
+grep -rlE '\bNpgsql' --include='*.cs' src/<project>
+```
+
+Expected: each listed project is in the workflow path or in `exceptions.json`. Deliberately incomplete lists held in the test must fail the same check: one without the agent session entry, one without the entry of `src/Bifrost.Quartz`, which has Npgsql only through its reference to `Bifrost.Durable`, and one in which `src/Bifrost.Aspire` starts to use Npgsql.
+
+### Check 10.3: No stale exception
+
+The `boundary` of every exception in `eng/conventions/exceptions.json` is an existing path, and its `module` (the accountable owner) resolves inside that boundary: it is the name of a project file there, or a namespace-qualified type that a source file there declares. Each exception has an id, invariants, rules, a module, a reason, a compensating check and an expiry.
+
+Expected: empty. A deliberately stale boundary, a renamed owner type, an owner type in a moved namespace and a project of another boundary, held in the test, must each fail.
+
+### Check 10.4: No exception outlives its release
+
+The `expires` version of every exception is greater than the current product version. The current version is the highest `v*` tag, read the way MinVer reads it.
+
+Expected: empty. A deliberately expired entry held in the test must fail.
+
+### Check 10.5: No exception grows
+
+The test compares `eng/conventions/exceptions.json` with the same file at the base commit (`BASE_SHA`, the first parent of a tested merge, or the merge base with `main`) and at the last release tag. An exception of the baseline grows when its boundary leaves the old boundary, when it gains an invariant or a rule, or when its expiry moves later. Against the last release that has the file, a new id is growth too: the exceptions of a release stay fixed until they expire. A boundary inside the old one, and fewer invariants or rules, are a shrink and pass.
+
+Expected: empty. A deliberately grown list held in the test (wider boundary, new invariant, new rule, later expiry, new id) must fail with one finding for each.
+
+### Per-invariant rules
+
+| Invariant | Mechanical check in v4.2.0 | Manual until the second stack |
+|---|---|---|
+| U-10 | BFI001 for the workflow path | The agent session store (exception) |
+| U-11 | None | BFI002, BFI003 |
+| U-12 | BFI007 for the workflow path | Positions outside the workflow path |
+| U-13 | BFI004 for the workflow path | Provider identities |
+| U-14 | None | BFI006 |
+| U-15 | None | BFI010 |
+| U-16 | BFI005 for the planner, evaluator and canonical codec | Schedule providers and local timeouts |
+| U-17 | BFI001 and BFI004 for the workflow path | Provider receipts |
+| U-18 | None | BFI008 |
+| U-19 | BFI009 for the workflow path | Outcomes outside the workflow path |
+

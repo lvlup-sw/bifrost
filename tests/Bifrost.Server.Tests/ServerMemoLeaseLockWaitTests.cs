@@ -1,0 +1,919 @@
+// =============================================================================
+// <copyright file="ServerMemoLeaseLockWaitTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+using Bifrost.Server.Sdk;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Server.Tests;
+
+/// <summary>
+/// The lease cases of the server memo write, for a carrier lease and for a kernel lease (defect B-14, requirement
+/// DR-17, invariant U-10).
+/// </summary>
+/// <remarks>
+/// A real server runs one step of a real workflow, so the lease is the row that the server wrote: an intent row
+/// for a carrier lease, or the run row with its slot row for a kernel lease. Each case calls the public
+/// <see cref="ServerStepStore.WriteFencedMemoAsync"/> with the lease token of that step, on a store that connects
+/// as a workload role, and checks the returned status, the memo rows and the lease row. The control cases run the
+/// SQL text from before the fix through the same lock-wait case, and that text must insert after the lease
+/// expired. A case fails, and never skips, when the database is missing.
+/// </remarks>
+public sealed class ServerMemoLeaseLockWaitTests
+{
+    private const string FixedStatement = "WITH carrier_lease AS MATERIALIZED (";
+    private const string StatementFromBeforeTheFix = "WITH active_lease AS (";
+    private const string EffectLockStatement = "WITH locked AS MATERIALIZED (";
+    private const string EffectLockStatementFromBeforeTheFix = "AND lease_expires_at > clock_timestamp()";
+    private const string Tenant = "tenant-lease";
+    private const string Scope = "lease-run-1";
+    private const string WorkflowName = "memo-lease-flow";
+
+    private static readonly TimeSpan Lease = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan LongLease = TimeSpan.FromMinutes(5);
+
+    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AMemoWriteWhoseLeaseExpiresDuringTheLockWaitReturnsStaleLeaseAndInsertsNothing(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, Lease);
+        StoredRows before = await bench.ReadRowsAsync();
+
+        LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
+            carrierLease ? "server memo, carrier lease" : "server memo, kernel lease",
+            FixedStatement,
+            async token => (await bench.Store.WriteFencedMemoAsync(bench.Request("during-the-wait"), token)).Status));
+
+        await AssertBlockedUntilTheExpiryPassedAsync(result, FixedStatement, before);
+        await Assert.That(StaleWriteViolations(result.RequireOutcome(), before, await bench.ReadRowsAsync())).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TheMemoSqlFromBeforeTheFixInsertsAfterTheExpiryInTheSameCase(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, Lease);
+        StoredRows before = await bench.ReadRowsAsync();
+
+        LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
+            carrierLease ? "server memo, carrier lease, SQL from before the fix" : "server memo, kernel lease, SQL from before the fix",
+            StatementFromBeforeTheFix,
+            token => bench.RunSqlFromBeforeTheFixAsync(bench.Request("during-the-wait"), token)));
+
+        await AssertBlockedUntilTheExpiryPassedAsync(result, StatementFromBeforeTheFix, before);
+        StoredRows after = await bench.ReadRowsAsync();
+        IReadOnlyList<string> violations = StaleWriteViolations(result.RequireOutcome(), before, after);
+        await Assert.That(violations.Count).IsEqualTo(2).Because("the old text passes each earlier check and then fails the case: " + string.Join(" ", violations));
+        await Assert.That(result.RequireOutcome()).IsEqualTo(LeaseFenceStatus.Applied);
+        await Assert.That(after.Memos.Count).IsEqualTo(before.Memos.Count + 1);
+        await Assert.That(after.Memos).Contains("during-the-wait={\"ok\": true}");
+        await Assert.That(after.Lease).IsEqualTo(before.Lease);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AMemoWriteUnderALiveLeaseInsertsOneMemoAndReplaysIt(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, LongLease);
+        StoredRows before = await bench.ReadRowsAsync();
+
+        var first = await bench.Store.WriteFencedMemoAsync(bench.Request("live"));
+        var replay = await bench.Store.WriteFencedMemoAsync(bench.Request("live", """{"ok":false}"""));
+
+        StoredRows after = await bench.ReadRowsAsync();
+        await Assert.That(first.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        await Assert.That(first.StoredValue!.Value.GetProperty("ok").GetBoolean()).IsTrue();
+        await Assert.That(replay.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        await Assert.That(replay.StoredValue!.Value.GetProperty("ok").GetBoolean()).IsTrue().Because("the first memo of a key wins");
+        await Assert.That(after.Memos.Count).IsEqualTo(before.Memos.Count + 1);
+        await Assert.That(after.Lease).IsEqualTo(before.Lease);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AMemoWriteUnderALeaseThatIsExpiredAtEntryReturnsStaleLeaseAndInsertsNothing(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, LongLease);
+        await bench.ExpireLeaseAsync();
+        StoredRows before = await bench.ReadRowsAsync();
+
+        var written = await bench.Store.WriteFencedMemoAsync(bench.Request("expired"));
+
+        await Assert.That(StaleWriteViolations(written.Status, before, await bench.ReadRowsAsync())).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AMemoWriteAfterAnotherOwnerTookTheLeaseReturnsStaleLeaseAndInsertsNothing(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, LongLease);
+        await bench.ReplaceOwnerAsync();
+        StoredRows before = await bench.ReadRowsAsync();
+
+        var written = await bench.Store.WriteFencedMemoAsync(bench.Request("replaced"));
+
+        await Assert.That(StaleWriteViolations(written.Status, before, await bench.ReadRowsAsync())).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task AMemoWriteWithAWrongGenerationWorkOrScopeInsertsNothing(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, LongLease);
+        StoredRows before = await bench.ReadRowsAsync();
+        ScopedLeaseTokenClaims[] staleClaims =
+        [
+            bench.Claims with { Generation = bench.Claims.Generation + 1 },
+            bench.Claims with { WorkId = Guid.CreateVersion7() },
+            bench.Claims with { InvocationId = Guid.CreateVersion7() },
+            bench.Claims with { LeaseId = Guid.CreateVersion7() },
+            bench.Claims with { Tenant = Tenant + "-other" },
+        ];
+
+        foreach (ScopedLeaseTokenClaims claims in staleClaims)
+        {
+            ServerMemoWriteRequest request = bench.Request("mismatch") with { Tenant = claims.Tenant, LeaseToken = bench.Codec.Mint(claims) };
+            var written = await bench.Store.WriteFencedMemoAsync(request);
+            await Assert.That(StaleWriteViolations(written.Status, before, await bench.ReadRowsAsync())).IsEmpty();
+        }
+
+        var otherEffectScope = await bench.Store.WriteFencedMemoAsync(bench.Request("mismatch") with { EffectScope = Guid.CreateVersion7().ToString("N") });
+        await Assert.That(otherEffectScope.Status).IsEqualTo(LeaseFenceStatus.Forbidden).Because("a token for another effect scope is a wrong scope, not a stale lease");
+        StoredRows after = await bench.ReadRowsAsync();
+        await Assert.That(after.Memos.SequenceEqual(before.Memos)).IsTrue();
+        await Assert.That(after.Lease).IsEqualTo(before.Lease);
+    }
+
+    /// <summary>
+    /// An effect permit whose carrier lease expires while the store waits for the lease row lock is stale and writes
+    /// no review case and no event. The decision of the permit runs under the same lock as its insert.
+    /// </summary>
+    [Test]
+    public async Task AnEffectAuthorizationWhoseLeaseExpiresDuringTheLockWaitReturnsStaleLeaseAndWritesNothing()
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
+        StoredEffects before = await bench.ReadEffectsAsync();
+
+        LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
+            "server effect authorization, carrier lease",
+            EffectLockStatement,
+            async token => (await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("during-the-wait"), token)).Status));
+
+        await AssertEffectBlockedUntilTheExpiryPassedAsync(result, EffectLockStatement, bench);
+        await Assert.That(result.RequireOutcome()).IsEqualTo(LeaseFenceStatus.StaleLease);
+        await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(before);
+    }
+
+    /// <summary>
+    /// Broken control: the lease statement of the effect permit from before the fix checks the expiry in the scan that
+    /// finds the row, so after the same lock wait it still accepts the expired lease. The store inserts the permit
+    /// after an accepted decision, so this acceptance is a write after expiry.
+    /// </summary>
+    [Test]
+    public async Task TheEffectLeaseSqlFromBeforeTheFixAcceptsAnAuthorizationAfterTheExpiryInTheSameCase()
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
+
+        LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
+            "server effect authorization, carrier lease, SQL from before the fix",
+            EffectLockStatementFromBeforeTheFix,
+            bench.RunEffectLeaseSqlFromBeforeTheFixAsync));
+
+        await AssertEffectBlockedUntilTheExpiryPassedAsync(result, EffectLockStatementFromBeforeTheFix, bench);
+        await Assert.That(result.RequireOutcome()).IsEqualTo(LeaseFenceStatus.Applied)
+            .Because("the old text passes each earlier check and then accepts a lease that expired during the wait");
+    }
+
+    /// <summary>
+    /// An effect observation whose carrier lease expires while the store waits for the lease row lock is stale. The
+    /// permit keeps its revision and its missing observation, and no event is appended.
+    /// </summary>
+    [Test]
+    public async Task AnEffectObservationWhoseLeaseExpiresDuringTheLockWaitReturnsStaleLeaseAndWritesNothing()
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
+        var permit = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("observed"));
+        await Assert.That(permit.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        StoredEffects before = await bench.ReadEffectsAsync();
+
+        LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
+            "server effect observation, carrier lease",
+            EffectLockStatement,
+            async token => (await bench.Store.ObserveEffectAsync(bench.ObserveRequest("observed", permit.Response!.PermitId), token)).Status));
+
+        await AssertEffectBlockedUntilTheExpiryPassedAsync(result, EffectLockStatement, bench);
+        await Assert.That(result.RequireOutcome()).IsEqualTo(LeaseFenceStatus.StaleLease);
+        await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(before);
+    }
+
+    /// <summary>
+    /// Broken control for the observation: the same lease statement from before the fix accepts the lease that expired
+    /// during the lock wait, after a permit was granted under the live lease. The store updates the permit after an
+    /// accepted decision, so this acceptance is a write after expiry.
+    /// </summary>
+    [Test]
+    public async Task TheEffectLeaseSqlFromBeforeTheFixAcceptsAnObservationAfterTheExpiryInTheSameCase()
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
+        var permit = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("observed"));
+        await Assert.That(permit.Status).IsEqualTo(LeaseFenceStatus.Applied);
+
+        LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
+            "server effect observation, carrier lease, SQL from before the fix",
+            EffectLockStatementFromBeforeTheFix,
+            bench.RunEffectLeaseSqlFromBeforeTheFixAsync));
+
+        await AssertEffectBlockedUntilTheExpiryPassedAsync(result, EffectLockStatementFromBeforeTheFix, bench);
+        await Assert.That(result.RequireOutcome()).IsEqualTo(LeaseFenceStatus.Applied)
+            .Because("the old text passes each earlier check and then accepts a lease that expired during the wait");
+    }
+
+    /// <summary>An effect permit and its observation under a live carrier lease are applied, as the ordinary control.</summary>
+    [Test]
+    public async Task AnEffectAuthorizationAndObservationUnderALiveLeaseAreApplied()
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
+        StoredEffects before = await bench.ReadEffectsAsync();
+
+        var permit = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("live"));
+        var observed = await bench.Store.ObserveEffectAsync(bench.ObserveRequest("live", permit.Response!.PermitId));
+
+        StoredEffects after = await bench.ReadEffectsAsync();
+        await Assert.That(permit.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        await Assert.That(permit.Response.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+        await Assert.That(observed.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        await Assert.That(after.Cases).IsEqualTo(before.Cases + 1);
+        await Assert.That(after.Events).IsEqualTo(before.Events + 2);
+    }
+
+    /// <summary>An effect permit under a carrier lease that is expired at entry, or that another owner took, is stale and writes nothing.</summary>
+    [Test]
+    public async Task AnEffectAuthorizationUnderAnExpiredOrReplacedLeaseReturnsStaleLeaseAndWritesNothing()
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
+        await bench.ExpireLeaseAsync();
+        StoredEffects before = await bench.ReadEffectsAsync();
+
+        var expired = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("expired"));
+        await bench.ReplaceOwnerAsync();
+        var replaced = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("replaced"));
+
+        await Assert.That(expired.Status).IsEqualTo(LeaseFenceStatus.StaleLease);
+        await Assert.That(replaced.Status).IsEqualTo(LeaseFenceStatus.StaleLease);
+        await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(before);
+    }
+
+    /// <summary>Checks that the effect lease statement was seen blocked on the intent row while the lease was live, and that the holder released after the expiry.</summary>
+    private static async Task AssertEffectBlockedUntilTheExpiryPassedAsync(LockWaitResult<LeaseFenceStatus> result, string statement, MemoBench bench)
+    {
+        StoredRows rows = await bench.ReadRowsAsync();
+        await Assert.That(result.BlockedProcessIds.Count).IsEqualTo(1);
+        await Assert.That(result.BlockedStatements[0]).Contains(statement);
+        await Assert.That(result.BlockedStatements[0]).Contains("FROM bifrost_allocation.intent");
+        await Assert.That(result.LeaseExpiry).IsEqualTo(rows.Lease.ExpiresAt!.Value);
+        await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
+        await Assert.That(result.ExpiryPassedAt).IsGreaterThan(result.LeaseExpiry);
+    }
+
+    /// <summary>
+    /// Checks the facts that come before the verdict: the intended statement was seen blocked by the holder while
+    /// the lease was live, and the holder released only after database time had passed the expiry of the lease row.
+    /// </summary>
+    private static async Task AssertBlockedUntilTheExpiryPassedAsync(LockWaitResult<LeaseFenceStatus> result, string statement, StoredRows before)
+    {
+        await Assert.That(result.BlockedProcessIds.Count).IsEqualTo(1);
+        await Assert.That(result.BlockedStatements[0]).Contains(statement);
+        await Assert.That(result.BlockedStatements[0]).Contains("FROM bifrost_allocation.intent");
+        await Assert.That(result.LeaseExpiry).IsEqualTo(before.Lease.ExpiresAt!.Value);
+        await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
+        await Assert.That(result.ExpiryPassedAt).IsGreaterThan(result.LeaseExpiry);
+    }
+
+    /// <summary>
+    /// Returns what is wrong with a memo write that had no live lease. A correct store returns
+    /// <see cref="LeaseFenceStatus.StaleLease"/> and leaves the memo rows and the lease row as they were.
+    /// </summary>
+    private static IReadOnlyList<string> StaleWriteViolations(LeaseFenceStatus status, StoredRows before, StoredRows after)
+    {
+        List<string> violations = [];
+        if (status != LeaseFenceStatus.StaleLease)
+        {
+            violations.Add($"The write returned {status} and not StaleLease.");
+        }
+
+        if (!after.Memos.SequenceEqual(before.Memos) || after.Lease != before.Lease)
+        {
+            violations.Add($"The stored rows changed from [{string.Join(", ", before.Memos)}] {before.Lease} to [{string.Join(", ", after.Memos)}] {after.Lease}.");
+        }
+
+        return violations;
+    }
+
+    private static CompiledService BuildCompiledService() =>
+        ServiceCompiler.Compile(new ServiceDefinition(
+            ServiceKey: WorkflowName + "-svc",
+            FormatVersion: ServiceCompiler.FormatVersion,
+            Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 16, 16, 1, 16)],
+            Jobs: [],
+            Workflows:
+            [
+                new WorkflowDefinition(
+                    new VersionedKey(WorkflowName, 1),
+                    "secure.state",
+                    "secure-step",
+                    [
+                        new NodeDefinition(
+                            "secure-step",
+                            NodeKind.Step,
+                            [new EdgeDefinition(EdgeKind.Next, "next", "done")],
+                            Function: new BindingReference("secure.run", ["secure.state"], "secure.state")),
+                        new NodeDefinition("done", NodeKind.End, []),
+                    ]),
+            ],
+            Schedules: [],
+            RequiredCapabilities: [],
+            RoleContracts: [],
+            Imports: [])
+        {
+            NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
+        }).Service!;
+
+    private static StateEnvelopeV1 MakeEnvelope(JsonElement payload) =>
+        new()
+        {
+            SchemaId = "secure.state",
+            SchemaVersion = 1,
+            Digest = ServerStepStore.ComputePrefixedSha256(payload),
+            Encoding = "inline",
+            MaxInlineBytes = 262_144,
+            Payload = payload,
+        };
+
+    private static ByteArrayContent JsonContent<T>(T value)
+    {
+        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(value, WireOptions));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
+    /// <summary>
+    /// The memo statement of <see cref="ServerStepStore"/> as it was before the fix of B-14. Each lease form checks
+    /// the expiry in the scan that finds the row, which is before the row lock, so a lease that expires during the
+    /// lock wait still authorizes the insert. It stays here as the deliberately broken implementation.
+    /// </summary>
+    private static class SqlFromBeforeTheFix
+    {
+        /// <summary>The lease statement of the effect permit and observation before the fix, with the expiry in the scan.</summary>
+        public const string LockActiveLease = """
+            SELECT 1
+            FROM bifrost_allocation.intent
+            WHERE tenant = $1
+              AND invocation_id = $2
+              AND generation = $3
+              AND work_id = $4
+              AND lease_id = $5
+              AND outcome_kind IS NULL
+              AND lease_expires_at > clock_timestamp()
+            FOR NO KEY UPDATE
+            """;
+
+        public const string FencedWriteMemo = """
+            WITH active_lease AS (
+                SELECT ok
+                FROM (
+                    SELECT 1 AS ok
+                    FROM bifrost_allocation.intent
+                    WHERE tenant = $1
+                      AND invocation_id = $2
+                      AND generation = $3
+                      AND work_id = $4
+                      AND lease_id = $5
+                      AND outcome_kind IS NULL
+                      AND lease_expires_at > clock_timestamp()
+                    FOR SHARE
+                ) AS carrier_lease
+                UNION ALL
+                SELECT ok
+                FROM (
+                    SELECT 1 AS ok
+                    FROM bifrost_server.workflow_slot AS s
+                    JOIN bifrost_server.workflow_run AS wr
+                      ON wr.tenant = s.tenant
+                     AND wr.workflow_name = s.workflow_name
+                     AND wr.workflow_version = s.workflow_version
+                     AND wr.scope = s.scope
+                    WHERE s.tenant = $1
+                      AND s.work_id = $4
+                      AND s.invocation_id = $2
+                      AND wr.active_work_id = s.work_id
+                      AND wr.generation = $3
+                      AND wr.status = 'Running'
+                      AND wr.lease_id = $5
+                      AND wr.lease_expires_at > clock_timestamp()
+                    FOR SHARE OF wr
+                ) AS kernel_lease
+            ),
+            inserted AS (
+                INSERT INTO bifrost_effects.attempt_step_memo (tenant, effect_scope, step_key, schema_id, payload)
+                SELECT $1, $6, $7, $8, $9::jsonb
+                FROM active_lease
+                ON CONFLICT (tenant, effect_scope, step_key) DO NOTHING
+                RETURNING payload::text AS payload_text, schema_id
+            ),
+            existing AS (
+                SELECT m.payload::text AS payload_text, m.schema_id
+                FROM bifrost_effects.attempt_step_memo AS m
+                WHERE m.tenant = $1
+                  AND m.effect_scope = $6
+                  AND m.step_key = $7
+                  AND EXISTS (SELECT 1 FROM active_lease)
+            )
+            SELECT
+                EXISTS (SELECT 1 FROM active_lease),
+                COALESCE((SELECT payload_text FROM inserted), (SELECT payload_text FROM existing)),
+                CASE
+                    WHEN EXISTS (SELECT 1 FROM inserted) THEN (SELECT schema_id FROM inserted)
+                    ELSE (SELECT schema_id FROM existing)
+                END,
+                CASE WHEN (SELECT schema_id FROM existing) = 'bifrost:operation-quota.v1' AND length($6) = 32 THEN EXISTS (
+                    SELECT 1 FROM bifrost_effects.attempt_step_memo
+                    WHERE tenant = $1 AND effect_scope = '' AND step_key = 'bind:' || $6 || ':' || $7
+                ) ELSE false END
+            """;
+    }
+
+    /// <summary>The effect rows of the tenant: the review cases with their revision and observation, and the event count.</summary>
+    private sealed record StoredEffects(long Cases, long Events, string Revisions);
+
+    /// <summary>The lease of the step as the server stored it: its owner and its expiry.</summary>
+    private sealed record LeaseRow(Guid? LeaseId, DateTimeOffset? ExpiresAt);
+
+    /// <summary>The rows that a memo write can change or depends on. A case compares them before and after a write.</summary>
+    private sealed record StoredRows(IReadOnlyList<string> Memos, LeaseRow Lease);
+
+    private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await this.App.StopAsync();
+            await this.App.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// One private database, a server and a worker, with one step of one run in flight. The step holds a carrier
+    /// lease or a kernel lease until the bench is disposed. The store of the bench connects as a workload role.
+    /// </summary>
+    private sealed class MemoBench : IAsyncDisposable
+    {
+        private readonly string adminConnectionString;
+        private readonly string databaseName;
+        private readonly string ownerConnectionString;
+        private readonly bool carrierLease;
+        private readonly RunningApp worker;
+        private readonly RunningApp server;
+        private readonly TaskCompletionSource<bool> releaseStep;
+        private readonly LockWaitWorkloadRole role;
+        private readonly NpgsqlDataSource workload;
+        private readonly string leaseToken;
+
+        private MemoBench(
+            string adminConnectionString,
+            string databaseName,
+            string ownerConnectionString,
+            bool carrierLease,
+            RunningApp worker,
+            RunningApp server,
+            TaskCompletionSource<bool> releaseStep,
+            LockWaitWorkloadRole role,
+            ServerLeaseTokenCodec codec,
+            string leaseToken,
+            ScopedLeaseTokenClaims claims)
+        {
+            this.adminConnectionString = adminConnectionString;
+            this.databaseName = databaseName;
+            this.ownerConnectionString = ownerConnectionString;
+            this.carrierLease = carrierLease;
+            this.worker = worker;
+            this.server = server;
+            this.releaseStep = releaseStep;
+            this.role = role;
+            this.workload = NpgsqlDataSource.Create(role.ConnectionString);
+            this.Codec = codec;
+            this.leaseToken = leaseToken;
+            this.Claims = claims;
+            this.Store = new ServerStepStore(this.workload, codec);
+        }
+
+        public ServerStepStore Store { get; }
+
+        public ServerLeaseTokenCodec Codec { get; }
+
+        public ScopedLeaseTokenClaims Claims { get; }
+
+        private string LeaseRowSql => this.carrierLease
+            ? $"FROM bifrost_allocation.intent WHERE tenant = '{Tenant}' AND work_id = '{this.Claims.WorkId}'"
+            : $"FROM bifrost_server.workflow_run WHERE tenant = '{Tenant}' AND scope = '{Scope}'";
+
+        public static async Task<MemoBench> StartAsync(bool carrierLease, TimeSpan stepLease)
+        {
+            string baseConnectionString = LockWaitHarness.RequireConnectionString();
+            string databaseName = "memo_lease_" + Guid.NewGuid().ToString("N");
+            string admin = new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString;
+            await ExecuteAsync(admin, $"CREATE DATABASE \"{databaseName}\"");
+            string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName }.ConnectionString;
+            byte[] leaseKey = RandomNumberGenerator.GetBytes(32);
+            byte[] transportKey = RandomNumberGenerator.GetBytes(32);
+            var entered = new TaskCompletionSource<(string LeaseToken, string EffectScope)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RunningApp? worker = null;
+            RunningApp? server = null;
+            LockWaitWorkloadRole? role = null;
+            try
+            {
+                worker = await StartWorkerAsync(transportKey, entered, release);
+                server = await StartServerAsync(owner, leaseKey, transportKey, stepLease);
+                worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
+                server.App.Services.GetRequiredService<ServerWorkflowRuntime>().AdmitThroughAllocatorOnly = carrierLease;
+                role = await LockWaitWorkloadRole.CreateAsync(owner, "bifrost_allocation", "bifrost_server", "bifrost_effects");
+                await StartRunAsync(server.BaseUri, worker.BaseUri);
+                (string token, string effectScope) = await entered.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+
+                var codec = new ServerLeaseTokenCodec(leaseKey);
+                if (!codec.TryValidate(token, DateTimeOffset.UtcNow, out ScopedLeaseTokenClaims? claims, out _) || claims is null || claims.EffectScope != effectScope)
+                {
+                    throw new LockWaitHarnessException("The step did not get a valid lease token.");
+                }
+
+                return new MemoBench(admin, databaseName, owner, carrierLease, worker, server, release, role, codec, token, claims);
+            }
+            catch
+            {
+                release.TrySetResult(true);
+                if (role is not null)
+                {
+                    await role.DisposeAsync();
+                }
+
+                if (server is not null)
+                {
+                    await server.DisposeAsync();
+                }
+
+                if (worker is not null)
+                {
+                    await worker.DisposeAsync();
+                }
+
+                await ExecuteAsync(admin, $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)");
+                throw;
+            }
+        }
+
+        /// <summary>Builds the lock-wait case of the memo write: the holder locks the lease row and changes nothing.</summary>
+        public LockWaitCase<LeaseFenceStatus> Case(string name, string statement, Func<CancellationToken, Task<LeaseFenceStatus>> write) =>
+            new()
+            {
+                Name = name,
+                ConnectionString = this.role.ConnectionString,
+                HolderSql = $"SELECT 1 {this.LeaseRowSql} FOR UPDATE",
+                LeaseExpirySql = $"SELECT lease_expires_at {this.LeaseRowSql}",
+                BlockedStatement = statement,
+                Release = LockWaitRelease.Rollback,
+                Write = write,
+            };
+
+        public ServerMemoWriteRequest Request(string stepKey, string valueJson = """{"ok":true}""") =>
+            new()
+            {
+                Tenant = Tenant,
+                EffectScope = this.Claims.EffectScope,
+                LeaseToken = this.leaseToken,
+                StepKey = stepKey,
+                Value = JsonDocument.Parse(valueJson).RootElement.Clone(),
+            };
+
+        /// <summary>Runs the statement from before the fix, with the parameters that the store binds, as the workload role.</summary>
+        public async Task<LeaseFenceStatus> RunSqlFromBeforeTheFixAsync(ServerMemoWriteRequest request, CancellationToken cancellationToken)
+        {
+            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync(cancellationToken);
+            await using NpgsqlCommand command = new(SqlFromBeforeTheFix.FencedWriteMemo, connection);
+            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.Claims.Tenant });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.InvocationId });
+            command.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlDbType.Bigint, TypedValue = this.Claims.Generation });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.WorkId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { NpgsqlDbType = NpgsqlDbType.Uuid, TypedValue = this.Claims.LeaseId });
+            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = this.Claims.EffectScope });
+            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = request.StepKey });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = ((JsonElement)request.Value!).GetRawText() });
+            await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken) && reader.GetBoolean(0) ? LeaseFenceStatus.Applied : LeaseFenceStatus.StaleLease;
+        }
+
+        public EffectAuthorizeRequestV1 AuthorizeRequest(string effectKey) =>
+            new()
+            {
+                ProtocolVersion = "1.0",
+                Tenant = Tenant,
+                InvocationId = this.Claims.InvocationId.ToString("D"),
+                WorkId = this.Claims.WorkId.ToString("D"),
+                EffectScope = this.Claims.EffectScope,
+                LeaseToken = this.leaseToken,
+                EffectKey = effectKey,
+                Resource = "lease.effects",
+                PayloadDigest = ServerStepStore.ComputePrefixedSha256(JsonDocument.Parse("""{"effect":1}""").RootElement.Clone()),
+            };
+
+        public EffectObserveRequestV1 ObserveRequest(string effectKey, string permitId) =>
+            new()
+            {
+                ProtocolVersion = "1.0",
+                Tenant = Tenant,
+                InvocationId = this.Claims.InvocationId.ToString("D"),
+                WorkId = this.Claims.WorkId.ToString("D"),
+                EffectScope = this.Claims.EffectScope,
+                LeaseToken = this.leaseToken,
+                PermitId = permitId,
+                EffectKey = effectKey,
+                Outcome = EffectObservationDispositionV1.Applied,
+                Observation = new { ok = true },
+            };
+
+        /// <summary>
+        /// Runs the effect lease statement from before the fix, with the parameters that the store binds, as the
+        /// workload role, in its own transaction. It returns <see cref="LeaseFenceStatus.Applied"/> when the statement
+        /// accepts the lease, which is when the store goes on to write the permit or the observation.
+        /// </summary>
+        public async Task<LeaseFenceStatus> RunEffectLeaseSqlFromBeforeTheFixAsync(CancellationToken cancellationToken)
+        {
+            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync(cancellationToken);
+            await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using NpgsqlCommand command = new(SqlFromBeforeTheFix.LockActiveLease, connection, transaction);
+            command.Parameters.AddWithValue(this.Claims.Tenant);
+            command.Parameters.AddWithValue(this.Claims.InvocationId);
+            command.Parameters.AddWithValue(this.Claims.Generation);
+            command.Parameters.AddWithValue(this.Claims.WorkId);
+            command.Parameters.AddWithValue(this.Claims.LeaseId);
+            bool accepted;
+            await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                accepted = await reader.ReadAsync(cancellationToken);
+            }
+
+            await transaction.RollbackAsync(cancellationToken);
+            return accepted ? LeaseFenceStatus.Applied : LeaseFenceStatus.StaleLease;
+        }
+
+        public async Task<StoredEffects> ReadEffectsAsync()
+        {
+            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync();
+            await using NpgsqlCommand command = new(
+                """
+                SELECT
+                    (SELECT count(*) FROM bifrost_effects.review_case WHERE tenant = $1),
+                    (SELECT count(*) FROM bifrost_effects.event WHERE tenant = $1),
+                    (SELECT coalesce(string_agg(item_key || ':' || revision || ':' || coalesce(observation::text, '-'), ',' ORDER BY item_key), '')
+                     FROM bifrost_effects.review_case WHERE tenant = $1)
+                """,
+                connection);
+            command.Parameters.AddWithValue(Tenant);
+            await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            return new StoredEffects(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2));
+        }
+
+        public async Task<StoredRows> ReadRowsAsync()
+        {
+            await using NpgsqlConnection connection = await this.workload.OpenConnectionAsync();
+            List<string> memos = [];
+            await using (NpgsqlCommand memoCommand = new(
+                "SELECT step_key || '=' || payload::text FROM bifrost_effects.attempt_step_memo ORDER BY tenant, effect_scope, step_key",
+                connection))
+            await using (NpgsqlDataReader memoReader = await memoCommand.ExecuteReaderAsync())
+            {
+                while (await memoReader.ReadAsync())
+                {
+                    memos.Add(memoReader.GetString(0));
+                }
+            }
+
+            await using NpgsqlCommand leaseCommand = new($"SELECT lease_id, lease_expires_at {this.LeaseRowSql}", connection);
+            await using NpgsqlDataReader leaseReader = await leaseCommand.ExecuteReaderAsync();
+            if (!await leaseReader.ReadAsync())
+            {
+                throw new LockWaitHarnessException("The step has no lease row of the expected form.");
+            }
+
+            return new StoredRows(memos, new LeaseRow(
+                await leaseReader.IsDBNullAsync(0) ? null : leaseReader.GetGuid(0),
+                await leaseReader.IsDBNullAsync(1) ? null : leaseReader.GetFieldValue<DateTimeOffset>(1)));
+        }
+
+        /// <summary>Moves the expiry of the lease into the past, as when the owner stopped renewing it.</summary>
+        public Task ExpireLeaseAsync() => ExecuteAsync(
+            this.ownerConnectionString,
+            this.carrierLease
+                ? $"UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = '{Tenant}' AND work_id = '{this.Claims.WorkId}'"
+                : $"UPDATE bifrost_server.workflow_run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE tenant = '{Tenant}' AND scope = '{Scope}'");
+
+        /// <summary>Gives the lease row a new owner with a live lease, as a takeover does.</summary>
+        public Task ReplaceOwnerAsync() => ExecuteAsync(
+            this.ownerConnectionString,
+            this.carrierLease
+                ? $"UPDATE bifrost_allocation.intent SET lease_id = gen_random_uuid(), lease_expires_at = clock_timestamp() + interval '5 minutes' WHERE tenant = '{Tenant}' AND work_id = '{this.Claims.WorkId}'"
+                : $"UPDATE bifrost_server.workflow_run SET lease_id = gen_random_uuid(), lease_expires_at = clock_timestamp() + interval '5 minutes' WHERE tenant = '{Tenant}' AND scope = '{Scope}'");
+
+        public async ValueTask DisposeAsync()
+        {
+            this.releaseStep.TrySetResult(true);
+            await this.workload.DisposeAsync();
+            await this.server.DisposeAsync();
+            await this.worker.DisposeAsync();
+            await this.role.DisposeAsync();
+            using (NpgsqlConnection pooled = new(this.ownerConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
+            await ExecuteAsync(this.adminConnectionString, $"DROP DATABASE IF EXISTS \"{this.databaseName}\" WITH (FORCE)");
+        }
+
+        private static async Task<RunningApp> StartWorkerAsync(
+            byte[] transportKey,
+            TaskCompletionSource<(string LeaseToken, string EffectScope)> entered,
+            TaskCompletionSource<bool> release)
+        {
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
+            builder.Services.AddBifrostHandlerSdk(
+                options =>
+                {
+                    options.DeploymentName = "memo-lease-dep";
+                    options.TransportSigningKey = transportKey;
+                },
+                registry => registry
+                    .AddPortableServiceJson(BuildCompiledService().PortableJson)
+                    .AddWorkflowEvaluator(WorkflowName, 1, "secure.state", 1, (item, _) => ValueTask.FromResult(
+                        item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart
+                            ? new BindingEvaluateResultV1
+                            {
+                                ItemId = item.ItemId,
+                                Succeeded = true,
+                                Continuation = new SpeculativeContinuationV1
+                                {
+                                    ExpectedRunRevision = 0,
+                                    NextState = item.CurrentState!,
+                                    NextNode = "step-1",
+                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                    NextDispatch = new StagedDispatchIntentV1
+                                    {
+                                        JobName = "memo-lease-step",
+                                        JobVersion = 1,
+                                        Request = new { v = 1 },
+                                        RequestSchemaId = "secure.req",
+                                        OperationKey = "op-memo-lease",
+                                        DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                                    },
+                                },
+                            }
+                            : new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false }))
+                    .AddJobHandler<JsonElement, JsonElement>("memo-lease-step", 1, async (context, input, cancellationToken) =>
+                    {
+                        entered.TrySetResult((context.LeaseToken, context.EffectScope));
+                        await release.Task.WaitAsync(cancellationToken);
+                        context.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = context.ContinuationContext!.ExpectedRunRevision,
+                            NextState = MakeEnvelope(JsonSerializer.SerializeToElement(new { v = 2 }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        });
+                        return input;
+                    }));
+            var app = builder.Build();
+            app.MapBifrostHandlerSdk();
+            await app.StartAsync();
+            return new RunningApp(app, new Uri(app.Urls.First()));
+        }
+
+        private static async Task<RunningApp> StartServerAsync(string connectionString, byte[] leaseKey, byte[] transportKey, TimeSpan stepLease)
+        {
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
+            builder.Services
+                .AddAuthentication("TestBearer")
+                .AddScheme<AuthenticationSchemeOptions, TenantBearerHandler>("TestBearer", _ => { });
+            builder.Services.AddAuthorization();
+            builder.Services.AddBifrostServer(connectionString, options =>
+            {
+                options.DefaultPoolCapacity = 16;
+                options.AttachPollInterval = TimeSpan.FromMilliseconds(15);
+                options.LeaseSigningKey = leaseKey;
+                options.HandlerTransportSigningKey = transportKey;
+                options.RequireAuthenticatedCalls = true;
+                options.AllowTenantHeaderFallback = false;
+                options.TenantClaimType = "bifrost:tenant";
+                options.StepLeaseDuration = stepLease;
+                options.EnableBackgroundRecovery = false;
+            });
+            var app = builder.Build();
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapBifrostServer();
+            await app.StartAsync();
+            return new RunningApp(app, new Uri(app.Urls.First()));
+        }
+
+        private static async Task StartRunAsync(Uri serverBaseUri, Uri workerBaseUri)
+        {
+            using var client = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }, disposeHandler: true)
+            {
+                BaseAddress = serverBaseUri,
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Tenant);
+            using var registered = await client.PostAsync(
+                "/bifrost/v1/deployments",
+                JsonContent(new ServerRegisterDeploymentRequest { DeploymentId = "memo-lease-dep", BaseUri = workerBaseUri }));
+            using var started = await client.PostAsync(
+                "/bifrost/v1/workflows:start",
+                JsonContent(new ServerWorkflowStartRequest
+                {
+                    WorkflowName = WorkflowName,
+                    WorkflowVersion = 1,
+                    Scope = Scope,
+                    DeploymentId = "memo-lease-dep",
+                    InitialState = MakeEnvelope(JsonSerializer.SerializeToElement(new { v = 0 }, WireOptions)),
+                }));
+            if (registered.StatusCode != HttpStatusCode.Created || started.StatusCode != HttpStatusCode.Created)
+            {
+                throw new LockWaitHarnessException($"The server did not start the run: deployment {registered.StatusCode}, start {started.StatusCode}.");
+            }
+        }
+
+        private static async Task ExecuteAsync(string connectionString, string sql)
+        {
+            await using NpgsqlConnection connection = new(connectionString);
+            await connection.OpenAsync();
+            await using NpgsqlCommand command = new(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    /// <summary>Authenticates a bearer token as the tenant that the token names.</summary>
+    private sealed class TenantBearerHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            string raw = this.Request.Headers.Authorization.ToString();
+            if (!raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var identity = new ClaimsIdentity(
+                [new Claim(ClaimTypes.Name, "lease-case"), new Claim("bifrost:tenant", raw["Bearer ".Length..].Trim())],
+                "TestBearer");
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), "TestBearer")));
+        }
+    }
+}

@@ -196,8 +196,14 @@ public sealed partial class WorkflowCoordinatorTests
                 if (outcome.Disposition == SupervisorDisposition.Throttled) continue;
                 await Assert.That(outcome.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
                 var saved = await fixture.ReadSupervisorLaunchAsync(outcome.LaunchId!.Value);
-                var delay = saved.GetProperty("RetryAt").GetDateTimeOffset() - await DatabaseNowAsync(fixture);
-                if (delay > TimeSpan.Zero) await Task.Delay(delay, token);
+                var retryAt = saved.GetProperty("RetryAt").GetDateTimeOffset();
+                var now = await DatabaseNowAsync(fixture);
+                while (now < retryAt)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling((retryAt - now).TotalMilliseconds)), token);
+                    now = await DatabaseNowAsync(fixture);
+                }
+
                 current = await supervisor.ClaimAsync(current.Address, current.WorkId, token)
                     ?? throw new InvalidOperationException("Expected a due deferred claim.");
             }

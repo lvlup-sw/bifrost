@@ -308,4 +308,368 @@ invariants:
         method or options type that does not follow the audit design's D1-D11
         criteria (name the BCL or ecosystem API it should mirror)? Cite the
         offending file + line.
+
+  - id: U-10
+    dimension: current-owner-mutation
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+      - src/Bifrost.Agents.AgentFramework.Npgsql/**
+    summary: >
+      Owner: The store that holds the protected resource: the allocator for
+      intents and carriers, the workflow kernel for runs, the session store for
+      agent turns, the server step store for memos and effects. A write to
+      protected state (a lease, a claim, a generation, a revision, a turn token)
+      goes through one store operation that locks the row, checks the expected
+      claim and samples storage time once. A caller supplies a claim, never an
+      expiry, a skip-fence flag or a bare identifier. A stale claim writes
+      nothing: no journal entry, counter, cursor, memo, attempt or wake.
+      Enforcement in v4.2.0: The lease suite covers the direct carrier, the kernel
+      run, the agent session lease and the server memo. BFI001 is active for the
+      workflow path: the kernel stores in `Bifrost.Durable` and `Bifrost.Server`.
+      The agent session store is a recorded exception to BFI001 until 4.3.0; the
+      lease cases of task 0.3 are its compensating check.
+    references:
+      - docs/architecture/invariants/U-10-only-a-current-owner-mutates-protected-state.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs
+      - src/Bifrost.Server/ServerStepStore.cs
+      - src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add or change a write to a lease, claim, generation, revision
+        or turn token outside the store operation that owns it, accept an expiry or
+        current time from the caller, check the lease before taking the row lock, or
+        turn a stale result into a retry, timeout or authorization error? Cite the
+        offending file + line.
+
+  - id: U-11
+    dimension: committed-effects-only
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+    summary: >
+      Owner: The transaction owner: the code that opened the transaction, or the
+      caller that enlisted the participant. Only the owner issues the commit
+      receipt that a publisher accepts. A notification, delivery, acknowledgement
+      or other effect that leaves a transaction exists only after the commit that
+      owns it. An enlisted participant stages work and never commits, rolls back
+      or extracts the transaction. A lost commit acknowledgement is reconciled by
+      the original identity, never by minting a replacement. Enforcement in
+      v4.2.0: The transaction suite covers owned, enlisted and batched
+      transactions. BFI002 and BFI003 are not active; the C# type restrictions and
+      the suite carry the invariant for the workflow path.
+    references:
+      - docs/architecture/invariants/U-11-only-committed-changes-escape.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable/Workflow/WorkflowTransactionContext.cs
+      - src/Bifrost.Durable/Workflow/WorkflowTransactions.CallerOwned.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff publish, dispatch or acknowledge from a staging path before
+        the owning commit, give an enlisted participant a way to commit, roll back
+        or extract the native transaction, create a CommitReceipt outside the commit
+        owner, or reissue a command after an unknown commit without looking up the
+        original identity? Cite the offending file + line.
+
+  - id: U-12
+    dimension: durable-recovery
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+    summary: >
+      Owner: The transition and recovery owner: the kernel transition that writes
+      the position, and the recovery sweep that discovers it. Every durable
+      position (queued, executing, sleeping, awaiting a signal or approval,
+      awaiting a child or effect, paused, registration interrupted) is committed
+      with the evidence that a fresh host needs to find the next action. A
+      position without that evidence, or without a binding for persistence,
+      discovery and recovery, does not build. Enforcement in v4.2.0: BFI007 is
+      active for the workflow path. The recovery suite covers the server, the
+      embedded host, the supervisor and managed recovery. The lifecycle cases for
+      kernel lanes and sweepers apply.
+    references:
+      - docs/architecture/invariants/U-12-every-durable-nonterminal-state-has-a-recovery-path.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable/Workflow/DurableCoordinator.Sleep.cs
+      - docs/architecture/kernel-v1.md
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add a durable position, wait or parked state without committed
+        evidence, a discovery path that works with empty local queues, and a
+        recovery action bound to the same revision? Can an old generation or
+        callback consume a new obligation, or does a failed evaluation clear
+        evidence? Cite the offending file + line.
+
+  - id: U-13
+    dimension: identity-lifetime
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+      - src/Bifrost/**
+    summary: >
+      Owner: The domain that issues the identity: it owns the constructor, the
+      primitive extraction and the rules for what changes on retry, handoff and
+      rerun. Each identifier has one scope and one lifetime. A historical
+      reference is not an active command. Identifiers of different kinds are
+      different types, so swapping them does not compile, and `default`, empty and
+      malformed values are rejected at ingress and on storage reads. Enforcement
+      in v4.2.0: BFI004 is active for the workflow path. The workflow and replay
+      suites check identity across retry, carrier handoff and rerun.
+    references:
+      - docs/architecture/invariants/U-13-identities-describe-one-lifetime-and-scope.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff pass a bare string, Guid or long where a protected boundary
+        needs a typed identity, add an implicit conversion between identifiers, let
+        a history result drive a stop, renewal or write, accept default or empty
+        identities, or change which identifiers survive a retry, handoff or rerun
+        without updating the identity table? Cite the offending file + line.
+
+  - id: U-14
+    dimension: admission-conservation
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+      - src/Bifrost.Infrastructure/**
+    summary: >
+      Owner: The owner of the physical budget: the allocator and kernel pools for
+      durable work, the local pool for in-process work, the budget guard for
+      spending. Each physical budget has one admission owner. Execution takes a
+      reservation or runs inside that owner. Reserved and active units stay
+      disjoint, nonnegative and within the effective limit. Each accepted
+      reservation is transferred to active use, durably queued or released exactly
+      once, including on cancellation and late callbacks. Enforcement in v4.2.0:
+      The admission suite covers the PostgreSQL allocator and the kernel pools.
+      BFI006 is not active.
+    references:
+      - docs/architecture/invariants/U-14-admission-conserves-resources.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable.EntityFrameworkCore/ProducerAdmission.cs
+      - tests/Bifrost.Concurrency.Tests/GeneratedQueueInvariantTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff execute or dispatch work in a capacity-managed component
+        without a reservation, add a route that charges a slot twice or releases it
+        twice, count pending starts before taking the pool lock, or use a budget
+        estimate as spending authority? Cite the offending file + line.
+
+  - id: U-15
+    dimension: provider-conformance
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Testing/**
+      - src/Bifrost.WorkerRunner.Testing/**
+      - src/Bifrost.Durable/**
+    summary: >
+      Owner: The provider and the contract owner: the provider implements each
+      capability it declares, and the contract owner names the scenarios that
+      prove it. A provider declares the capabilities it supports as narrow
+      interfaces with required members and named behavioral contracts. A required
+      operation has no silent fallback. An unsupported combination is rejected at
+      registration or startup. The test oracle is independent of the engines it
+      checks. Enforcement in v4.2.0: The workflow suite compares the local,
+      embedded kernel and server hosts with an independent expected model. BFI010
+      is not active.
+    references:
+      - docs/architecture/invariants/U-15-providers-conform-to-advertised-capabilities.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.WorkerRunner.Testing/WorkerIsolationConformance.cs
+      - src/Bifrost.Testing/ControlledDelivery.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add or change a provider, backend or optional capability
+        without required members and named scenarios, add a silent fallback for a
+        required operation, accept an unsupported combination at startup, or check
+        an engine only against another engine? Cite the offending file + line.
+
+  - id: U-16
+    dimension: time-sources
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost/**
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+    summary: >
+      Owner: The planner, host or store that makes the decision. Live ownership
+      commands accept no caller-supplied instant. Each time decision uses its
+      designated clock: the storage clock for leases and live eligibility, an
+      explicit calendar instant for schedules, a recorded instant for workflow
+      replay, an injected `TimeProvider` for local timeouts, and the host clock
+      for telemetry only. Deterministic code reads no ambient clock and no ambient
+      entropy. Enforcement in v4.2.0: BFI005 is active for the planner, the
+      evaluator and the canonical codec. The lease and replay suites sample time
+      at the correct decision point.
+    references:
+      - docs/architecture/invariants/U-16-each-time-decision-has-one-source.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost/Execution/Continuation/ContinuationPlanner.cs
+      - src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff read DateTime.UtcNow, DateTimeOffset.UtcNow, Guid.NewGuid,
+        Random or another ambient source in a planner, evaluator or codec, accept a
+        caller-supplied now on a lease or admission command, or use a host clock to
+        decide a mutation? Cite the offending file + line.
+
+  - id: U-17
+    dimension: replay-intent
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+      - src/Bifrost.Durable.RabbitMQ/**
+    summary: >
+      Owner: The request codec and the receipt store that persists the decision
+      with its effects. A request that can be replayed declares one deduplication
+      policy: identity-only or content-checked. A content-checked request carries
+      one immutable object that binds scope, key, version, normalized payload and
+      fingerprint. An exact replay returns the original decision, a changed
+      payload under the same identity is a conflict, and an ambiguous commit is
+      reconciled and never replaced with a new key. Enforcement in v4.2.0: The
+      replay suite covers starts, signals, approvals and HTTP. The terminal relay
+      of the delivery suite applies.
+    references:
+      - docs/architecture/invariants/U-17-replays-preserve-intent.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable/Workflow/CanonicalJsonDigest.cs
+      - src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff accept a replayable request without declaring identity-only or
+        content-checked deduplication, omit the fingerprint on a content-checked
+        request, return success for changed content under an existing identity, or
+        mint a new key after an ambiguous commit? Cite the offending file + line.
+
+  - id: U-18
+    dimension: lifecycle-ownership
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+      - src/Bifrost.WorkerRunner.Hosting/**
+    summary: >
+      Owner: The host lifecycle owner: the component that tracks launched tasks
+      and revokes the current generation on stop. Background work starts and stops
+      under a lifecycle owner. Only the running view admits work. On stop, the
+      owner revokes the running generation, stops new admissions, starts a bounded
+      drain and signals tracked tasks. An old reference or callback cannot act on
+      a replacement generation or touch a disposed resource. Enforcement in
+      v4.2.0: The lifecycle suite covers kernel lanes, sweepers, wake listeners
+      and step sessions. BFI008 is not active.
+    references:
+      - docs/architecture/invariants/U-18-lifecycle-owners-control-background-work.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost.Durable/Workflow/DurableHostResources.cs
+      - tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff start a timer, loop or task outside its lifecycle owner, admit
+        work through a draining view, let a stale callback act on a replacement
+        generation, or dispose a primitive that a pending callback still uses? Cite
+        the offending file + line.
+
+  - id: U-19
+    dimension: closed-outcomes
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - src/Bifrost/**
+      - src/Bifrost.Durable/**
+      - src/Bifrost.Server/**
+    summary: >
+      Owner: The domain that defines the transition and its legal outcomes. An
+      outcome carries exactly the data its valid operations need. A finite set of
+      outcomes is a closed type with a required `Match` or visitor, so adding a
+      case breaks every consumer at compile time. Contradictory external values
+      are rejected at the adapter and never enter the normalized model.
+      Enforcement in v4.2.0: BFI009 is active for the workflow path. The 15
+      results of the kernel protocol and the decision failures of the planner are
+      closed types with a required match.
+    references:
+      - docs/architecture/invariants/U-19-state-determines-available-operations.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
+      - eng/conventions/exceptions.json
+      - src/Bifrost/Execution/Continuation/ContinuationPlanner.cs
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff add an outcome as a flag or optional field instead of a closed
+        case, consume a protected outcome with a catch-all switch or default, accept
+        a contradictory external value, or treat an unknown commit as a new request?
+        Cite the offending file + line.
 ---

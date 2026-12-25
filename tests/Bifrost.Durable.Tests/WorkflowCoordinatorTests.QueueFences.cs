@@ -195,7 +195,7 @@ public sealed partial class WorkflowCoordinatorTests
         }, new() { WorkerCount = 1, PrefetchPerWorker = 1, MaxGrantBatchSize = 2, EnableListenNotifyWake = false });
         var running = dispatcher.RunAsync(stop.Token);
         string marker = Path.Combine(folder, "worker-" + replica.Index);
-        while (!File.Exists(Path.Combine(folder, "release")))
+        while (!File.Exists(Path.Combine(folder, "release")) || dispatcher.AvailableDirectSlots <= 0)
         {
             if (running.IsCompleted) await running;
             await Task.Delay(20, token);

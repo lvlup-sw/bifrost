@@ -1,0 +1,60 @@
+{
+  "rules": {
+    "BFI001": {
+      "projects": [],
+      "restrictions": [
+        {
+          "symbols": [
+            "Npgsql.NpgsqlCommand",
+            "Npgsql.NpgsqlBatch",
+            "Npgsql.NpgsqlBatchCommand",
+            "Npgsql.NpgsqlDataSource.CreateCommand",
+            "Npgsql.NpgsqlDataSource.CreateBatch",
+            "Npgsql.NpgsqlConnection.CreateCommand",
+            "Npgsql.NpgsqlConnection.CreateBatch",
+            "System.Data.Common.DbCommand.ExecuteNonQuery",
+            "System.Data.Common.DbCommand.ExecuteNonQueryAsync",
+            "System.Data.Common.DbCommand.ExecuteReader",
+            "System.Data.Common.DbCommand.ExecuteReaderAsync",
+            "System.Data.Common.DbCommand.ExecuteScalar",
+            "System.Data.Common.DbCommand.ExecuteScalarAsync"
+          ],
+          "owners": [],
+          "entryPoint": "the typed conditional command of the store that owns the row"
+        }
+      ]
+    },
+    "BFI004": {
+      "projects": [],
+      "boundaries": [],
+      "identityTypes": []
+    },
+    "BFI005": {
+      "projects": [],
+      "deterministic": [],
+      "symbols": [
+        "System.DateTime.Now",
+        "System.DateTime.UtcNow",
+        "System.DateTime.Today",
+        "System.DateTimeOffset.Now",
+        "System.DateTimeOffset.UtcNow",
+        "System.Guid.NewGuid",
+        "System.Guid.CreateVersion7",
+        "System.Random",
+        "System.Security.Cryptography.RandomNumberGenerator",
+        "System.Diagnostics.Stopwatch",
+        "System.TimeProvider.System",
+        "System.Environment.TickCount",
+        "System.Environment.TickCount64"
+      ]
+    },
+    "BFI007": {
+      "projects": [],
+      "catalogs": []
+    },
+    "BFI009": {
+      "projects": [],
+      "closedOutcomes": []
+    }
+  }
+}

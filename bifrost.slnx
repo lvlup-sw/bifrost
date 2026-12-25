@@ -48,6 +48,7 @@
     <Project Path="tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj" />
   </Folder>
   <Project Path="contracts/Bifrost.Contracts.csproj" />
+  <Project Path="eng/Bifrost.Analyzers/Bifrost.Analyzers.csproj" />
   <Project Path="src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj" />
   <Project Path="src/Bifrost.Schema/Bifrost.Schema.csproj" />
   <Project Path="src/Bifrost.Agents.AgentFramework.Npgsql/Bifrost.Agents.AgentFramework.Npgsql.csproj" />
@@ -75,6 +76,7 @@
   <Project Path="src/Bifrost.Rag/Bifrost.Rag.csproj" />
   <Project Path="src/Bifrost.Testing/Bifrost.Testing.csproj" />
   <Project Path="src/Bifrost/Bifrost.csproj" />
+  <Project Path="tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj" />
   <Project Path="tests/Bifrost.Agents.AgentFramework.Npgsql.Tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj" />
   <Project Path="tests/Bifrost.Agents.AgentFramework.Tests/Bifrost.Agents.AgentFramework.Tests.csproj" />
   <Project Path="tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj" />

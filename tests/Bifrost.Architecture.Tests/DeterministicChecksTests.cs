@@ -77,7 +77,7 @@ public class DeterministicChecksTests
     private static readonly Regex CallToolResult = new(@"CallToolResult", RegexOptions.CultureInvariant);
     private static readonly Regex ResultType = new(@"ResultType", RegexOptions.CultureInvariant);
     private static readonly Regex GraphTheoryTerm = new(@"\b(graph|node|edge|vertex)\w*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-    private static readonly Regex DiagnosticIdLiteral = new(@"""(AGWF|AONT)[0-9]{3,}""", RegexOptions.CultureInvariant);
+    private static readonly Regex DiagnosticIdLiteral = new(@"""(AGWF|AONT|BFI)[0-9]{3,}""", RegexOptions.CultureInvariant);
     private static readonly Regex AgwfLiteral = new(@"""AGWF[0-9]{3,}""", RegexOptions.CultureInvariant);
     private static readonly Regex PublicClass = new(@"^\s*public\s+(?:\w+\s+)*class\s+\w", RegexOptions.CultureInvariant);
     private static readonly Regex AllowedClassModifier = new(@"\b(sealed|static|abstract|partial)\b", RegexOptions.CultureInvariant);
@@ -324,6 +324,7 @@ public class DeterministicChecksTests
         {
             RepoTree.RequireFile("src/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs"),
             RepoTree.RequireFile("src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs"),
+            RepoTree.RequireFile("eng/Bifrost.Analyzers/BfiCatalog.cs"),
         };
         var ids = catalogs
             .SelectMany(file => DiagnosticIdLiteral.Matches(File.ReadAllText(file)))
@@ -331,7 +332,7 @@ public class DeterministicChecksTests
             .ToList();
 
         await Assert.That(ids).IsNotEmpty()
-            .Because("Check 5.1: no \"AGWF###\"/\"AONT###\" literal found in the catalogs; the check has lost its subject");
+            .Because("Check 5.1: no \"AGWF###\"/\"AONT###\"/\"BFI###\" literal found in the catalogs; the check has lost its subject");
 
         var duplicates = ids.GroupBy(id => id, StringComparer.Ordinal)
             .Where(g => g.Count() > 1)
@@ -589,16 +590,35 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check_9_7_ExtensionMethodsExtendDesignatedReceivers()
     {
-        var hits = CurrentPublicApi()
-            .Where(hit => ExtensionReceiver.IsMatch(hit.Text))
-            .Where(hit =>
+        var api = CurrentPublicApi();
+        var usedReceivers = new HashSet<string>(StringComparer.Ordinal);
+        var hits = new List<Hit>();
+        foreach (var hit in api)
+        {
+            if (ExtensionReceiver.Match(hit.Text) is not { Success: true } match)
             {
-                var receiver = ExtensionReceiver.Match(hit.Text).Groups[1].Value;
-                return !receiver.StartsWith("Bifrost.", StringComparison.Ordinal) && !DesignatedReceivers.ContainsKey(receiver);
-            })
-            .ToList();
+                continue;
+            }
+
+            var receiver = match.Groups[1].Value;
+            if (receiver.StartsWith("Bifrost.", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!DesignatedReceivers.ContainsKey(receiver))
+            {
+                hits.Add(hit);
+            }
+            else
+            {
+                usedReceivers.Add(receiver);
+            }
+        }
 
         await AssertNoHits("9.7", "extension methods extend Bifrost types or a designated receiver listed in this check", hits);
+        await Assert.That(DesignatedReceivers.Keys.Except(usedReceivers, StringComparer.Ordinal)).IsEmpty()
+            .Because("Check 9.7: remove stale allowlist receivers that no public extension method uses");
     }
 
     /// <summary>
@@ -638,12 +658,24 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check_9_9_NoPublicCallerInfoParameters()
     {
-        var hits = CurrentPublicApi()
-            .Where(hit => CallerInfoParameter.IsMatch(hit.Text))
-            .Where(hit => !CallerCaptureMembers.Keys.Any(member => hit.Text.StartsWith(member, StringComparison.Ordinal)))
-            .ToList();
+        var usedMembers = new HashSet<string>(StringComparer.Ordinal);
+        var hits = new List<Hit>();
+        foreach (var hit in CurrentPublicApi().Where(hit => CallerInfoParameter.IsMatch(hit.Text)))
+        {
+            var allowed = CallerCaptureMembers.Keys.FirstOrDefault(member => hit.Text.StartsWith(member, StringComparison.Ordinal));
+            if (allowed is null)
+            {
+                hits.Add(hit);
+            }
+            else
+            {
+                usedMembers.Add(allowed);
+            }
+        }
 
         await AssertNoHits("9.9", "take a HostConfigurationSource instead of caller-info parameters on public API", hits);
+        await Assert.That(CallerCaptureMembers.Keys.Except(usedMembers, StringComparer.Ordinal)).IsEmpty()
+            .Because("Check 9.9: remove stale CallerCaptureMembers allowlist entries");
     }
 
     /// <summary>
@@ -663,13 +695,30 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check_9_10_ConfigurationTypesAreNotPositional()
     {
-        var hits = CurrentPublicApi()
-            .Where(hit => ConfigurationConstructor.Match(hit.Text) is { Success: true } match
-                && !PositionalConfigurationTypes.ContainsKey(match.Groups["type"].Value)
-                && HasAdjacentPrimitives(match.Groups["parameters"].Value))
-            .ToList();
+        var usedTypes = new HashSet<string>(StringComparer.Ordinal);
+        var hits = new List<Hit>();
+        foreach (var hit in CurrentPublicApi())
+        {
+            if (ConfigurationConstructor.Match(hit.Text) is not { Success: true } match
+                || !HasAdjacentPrimitives(match.Groups["parameters"].Value))
+            {
+                continue;
+            }
+
+            var typeName = match.Groups["type"].Value;
+            if (!PositionalConfigurationTypes.ContainsKey(typeName))
+            {
+                hits.Add(hit);
+            }
+            else
+            {
+                usedTypes.Add(typeName);
+            }
+        }
 
         await AssertNoHits("9.10", "configuration types use named init properties, not adjacent same-typed constructor parameters", hits);
+        await Assert.That(PositionalConfigurationTypes.Keys.Except(usedTypes, StringComparer.Ordinal)).IsEmpty()
+            .Because("Check 9.10: remove stale PositionalConfigurationTypes allowlist entries");
     }
 
     private static readonly Dictionary<string, string> PositionalExtensionMethods = new(StringComparer.Ordinal)
@@ -688,13 +737,30 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check_9_11_ExtensionMethodsTakeNoAdjacentPrimitives()
     {
-        var hits = CurrentPublicApi()
-            .Where(hit => ExtensionMethod.Match(hit.Text) is { Success: true } match
-                && !PositionalExtensionMethods.ContainsKey(match.Groups["method"].Value)
-                && HasAdjacentPrimitives(match.Groups["parameters"].Value))
-            .ToList();
+        var usedMethods = new HashSet<string>(StringComparer.Ordinal);
+        var hits = new List<Hit>();
+        foreach (var hit in CurrentPublicApi())
+        {
+            if (ExtensionMethod.Match(hit.Text) is not { Success: true } match
+                || !HasAdjacentPrimitives(match.Groups["parameters"].Value))
+            {
+                continue;
+            }
+
+            var methodName = match.Groups["method"].Value;
+            if (!PositionalExtensionMethods.ContainsKey(methodName))
+            {
+                hits.Add(hit);
+            }
+            else
+            {
+                usedMethods.Add(methodName);
+            }
+        }
 
         await AssertNoHits("9.11", "public extension methods take no adjacent same-typed primitive parameters", hits);
+        await Assert.That(PositionalExtensionMethods.Keys.Except(usedMethods, StringComparer.Ordinal)).IsEmpty()
+            .Because("Check 9.11: remove stale PositionalExtensionMethods allowlist entries");
     }
 
     private static bool HasAdjacentPrimitives(string parameters)

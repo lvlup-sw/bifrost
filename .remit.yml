@@ -9,7 +9,7 @@ artifacts:
 
 invariants:
   catalogs:
-    # The U-1..U-9 catalog, shared with exarchos (.exarchos.yml registers the same file).
+    # The U-1..U-19 catalog, shared with exarchos (.exarchos.yml registers the same file).
     - { path: .exarchos/invariants.md, tier: user }
 
 verification:

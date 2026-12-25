@@ -52,6 +52,19 @@ finish() {
   fi
 }
 
+# Run the lock-wait cases of the durable and server test projects. Fail when the database is missing or
+# when a project has no case that saw its write blocked.
+verify_lock_wait_cases() {
+  local ledger="$work/lock-wait-ledger.tsv" project
+  [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
+  : >"$ledger"
+  for project in Durable Server; do
+    BIFROST_LOCK_WAIT_LEDGER="$ledger" dotnet "tests/Bifrost.$project.Tests/bin/Release/net10.0/Bifrost.$project.Tests.dll" \
+      --treenode-filter '/*/*/*LockWait*/*'
+    require_lock_wait_cases "$ledger" "Bifrost.$project.Tests"
+  done
+}
+
 dotnet_ef_tool() {
   local tools_dir=$1
   if [[ -x /tools/dotnet-ef ]]; then
@@ -203,6 +216,8 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
 
   echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then
+    # The coverage run already checks each assembly's ledger during its full test run.
+    verify_lock_wait_cases
     for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators Bifrost.Transport; do
       parallel=()
       if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi

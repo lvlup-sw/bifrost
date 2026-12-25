@@ -57,6 +57,7 @@ PROJECTS=(
   tests/Bifrost.Agents.AgentFramework.Tests/Bifrost.Agents.AgentFramework.Tests.csproj
   tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj
   tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj
+  tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj
   tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj
   tests/Bifrost.Caching.Fusion.Tests/Bifrost.Caching.Fusion.Tests.csproj
   tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj
@@ -184,11 +185,21 @@ run_project() {
     */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$GENERATOR_PARALLELISM") ;;
     */Bifrost.Generators.Behavioral.Tests.csproj|*/Bifrost.Ontology.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$BEHAVIORAL_PARALLELISM") ;;
   esac
-  dotnet "$assembly" \
+  local environment=()
+  case "$project" in
+    */Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj|*/Bifrost.Durable.Tests.csproj|*/Bifrost.Server.Tests.csproj)
+      [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
+      environment=("BIFROST_LOCK_WAIT_LEDGER=$output/lock-wait-ledger.tsv")
+      ;;
+  esac
+  env "${environment[@]}" dotnet "$assembly" \
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
     --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
     --report-trx --report-trx-filename tests.trx --results-directory "$output" \
-    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}"
+    --timeout "$PROJECT_TIMEOUT" --fail-fast "${parallel[@]}" || return
+  if (( ${#environment[@]} > 0 )); then
+    require_lock_wait_cases "$output/lock-wait-ledger.tsv" "$(basename "$project" .csproj)"
+  fi
 }
 
 # Each lane runs its projects in order and stops at the first failure. Lanes
@@ -226,7 +237,7 @@ project_index() {
 # Every roster project must be in exactly one lane; run_tests checks that.
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
 LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
-LANE_ROSLYN=(Bifrost.Generators.Tests)
+LANE_ROSLYN=(Bifrost.Generators.Tests Bifrost.Analyzers.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests
@@ -325,7 +336,9 @@ main() {
 
   if [[ "$phase" != test ]]; then
     echo "--- Building $(basename "$scope")"
-    dotnet restore "$scope"
+    # The architecture tests read project.assets.json for every src project,
+    # including tools outside the coverage filter. Only build the selected projects.
+    dotnet restore "$SOLUTION"
     dotnet build "$scope" -c Release --no-restore &
     local build_pid=$!
     start_postgres

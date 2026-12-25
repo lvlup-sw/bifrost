@@ -17,6 +17,16 @@ collects the mechanical grep and structural patterns per invariant.
 | [U-7](U-7-immutable-record-state.md) | INV-7 | Immutable record state; step results never mutate their input | blocking |
 | [U-8](U-8-polyglot-identity.md) | INV-8 | Polyglot identity: `ClrType` or `SymbolKey`, both first-class | blocking |
 | [U-9](U-9-idiomatic-dotnet-public-api.md) | — | The public API follows .NET conventions, and every shipped member is tracked in a PublicAPI baseline | blocking |
+| [U-10](U-10-only-a-current-owner-mutates-protected-state.md) | — | Only a current owner can mutate protected state | blocking |
+| [U-11](U-11-only-committed-changes-escape.md) | — | Only committed changes may escape | blocking |
+| [U-12](U-12-every-durable-nonterminal-state-has-a-recovery-path.md) | — | Every durable nonterminal state has a recovery path | blocking |
+| [U-13](U-13-identities-describe-one-lifetime-and-scope.md) | — | Identities describe one lifetime and one scope | blocking |
+| [U-14](U-14-admission-conserves-resources.md) | — | Admission conserves resources | blocking |
+| [U-15](U-15-providers-conform-to-advertised-capabilities.md) | — | Providers conform to the capabilities they advertise | blocking |
+| [U-16](U-16-each-time-decision-has-one-source.md) | — | Each time decision has one source | blocking |
+| [U-17](U-17-replays-preserve-intent.md) | — | Replays preserve intent | blocking |
+| [U-18](U-18-lifecycle-owners-control-background-work.md) | — | Lifecycle owners control background work | blocking |
+| [U-19](U-19-state-determines-available-operations.md) | — | State determines available operations | blocking |
 
 ## Two representations, one catalog
 
@@ -25,6 +35,8 @@ collects the mechanical grep and structural patterns per invariant.
   machine-readable twin (schema-version 3, user tier) that exarchos loads at
   design and review time through [`.exarchos.yml`](../../../.exarchos.yml). Its
   `references` point back here.
+
+U-10 to U-19 take their text from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). Each of them states an owner, the construction, compilation and conformance answers, and its enforcement scope in v4.2.0. Boundaries that v4.2.0 does not convert are listed in [`eng/conventions/exceptions.json`](../../../eng/conventions/exceptions.json) and expire at 4.3.0.
 
 Change them together. `tests/Bifrost.Architecture.Tests` asserts that every
 `U-N` in the catalog has exactly one `U-N-*.md` here and vice versa, and that

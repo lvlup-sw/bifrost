@@ -1198,17 +1198,41 @@ internal sealed partial class DirectStepExecutionService(
         FROM rotated AS r
         """;
 
+    /// <summary>
+    /// Rotates the lease of a carrier row for the next attempt of a carried step. The statement follows the
+    /// ownership protocol of U-10, as <see cref="RotateDirectIntentLeaseWithAttemptSql"/> does for a step's own row.
+    /// The first step locks the unsettled row by tenant, work, generation and lease. The second step samples
+    /// <c>clock_timestamp()</c> once, after the lock. The update applies only when the expiry is later than that
+    /// sample, so an expiry equal to the sample is stale, and the new expiry derives from the same sample. A lease
+    /// that expires during the lock wait returns no row and rotates nothing. A check of the expiry in the scan that
+    /// finds the row runs before the lock and is not enough. The lock is the one that the update takes, so the
+    /// statement holds no stronger lock than before.
+    /// </summary>
     private const string RotateDirectCarrierLeaseSql = """
+        WITH locked_carrier AS MATERIALIZED (
+            SELECT i.lease_expires_at
+            FROM bifrost_allocation.intent AS i
+            WHERE i.tenant = $1
+              AND i.work_id = $2
+              AND i.generation = $5
+              AND i.outcome_kind IS NULL
+              AND i.lease_id = $6
+            FOR NO KEY UPDATE
+        ),
+        live_carrier AS MATERIALIZED (
+            SELECT locked_carrier.lease_expires_at, clock_timestamp() AS now FROM locked_carrier
+        )
         UPDATE bifrost_allocation.intent AS i
         SET lease_id = $3,
             fast_lease_id = CASE WHEN i.fast_claim AND i.fast_lease_id IS NOT NULL THEN $3 ELSE i.fast_lease_id END,
-            lease_expires_at = clock_timestamp() + $4
+            lease_expires_at = live_carrier.now + $4
+        FROM live_carrier
         WHERE i.tenant = $1
           AND i.work_id = $2
           AND i.generation = $5
           AND i.outcome_kind IS NULL
           AND i.lease_id = $6
-          AND i.lease_expires_at > clock_timestamp()
+          AND live_carrier.lease_expires_at > live_carrier.now
         RETURNING i.lease_expires_at
         """;
 
@@ -1392,18 +1416,41 @@ internal sealed partial class DirectStepExecutionService(
         SELECT EXISTS (SELECT 1 FROM parked)
         """;
 
+    /// <summary>
+    /// Parks a carrier row for a delayed retry of a carried step: it clears the lease and sets the due time. The
+    /// statement follows the ownership protocol of U-10, as <see cref="ParkDirectIntentForTimedRetrySql"/> does for
+    /// a step's own row. The first step locks the unsettled row by tenant, work, generation and lease. The second
+    /// step samples <c>clock_timestamp()</c> once, after the lock. The update applies only when the expiry is later
+    /// than that sample, so an expiry equal to the sample is stale, and both due times derive from the same sample.
+    /// A lease that expires during the lock wait changes no row, so the caller schedules no wake. The lock is the
+    /// one that the update takes, so the statement holds no stronger lock than before.
+    /// </summary>
     private const string ParkDirectCarrierForTimedRetrySql = """
+        WITH locked_carrier AS MATERIALIZED (
+            SELECT i.lease_expires_at
+            FROM bifrost_allocation.intent AS i
+            WHERE i.tenant = $1
+              AND i.work_id = $2
+              AND i.generation = $4
+              AND i.outcome_kind IS NULL
+              AND i.lease_id = $5
+            FOR NO KEY UPDATE
+        ),
+        live_carrier AS MATERIALIZED (
+            SELECT locked_carrier.lease_expires_at, clock_timestamp() AS now FROM locked_carrier
+        )
         UPDATE bifrost_allocation.intent AS i
         SET lease_id = NULL,
             lease_expires_at = NULL,
-            external_recheck_at = clock_timestamp() + $3,
-            supervisor_retry_at = clock_timestamp() + $3
+            external_recheck_at = live_carrier.now + $3,
+            supervisor_retry_at = live_carrier.now + $3
+        FROM live_carrier
         WHERE i.tenant = $1
           AND i.work_id = $2
           AND i.generation = $4
           AND i.outcome_kind IS NULL
           AND i.lease_id = $5
-          AND i.lease_expires_at > clock_timestamp()
+          AND live_carrier.lease_expires_at > live_carrier.now
         """;
 
     private static async Task<bool> TryParkDirectLeaseForTimedRetryAsync(
