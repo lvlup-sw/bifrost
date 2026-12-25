@@ -20,7 +20,9 @@ internal static class TspToolchain
     /// <summary>
     /// Ensures <c>node_modules</c> is restored, then runs <c>tsp compile</c> once per
     /// test process in the contracts project directory, emitting into <c>schemas/</c>
-    /// and <c>Generated/</c> per <c>tspconfig.yaml</c>.
+    /// and <c>Generated/</c> per <c>tspconfig.yaml</c>. The compile writes one
+    /// document for each type, so the family bundler runs next and gives the
+    /// committed form again: one document for each <c>@family</c> namespace.
     /// </summary>
     public static async Task<CliResult> CompileAsync()
     {
@@ -40,6 +42,15 @@ internal static class TspToolchain
 
             var result = await Cli.RunAsync(
                 "npx", "tsp compile .", RepoLayout.ContractsProjectDir);
+            if (result.ExitCode == 0)
+            {
+                var bundle = await Cli.RunAsync(
+                    "node", "scripts/bundle-families.mjs", RepoLayout.ContractsProjectDir);
+                result = bundle.ExitCode == 0
+                    ? result
+                    : new CliResult(bundle.ExitCode, result.Output + bundle.Output);
+            }
+
             if (result.ExitCode == 0)
             {
                 cachedCompileResult = result;

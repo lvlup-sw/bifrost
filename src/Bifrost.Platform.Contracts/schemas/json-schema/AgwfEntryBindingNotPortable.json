@@ -1,0 +1,35 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "AgwfEntryBindingNotPortable.json",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "const": "AGWF054"
+        },
+        "severity": {
+            "type": "string",
+            "const": "error"
+        },
+        "summary": {
+            "type": "string",
+            "const": "Binding uses C# that has no portable form"
+        },
+        "remediation": {
+            "type": "string",
+            "const": "Binding '{0}' in workflow '{1}' uses {2} at {3}. The construct is legal C#, but the portable expression language has no form for it. Rewrite the binding with a supported form, or move the work into a job."
+        },
+        "since": {
+            "type": "string",
+            "const": "0.32.0"
+        }
+    },
+    "required": [
+        "id",
+        "severity",
+        "summary",
+        "remediation",
+        "since"
+    ],
+    "description": "AGWF054 — A legal C# construct in a binding has no portable form."
+}

@@ -49,6 +49,12 @@
     {"concept":"Notify after confirmed commit","receiver":"Bifrost.Durable.Workflow.StagedWorkflowStart.Accepted","member":"AfterCommitAsync","returns":"Task"},
     {"concept":"Notify after confirmed commit","receiver":"Bifrost.Durable.Workflow.CallerTransactionCommit","member":"AfterCommitAsync","returns":"Task"}
   ],
+  "portableAuthoring": {
+    "concept": "Describe a format 4 workflow in TypeScript",
+    "record": "docs/adrs/2026-12-17-portable-workflows-expression-language.md",
+    "members": ["defineWorkflow", "step", "dispatch", "approval", "signal", "branch", "fork", "join", "loop", "subworkflow", "end"],
+    "returns": "Synchronous plan, never a graph word"
+  },
   "registration": {
     "concept":"Register services or select a backend",
     "receivers":["Microsoft.Extensions.DependencyInjection.IServiceCollection", "Wolverine.WolverineOptions", "Bifrost.Execution.BifrostServiceBuilder", "Bifrost.Durable.Workflow.PostgresWorkflowBuilder", "Bifrost.Durable.Workflow.WorkflowDeployment", "Bifrost.Durable.Workflow.Supervisor.DurableWorkerHandlerBuilder", "Bifrost.Durable.Workflow.DurableJobProducerBuilder"],

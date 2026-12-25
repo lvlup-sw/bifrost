@@ -1,0 +1,222 @@
+{
+  "WorkflowStartRequestV1": {
+    "workflowName": "orders",
+    "workflowVersion": 2,
+    "scope": "order-A-1",
+    "initialState": {
+      "schemaId": "orders.state",
+      "schemaVersion": 1,
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "encoding": "inline",
+      "maxInlineBytes": 262144,
+      "payload": {
+        "order": "A-1",
+        "total": 12
+      }
+    },
+    "operationKey": "start-A-1",
+    "deploymentId": "dep-1"
+  },
+  "WorkflowSignalRequestV1": {
+    "workflowName": "orders",
+    "workflowVersion": 2,
+    "scope": "order-A-1",
+    "signalName": "payment",
+    "deduplicationId": "sig-1",
+    "payload": {
+      "paid": true
+    }
+  },
+  "WorkflowSignalWithStartRequestV1": {
+    "workflowName": "orders",
+    "workflowVersion": 2,
+    "scope": "order-A-1",
+    "initialState": {
+      "schemaId": "orders.state",
+      "schemaVersion": 1,
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "encoding": "inline",
+      "maxInlineBytes": 262144,
+      "payload": {
+        "order": "A-1",
+        "total": 12
+      }
+    },
+    "signalName": "payment",
+    "signalDeduplicationId": "sig-1",
+    "signalPayload": {
+      "paid": true
+    },
+    "deploymentId": "dep-1"
+  },
+  "WorkflowSnapshotV1": {
+    "runId": "fd002f22-aac8-4e89-aaa2-d93599a892ab",
+    "tenant": "tenant-a",
+    "workflowName": "orders",
+    "workflowVersion": 2,
+    "scope": "order-A-1",
+    "deploymentId": "dep-1",
+    "graphDigest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "generation": 4294967296,
+    "revision": 7,
+    "status": "Waiting",
+    "currentNode": "await-payment",
+    "state": {
+      "schemaId": "orders.state",
+      "schemaVersion": 1,
+      "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "encoding": "inline",
+      "maxInlineBytes": 262144,
+      "payload": {
+        "order": "A-1",
+        "total": 12
+      }
+    },
+    "startedAtUtc": "2026-12-17T09:00:00+00:00",
+    "updatedAtUtc": "2026-12-17T09:05:00+00:00"
+  },
+  "MemoWriteRequestV1": {
+    "tenant": "tenant-a",
+    "invocationId": "0b7e6a52-5d5e-4c27-8d3e-2a9d6b1f7c44",
+    "workId": "6f1c2f5e-3f0a-4a53-9a2b-1d7f4c0a9b11",
+    "effectScope": "visit-1",
+    "leaseToken": "token.value",
+    "stepKey": "charge",
+    "schemaId": "orders.charge",
+    "value": {
+      "id": "ch_1"
+    }
+  },
+  "DeploymentRegisterRequestV1": {
+    "baseUri": "https://worker.example.com/",
+    "deploymentId": "dep-1",
+    "stateSchemaVersions": {
+      "orders.state": 2
+    }
+  },
+  "DeploymentStatusV1": {
+    "deploymentId": "dep-1",
+    "tenant": "tenant-a",
+    "deploymentName": "orders-worker",
+    "baseUri": "https://worker.example.com/",
+    "graphDigest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "draining": true,
+    "activeWorkflowRuns": 4294967297,
+    "activeLeasedSteps": 2147483648,
+    "isSafeToRetire": false,
+    "registeredAtUtc": "2026-12-17T08:00:00+00:00",
+    "drainedAtUtc": "2026-12-17T09:30:00+00:00",
+    "stateSchemaVersions": {
+      "orders.state": 2
+    }
+  },
+  "ApprovalDecisionRequestV1": {
+    "decisionId": "0b7e6a52-5d5e-4c27-8d3e-2a9d6b1f7c44",
+    "outcome": "Approved",
+    "reason": "Checked by the owner."
+  },
+  "ApprovalDecisionReceiptV1": {
+    "approvalId": "6f1c2f5e-3f0a-4a53-9a2b-1d7f4c0a9b11",
+    "decisionId": "0b7e6a52-5d5e-4c27-8d3e-2a9d6b1f7c44",
+    "runId": "fd002f22-aac8-4e89-aaa2-d93599a892ab",
+    "outcome": "Approved",
+    "disposition": "Committed",
+    "generation": 4294967296
+  },
+  "ProgramPublishRequestV1": {
+    "format": 4,
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "document": "{\"format\":4}"
+  },
+  "ProgramPublishReceiptV1": {
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "disposition": "Committed",
+    "unprovedActions": [
+      "orders.charge"
+    ]
+  },
+  "ProgramActivateRequestV1": {
+    "serviceSchema": "orders",
+    "serviceKey": "orders-service",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expectedActivationId": "6f1c2f5e-3f0a-4a53-9a2b-1d7f4c0a9b11"
+  },
+  "ProgramActivationReceiptV1": {
+    "activationId": "0b7e6a52-5d5e-4c27-8d3e-2a9d6b1f7c44",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "previousActivationId": "6f1c2f5e-3f0a-4a53-9a2b-1d7f4c0a9b11"
+  },
+  "ProgramRetireRequestV1": {
+    "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason": "Replaced by a newer program."
+  },
+  "SchemaAdapterPublishRequestV1": {
+    "source": {
+      "id": "order.v1",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "target": {
+      "id": "order.v2",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "expression": {
+      "kind": "update",
+      "target": {
+        "kind": "field",
+        "input": "payload",
+        "path": []
+      },
+      "set": [
+        {
+          "path": [
+            "ok"
+          ],
+          "value": {
+            "kind": "literal",
+            "value": {
+              "type": "boolean",
+              "value": false
+            }
+          }
+        }
+      ]
+    }
+  },
+  "SchemaAdapterReceiptV1": {
+    "source": {
+      "id": "order.v1",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "target": {
+      "id": "order.v2",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "disposition": "Committed"
+  },
+  "RunMigrateRequestV1": {
+    "workflowName": "orders",
+    "workflowVersion": 2,
+    "scope": "order-A-1",
+    "expectedGeneration": 4294967296,
+    "targetDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason": "Fix released."
+  },
+  "RunMigrateReceiptV1": {
+    "runId": "fd002f22-aac8-4e89-aaa2-d93599a892ab",
+    "generation": 4294967297,
+    "targetDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "targetStep": "await-payment"
+  },
+  "RunAbandonRequestV1": {
+    "workflowName": "orders",
+    "workflowVersion": 2,
+    "scope": "order-A-1",
+    "expectedGeneration": 4294967296,
+    "reason": "The customer cancelled."
+  },
+  "RunAbandonReceiptV1": {
+    "runId": "fd002f22-aac8-4e89-aaa2-d93599a892ab",
+    "generation": 4294967297,
+    "disposition": "Committed"
+  }
+}

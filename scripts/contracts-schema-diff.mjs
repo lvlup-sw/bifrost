@@ -14,6 +14,14 @@
 // The version increment alone is NOT sufficient: without (2) a pre-1.0 minor
 // bump absorbs every narrowing and the gate can never fail for a product reason.
 //
+// A contract family (scripts/bundle-families.mjs) is one file that holds its
+// member types under `$defs`. The classifier compares the members one by one
+// (diffDefinitions): a removed member, and each narrowing inside a member, is
+// reported at the path of the member, for example
+// `ServerBodiesV1.json: $.$defs["WorkflowStartRequestV1"].properties[...]`.
+// SchemaDiffTests.SchemaDiff_NodeGate_ReportsABreakingChangeInsideAFamilyMember
+// proves this on the committed family documents.
+//
 // The recursive rules mirror the authoritative C# classifier in
 // Bifrost.Contracts.SchemaDiff.JsonSchemaDiff.
 // =============================================================================

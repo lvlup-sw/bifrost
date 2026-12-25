@@ -27,8 +27,7 @@
             "items": {
                 "type": "string"
             },
-            "minItems": 1,
-            "description": "Portable `ServiceDefinition` JSON documents compiled via `ServiceCompiler.CompileJson` at registration."
+            "description": "Portable `ServiceDefinition` JSON documents compiled via `ServiceCompiler.CompileJson` at registration.\nA worker that lists the capability `portable-jobs.v1` and states `jobContracts` may send an empty list.\nA worker without that capability sends at least one document. The server enforces this rule at registration."
         },
         "jobs": {
             "type": "array",
@@ -56,7 +55,7 @@
             "items": {
                 "type": "string"
             },
-            "description": "Optional additive `1.0` transport capabilities supported by this worker (for example, `\"fused-step-session.v1\"`)."
+            "description": "Optional additive `1.0` transport capabilities supported by this worker (for example, `\"fused-step-session.v1\"` or `\"portable-jobs.v1\"`)."
         },
         "workflowStarts": {
             "type": "array",
@@ -64,6 +63,13 @@
                 "$ref": "HandlerWorkflowStartDescriptorV1.json"
             },
             "description": "Optional zero-hop `B3-lite` initial workflow entry descriptors."
+        },
+        "jobContracts": {
+            "type": "array",
+            "items": {
+                "$ref": "HandlerJobContractV1.json"
+            },
+            "description": "Optional job contracts that this worker was built against, one per job. The field is\nused with the capability `portable-jobs.v1`. A manifest without it stays valid."
         }
     },
     "required": [

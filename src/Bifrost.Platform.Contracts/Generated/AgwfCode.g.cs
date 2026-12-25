@@ -209,6 +209,14 @@ public enum AgwfCode
     /// <summary>AGWF053 — Duplicate literal attempt stepKey in handler.</summary>
     [JsonStringEnumMemberName("AGWF053")]
     DuplicateAttemptStepKey,
+
+    /// <summary>AGWF054 — Binding uses C# that has no portable form.</summary>
+    [JsonStringEnumMemberName("AGWF054")]
+    BindingNotPortable,
+
+    /// <summary>AGWF055 — Portable arithmetic is not a checked expression.</summary>
+    [JsonStringEnumMemberName("AGWF055")]
+    PortableArithmeticNotChecked,
 }
 
 public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
@@ -272,6 +280,8 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             "AGWF051" => AgwfCode.InvalidStepIdentifier,
             "AGWF052" => AgwfCode.RetryMaxAttemptsAboveLimit,
             "AGWF053" => AgwfCode.DuplicateAttemptStepKey,
+            "AGWF054" => AgwfCode.BindingNotPortable,
+            "AGWF055" => AgwfCode.PortableArithmeticNotChecked,
             _ => throw new JsonException("Unknown AgwfCode wire token."),
         };
     }
@@ -330,6 +340,8 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             AgwfCode.InvalidStepIdentifier => "AGWF051",
             AgwfCode.RetryMaxAttemptsAboveLimit => "AGWF052",
             AgwfCode.DuplicateAttemptStepKey => "AGWF053",
+            AgwfCode.BindingNotPortable => "AGWF054",
+            AgwfCode.PortableArithmeticNotChecked => "AGWF055",
             _ => throw new JsonException("Unknown AgwfCode value."),
         };
 

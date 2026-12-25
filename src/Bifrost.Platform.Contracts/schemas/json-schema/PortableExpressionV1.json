@@ -1,0 +1,1019 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "PortableExpressionV1.json",
+    "$ref": "#/$defs/PortableExpressionV1",
+    "x-bifrost-family-v1": "PortableExpressionV1",
+    "$defs": {
+        "PortableAllV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "all"
+                },
+                "operands": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableExpressionV1"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "operands"
+            ],
+            "description": "True when every operand is true. Evaluation stops at the first false operand.",
+            "additionalProperties": false
+        },
+        "PortableAnyV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "any"
+                },
+                "operands": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableExpressionV1"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "operands"
+            ],
+            "description": "True when one operand is true. Evaluation stops at the first true operand.",
+            "additionalProperties": false
+        },
+        "PortableArrayV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "array"
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableExpressionV1"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "items"
+            ],
+            "description": "Constructs an array from its elements, in order.",
+            "additionalProperties": false
+        },
+        "PortableAssignmentV1": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortablePathSegmentV1"
+                    },
+                    "minItems": 1,
+                    "description": "The member to set. The path is not empty."
+                },
+                "value": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                }
+            },
+            "required": [
+                "path",
+                "value"
+            ],
+            "description": "Sets one member of the value that an `update` expression copies.",
+            "additionalProperties": false
+        },
+        "PortableBinaryOperatorV1": {
+            "type": "string",
+            "enum": [
+                "equal",
+                "not-equal",
+                "less-than",
+                "less-than-or-equal",
+                "greater-than",
+                "greater-than-or-equal",
+                "add",
+                "subtract",
+                "index"
+            ],
+            "description": "The operators of a `binary` expression. Strings support only equality.\nAddition and subtraction work on integers, decimals, durations and\ninstants. Decimal addition aligns scale and fails only on overflow."
+        },
+        "PortableBinaryV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "binary"
+                },
+                "op": {
+                    "$ref": "#/$defs/PortableBinaryOperatorV1"
+                },
+                "left": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                },
+                "right": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                }
+            },
+            "required": [
+                "kind",
+                "op",
+                "left",
+                "right"
+            ],
+            "description": "Applies one operator to two operands.",
+            "additionalProperties": false
+        },
+        "PortableBooleanValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "boolean"
+                },
+                "value": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "A Boolean literal.",
+            "additionalProperties": false
+        },
+        "PortableCancellationV1": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string"
+                }
+            },
+            "description": "The `cancellation` input of a `Cancelled` reducer. It is the wire form of the C# `DispatchCancellation`.",
+            "additionalProperties": false
+        },
+        "PortableChildCompletionV1": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "description": "The logical key of the child. It is present only for a first-child call, and absent for a single call."
+                },
+                "callId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "outcome": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The name of the route kind of the child outcome, for example `Success`."
+                },
+                "state": {
+                    "description": "The final state of the child, in the `stateSchema` of the child workflow."
+                }
+            },
+            "required": [
+                "callId",
+                "outcome",
+                "state"
+            ],
+            "description": "The `child` input of a subworkflow completion: the committed outcome of\none child. It is the wire form of the C# `ChildCompletion`.",
+            "additionalProperties": false
+        },
+        "PortableChildSelectionV1": {
+            "type": "object",
+            "properties": {
+                "starts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableChildStartV1"
+                    }
+                },
+                "eligible": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "complete": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "starts",
+                "eligible",
+                "complete"
+            ],
+            "description": "The result of a first-child selection. It is the wire form of the C#\n`ChildSelection`: the new starts, the outstanding keys that are eligible\nfor this wait, and an explicit completion flag for a parent that has no\nchild left to wait for.",
+            "additionalProperties": false
+        },
+        "PortableChildStartV1": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The logical key of the child. It is unique in the call."
+                },
+                "input": {
+                    "description": "The initial state of the child, in the `stateSchema` of the child workflow."
+                }
+            },
+            "required": [
+                "key",
+                "input"
+            ],
+            "description": "One new child of a first-child selection. It is the wire form of the C# `ChildStart`.",
+            "additionalProperties": false
+        },
+        "PortableCompensationV1": {
+            "type": "object",
+            "properties": {
+                "invocationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The invocation of the original visit."
+                },
+                "effectId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The effect identity of the original visit."
+                },
+                "rollbackId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "The rollback that runs this compensation."
+                },
+                "sequence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "The position of this compensation in its rollback, from zero."
+                },
+                "node": {
+                    "type": "string",
+                    "description": "The step key of the original visit."
+                }
+            },
+            "required": [
+                "invocationId",
+                "effectId",
+                "rollbackId",
+                "sequence"
+            ],
+            "description": "The `compensation` input of a compensation position. It is the wire form of the C# `CompensationContext`.",
+            "additionalProperties": false
+        },
+        "PortableDecimalV1": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]{0,17}|-?(0|[1-9][0-9]{0,17})\\.[0-9]{0,9}[1-9])$",
+            "description": "An exact decimal in its canonical base-10 string form, without exponent\nand without trailing fraction zeros. It is the form of\n`ActionDecimalLiteralV1`. Scale has no meaning, so `1.50` is invalid.\n\nThe integer part has at most 18 digits and the fraction has at most 10\ndigits, so a value has at most 28 significant digits. .NET `decimal`\nholds each such value exactly, and so does the base-10 arithmetic of the\nTypeScript SDK. A sum or a difference whose integer part needs more than\n18 digits is an overflow, which is a decision failure (DR-5). The scale\nof a sum is the larger scale of its operands, so it never passes 10."
+        },
+        "PortableDecimalValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "decimal"
+                },
+                "value": {
+                    "$ref": "#/$defs/PortableDecimalV1"
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "An exact decimal literal in its string form.",
+            "additionalProperties": false
+        },
+        "PortableDurationV1": {
+            "type": "string",
+            "pattern": "^PT(0|[1-9][0-9]{0,10})(\\.[0-9]{0,2}[1-9])?S$",
+            "description": "A duration with millisecond precision, in its one string form: `PT`, the\nwhole number of seconds, an optional fraction of one to three digits\nwithout a trailing zero, and `S`. Zero is `PT0S`, one day is `PT86400S`,\nand 1.5 seconds is `PT1.5S`. A finer value is refused, not rounded.\n\nThe whole number of seconds has at most 11 digits, so the largest\nduration is `PT99999999999.999S`, about 3,170 years. Every runtime holds\nthat value exactly: .NET `TimeSpan` holds about 9.2e11 seconds, and a\nJavaScript number holds it in milliseconds without rounding. A longer\nform is refused."
+        },
+        "PortableDurationValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "duration"
+                },
+                "value": {
+                    "$ref": "#/$defs/PortableDurationV1"
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "A duration literal.",
+            "additionalProperties": false
+        },
+        "PortableExpressionV1": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/PortableLiteralV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableFieldV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableMemberV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableUnaryV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableBinaryV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableAllV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableAnyV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableIfV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableObjectV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableArrayV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableTextV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableUpdateV1"
+                }
+            ],
+            "description": "A portable expression. The `kind` is a closed set: `literal`, `field`,\n`member`, `unary`, `binary`, `all`, `any`, `if`, `object`, `array`,\n`text` and `update`."
+        },
+        "PortableFailureV1": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The stable failure code that the job reported."
+                },
+                "detail": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "code"
+            ],
+            "description": "The `failure` input of a `Failure` reducer. It is the wire form of the C# `DispatchFailure`.",
+            "additionalProperties": false
+        },
+        "PortableFieldV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "field"
+                },
+                "input": {
+                    "$ref": "#/$defs/PortableInputV1"
+                },
+                "path": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortablePathSegmentV1"
+                    }
+                }
+            },
+            "required": [
+                "kind",
+                "input",
+                "path"
+            ],
+            "description": "Reads a value from a named input. An empty path reads the whole input. A\nnullable member that is absent reads as null. A required member that is\nabsent is a decision failure (DR-5). A `member` expression reads a member\nof a value that another expression gives.",
+            "additionalProperties": false
+        },
+        "PortableIfV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "if"
+                },
+                "condition": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                },
+                "then": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                },
+                "else": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                }
+            },
+            "required": [
+                "kind",
+                "condition",
+                "then",
+                "else"
+            ],
+            "description": "Evaluates `then` when the condition is true, and `else` when it is false.",
+            "additionalProperties": false
+        },
+        "PortableInputShapesV1": {
+            "type": "object",
+            "properties": {
+                "state": {},
+                "result": {},
+                "failure": {
+                    "$ref": "#/$defs/PortableFailureV1"
+                },
+                "cancellation": {
+                    "$ref": "#/$defs/PortableCancellationV1"
+                },
+                "supersession": {
+                    "$ref": "#/$defs/PortableSupersessionV1"
+                },
+                "review": {
+                    "$ref": "#/$defs/PortableReviewV1"
+                },
+                "payload": {},
+                "child": {
+                    "$ref": "#/$defs/PortableChildCompletionV1"
+                },
+                "arms": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableJoinedArmV1"
+                    }
+                },
+                "compensation": {
+                    "$ref": "#/$defs/PortableCompensationV1"
+                },
+                "receipt": {
+                    "$ref": "#/$defs/PortableReceiptV1"
+                },
+                "input": {},
+                "occurrence": {
+                    "$ref": "#/$defs/PortableOccurrenceV1"
+                }
+            },
+            "required": [
+                "state",
+                "result",
+                "failure",
+                "cancellation",
+                "supersession",
+                "review",
+                "payload",
+                "child",
+                "arms",
+                "compensation",
+                "receipt",
+                "input",
+                "occurrence"
+            ],
+            "description": "The wire shape of each named input, by input name. It has exactly one\nmember for each value of `PortableInputV1`. A member of type `unknown`\nhas the pinned schema that the slot of its position names:\n\n- `state`: the `stateSchema` of the workflow. A run migration reads the\nstate schema of its source workflow.\n- `result`: the `resultSchema` of the dispatched job.\n- `payload`: the `payloadSchema` of the signal, or the `source` schema of\na schema adapter.\n- `input`: the `inputSchema` of the pool routing.",
+            "additionalProperties": false
+        },
+        "PortableInputV1": {
+            "type": "string",
+            "enum": [
+                "state",
+                "result",
+                "failure",
+                "cancellation",
+                "supersession",
+                "review",
+                "payload",
+                "child",
+                "arms",
+                "compensation",
+                "receipt",
+                "input",
+                "occurrence"
+            ],
+            "description": "The named inputs of the function positions. Each position allows only its\nown inputs (DR-3). The type checker refuses any other input.\n\nEach input has one wire shape, which `PortableInputShapesV1` declares\nmember by member. An input that carries application data (`state`,\n`result`, `payload` and `input`) has the pinned schema that its slot\nnames. Every other input is a closed model of this family."
+        },
+        "PortableInstantV1": {
+            "type": "string",
+            "pattern": "^(([0-9]{3}[1-9]|[0-9]{2}[1-9]0|[0-9][1-9]00|[1-9]000)-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$",
+            "description": "A UTC instant in its one string form: an RFC 3339 date and time with\nexactly three fraction digits and `Z`. This is the form of\n`Date.prototype.toISOString`. A finer value is refused, not rounded.\n\nThe date is a real date of the proleptic Gregorian calendar in the years\n0001 to 9999, the range of .NET `DateTimeOffset`. The pattern checks the\ndays of each month and the leap years, so `2026-02-31` and `2100-02-29`\nare refused, and `2028-02-29` and `2000-02-29` are accepted. The time has\nno leap second. Each runtime therefore reads one value, and no runtime\nmoves a date that does not exist to another day."
+        },
+        "PortableInstantValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "instant"
+                },
+                "value": {
+                    "$ref": "#/$defs/PortableInstantV1"
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "An instant literal.",
+            "additionalProperties": false
+        },
+        "PortableIntegerStringV1": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "description": "An integer in its canonical base-10 string form. It is the form of\n`ActionIntegerLiteralV1`. A program uses it for an integer outside\nplus or minus 2^53 - 1, and for a field that the pinned schema stores as\nan integer string."
+        },
+        "PortableIntegerStringValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "integer-string"
+                },
+                "value": {
+                    "$ref": "#/$defs/PortableIntegerStringV1"
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "An integer literal in its string form.",
+            "additionalProperties": false
+        },
+        "PortableIntegerValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "integer"
+                },
+                "value": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "An integer literal that is a JSON number, within plus or minus 2^53 - 1.",
+            "additionalProperties": false
+        },
+        "PortableJoinedArmV1": {
+            "type": "object",
+            "properties": {
+                "arm": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The step key of the arm."
+                },
+                "outcome": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The name of the route kind that ended the arm, for example `Success`."
+                },
+                "state": {
+                    "description": "The independent state of the arm, in the `stateSchema` of the workflow."
+                }
+            },
+            "required": [
+                "arm",
+                "outcome",
+                "state"
+            ],
+            "description": "One element of the `arms` input of a join merge. It is the wire form of\nthe C# `JoinedWorkflowArm`. The arms are in the order of the\n`joinSources` of the join.",
+            "additionalProperties": false
+        },
+        "PortableLiteralV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "literal"
+                },
+                "value": {
+                    "$ref": "#/$defs/PortableValueV1"
+                }
+            },
+            "required": [
+                "kind",
+                "value"
+            ],
+            "description": "A constant value.",
+            "additionalProperties": false
+        },
+        "PortableMemberV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "member"
+                },
+                "operand": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                },
+                "path": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortablePathSegmentV1"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "operand",
+                "path"
+            ],
+            "description": "Reads a value from the value that the operand gives: a member path of\nan object, for example the `state` of an element of the `arms` input,\nor a member of a constructed object. The path is not empty.\n\nThe operand is an object, or a nullable object, whose schema declares\neach member of the path. The read follows the rules of `field`: an\noptional member that is absent, and any read through a null object,\ngive null, so the result is nullable. A required member that is absent\nis a decision failure (DR-5).\n\nEach read has one form. The operand is never a `field` or a `member`\nexpression, because that read is one `field` or one `member` with the\nlonger path. The type checker refuses the longer form with `BF105`.",
+            "additionalProperties": false
+        },
+        "PortableNullValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "null"
+                }
+            },
+            "required": [
+                "type"
+            ],
+            "description": "The literal null.",
+            "additionalProperties": false
+        },
+        "PortableObjectMembersV1": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/PortableExpressionV1"
+            },
+            "description": "The members of a constructed object, by member name."
+        },
+        "PortableObjectV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "object"
+                },
+                "members": {
+                    "$ref": "#/$defs/PortableObjectMembersV1"
+                }
+            },
+            "required": [
+                "kind",
+                "members"
+            ],
+            "description": "Constructs an object. A JSON object cannot repeat a member name.",
+            "additionalProperties": false
+        },
+        "PortableOccurrenceV1": {
+            "type": "object",
+            "properties": {
+                "schedule": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The key of the schedule."
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "occursAt": {
+                    "$ref": "#/$defs/PortableInstantV1",
+                    "description": "The due instant of the occurrence."
+                }
+            },
+            "required": [
+                "schedule",
+                "generation",
+                "occursAt"
+            ],
+            "description": "The `occurrence` input of a schedule input. It is the wire form of the C# `ScheduleOccurrence`.",
+            "additionalProperties": false
+        },
+        "PortablePathSegmentV1": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One member name in a `field` or `member` path. An array element is read with the `index` operator."
+        },
+        "PortableReceiptApprovalV1": {
+            "type": "object",
+            "properties": {
+                "cursorId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The step key of the approval."
+                },
+                "grant": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The grant of the approval."
+                },
+                "decisionId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "outcome": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "`Approved` or `Rejected`."
+                },
+                "actor": {
+                    "type": "string"
+                },
+                "decidedAt": {
+                    "$ref": "#/$defs/PortableInstantV1"
+                }
+            },
+            "required": [
+                "cursorId",
+                "node",
+                "grant",
+                "decisionId",
+                "outcome",
+                "decidedAt"
+            ],
+            "description": "The approval or approval timeout that a terminal receipt records. It is the wire form of the C# `TerminalApproval`.",
+            "additionalProperties": false
+        },
+        "PortableReceiptV1": {
+            "type": "object",
+            "properties": {
+                "emissionId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "runId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "tenant": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "scope": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "workflow": {
+                    "$ref": "#/$defs/PortableWorkflowKeyV1"
+                },
+                "graphDigest": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The digest of the program."
+                },
+                "activationId": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "end": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The key of the `End` step."
+                },
+                "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "approval": {
+                    "$ref": "#/$defs/PortableReceiptApprovalV1"
+                },
+                "invocationId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "workId": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "outcomeRevision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "childCallId": {
+                    "type": "string",
+                    "format": "uuid"
+                }
+            },
+            "required": [
+                "emissionId",
+                "runId",
+                "tenant",
+                "scope",
+                "generation",
+                "workflow",
+                "graphDigest",
+                "activationId",
+                "end",
+                "revision"
+            ],
+            "description": "The `receipt` input of a terminal emission. It is the wire form of the C# `CompletionReceipt`.",
+            "additionalProperties": false
+        },
+        "PortableReviewV1": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The stable code of the reason for review."
+                },
+                "detail": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "code"
+            ],
+            "description": "The `review` input of a `ReviewRequired` reducer. It is the wire form of the C# `DispatchReviewRequired`.",
+            "additionalProperties": false
+        },
+        "PortableStringValueV1": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "const": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "type",
+                "value"
+            ],
+            "description": "A string literal.",
+            "additionalProperties": false
+        },
+        "PortableSupersessionV1": {
+            "type": "object",
+            "properties": {
+                "generation": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "The generation that replaced the job."
+                }
+            },
+            "required": [
+                "generation"
+            ],
+            "description": "The `supersession` input of a `Superseded` reducer. It is the wire form of the C# `DispatchSupersession`.",
+            "additionalProperties": false
+        },
+        "PortableTextV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "text"
+                },
+                "parts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableExpressionV1"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "parts"
+            ],
+            "description": "Concatenates strings, in order.",
+            "additionalProperties": false
+        },
+        "PortableUnaryOperatorV1": {
+            "type": "string",
+            "enum": [
+                "not",
+                "length",
+                "integer-to-string"
+            ],
+            "description": "The operators of a `unary` expression."
+        },
+        "PortableUnaryV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "unary"
+                },
+                "op": {
+                    "$ref": "#/$defs/PortableUnaryOperatorV1"
+                },
+                "operand": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                }
+            },
+            "required": [
+                "kind",
+                "op",
+                "operand"
+            ],
+            "description": "Applies one operator to one operand.",
+            "additionalProperties": false
+        },
+        "PortableUpdateV1": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "const": "update"
+                },
+                "target": {
+                    "$ref": "#/$defs/PortableExpressionV1"
+                },
+                "set": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/PortableAssignmentV1"
+                    },
+                    "minItems": 1
+                }
+            },
+            "required": [
+                "kind",
+                "target",
+                "set"
+            ],
+            "description": "Copies `target` and sets each assigned member, in order. The members that\nno assignment names keep their bytes.",
+            "additionalProperties": false
+        },
+        "PortableValueV1": {
+            "anyOf": [
+                {
+                    "$ref": "#/$defs/PortableNullValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableBooleanValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableIntegerValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableIntegerStringValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableDecimalValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableStringValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableDurationValueV1"
+                },
+                {
+                    "$ref": "#/$defs/PortableInstantValueV1"
+                }
+            ],
+            "description": "The closed set of literal values. Each value has one form, so equal\nvalues give equal canonical bytes. Floating-point values are not part of\nthis set."
+        },
+        "PortableWorkflowKeyV1": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "name",
+                "version"
+            ],
+            "description": "A workflow name and its explicit version.",
+            "additionalProperties": false
+        }
+    }
+}

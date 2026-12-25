@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import { HandlerBindingDescriptorV1Schema } from "./HandlerBindingDescriptorV1.js";
+import { HandlerJobContractV1Schema } from "./HandlerJobContractV1.js";
 import { HandlerUpcasterDescriptorV1Schema } from "./HandlerUpcasterDescriptorV1.js";
 import { HandlerWorkflowStartDescriptorV1Schema } from "./HandlerWorkflowStartDescriptorV1.js";
 
@@ -14,12 +15,13 @@ export const HandlerDiscoveryManifestV1Schema = z.looseObject({
     "protocolVersion": z.literal("1.0"),
     "supportedProtocolVersions": z.array(z.string()).min(1),
     "deploymentName": z.string().min(1).regex(new RegExp("\\S")),
-    "serviceDefinitionsJson": z.array(z.string()).min(1),
+    "serviceDefinitionsJson": z.array(z.string()),
     "jobs": z.array(z.string()),
     "bindings": z.array(HandlerBindingDescriptorV1Schema),
     "upcasters": z.array(HandlerUpcasterDescriptorV1Schema),
     "capabilities": z.array(z.string()).optional(),
     "workflowStarts": z.array(HandlerWorkflowStartDescriptorV1Schema).optional(),
+    "jobContracts": z.array(HandlerJobContractV1Schema).optional(),
   });
 
 export type HandlerDiscoveryManifestV1 = z.infer<typeof HandlerDiscoveryManifestV1Schema>;

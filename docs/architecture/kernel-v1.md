@@ -14,6 +14,8 @@ proving.
 
 **Add slots. Do not add a parallel vocabulary.**
 
+This rule stays for the kernel slots. Format 4 expressions are not a second predicate vocabulary: see [the 2026-12-17 decision record](../adrs/2026-12-17-portable-workflows-expression-language.md) (R-6).
+
 Every field the kernel names either already existed on `WorkflowDefinitionV1` under another
 name, or is a slot that the authority lattice (#165) and the typed predicate fragment (#168)
 already typed. Two vocabularies for the same concept is the drift the kernel exists to

@@ -201,6 +201,8 @@ grep -rhoE '"(AGWF|AONT|BFI)[0-9]{3,}"' \
 
 Expected: empty.
 
+BF identities live in `eng/diagnostics/bf-catalog.json`: one entry for each id, with one meaning and the files that may report it. The test reads every `"BF###"` literal under `src`, also the codes that the generator turns into descriptors at run time. It fails on an id without an entry, on a file that reports an id that the catalog does not list for it, on a listed file that does not report its id, and on an id with two entries.
+
 ### Check 5.1b: Hand-authored AGWF literals in production diagnostics
 
 Workflow descriptors must consume `AgwfCodes.*`, not quote `AGWF0xx`. This scan is the production-literal gate; it is not the catalog inventory.
