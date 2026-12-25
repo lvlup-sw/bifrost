@@ -38,6 +38,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
     private readonly ITaskCategoryClassifier _classifier;
     private readonly ILogger<ThompsonSamplingAgentSelector> _logger;
     private readonly Random _random;
+    private readonly Lock? _randomLock;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ThompsonSamplingAgentSelector"/> class.
@@ -58,7 +59,16 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
         _beliefStore = beliefStore;
         _classifier = classifier;
         _logger = logger;
-        _random = randomSeed.HasValue ? new Random(randomSeed.Value) : new Random();
+        if (randomSeed.HasValue)
+        {
+            _random = new Random(randomSeed.Value);
+            _randomLock = new Lock();
+        }
+        else
+        {
+            _random = Random.Shared;
+            _randomLock = null;
+        }
     }
 
     /// <inheritdoc/>
@@ -239,7 +249,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
             obsCount = 0;
         }
 
-        var theta = BetaSampler.SampleBeta(_random, alpha, beta);
+        var theta = SampleBeta(alpha, beta);
         if (theta > bestTheta || bestAgentId is null)
         {
             bestTheta = theta;
@@ -410,12 +420,25 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
             obsCount = 0;
         }
 
-        var theta = BetaSampler.SampleBeta(_random, alpha, beta);
+        var theta = SampleBeta(alpha, beta);
         if (theta > bestTheta || bestAgentId is null)
         {
             bestTheta = theta;
             bestAgentId = agentId;
             bestObservationCount = obsCount;
+        }
+    }
+
+    private double SampleBeta(double alpha, double beta)
+    {
+        if (_randomLock is null)
+        {
+            return BetaSampler.SampleBeta(_random, alpha, beta);
+        }
+
+        using (_randomLock.EnterScope())
+        {
+            return BetaSampler.SampleBeta(_random, alpha, beta);
         }
     }
 
