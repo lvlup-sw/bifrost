@@ -65,7 +65,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261217000050_OperatorQueues", "59cf37211ddb3e0aaedba116e32204bc35278f42f66ba56dd62287f8009953a0"),
                 ("20261222000051_SetBasedClaimAndOperatorGuard", "f034c6b282aa72a48d123ae0afaae01a4389a490147bb373846d2b626ed3c2e9"),
                 ("20261222000052_RecoveryFloorSelection", "0320fd4a5aa88f5e8a69fe9daafe0588a75f85aaf528c01e0ad93a42dc339b9b"),
-                ("20261222000053_CapacityEscrow", "67b5a7c8c1d1d7369c450e8111e601ba8f3f55cfb9bc9e9fac75b22e0967354b"),
+                ("20261222000053_CapacityEscrow", "75dc0487fc032eddd1c6434a49819507aa82755f8809dbad18bd086af8339c01"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
