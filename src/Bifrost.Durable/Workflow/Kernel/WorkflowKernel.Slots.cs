@@ -157,10 +157,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         }
     }
 
+    internal static bool LaneIsDue(int depth, int quiet, long started, long changed, long now) =>
+        depth >= MaxGroupCommitBatchSize ||
+        Stopwatch.GetElapsedTime(changed, now).TotalMicroseconds >= quiet ||
+        Stopwatch.GetElapsedTime(started, now).TotalMicroseconds >= LanePaceCapMicroseconds;
+
+    internal static int StartTarget(int previous) => Math.Min(MaxGroupCommitBatchSize, previous);
+
     private async ValueTask PaceInProcessStartTargetAsync()
     {
         int waitCapUs = this.InProcessStartTargetWaitMicroseconds;
-        int target = Math.Min(MaxGroupCommitBatchSize, Volatile.Read(ref this.lastStartBatchCount));
+        int target = StartTarget(Volatile.Read(ref this.lastStartBatchCount));
         if (waitCapUs <= 0 || target <= 1 || this.IsActiveAndQueuedBelowRoundMinimum())
         {
             return;

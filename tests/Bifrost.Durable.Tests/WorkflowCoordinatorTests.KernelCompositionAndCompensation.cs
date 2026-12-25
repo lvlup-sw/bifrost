@@ -443,6 +443,9 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-" + prefix;
         string poolName = "fork-pool-" + prefix;
 
+        var releases = twoHosts && RuntimeObservations.Directory is not null
+            ? Enumerable.Range(0, 4).Select(_ => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray()
+            : null;
         int armsEntered = 0;
         var allArmsReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseAllArms = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -458,7 +461,7 @@ public sealed partial class WorkflowCoordinatorTests
                 allArmsReady.TrySetResult(true);
             }
 
-            await releaseAllArms.Task.WaitAsync(token);
+            await (releases is null ? releaseAllArms : releases[(input / 11) - 1]).Task.WaitAsync(token);
             return input * 10 + (input % 10);
         };
         Func<IServiceProvider, int, JobAttemptContext, CancellationToken, ValueTask<int>> postJoinWorker = (_, input, _, _) =>
@@ -505,7 +508,15 @@ public sealed partial class WorkflowCoordinatorTests
 
             var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 0, "fork-deliv-1", ct);
             await allArmsReady.Task.WaitAsync(ct);
-            releaseAllArms.TrySetResult(true);
+            if (releases is null)
+            {
+                releaseAllArms.TrySetResult(true);
+            }
+            else
+            {
+                await RuntimeObservations.CaptureBarrierAsync(source, tenant, releases, ct);
+            }
+
             await Assert.That(owners.Count).IsEqualTo(4);
             await Assert.That(owners.Values.Distinct().Count()).IsEqualTo(twoHosts ? 2 : 1);
 

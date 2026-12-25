@@ -50,7 +50,20 @@ public sealed partial class PostgresAllocatorTests
 
         var batches = await Task.WhenAll(this.allocator.GrantBatchAsync(left, pool, slots, limits, lease),
             this.allocator.GrantBatchAsync(right, pool, slots, limits, lease));
+        var frames = new List<int[]>();
+        async Task ObserveAsync()
+        {
+            if (RuntimeObservations.Directory is null || slots != 10) return;
+            await using var tx = await left.BeginTransactionAsync();
+            var a = await PostgresAllocator.ReadCapacityAsync(tx, pool, "A");
+            var b = await PostgresAllocator.ReadCapacityAsync(tx, pool, "B");
+            var c = await PostgresAllocator.ReadCapacityAsync(tx, pool, "C");
+            frames.Add([(int)a!.Allocated, (int)b!.Allocated, (int)c!.Allocated]);
+            await tx.CommitAsync();
+        }
+
         var hot = batches.SelectMany(batch => batch).ToArray();
+        await ObserveAsync();
         await Assert.That(hot.Length).IsEqualTo(mode == CapacityMode.Protected ? slots - 2 : slots);
         await Assert.That(hot.All(grant => grant.Rank == -7)).IsTrue();
         await Assert.That(hot.Select(item => item.WorkId).Distinct().Count()).IsEqualTo(hot.Length);
@@ -62,16 +75,25 @@ public sealed partial class PostgresAllocatorTests
 
         var immediate = await this.allocator.GrantBatchAsync(right, pool, 3, limits, lease);
         await Assert.That(immediate.Count).IsEqualTo(mode == CapacityMode.Protected ? 2 : 0);
+        await ObserveAsync();
         var first = await this.allocator.HandoffBatchAsync(left, [Done(hot[0]), Done(hot[1])], pool, 2, limits, lease);
         await Assert.That(first.Completed.Count).IsEqualTo(2);
         await Assert.That(first.Granted.Count).IsEqualTo(2);
+        await ObserveAsync();
         var owners = mode == CapacityMode.Protected ? immediate : first.Granted;
         await Assert.That(owners.All(entry => entry.Tenant == "B")).IsTrue();
         var excess = mode == CapacityMode.Protected ? first.Granted :
             (await this.allocator.HandoffBatchAsync(right, [Done(hot[2]), Done(hot[3])], pool, 2, limits, lease)).Granted;
         await Assert.That(excess.Count(entry => entry.Tenant == "C")).IsEqualTo(1);
+        await ObserveAsync();
         var stale = await this.allocator.HandoffBatchAsync(left, [Done(hot[0])], pool, 1, limits, lease);
         await Assert.That(stale.Granted.Count).IsZero();
+        await ObserveAsync();
+        if (frames.Count > 0)
+        {
+            RuntimeObservations.Save(mode.ToString(), frames);
+            if (mode == CapacityMode.Elastic) await this.CaptureResizeAsync(left);
+        }
     }
 
     [Test]
