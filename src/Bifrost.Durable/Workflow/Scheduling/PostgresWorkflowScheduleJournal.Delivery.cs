@@ -195,7 +195,24 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 return null;
             }
 
-            visit = await VisitIssuer!.PrepareAsync(session, transaction, occurrence, binding!, id, cancellationToken);
+            var prepared = await VisitIssuer!.PrepareAsync(session, transaction, occurrence, binding!, id, cancellationToken);
+            if (prepared.Failure is { } failure)
+            {
+                if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken) ||
+                    !await IsLeaseLiveAsync(transaction, claim, cancellationToken))
+                {
+                    await RecordNoMutationAsync(permit);
+                    return null;
+                }
+
+                var rejected = await SettleRowAsync(connection, transaction, claim, ScheduleSettlement.Rejected,
+                    null, null, FailedInputReason(failure), cancellationToken);
+                await CommitProtectedAsync(transaction, permit, cancellationToken);
+                ObserveSettlement(rejected, occurrence, now);
+                return null;
+            }
+
+            visit = prepared.Visit;
             if (visit is not null && payload.ValueKind != JsonValueKind.Undefined &&
                 !JsonElement.DeepEquals(
                     payload,

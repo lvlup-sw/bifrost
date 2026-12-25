@@ -19,7 +19,7 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
     private readonly IReadOnlyDictionary<string, PostgresScheduleBindings>? installed = installedBindings.SingleOrDefault();
 
     /// <summary>
-    /// Projects the input of an occurrence before any transaction opens. The projection is a function of the program, so a
+    /// Projects a new input only when there is no recorded input to replay. The projection is a function of the program, so a
     /// fault fails the same way on each try: it is a fault before a run exists (DR-5), and the occurrence is settled as
     /// failed with the evidence instead of being offered again.
     /// </summary>
@@ -69,7 +69,8 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
     // so its saved visit names the old graph. That visit is replaced, never rewritten: the same
     // never-issued proof must hold, and the replacement keeps the recorded payload, so the identity
     // and the pinned input stay as they were. Issued work under the old graph is never replaced.
-    internal async Task<WorkflowVisitDocument?> PrepareAsync(DurableRecordSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
+    internal async Task<(WorkflowVisitDocument? Visit, WorkflowKernel.DecisionFailureOutcome? Failure)> PrepareAsync(
+        DurableRecordSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
         PostgresScheduleBindings.Binding binding, Guid id, CancellationToken cancellationToken)
     {
         var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(occurrence.Scope);
@@ -80,11 +81,11 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
         var prior = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
         if (prior is not null)
         {
-            if (prior.Origin?.Key != requested || prior.Origin.Schedule != origin || prior.Visit.Intent.Address != address) return null;
-            if (prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest) return prior;
+            if (prior.Origin?.Key != requested || prior.Origin.Schedule != origin || prior.Visit.Intent.Address != address) return default;
+            if (prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest) return (prior, null);
         }
 
-        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, cancellationToken) != occurrence.Generation) return null;
+        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, cancellationToken) != occurrence.Generation) return default;
         string? oldPayload = null;
         await using (var legacy = new NpgsqlCommand("""
             SELECT payload, scope=$3 AND generation=$4 AND operation_key=$5 AND pool=$6 AND deadline=$7
@@ -104,37 +105,44 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
             await using var row = await legacy.ExecuteReaderAsync(cancellationToken);
             if (await row.ReadAsync(cancellationToken))
             {
-                if (await row.IsDBNullAsync(0, cancellationToken) || await row.IsDBNullAsync(1, cancellationToken) || !row.GetBoolean(1)) return null;
+                if (await row.IsDBNullAsync(0, cancellationToken) || await row.IsDBNullAsync(1, cancellationToken) || !row.GetBoolean(1)) return default;
                 oldPayload = row.GetString(0);
             }
         }
 
-        if (prior is not null && oldPayload is null) return null;
+        if (prior is not null && oldPayload is null) return default;
         var activation = activations.Current;
         var compiled = catalog.Find(activation, job);
         var route = routes.Find(occurrence.GraphDigest, occurrence.Job);
         if (activation.Manifest.GraphDigest != occurrence.GraphDigest || compiled is null || route is null ||
             binding.Route is null || route.Pool != binding.Route.Pool || route.Limits != binding.Route.Limits || route.Pending != binding.Route.Pending ||
             route.Priority != binding.Route.Priority || compiled.InputSchema != binding.Projection.Output ||
-            !this.inputs.TryGetValue(job, out var input)) return null;
+            !this.inputs.TryGetValue(job, out var input)) return default;
 
-        var payload = oldPayload is null
-            ? binding.Projection.Materialize(occurrence)
-            : JsonSerializer.Deserialize(oldPayload, DurableDefaultJsonContext.Default.JsonElement);
+        JsonElement payload;
+        if (oldPayload is not null)
+        {
+            payload = JsonSerializer.Deserialize(oldPayload, DurableDefaultJsonContext.Default.JsonElement);
+        }
+        else if (Materialize(binding, occurrence, out payload) is { } failure)
+        {
+            return (null, failure);
+        }
+
         var wire = new JobRequestV1(1, job, scope.Tenant, id.ToString("N"), occurrence.Id, occurrence.Generation,
             compiled.InputSchema, payload, occurrence.AdmissionDeadline);
-        if (!input.Accepts(wire)) return null;
+        if (!input.Accepts(wire)) return default;
         var bytes = oldPayload is null
             ? JsonSerializer.SerializeToUtf8Bytes(payload, DurableDefaultJsonContext.Default.JsonElement)
             : System.Text.Encoding.UTF8.GetBytes(oldPayload);
         var selected = routes.SelectSubmission(occurrence.GraphDigest, occurrence.Job, compiled.ResultSchema, bytes);
-        if (oldPayload is not null && selected is not null) return null;
-        if (occurrence.AttemptRetry?.MaxAttempts > (route.StandaloneRetry?.MaxAttempts ?? 1)) return null;
+        if (oldPayload is not null && selected is not null) return default;
+        if (occurrence.AttemptRetry?.MaxAttempts > (route.StandaloneRetry?.MaxAttempts ?? 1)) return default;
         var retry = occurrence.AttemptRetry ?? route.StandaloneRetry;
         var deadline = occurrence.AdmissionDeadline;
         if (selected is not null)
         {
-            if (!selected.IsValid(retry)) return null;
+            if (!selected.IsValid(retry)) return default;
             if (selected.Deadline is { } cutoff && cutoff < deadline) deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
             selected = selected with { Deadline = deadline };
             if (selected.MaximumFailures is { } max) retry = new(max, retry?.Delay ?? TimeSpan.Zero);
@@ -156,6 +164,6 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
             Origin = new(requested, $"schedule:{occurrence.Scope.Key}", activation.Manifest.CanonicalJson) { Schedule = origin },
             Submission = selected,
         };
-        return selected is null ? visit : visit with { Route = visit.Route with { WorkClass = selected.WorkClass } };
+        return (selected is null ? visit : visit with { Route = visit.Route with { WorkClass = selected.WorkClass } }, null);
     }
 }

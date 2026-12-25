@@ -24,7 +24,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
     // The schedule is the grant: the host's start policy is not consulted, and the run starts under the
     // schedule's own principal with no start facts. A run with no first invocation still has a stable identity: the
     // start's delivery record.
-    internal async Task StartScheduledWorkflowAsync(ScheduleDeliveryClaim claim, PostgresScheduleBindings.Binding binding,
+    internal async Task StartScheduledWorkflowAsync(ScheduleDeliveryClaim claim, PostgresScheduleBindings.Binding binding, JsonElement state,
         DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
@@ -64,7 +64,6 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var job = new JobKeyV1(occurrence.Scope.Service, occurrence.Job.Name, occurrence.Job.Version);
         var grant = new DurableWorkflowStartGrant(JobStartAccess.Allowed, NoStartFacts,
             $"schedule-{occurrence.Scope.Key}-{occurrence.Id}", 1);
-        var state = binding.Projection.Materialize(occurrence);
         var (result, commit) = await coordinator.StartProducerInCallerTransactionAsync(
             transaction, principal, job, occurrence.Job, binding.Projection.Output, state, occurrence.Id, grant, cancellationToken);
         await this.ObserveAsync(ExecutionTransaction.Request, id.ToString("N"), "scheduled-workflow-start", cancellationToken);
@@ -108,10 +107,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
     /// </summary>
     internal Task SettleFailedInputAsync(
         ScheduleDeliveryClaim claim, WorkflowKernel.DecisionFailureOutcome failure, DateTimeOffset now, CancellationToken cancellationToken) =>
+        this.SettleWorkflowStartAsync(claim, ScheduleSettlement.Rejected, now, FailedInputReason(failure), cancellationToken);
+
+    private static string FailedInputReason(WorkflowKernel.DecisionFailureOutcome failure) =>
         failure.Match(
             review: static _ => throw new InvalidOperationException("An occurrence has no run to review."),
             invalidResult: static _ => throw new InvalidOperationException("An occurrence has no job result."),
-            noRun: evidence => this.SettleWorkflowStartAsync(claim, ScheduleSettlement.Rejected, now, evidence.Reason, cancellationToken));
+            noRun: static evidence => evidence.Reason);
 
     private async Task SettleWorkflowStartAsync(ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset now,
         string reason, CancellationToken cancellationToken)

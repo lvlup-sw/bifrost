@@ -155,6 +155,11 @@ public sealed class PostgresScheduleBindings
             return null;
         }
 
+        if (binding.Route is { } installedRoute && journal.VisitIssuer is not null)
+        {
+            return await journal.AdmitBoundAsync(claim, installedRoute, default, null, now, retryDelay, cancellationToken, binding);
+        }
+
         if (ScheduledVisitIssuer.Materialize(binding, occurrence, out var input) is { } failed)
         {
             await journal.SettleFailedInputAsync(claim, failed, now, cancellationToken);
@@ -163,12 +168,10 @@ public sealed class PostgresScheduleBindings
 
         if (binding.Route is not { } route)
         {
-            await journal.StartScheduledWorkflowAsync(claim, binding, now, retryDelay, cancellationToken);
+            await journal.StartScheduledWorkflowAsync(claim, binding, input, now, retryDelay, cancellationToken);
             return null;
         }
 
-        if (journal.VisitIssuer is not null)
-            return await journal.AdmitBoundAsync(claim, route, default, null, now, retryDelay, cancellationToken, binding);
         var key = route.Limits.FairnessKey is null ? null :
             this.Routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
         return await journal.AdmitBoundAsync(claim, route, input, key, now, retryDelay, cancellationToken);
