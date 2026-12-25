@@ -68,7 +68,7 @@ func runLatency(ctx context.Context, workerURL string, harness *pgx.Conn, rate i
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := waitSucceeded(ctx, harness, "lat-%", total, 10*time.Minute); err != nil {
+	if err := waitSucceeded(ctx, harness, "lat-%", workflowName, total, 10*time.Minute); err != nil {
 		return err
 	}
 

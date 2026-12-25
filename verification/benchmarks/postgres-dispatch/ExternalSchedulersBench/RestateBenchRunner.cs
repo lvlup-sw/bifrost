@@ -46,9 +46,17 @@ internal static class RestateBenchRunner
         "restate-go-keyed-rules",
         "restate-workflow",
         "restate-go-workflow",
+        "restate-go-wf-fork4",
+        "restate-go-wf-branch-loop",
+        "restate-go-wf-saga-0",
+        "restate-go-wf-saga-retry",
+        "restate-go-wf-saga-compensate",
         "restate-latency",
         "restate-go-latency",
     ];
+
+    private static bool IsSuiteAMode(string mode) =>
+        mode is "restate-go-wf-fork4" or "restate-go-wf-branch-loop" or "restate-go-wf-saga-0" or "restate-go-wf-saga-retry" or "restate-go-wf-saga-compensate";
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
     private const int TunedPartitions = 4;
@@ -198,9 +206,46 @@ internal static class RestateBenchRunner
                         }
                     }
 
+                    bool needsSuiteABarrier = official && sdkModes.Any(IsSuiteAMode);
+                    bool suiteAForkOk = false;
+                    bool suiteABranchOk = false;
+                    bool suiteASagaOk = false;
+                    string? suiteADetail = null;
+                    if (needsSuiteABarrier)
+                    {
+                        string queryUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{adminPort}/query");
+                        using var probeReq = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{ingressPort}/DispatchBenchService/SuiteABarrierProbe")
+                        {
+                            Content = new StringContent(JsonSerializer.Serialize(new { adminQueryUrl = queryUrl }), Encoding.UTF8, JsonMediaType),
+                        };
+                        using var probeResp = await http.SendAsync(probeReq);
+                        probeResp.EnsureSuccessStatusCode();
+                        using var doc = JsonDocument.Parse(await probeResp.Content.ReadAsStringAsync());
+                        suiteAForkOk = doc.RootElement.GetProperty("fork4Verified").GetBoolean();
+                        suiteABranchOk = doc.RootElement.GetProperty("branchLoopVerified").GetBoolean();
+                        suiteASagaOk = doc.RootElement.GetProperty("sagaCompensateVerified").GetBoolean();
+                        suiteADetail = doc.RootElement.GetProperty("detail").GetString();
+                        if ((!suiteAForkOk || !suiteABranchOk || !suiteASagaOk) && !allowUnverifiedBarrier)
+                        {
+                            failures.Add($"{sdkName}: Suite A barrier probe FAILED ({suiteADetail})");
+                        }
+                    }
+
                     foreach (string mode in sdkModes)
                     {
                         bool isWorkflow = mode.EndsWith("-workflow", StringComparison.Ordinal);
+                        bool isSuiteA = IsSuiteAMode(mode);
+                        bool? modeBarrier = isWorkflow
+                            ? barrierVerified
+                            : isSuiteA
+                                ? mode switch
+                                {
+                                    "restate-go-wf-fork4" => suiteAForkOk,
+                                    "restate-go-wf-branch-loop" => suiteABranchOk,
+                                    _ => suiteASagaOk,
+                                }
+                                : null;
+                        string? modeDetail = isWorkflow ? barrierDetail : (isSuiteA ? suiteADetail : null);
                         armResults[mode] = new Dictionary<string, object?>
                         {
                             ["sdk"] = sdkName,
@@ -208,12 +253,12 @@ internal static class RestateBenchRunner
                             ["worker_cpus"] = actualCpus,
                             ["log_mode"] = actualLogMode,
                             ["steady_state_log_bytes"] = logBytes,
-                            ["step_barrier_verified"] = isWorkflow ? barrierVerified : null,
-                            ["step_barrier_detail"] = isWorkflow ? barrierDetail : null,
+                            ["step_barrier_verified"] = modeBarrier,
+                            ["step_barrier_detail"] = modeDetail,
                             ["passed"] = actualStreams == expectedStreams
                                 && actualCpus == expectedCpus
                                 && logBytes == 0
-                                && (!isWorkflow || barrierVerified == true),
+                                && (!(isWorkflow || isSuiteA) || modeBarrier == true),
                         };
                     }
                 }
@@ -486,7 +531,7 @@ internal static class RestateBenchRunner
                 await RegisterDeploymentAsync(http, adminPort, endpointPort);
 
                 bool isVirtualObject = mode == "restate-virtual-object";
-                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal);
+                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal) || IsSuiteAMode(mode);
                 bool isKeyedRules = mode is "restate-keyed-rules" or "restate-go-keyed-rules";
 
                 await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
@@ -695,8 +740,25 @@ internal static class RestateBenchRunner
         string mode,
         int jobs)
     {
-        string handlerName = mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run";
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        string handlerName = mode switch
+        {
+            "restate-go-wf-fork4" => "Fork4",
+            "restate-go-wf-branch-loop" => "BranchLoop",
+            "restate-go-wf-saga-0" or "restate-go-wf-saga-retry" or "restate-go-wf-saga-compensate" => "Saga",
+            _ => mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run",
+        };
+        string? sagaProfile = mode switch
+        {
+            "restate-go-wf-saga-0" => "saga-0",
+            "restate-go-wf-saga-retry" => "saga-retry",
+            "restate-go-wf-saga-compensate" => "saga-compensate",
+            _ => null,
+        };
+        Func<int, string>? payloadFactory = sagaProfile is null
+            ? null
+            : idx => string.Create(CultureInfo.InvariantCulture, $"{{\"runId\":{idx},\"mode\":\"{sagaProfile}\"}}");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
         await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
 
@@ -707,7 +769,8 @@ internal static class RestateBenchRunner
             http,
             jobs,
             _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/{handlerName}", null),
-            cts.Token);
+            cts.Token,
+            payloadFactory);
 
         await gates.WaitJobsCompletedAsync(cts.Token);
         double eventSpan = await WaitDurableCompletedAsync(
@@ -847,7 +910,8 @@ internal static class RestateBenchRunner
         HttpClient http,
         int total,
         Func<int, (string Url, string? LimitKey)> routeFactory,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<int, string>? payloadFactory = null)
     {
         int next = -1;
         int workers = Math.Min(64, Math.Max(4, total));
@@ -866,7 +930,8 @@ internal static class RestateBenchRunner
                         }
 
                         var (url, limitKey) = routeFactory(idx);
-                        await SendAsync(http, url, idx.ToString(CultureInfo.InvariantCulture), limitKey, ct);
+                        string payload = payloadFactory is not null ? payloadFactory(idx) : idx.ToString(CultureInfo.InvariantCulture);
+                        await SendAsync(http, url, payload, limitKey, ct);
                     }
                 },
                 ct);

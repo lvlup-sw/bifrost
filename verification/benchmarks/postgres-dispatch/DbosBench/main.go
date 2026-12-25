@@ -64,6 +64,7 @@ const (
 
 // allModes lists the arms in output order.
 var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-keyed", "dbos-workflow", "dbos-latency"}
+var suiteAModes = []string{"dbos-wf-fork4", "dbos-wf-branch-loop", "dbos-wf-saga-0", "dbos-wf-saga-retry", "dbos-wf-saga-compensate"}
 
 // queueOptions maps a mode to its DBOS queue configuration.
 //
@@ -80,7 +81,8 @@ var allModes = []string{"dbos-default", "dbos-local-w4", "dbos-local-w32", "dbos
 //   - dbos-workflow: dbos-default's queue, running a workflow of three durable steps (RunAsStep) per run.
 func queueOptions(mode string) ([]dbos.QueueOption, bool) {
 	switch mode {
-	case "dbos-default", "dbos-workflow", "dbos-latency":
+	case "dbos-default", "dbos-workflow", "dbos-latency",
+		"dbos-wf-fork4", "dbos-wf-branch-loop", "dbos-wf-saga-0", "dbos-wf-saga-retry", "dbos-wf-saga-compensate":
 		return nil, false
 	case "dbos-local-w4":
 		return []dbos.QueueOption{dbos.WithWorkerConcurrency(4), dbos.WithQueueBasePollingInterval(10 * time.Millisecond)}, false
@@ -137,16 +139,35 @@ func steps3(ctx dbos.Context, input int) (int, error) {
 
 // workflowFor names the registered workflow a mode enqueues.
 func workflowFor(mode string) string {
-	if mode == "dbos-workflow" {
+	switch mode {
+	case "dbos-workflow":
 		return stepsName
+	case "dbos-wf-fork4":
+		return fork4Name
+	case "dbos-wf-branch-loop":
+		return branchLoopName
+	case "dbos-wf-saga-0":
+		return saga0Name
+	case "dbos-wf-saga-retry":
+		return sagaRetryName
+	case "dbos-wf-saga-compensate":
+		return sagaCompName
+	default:
+		return workflowName
 	}
-	return workflowName
 }
 
 func main() {
 	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe" {
 		if err := runBarrierProbe(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, "barrier probe failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe-suite-a" {
+		if err := runSuiteABarrierProbe(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "suite-a barrier probe failed:", err)
 			os.Exit(1)
 		}
 		return
@@ -257,8 +278,14 @@ func mustAtoi(s string) int {
 
 func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 	var modes []string
+	requested := strings.Split(modeFilter, ",")
 	for _, m := range allModes {
-		if (strings.EqualFold(modeFilter, "all") && m != "dbos-latency") || containsFold(strings.Split(modeFilter, ","), m) {
+		if (strings.EqualFold(modeFilter, "all") && m != "dbos-latency") || containsFold(requested, m) {
+			modes = append(modes, m)
+		}
+	}
+	for _, m := range suiteAModes {
+		if strings.EqualFold(modeFilter, "suite-a") || containsFold(requested, m) {
 			modes = append(modes, m)
 		}
 	}
@@ -365,12 +392,14 @@ func newDBOS(ctx context.Context, url, mode string) (dbos.Context, dbos.Queue, e
 	}
 	dbos.RegisterWorkflow(dctx, noop, dbos.WithWorkflowName(workflowName))
 	dbos.RegisterWorkflow(dctx, steps3, dbos.WithWorkflowName(stepsName))
+	registerSuiteAWorkflows(dctx)
 	opts, _ := queueOptions(mode)
 	opts = append(opts, dbos.WithQueueOnConflict(dbos.QueueConflictAlwaysUpdate))
 	q, err := dbos.RegisterQueue(dctx, queueName, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
+	activeQueue = q
 	return dctx, q, nil
 }
 
@@ -397,10 +426,14 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	if err := dbos.Launch(worker); err != nil {
 		return fmt.Errorf("launch: %w", err)
 	}
-	if err := preload(ctx, workerURL, "warm", queueName, workflowFor(mode), warmupJobs, keyed); err != nil {
+	warmup := warmupJobs
+	if isSuiteAMode(mode) {
+		warmup = 32
+	}
+	if err := preload(ctx, workerURL, "warm", queueName, workflowFor(mode), warmup, keyed); err != nil {
 		return fmt.Errorf("warmup preload: %w", err)
 	}
-	if err := waitSucceeded(ctx, harness, "warm-%", warmupJobs, 2*time.Minute); err != nil {
+	if err := waitSucceeded(ctx, harness, "warm-%", workflowFor(mode), warmup, 3*time.Minute); err != nil {
 		return fmt.Errorf("warmup drain: %w", err)
 	}
 
@@ -412,7 +445,7 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		return err
 	}
 
-	liveWorkflow := mode == "dbos-workflow"
+	liveWorkflow := mode == "dbos-workflow" || isSuiteAMode(mode)
 	if !liveWorkflow {
 		// Preload the measured backlog through the official client onto a queue no
 		// executor polls (outside the window).
@@ -479,7 +512,7 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := waitSucceeded(ctx, harness, "job-%", jobs, 5*time.Minute); err != nil {
+	if err := waitSucceeded(ctx, harness, "job-%", workflowFor(mode), jobs, 5*time.Minute); err != nil {
 		return err
 	}
 	drain := time.Since(clockStart).Seconds()
@@ -502,7 +535,7 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 	err = harness.QueryRow(ctx, commentPrefix+`
 		SELECT count(*)::bigint, coalesce((max(updated_at) - min(updated_at))::float8 / 1000.0, 0)
 		FROM dbos.workflow_status
-		WHERE workflow_uuid LIKE 'job-%' AND status = 'SUCCESS'`).Scan(&count, &eventSpan)
+		WHERE workflow_uuid LIKE 'job-%' AND name = $1 AND status = 'SUCCESS'`, workflowFor(mode)).Scan(&count, &eventSpan)
 	if err != nil {
 		return err
 	}
@@ -518,7 +551,7 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		eventRate = n / eventSpan
 	}
 	completed := ""
-	if mode == "dbos-workflow" {
+	if mode == "dbos-workflow" || isSuiteAMode(mode) {
 		completed = strconv.FormatInt(count, 10)
 	}
 	fmt.Printf("ROW:%s,DBOS-Go-1.10.0,%d,%.4f,%.1f,%.4f,%.1f,%.4f,%.1f,%.4f,%.3f,%.1f,%.3f,%.4f,%s,%s,%s\n",
@@ -585,14 +618,14 @@ func countStatus(ctx context.Context, conn *pgx.Conn, idLike, status string) (in
 	return n, err
 }
 
-func waitSucceeded(ctx context.Context, conn *pgx.Conn, idLike string, expected int, timeout time.Duration) error {
+func waitSucceeded(ctx context.Context, conn *pgx.Conn, idLike, wfName string, expected int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		var done, failed int64
 		err := conn.QueryRow(ctx, commentPrefix+`
 			SELECT count(*) FILTER (WHERE status = 'SUCCESS')::bigint,
 			       count(*) FILTER (WHERE status IN ('ERROR', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED', 'CANCELLED'))::bigint
-			FROM dbos.workflow_status WHERE workflow_uuid LIKE $1`, idLike).Scan(&done, &failed)
+			FROM dbos.workflow_status WHERE workflow_uuid LIKE $1 AND name = $2`, idLike, wfName).Scan(&done, &failed)
 		if err != nil {
 			return err
 		}

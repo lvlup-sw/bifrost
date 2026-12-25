@@ -8,6 +8,7 @@ import runpy
 import tempfile
 
 import compare
+import suite_schema
 
 MODES = ("inngest-live", "inngest-workflow", "inngest-latency")
 SITE = compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"
@@ -48,6 +49,16 @@ def check_arrivals(file, rate):
         raise ValueError(f"Missing Inngest arrivals in {file}")
 
 
+def check_suite_summary(session: Path) -> int:
+    suite_path = session / "suite-summary.csv"
+    if not suite_path.exists():
+        return 0
+    with suite_path.open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    suite_schema.validate_suite_rows(rows)
+    return len(rows)
+
+
 def qualify(session, revision):
     host = json.loads((session / "host.json").read_text())
     rounds = check_session(host, revision)
@@ -59,6 +70,9 @@ def qualify(session, revision):
         if any(int(row["runs"]) != rounds for row in rows):
             raise ValueError("Wrong sample count in " + name)
         print(f"{name} checked {len(rows)} cells over {rounds} rounds")
+    suite_count = check_suite_summary(session)
+    if suite_count:
+        print(f"suite-summary checked {suite_count} cells")
     for rnd in range(1, rounds + 1):
         for rate in (100, 1000, 4000):
             check_arrivals(session / "latency" / f"Inngest__inngest-latency__{rate}__r{rnd}.csv", rate)

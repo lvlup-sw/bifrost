@@ -220,7 +220,14 @@ func main() {
 	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
 		jobs, _ := strconv.ParseInt(r.URL.Query().Get("jobs"), 10, 64)
 		holds, _ := strconv.ParseInt(r.URL.Query().Get("holds"), 10, 64)
+		resetSuiteAState()
 		current.Store(newGates(jobs, holds))
+	})
+	mux.HandleFunc("GET /suite-a-stats", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"compensations": sagaCompCount.Load(),
+		})
 	})
 	mux.HandleFunc("GET /wait-holds", func(w http.ResponseWriter, r *http.Request) {
 		select {

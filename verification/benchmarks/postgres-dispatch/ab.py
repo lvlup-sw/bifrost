@@ -121,11 +121,24 @@ POST_T2_CELLS = (
     "drain:hosted:KeyedRelaxed:64",
     "drain:hosted:KeyedRelaxed:20000",
 )
+SUITE_A_CELLS = (
+    "emb-fork4:64",
+    "emb-branch-loop:64",
+    "emb-saga-retry:64",
+    "emb-saga-compensate:64",
+    "srv-fork4:64",
+    "srv-branch-loop:64",
+    "srv-saga-retry:64",
+    "srv-saga-compensate:64",
+)
+SUITE_A_EMB_MODES = ("fork4", "fork8", "branch-loop", "saga-0", "saga-retry", "saga-compensate")
+SUITE_A_SRV_MODES = ("fork4", "branch-loop", "saga-0", "saga-retry", "saga-compensate")
 CELL_PRESETS: dict[str, tuple[str, ...]] = {
     "low-depth": LOW_DEPTH_CELLS,
     "keyed-guard": KEYED_GUARD_CELLS,
     "gate": GATE_CELLS,
     "post-t2": POST_T2_CELLS,
+    "suite-a": SUITE_A_CELLS,
 }
 
 
@@ -200,9 +213,19 @@ def parse_cell(text: str) -> Cell:
     if kind == "emb" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"emb:{depth}", "BifrostWorkflowBench.dll", [depth])
+    if kind.startswith("emb-") and len(parts) == 2:
+        mode = kind[len("emb-"):]
+        if mode in SUITE_A_EMB_MODES:
+            depth = parse_depth(parts[1], token)
+            return Cell(f"emb-{mode}:{depth}", "BifrostWorkflowBench.dll", ["--mode", mode, depth])
     if kind == "srv" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"srv:{depth}", "BifrostServerBench.dll", ["workflow", depth])
+    if kind.startswith("srv-") and len(parts) == 2:
+        mode = kind[len("srv-"):]
+        if mode in SUITE_A_SRV_MODES:
+            depth = parse_depth(parts[1], token)
+            return Cell(f"srv-{mode}:{depth}", "BifrostServerBench.dll", [mode, depth])
     if kind == "srvinproc" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"srvinproc:{depth}", "BifrostServerBench.dll", ["workflow-inproc", depth])
@@ -298,7 +321,7 @@ def run_cell(arm: Arm, cell: Cell, pg: compare.Postgres, out: Path, rnd: int, wo
         result = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
     row = last_row(csv_path) or {}
     depth = cell.args[-1]
-    workflow = cell.label.startswith(("emb:", "srv:", "srvinproc:"))
+    workflow = cell.label.startswith(("emb:", "emb-", "srv:", "srv-", "srvinproc:"))
     qualified = row.get("jobs") == depth and (
         not workflow or "completed_workflows" not in row or row.get("completed_workflows") == depth
     )

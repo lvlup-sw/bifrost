@@ -449,6 +449,87 @@ class ParityInvariants(unittest.TestCase):
                 f"{rel} must disable pg_stat_statements.track on harness connections so PG 18+ comment stripping does not leak harness queries",
             )
 
+    def test_suite_a_runners_implement_barrier_probe_and_all_workloads(self):
+        checks = {
+            "BifrostWorkflowBench/Program.cs": ("--barrier-probe-suite-a", "RunBarrierProbeAsync"),
+            "BifrostWorkflowBench/SuiteARunner.cs": ("fork4", "branch-loop", "saga-0", "saga-retry", "saga-compensate"),
+            "BifrostServerBench/Program.cs": ("suite-a-barrier-probe", "RunBarrierProbeAsync"),
+            "BifrostServerBench/SuiteAServer.cs": ("fork4", "branch-loop", "saga-0", "saga-retry", "saga-compensate"),
+            "DbosBench/suite_a.go": ("runSuiteABarrierProbe", "dbos-wf-fork4", "dbos-wf-branch-loop", "dbos-wf-saga-0", "dbos-wf-saga-retry", "dbos-wf-saga-compensate"),
+            "RestateGoBench/suite_a.go": ("SuiteABarrierProbe", "Fork4", "BranchLoop", "Saga"),
+            "InngestBench/bench.mjs": ("checkpointing: false", "suite-a-barrier-probe", "inngest-wf-fork4", "inngest-wf-branch-loop", "inngest-wf-saga-0", "inngest-wf-saga-retry", "inngest-wf-saga-compensate"),
+        }
+        for rel, tokens in checks.items():
+            text = (self.HERE / rel).read_text(encoding="utf-8")
+            for token in tokens:
+                self.assertIn(token, text, f"{rel} must implement Suite A contract token {token!r}")
+
+    def test_suite_schema_topology_buckets_and_fail_closed_validation(self):
+        import ab
+        import suite_schema
+
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-wf-fork4"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("dbos-wf-saga-compensate"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-server-wf-fork4"), suite_schema.TOPOLOGY_HTTP2_SERVER)
+        self.assertEqual(suite_schema.topology_bucket_for("restate-go-wf-branch-loop"), suite_schema.TOPOLOGY_HTTP2_SERVER)
+        self.assertEqual(suite_schema.topology_bucket_for("inngest-wf-saga-retry"), suite_schema.TOPOLOGY_EVENT_BROKER)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-multicell-r14"), suite_schema.TOPOLOGY_MULTI_CELL)
+        with self.assertRaises(ValueError):
+            suite_schema.topology_bucket_for("mystery-engine-fork4")
+
+        self.assertEqual(compare.parse_suites("baseline"), {"baseline"})
+        self.assertEqual(compare.parse_suites("suite-a"), {"suite-a"})
+        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a"})
+        with self.assertRaises(ValueError):
+            compare.parse_suites("unknown-suite")
+
+        preset_cells = ab.parse_cells("suite-a")
+        self.assertEqual(len(preset_cells), len(ab.SUITE_A_CELLS))
+        self.assertEqual(preset_cells[0].args, ["--mode", "fork4", "64"])
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            raw_rows = [
+                {
+                    "engine": "Bifrost.Durable (embedded)",
+                    "mode": "bifrost-wf-fork4",
+                    "jobs": "64",
+                    "drain_per_s": "120.0",
+                    "commits_per_job": "6.0",
+                    "stmts_per_job": "12.0",
+                    "wal_b_per_job": "4096.0",
+                    "db_ms_per_job": "1.5",
+                },
+                {
+                    "engine": "Bifrost.Server (HTTP/2)",
+                    "mode": "bifrost-server-wf-saga-compensate",
+                    "jobs": "64",
+                    "drain_per_s": "80.0",
+                    "commits_per_job": "5.0",
+                    "stmts_per_job": "10.0",
+                    "wal_b_per_job": "3500.0",
+                    "db_ms_per_job": "2.0",
+                },
+            ]
+            preflight = {
+                "passed": True,
+                "arms": {
+                    "bifrost-wf-fork4": {"step_barrier_verified": True},
+                    "bifrost-server-wf-saga-compensate": {"step_barrier_verified": True},
+                },
+            }
+            summary = suite_schema.write_suite_summary_csv(out / "suite-summary.csv", raw_rows, "19", preflight)
+            self.assertEqual(len(summary), 2)
+            self.assertEqual(qualify.check_suite_summary(out), 2)
+            suite_schema.validate_suite_rows(summary)
+            embedded_row = next(r for r in summary if r["arm"] == "bifrost-wf-fork4")
+            with self.assertRaisesRegex(ValueError, "durability barrier"):
+                suite_schema.validate_suite_rows([{**embedded_row, "barrier_verified": "false"}])
+            with self.assertRaisesRegex(ValueError, "deterministic census"):
+                suite_schema.validate_suite_rows([{**embedded_row, "census_verified": "false"}])
+            with self.assertRaisesRegex(ValueError, "Mismatched topology_bucket"):
+                suite_schema.validate_suite_rows([{**embedded_row, "topology_bucket": suite_schema.TOPOLOGY_HTTP2_SERVER}])
+
 
 if __name__ == "__main__":
     unittest.main()
