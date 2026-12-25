@@ -14,9 +14,10 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly TimeSpan BatchLease = TimeSpan.FromMinutes(1);
 
     private static Task<Fixture> StartBatchFixtureAsync(AllocationLimits limits, bool batchDispatch = true,
-        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, bool eagerAdmission = false) =>
-        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new() { Pool = 64, PerTenant = 64 }, externalWork: externalWork, configureProducer: services =>
-            services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = eagerAdmission }));
+        Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null, bool eagerAdmission = false, CompiledService? service = null) =>
+        Fixture.StartAsync(listen: true, allocationLimits: limits, pending: new() { Pool = 64, PerTenant = 64 },
+            externalWork: externalWork, service: service, configureProducer: services =>
+                services.AddSingleton(new DurableWorkflowOptions { BatchDispatch = batchDispatch, EnableEagerAdmission = eagerAdmission }));
 
     private static Task<Fixture> StartPollingFixtureAsync(bool? batchDispatch) =>
         Fixture.StartAsync(supervisedRunner: new SupervisorRunner(), supervisedLimits: NewSupervisorLimits(),
@@ -189,20 +190,25 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
     }
 
-    /// <remarks>Idle sweeps skip locked rows, so polling continues until the turn is released.</remarks>
+    /// <remarks>
+    /// Each success must end its run so the inbox cannot enqueue a successor while the test checks for idle.
+    /// Idle sweeps skip locked rows, so polling continues until the turn is released.
+    /// </remarks>
     [Test]
     public async Task AKeyTurnStaysResidentWhileActiveAndSweepsWhenIdleBeforeReSeeding()
     {
-        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
+        var service = Compile(terminalFirst: true);
+        HostActivationCheck[] roles = [Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher))];
+        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, service: service);
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs);
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
         const string turns = "SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1";
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
 
-        var claims = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        var claims = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, roles, BatchLease, 4, default);
         await Assert.That(claims!.Count).IsEqualTo(2);
-        var emptyWhileActive = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        var emptyWhileActive = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, roles, BatchLease, 4, default);
         await Assert.That(emptyWhileActive?.Count).IsEqualTo(0);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
 
@@ -225,7 +231,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
         while (true)
         {
-            var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, timeout.Token);
+            var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, roles, BatchLease, 4, timeout.Token);
             await Assert.That(emptyAfterDrain?.Count).IsEqualTo(0);
             if (await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool) is 0L) break;
             await Task.Delay(50, timeout.Token);

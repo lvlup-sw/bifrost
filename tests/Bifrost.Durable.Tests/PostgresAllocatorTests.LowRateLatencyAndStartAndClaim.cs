@@ -199,6 +199,10 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(completed).IsEqualTo(5L);
     }
 
+    /// <remarks>
+    /// Each shard probe or grant runs as an autocommit command. Count those round trips on the private database
+    /// because PostgreSQL can flush earlier transactions to pg_stat_database during either idle interval.
+    /// </remarks>
     [Test]
     public async Task ContinuousShardedDispatcherParksEmptyShardsWithoutGrantCommitsAndWakesOnNotify()
     {
@@ -255,6 +259,30 @@ public sealed partial class PostgresAllocatorTests
             await wake.WaitUntilListeningOrDisabledAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
         }
 
+        string databaseName = new NpgsqlConnectionStringBuilder(database.ConnectionString).Database!;
+        int commands = 0;
+        int grants = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source => source.Name == "Npgsql",
+            Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("db.namespace") is not string ns ||
+                    !string.Equals(ns, databaseName, StringComparison.Ordinal) ||
+                    activity.GetTagItem("db.query.text") is not string query)
+                {
+                    return;
+                }
+
+                Interlocked.Increment(ref commands);
+                if (query.Contains("grant_relaxed_shard_batch", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref grants);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         Task<long> runTask = dispatcher.RunUntilCompletedAsync(5, cts.Token);
         while (Volatile.Read(ref holdEntered) < 1)
@@ -263,10 +291,10 @@ public sealed partial class PostgresAllocatorTests
         }
 
         await Task.Delay(30, cts.Token);
-        long commitsBeforePartialIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
+        await Assert.That(Volatile.Read(ref grants)).IsGreaterThan(0);
+        int beforePartialIdle = Volatile.Read(ref commands);
         await Task.Delay(160, cts.Token);
-        long commitsAfterPartialIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
-        await Assert.That(commitsAfterPartialIdle - commitsBeforePartialIdle).IsLessThanOrEqualTo(3L);
+        await Assert.That(Volatile.Read(ref commands) - beforePartialIdle).IsLessThanOrEqualTo(3);
 
         holdGate.Release();
         while (dispatcher.CompletedCount < 1)
@@ -275,10 +303,9 @@ public sealed partial class PostgresAllocatorTests
         }
 
         await Task.Delay(30, cts.Token);
-        long commitsBeforeFullIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
+        int beforeFullIdle = Volatile.Read(ref commands);
         await Task.Delay(160, cts.Token);
-        long commitsAfterFullIdle = await ReadDatabaseCommitsAsync(dataSource, cts.Token);
-        await Assert.That(commitsAfterFullIdle - commitsBeforeFullIdle).IsLessThanOrEqualTo(3L);
+        await Assert.That(Volatile.Read(ref commands) - beforeFullIdle).IsLessThanOrEqualTo(3);
 
         await using (var producer = await dataSource.OpenConnectionAsync(cts.Token))
         {
@@ -439,14 +466,5 @@ public sealed partial class PostgresAllocatorTests
         long drained = await dispatcher.DrainAsync();
         await Assert.That(drained).IsEqualTo(totalJobs);
         await Assert.That(handoffs).IsLessThanOrEqualTo(22);
-    }
-
-    private static async Task<long> ReadDatabaseCommitsAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
-    {
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
-            conn);
-        return (long)(await cmd.ExecuteScalarAsync(cancellationToken))!;
     }
 }
