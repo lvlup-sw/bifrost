@@ -57,6 +57,9 @@ internal sealed record EscrowConservationSnapshot(
 /// </summary>
 internal sealed class CapacityEscrowCoordinator
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ResizeGates =
+        new(StringComparer.Ordinal);
+
     private readonly byte[] authKey;
 
     internal CapacityEscrowCoordinator(byte[] authKey)
@@ -191,8 +194,6 @@ internal sealed class CapacityEscrowCoordinator
             .Append(value)
             .Append('|');
     }
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ResizeGates =
-        new(StringComparer.Ordinal);
 
     internal async Task<(EscrowDebitStatus Status, EscrowTransferCertificate? Certificate)> TryDebitSpareUnitForPeerAsync(
         NpgsqlDataSource sourceCellDb,

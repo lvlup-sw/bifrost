@@ -190,7 +190,7 @@ public sealed class ScopeFileTests
         }
 
         var tables = RepositoryTables();
-        await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).IsEquivalentTo(WorkflowOwners);
+        await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).IsEquivalentTo(WorkflowOwners.Concat(ServerOwners));
         foreach (var owner in WorkflowOwners)
         {
             await Assert.That(tables[owner]).IsNotEmpty().Because(owner + " owns named workflow tables");
@@ -219,7 +219,7 @@ public sealed class ScopeFileTests
             string module = entry.GetProperty("module").GetString()!;
             await Assert.That(boundary).EndsWith(".cs").Because(boundary + " names one file");
             await Assert.That(File.Exists(Path.Combine(RepoRoot.Path, boundary))).IsTrue().Because(boundary + " exists");
-            await Assert.That(WorkflowOwners).DoesNotContain(module).Because(boundary + " names a type that is not an owner");
+            await Assert.That(WorkflowOwners.Concat(ServerOwners)).DoesNotContain(module).Because(boundary + " names a type that is not an owner");
             await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
             await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
             await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo(DocumentPathModules.Contains(module) ? "4.2.0" : "4.3.0");
@@ -849,9 +849,12 @@ public sealed class ScopeFileTests
             }
         }
 
-        foreach (string stale in IntentWriterFiles.Except(observedIntentWriters, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        if (sources.Keys.Any(file => Relative(file).StartsWith("src/" + DurableProject + "/", StringComparison.Ordinal)))
         {
-            problems.Add(stale + " is listed in IntentWriterFiles, and writes no bifrost_allocation.intent");
+            foreach (string stale in IntentWriterFiles.Except(observedIntentWriters, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            {
+                problems.Add(stale + " is listed in IntentWriterFiles, and writes no bifrost_allocation.intent");
+            }
         }
 
         return problems;

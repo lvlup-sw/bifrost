@@ -676,12 +676,13 @@ public sealed partial class HandlerAttemptContext
                 WireOptions);
             obsHttp.Content = new ByteArrayContent(obsBytes);
             obsHttp.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-            using var response = await this.serverClient.SendAsync(obsHttp, CancellationToken.None);
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var response = await this.serverClient.SendAsync(obsHttp, timeoutCts.Token);
         }
         catch (HttpRequestException)
         {
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
         }
     }

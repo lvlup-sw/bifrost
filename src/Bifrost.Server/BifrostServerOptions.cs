@@ -295,13 +295,15 @@ public sealed class BifrostServerOptions
 
     internal ReadOnlyMemory<byte> ResolveOrGenerateEphemeralKey()
     {
-        if (this.leaseSigningKey.Length >= 32)
+        byte[] existing = Volatile.Read(ref this.leaseSigningKey);
+        if (existing.Length >= 32)
         {
-            return this.leaseSigningKey;
+            return existing;
         }
 
-        this.leaseSigningKey = RandomNumberGenerator.GetBytes(32);
-        return this.leaseSigningKey;
+        byte[] candidate = RandomNumberGenerator.GetBytes(32);
+        byte[] prior = Interlocked.CompareExchange(ref this.leaseSigningKey, candidate, existing);
+        return prior.Length >= 32 ? prior : Volatile.Read(ref this.leaseSigningKey);
     }
 
     /// <summary>

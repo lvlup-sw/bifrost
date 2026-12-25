@@ -87,11 +87,11 @@ internal sealed class ServerProgramPlanner
     internal void Invalidate(string tenant)
     {
         this.Resolver.Invalidate(tenant);
-        foreach (var key in this.owners.Keys)
+        foreach (var entry in this.owners)
         {
-            if (string.Equals(key.Tenant, tenant, StringComparison.Ordinal))
+            if (string.Equals(entry.Key.Tenant, tenant, StringComparison.Ordinal))
             {
-                this.owners.TryRemove(key, out _);
+                _ = this.owners.TryRemove(entry);
             }
         }
     }
@@ -112,9 +112,13 @@ internal sealed class ServerProgramPlanner
         var key = (tenant, workflowName);
         if (!this.owners.TryGetValue(key, out var owner) || this.clock.GetElapsedTime(owner.ReadAt) >= WorkflowProgramResolver.StartRefreshWindow)
         {
+            var stampBefore = this.Resolver.ReadInvalidationStamp(tenant);
             Interlocked.Increment(ref this.ownerReads);
             owner = new OwnerView(this.clock.GetTimestamp(), await this.registry.ReadOwnerAsync(tenant, workflowName, cancellationToken));
-            this.owners[key] = owner;
+            if (this.Resolver.ReadInvalidationStamp(tenant) == stampBefore)
+            {
+                this.owners[key] = owner;
+            }
         }
 
         return owner.Service is { } service

@@ -378,29 +378,31 @@ async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerat
       ? (stream.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer | string>)
       : stream;
   for await (const chunk of source) {
-    const isText = typeof chunk === "string";
-    const chunkBytes = isText ? Buffer.byteLength(chunk, "utf8") : (chunk as Buffer).byteLength;
-    const hasBreak = isText ? chunk.includes("\n") : (chunk as Buffer).includes(0x0a);
-    if (!hasBreak && pendingBytes + chunkBytes > maxBytes) {
-      throw new RequestBodyTooLargeError(maxBytes);
-    }
-    pending += isText ? chunk : decoder.write(chunk as Buffer);
-    let end = pending.indexOf("\n");
-    while (end >= 0) {
-      const rawLine = pending.slice(0, end);
-      pending = pending.slice(end + 1);
-      if (Buffer.byteLength(rawLine, "utf8") > maxBytes) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    let offset = 0;
+    let nl = buf.indexOf(0x0a, offset);
+    while (nl >= 0) {
+      const sliceLen = nl - offset;
+      if (pendingBytes + sliceLen > maxBytes) {
         throw new RequestBodyTooLargeError(maxBytes);
       }
+      const rawLine = pending + decoder.write(buf.subarray(offset, nl)) + decoder.end();
+      pending = "";
+      pendingBytes = 0;
+      offset = nl + 1;
       const line = rawLine.replace(/^﻿/, "").trim();
       if (line.length > 0) {
         yield line;
       }
-      end = pending.indexOf("\n");
+      nl = buf.indexOf(0x0a, offset);
     }
-    pendingBytes = Buffer.byteLength(pending, "utf8");
-    if (pendingBytes > maxBytes) {
-      throw new RequestBodyTooLargeError(maxBytes);
+    if (offset < buf.length) {
+      const tailSlice = buf.subarray(offset);
+      pendingBytes += tailSlice.byteLength;
+      if (pendingBytes > maxBytes) {
+        throw new RequestBodyTooLargeError(maxBytes);
+      }
+      pending += decoder.write(tailSlice);
     }
   }
   const rest = decoder.end();
@@ -416,9 +418,25 @@ async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerat
   }
 }
 
+/** True when a server HTTP/2 stream can still send response headers. */
+function canRespond(stream: ServerHttp2Stream): boolean {
+  return !stream.destroyed && !stream.closed && !stream.headersSent;
+}
+
+/** Ends a server HTTP/2 stream when it is still writable. */
+function safeEnd(stream: ServerHttp2Stream, payload?: string): void {
+  if (!stream.destroyed && !stream.closed && !stream.writableEnded) {
+    if (payload === undefined) {
+      stream.end();
+    } else {
+      stream.end(payload);
+    }
+  }
+}
+
 /** Answers a request with a status and no body. */
 function answer(stream: ServerHttp2Stream, status: number): void {
-  if (!stream.destroyed && !stream.headersSent) {
+  if (canRespond(stream)) {
     stream.respond({ [constants.HTTP2_HEADER_STATUS]: status }, { endStream: true });
     stream.resume();
   }
@@ -428,7 +446,7 @@ function answer(stream: ServerHttp2Stream, status: number): void {
 function frameSink(stream: ServerHttp2Stream): FrameSink {
   return {
     write(frame, preSerializedLine) {
-      if (!stream.destroyed && !stream.writableEnded) {
+      if (!stream.destroyed && !stream.closed && !stream.writableEnded) {
         stream.write(preSerializedLine ?? JSON.stringify(frame) + "\n");
       }
     },
@@ -561,6 +579,8 @@ class Attempt implements AttemptContext {
       pending = run;
     }
     const entry = await pending;
+    this.throwIfEnded();
+    this.signal.throwIfAborted();
     this.checkSchema(stepKey, entry.schemaId, options?.schemaId);
     return entry.value as T;
   }
@@ -600,6 +620,8 @@ class Attempt implements AttemptContext {
         : schemaId;
     const entry = { value: stored, schemaId: storedSchema };
     this.memos.set(stepKey, entry);
+    this.throwIfEnded();
+    this.signal.throwIfAborted();
     return entry;
   }
 
@@ -652,6 +674,8 @@ class Attempt implements AttemptContext {
     EffectObserveResponseV1Schema.parse(
       await this.post(callbacks, "effects:observe", observe, `the observation of '${effectKey}'`),
     );
+    this.throwIfEnded();
+    this.signal.throwIfAborted();
     return result;
   }
 
@@ -700,7 +724,7 @@ class Attempt implements AttemptContext {
     effectKey: string,
     error: unknown,
   ): Promise<void> {
-    if (error instanceof LeaseLostError) {
+    if (error instanceof LeaseLostError || error instanceof AttemptEndedError) {
       return;
     }
     const observe: EffectObserveRequestV1 = {
@@ -716,7 +740,7 @@ class Attempt implements AttemptContext {
         "effects:observe",
         observe,
         `the observation of '${effectKey}'`,
-        false,
+        AbortSignal.timeout(5000),
       );
     } catch {
       return;
@@ -750,7 +774,7 @@ class Attempt implements AttemptContext {
     route: string,
     body: unknown,
     what: string,
-    abortable = true,
+    signalOverride: boolean | AbortSignal = true,
   ): Promise<unknown> {
     const path = routePath(callbacks.base, callbacks.prefix, route);
     const bytes = Buffer.from(JSON.stringify(body), "utf8");
@@ -758,13 +782,13 @@ class Attempt implements AttemptContext {
       callbacks.transport === undefined
         ? {}
         : signedHeaders(callbacks.transport, "POST", path, bytes);
-    const reply = await callbacks.peer.request(
-      "POST",
-      path,
-      bytes,
-      headers,
-      abortable ? this.signal : undefined,
-    );
+    const effectiveSignal =
+      typeof signalOverride === "boolean"
+        ? signalOverride
+          ? this.signal
+          : undefined
+        : signalOverride;
+    const reply = await callbacks.peer.request("POST", path, bytes, headers, effectiveSignal);
     checkCallback(reply.status, what);
     if (reply.body.length === 0) {
       return undefined;
@@ -853,7 +877,7 @@ export class BifrostWorker {
       stream.on("error", () => undefined);
       void this.serve(stream, headers).catch((error: unknown) => {
         if (stream.headersSent) {
-          if (!stream.destroyed) {
+          if (!stream.destroyed && !stream.closed) {
             stream.close(constants.NGHTTP2_INTERNAL_ERROR);
           }
           return;
@@ -941,11 +965,14 @@ export class BifrostWorker {
         answer(stream, 401);
         return;
       }
+      if (!canRespond(stream)) {
+        return;
+      }
       stream.respond({
         [constants.HTTP2_HEADER_STATUS]: 200,
         [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/json; charset=utf-8",
       });
-      stream.end(JSON.stringify(this.manifest));
+      safeEnd(stream, JSON.stringify(this.manifest));
       return;
     }
     if (method === "POST" && route === `${handlerPrefix}/steps:execute`) {
@@ -1006,14 +1033,18 @@ export class BifrostWorker {
       return;
     }
     const cancelled = this.streamSignal(stream);
+    if (!canRespond(stream)) {
+      this.tally.cancelledAttempts += 1;
+      return;
+    }
     stream.respond({
       [constants.HTTP2_HEADER_STATUS]: 200,
       [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/x-ndjson",
     });
     const sink = frameSink(stream);
     const terminal = await this.attempt(request.data, job, sink, cancelled);
-    if (terminal !== undefined && !stream.destroyed) {
-      stream.end();
+    if (terminal !== undefined) {
+      safeEnd(stream);
     }
   }
 
@@ -1030,83 +1061,88 @@ export class BifrostWorker {
     this.tally.sessionStreams += 1;
     const cancelled = this.streamSignal(stream);
     const commands = lines(stream, this.maxInboundBytes);
-    let command = await this.nextCommand(commands, true);
-    if (command.kind !== "execute") {
-      answer(
-        stream,
-        command.kind === "refused" && command.code === "SessionCommandTooLarge" ? 413 : 400,
-      );
-      return;
-    }
-    let job = this.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
-    if (job === undefined) {
-      answer(stream, 404);
-      return;
-    }
-    if (
-      command.request.operationPolicy !== undefined ||
-      command.request.operationActivationId !== undefined
-    ) {
-      answer(stream, 409);
-      return;
-    }
-    stream.respond({
-      [constants.HTTP2_HEADER_STATUS]: 200,
-      [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/x-ndjson",
-    });
-    const sink = frameSink(stream);
-    for (;;) {
-      this.tally.sessionAttempts += 1;
-      const terminal = await this.attempt(command.request, job, sink, cancelled);
-      if (terminal === undefined || cancelled.aborted) {
+    try {
+      let command = await this.nextCommand(commands, true);
+      if (command.kind !== "execute") {
+        answer(
+          stream,
+          command.kind === "refused" && command.code === "SessionCommandTooLarge" ? 413 : 400,
+        );
         return;
       }
-      command = await this.nextCommand(commands, false);
-      switch (command.kind) {
-        case "end":
-          if (!stream.destroyed) {
-            stream.end();
-          }
+      let job = this.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
+      if (job === undefined) {
+        answer(stream, 404);
+        return;
+      }
+      if (
+        command.request.operationPolicy !== undefined ||
+        command.request.operationActivationId !== undefined
+      ) {
+        answer(stream, 409);
+        return;
+      }
+      if (!canRespond(stream)) {
+        return;
+      }
+      stream.respond({
+        [constants.HTTP2_HEADER_STATUS]: 200,
+        [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/x-ndjson",
+      });
+      const sink = frameSink(stream);
+      for (;;) {
+        this.tally.sessionAttempts += 1;
+        const terminal = await this.attempt(command.request, job, sink, cancelled);
+        if (terminal === undefined || cancelled.aborted) {
           return;
-        case "refused":
-          sink.write({
-            kind: "completed",
-            outcome: "failed",
-            failureCode: command.code,
-            failureMessage: command.message,
-            retryable: false,
-          });
-          if (!stream.destroyed) {
-            stream.end();
-            stream.resume();
-          }
-          return;
-        case "execute": {
-          const next = this.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
-          if (
-            next === undefined ||
-            command.request.operationPolicy !== undefined ||
-            command.request.operationActivationId !== undefined
-          ) {
+        }
+        command = await this.nextCommand(commands, false);
+        switch (command.kind) {
+          case "end":
+            safeEnd(stream);
+            return;
+          case "refused":
             sink.write({
               kind: "completed",
               outcome: "failed",
-              failureCode: "HandlerJobNotFound",
-              failureMessage: `Job '${jobKey(command.request.jobName, command.request.jobVersion)}' is not available for sessions on this worker.`,
+              failureCode: command.code,
+              failureMessage: command.message,
               retryable: false,
             });
-            if (!stream.destroyed) {
-              stream.end();
+            safeEnd(stream);
+            if (!stream.destroyed && !stream.closed) {
               stream.resume();
             }
             return;
+          case "execute": {
+            const next = this.jobs.get(jobKey(command.request.jobName, command.request.jobVersion));
+            if (
+              next === undefined ||
+              command.request.operationPolicy !== undefined ||
+              command.request.operationActivationId !== undefined
+            ) {
+              sink.write({
+                kind: "completed",
+                outcome: "failed",
+                failureCode: "HandlerJobNotFound",
+                failureMessage: `Job '${jobKey(command.request.jobName, command.request.jobVersion)}' is not available for sessions on this worker.`,
+                retryable: false,
+              });
+              safeEnd(stream);
+              if (!stream.destroyed && !stream.closed) {
+                stream.resume();
+              }
+              return;
+            }
+            job = next;
+            break;
           }
-          job = next;
-          break;
+          default:
+            unreachable(command);
         }
-        default:
-          unreachable(command);
       }
+    } finally {
+      await commands.return(undefined);
     }
   }
 

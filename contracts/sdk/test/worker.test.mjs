@@ -484,3 +484,64 @@ test("oversized execute and session requests receive HTTP 413 or refusal frames,
   });
 });
 
+test("transport key validation rejects ambiguous or non-positive settings and truncated callback streams fail", async () => {
+  const keyA = Buffer.alloc(32, 1);
+  const keyB = Buffer.alloc(32, 2);
+  assert.throws(
+    () =>
+      sdk.createWorker({
+        deploymentName: "bad-keys-1",
+        jobs: [],
+        transport: { signingKey: keyA, verificationKeys: { k2: keyB } },
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      sdk.createWorker({
+        deploymentName: "bad-keys-2",
+        jobs: [],
+        transport: { signingKey: keyA, signingKeyId: "k1", verificationKeys: { k1: keyB } },
+      }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      sdk.createWorker({
+        deploymentName: "bad-keys-3",
+        jobs: [],
+        transport: { signingKey: keyA, replayWindowSeconds: 0 },
+      }),
+    RangeError,
+  );
+
+  const truncatingServer = createServer();
+  truncatingServer.on("stream", (stream) => {
+    stream.respond({ ":status": 200, "content-type": "application/json" });
+    stream.write('{"partial":');
+    stream.close();
+  });
+  const serverUrl = await new Promise((resolve) => {
+    truncatingServer.listen(0, "127.0.0.1", () => {
+      const addr = truncatingServer.address();
+      resolve(new URL(`http://127.0.0.1:${addr.port}/`));
+    });
+  });
+  try {
+    const jobs = [
+      {
+        contract: contractOf("memo-trunc"),
+        run: async (_, context) => context.memo("m1", () => 123),
+      },
+    ];
+    await withWorker({ jobs, serverUrl }, async (url) => {
+      const reply = await exchange(url, "POST", "/bifrost/v1/steps:execute", {
+        body: attempt({ jobName: "memo-trunc" }),
+      });
+      assert.equal(reply.status, 200);
+      assert.equal(reply.frames.at(-1).outcome, "failed");
+    });
+  } finally {
+    await new Promise((resolve) => truncatingServer.close(resolve));
+  }
+});

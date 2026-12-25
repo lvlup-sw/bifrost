@@ -12,6 +12,7 @@ using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -49,7 +50,8 @@ internal sealed record CrossDomainReplyHttpRequest(
     Guid SourceVisitId,
     string ContractDigest,
     string ReplyFingerprintBase64,
-    string ReplyPayloadJson);
+    string ReplyPayloadJson,
+    string? AuthMacBase64 = null);
 
 internal sealed record CrossDomainReplyHttpResponse(short Status);
 
@@ -200,7 +202,12 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/domains/invocations", async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainInvocationHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
+            (CrossDomainInvocationHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (!TryCreateInvocationEnvelope(req, out CrossDomainInvocationEnvelope? envelope) || req is null || envelope is null)
             {
                 return Results.BadRequest();
@@ -245,18 +252,31 @@ internal static class CrossDomainRelayAndEpochRouting
                 hasWorkflowStart &&
                 effectiveServices.GetService<ServerWorkflowRuntime>() is { } runtime)
             {
-                ServerWorkflowSnapshot started = await runtime.StartLocalWorkflowAsync(
-                    wfStart!.Tenant,
-                    new ServerWorkflowStartRequest
-                    {
-                        WorkflowName = wfStart.WorkflowName,
-                        WorkflowVersion = wfStart.WorkflowVersion,
-                        Scope = wfStart.Scope,
-                        DeploymentId = wfStart.DeploymentId,
-                        OperationKey = wfStart.OperationKey,
-                        InitialState = wfStart.InitialState,
-                    },
-                    ct);
+                ServerWorkflowSnapshot started;
+                try
+                {
+                    started = await runtime.StartLocalWorkflowAsync(
+                        wfStart!.Tenant,
+                        new ServerWorkflowStartRequest
+                        {
+                            WorkflowName = wfStart.WorkflowName,
+                            WorkflowVersion = wfStart.WorkflowVersion,
+                            Scope = wfStart.Scope,
+                            DeploymentId = wfStart.DeploymentId,
+                            OperationKey = wfStart.OperationKey,
+                            InitialState = wfStart.InitialState,
+                        },
+                        ct);
+                }
+                catch (ArgumentException invalid)
+                {
+                    return Results.BadRequest(new { error = invalid.Message });
+                }
+                catch (DeploymentConflictException conflict)
+                {
+                    return Results.Conflict(new { error = conflict.Message });
+                }
+
                 if (ServerWorkflowRuntime.IsSettledForAttach(started.Status))
                 {
                     storedReplyJson = JsonSerializer.Serialize(started, ServerWireJson.Options);
@@ -292,10 +312,22 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/domains/replies", async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainReplyHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
+            (CrossDomainReplyHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (!TryCreateReplyEnvelope(req, out CrossDomainReplyEnvelope? envelope) || req is null || envelope is null)
             {
                 return Results.BadRequest();
+            }
+
+            if (string.IsNullOrWhiteSpace(req.AuthMacBase64) ||
+                !TryDecodeBase64(req.AuthMacBase64, out byte[] replyMac) ||
+                !ResolveEscrow(http).VerifyCrossDomainReply(envelope, replyMac))
+            {
+                return Results.Unauthorized();
             }
 
             await using var conn = await dataSource.OpenConnectionAsync(ct);
@@ -323,7 +355,12 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/escrow/borrow", async (HttpContext http, CancellationToken ct) =>
         {
-            EscrowBorrowHttpRequest? req = await TryReadJsonBodyAsync<EscrowBorrowHttpRequest>(http.Request, ct);
+            (EscrowBorrowHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowBorrowHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (req is null ||
                 req.TransferId == Guid.Empty ||
                 string.IsNullOrWhiteSpace(req.Pool) ||
@@ -366,7 +403,12 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/escrow/credit", async (HttpContext http, CancellationToken ct) =>
         {
-            EscrowCreditHttpRequest? req = await TryReadJsonBodyAsync<EscrowCreditHttpRequest>(http.Request, ct);
+            (EscrowCreditHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowCreditHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (req is null ||
                 req.TransferId == Guid.Empty ||
                 string.IsNullOrWhiteSpace(req.Pool) ||
@@ -387,7 +429,18 @@ internal static class CrossDomainRelayAndEpochRouting
                 req.PolicyRevision,
                 mac);
 
-            EscrowCreditStatus status = await ResolveEscrow(http).CreditAsync(dataSource, cert, ct);
+            var escrow = ResolveEscrow(http);
+            if (!escrow.VerifyCertificate(cert))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (!string.Equals(cert.TargetCell, options.CellId, StringComparison.Ordinal))
+            {
+                return Results.Json(new EscrowCreditHttpResponse((short)EscrowCreditStatus.Conflict), statusCode: StatusCodes.Status409Conflict);
+            }
+
+            EscrowCreditStatus status = await escrow.CreditAsync(dataSource, cert, ct);
             var payload = new EscrowCreditHttpResponse((short)status);
             return status == EscrowCreditStatus.Conflict
                 ? Results.Json(payload, statusCode: StatusCodes.Status409Conflict)
@@ -396,7 +449,17 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/escrow/resize", async (HttpContext http, CancellationToken ct) =>
         {
-            EscrowResizeHttpRequest? req = await TryReadJsonBodyAsync<EscrowResizeHttpRequest>(http.Request, ct);
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (EscrowResizeHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowResizeHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (req is null || string.IsNullOrWhiteSpace(req.Pool))
             {
                 return Results.BadRequest();
@@ -419,8 +482,13 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
         });
 
-        group.MapGet("/escrow/audit/{pool}", async (string pool, CancellationToken ct) =>
+        group.MapGet("/escrow/audit/{pool}", async (string pool, HttpContext http, CancellationToken ct) =>
         {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
             await using var conn = await dataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
             var state = await WorkflowKernel.ReadEscrowCellStateAsync(tx, pool, ct);
@@ -438,8 +506,13 @@ internal static class CrossDomainRelayAndEpochRouting
             });
         });
 
-        group.MapGet("/buckets/{bucketId}/directory", async (string bucketId, CancellationToken ct) =>
+        group.MapGet("/buckets/{bucketId}/directory", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
             await using var conn = await dataSource.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
             BucketDirectoryEntry? entry = await WorkflowKernel.ReadBucketDirectoryAsync(tx, bucketId, ct);
@@ -455,7 +528,17 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/buckets/{bucketId}/move", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
-            BucketMoveHttpRequest? req = await TryReadJsonBodyAsync<BucketMoveHttpRequest>(http.Request, ct);
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (BucketMoveHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<BucketMoveHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (req is null ||
                 string.IsNullOrWhiteSpace(req.SourceCell) ||
                 string.IsNullOrWhiteSpace(req.TargetCell) ||
@@ -481,7 +564,17 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/buckets/{bucketId}/recover", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
-            BucketRecoverHttpRequest? req = await TryReadJsonBodyAsync<BucketRecoverHttpRequest>(http.Request, ct);
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (BucketRecoverHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<BucketRecoverHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (req is null || string.IsNullOrWhiteSpace(req.PromotedCell))
             {
                 return Results.BadRequest();
@@ -512,7 +605,17 @@ internal static class CrossDomainRelayAndEpochRouting
 
         group.MapPost("/buckets/{bucketId}/reconcile", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
-            BucketReconcileHttpRequest? req = await TryReadJsonBodyAsync<BucketReconcileHttpRequest>(http.Request, ct);
+            if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
+            {
+                return authFailure;
+            }
+
+            (BucketReconcileHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<BucketReconcileHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
             if (req is null || req.ReconciledCount < 0)
             {
                 return Results.BadRequest();
@@ -527,23 +630,71 @@ internal static class CrossDomainRelayAndEpochRouting
         });
     }
 
+    private static async ValueTask<IResult?> AuthorizeR14OperatorRouteAsync(
+        HttpContext http,
+        BifrostServerOptions options)
+    {
+        string? policy = !string.IsNullOrWhiteSpace(options.OperatorAuthorizationPolicy)
+            ? options.OperatorAuthorizationPolicy
+            : options.AuthorizationPolicy;
+        if (options.RequireAuthenticatedCalls || !string.IsNullOrWhiteSpace(policy))
+        {
+            bool isAuthenticated = http.User.Identities.Any(static id => id.IsAuthenticated);
+            if (!isAuthenticated)
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+
+            if (!string.IsNullOrWhiteSpace(policy))
+            {
+                var authz = http.RequestServices.GetService<IAuthorizationService>()
+                    ?? throw new InvalidOperationException("BifrostServerOptions authorization policy requires ASP.NET Core authorization services.");
+                if (!(await authz.AuthorizeAsync(http.User, null, policy)).Succeeded)
+                {
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+            }
+        }
+
+        if (http.RequestServices.GetService<IBifrostTenantContextAccessor>() is { } tenants)
+        {
+            TenantAuthorizationVerdict verdict = tenants.EvaluateAuthorization(out _);
+            if (verdict == TenantAuthorizationVerdict.Forbidden)
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            if (options.RequireAuthenticatedCalls && verdict == TenantAuthorizationVerdict.Unauthorized)
+            {
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            }
+        }
+
+        return null;
+    }
+
     private static Task RejectInvalidBucketEpochMiddlewareAsync(HttpContext http)
         => Results.BadRequest(new { error = "invalid_bucket_epoch" }).ExecuteAsync(http);
 
-    private static async ValueTask<T?> TryReadJsonBodyAsync<T>(HttpRequest request, CancellationToken ct)
+    private static async ValueTask<(T? Body, IResult? Failure)> TryReadJsonBodyAsync<T>(HttpRequest request, CancellationToken ct)
         where T : class
     {
         try
         {
-            return await request.ReadFromJsonAsync<T>(cancellationToken: ct);
+            T? parsed = await request.ReadFromJsonAsync<T>(cancellationToken: ct);
+            return parsed is null ? (null, Results.BadRequest()) : (parsed, null);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, Results.BadRequest());
         }
-        catch (BadHttpRequestException)
+        catch (BadHttpRequestException badReq)
         {
-            return null;
+            return (
+                null,
+                badReq.StatusCode == StatusCodes.Status400BadRequest
+                    ? Results.BadRequest()
+                    : Results.StatusCode(badReq.StatusCode));
         }
     }
 
@@ -742,17 +893,76 @@ internal static class CrossDomainRelayAndEpochRouting
 
     internal static IEndpointRouteBuilder MapCrossDomainRelayEndpoints(
         this IEndpointRouteBuilder endpoints,
-        NpgsqlDataSource workflowDataSource)
+        NpgsqlDataSource workflowDataSource,
+        byte[] authSigningKey,
+        BifrostServerOptions? serverOptions = null) =>
+        endpoints.MapCrossDomainRelayEndpoints(
+            workflowDataSource,
+            new CapacityEscrowCoordinator(authSigningKey),
+            serverOptions);
+
+    internal static string SignEscrowCertificateBase64(
+        byte[] authSigningKey,
+        Guid transferId,
+        string pool,
+        string unitId,
+        string sourceCell,
+        string targetCell,
+        long policyRevision) =>
+        Convert.ToBase64String(
+            new CapacityEscrowCoordinator(authSigningKey)
+                .SignCertificate(transferId, pool, unitId, sourceCell, targetCell, policyRevision));
+
+    internal static IEndpointRouteBuilder MapCrossDomainRelayEndpoints(
+        this IEndpointRouteBuilder endpoints,
+        NpgsqlDataSource workflowDataSource,
+        CapacityEscrowCoordinator? escrowCoordinator = null,
+        BifrostServerOptions? serverOptions = null)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(workflowDataSource);
 
         endpoints.MapPost(InvocationsRoute, async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainInvocationHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
-            if (!TryCreateInvocationEnvelope(req, out CrossDomainInvocationEnvelope? envelope) || envelope is null)
+            (CrossDomainInvocationHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
+            if (!TryCreateInvocationEnvelope(req, out CrossDomainInvocationEnvelope? envelope) || req is null || envelope is null)
             {
                 return Results.BadRequest();
+            }
+
+            CapacityEscrowCoordinator? effectiveEscrow = escrowCoordinator ?? http.RequestServices.GetService<CapacityEscrowCoordinator>();
+            if (effectiveEscrow is not null)
+            {
+                if (string.IsNullOrWhiteSpace(req.AuthMacBase64) ||
+                    !TryDecodeBase64(req.AuthMacBase64, out byte[] authMac) ||
+                    !effectiveEscrow.VerifyCrossDomainInvocation(
+                        envelope.InvocationId,
+                        envelope.SourceDomain,
+                        envelope.TargetDomain,
+                        envelope.SourceRunId,
+                        envelope.SourceVisitId,
+                        envelope.SourceEpoch,
+                        envelope.ContractDigest,
+                        envelope.RequestFingerprint,
+                        authMac))
+                {
+                    return Results.Unauthorized();
+                }
+            }
+
+            BifrostServerOptions? effectiveOptions = serverOptions ?? http.RequestServices.GetService<BifrostServerOptions>();
+            if (effectiveOptions is not null &&
+                !string.IsNullOrWhiteSpace(effectiveOptions.SingleTenant) &&
+                TryParseWorkflowStartPayload(req.RequestPayloadJson, out CrossDomainWorkflowStartPayload? wfStart) &&
+                wfStart is not null &&
+                !string.Equals(wfStart.Tenant, effectiveOptions.SingleTenant, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
 
             await using var conn = await workflowDataSource.OpenConnectionAsync(ct);
@@ -773,10 +983,26 @@ internal static class CrossDomainRelayAndEpochRouting
 
         endpoints.MapPost(RepliesRoute, async (HttpContext http, CancellationToken ct) =>
         {
-            CrossDomainReplyHttpRequest? req = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
-            if (!TryCreateReplyEnvelope(req, out CrossDomainReplyEnvelope? envelope) || envelope is null)
+            (CrossDomainReplyHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
+            if (bodyFailure is not null)
+            {
+                return bodyFailure;
+            }
+
+            if (!TryCreateReplyEnvelope(req, out CrossDomainReplyEnvelope? envelope) || req is null || envelope is null)
             {
                 return Results.BadRequest();
+            }
+
+            CapacityEscrowCoordinator? effectiveEscrow = escrowCoordinator ?? http.RequestServices.GetService<CapacityEscrowCoordinator>();
+            if (effectiveEscrow is not null)
+            {
+                if (string.IsNullOrWhiteSpace(req.AuthMacBase64) ||
+                    !TryDecodeBase64(req.AuthMacBase64, out byte[] replyMac) ||
+                    !effectiveEscrow.VerifyCrossDomainReply(envelope, replyMac))
+                {
+                    return Results.Unauthorized();
+                }
             }
 
             await using var conn = await workflowDataSource.OpenConnectionAsync(ct);
@@ -1103,6 +1329,7 @@ internal static class CrossDomainRelayAndEpochRouting
         await using (var txTgt = await connTgt.BeginTransactionAsync(ct))
         {
             bool prepared = await WorkflowKernel.PrepareBucketMoveAsync(txSrc, bucketId, sourceEpoch, targetCell, ct);
+            bool resumeInFlight = false;
             if (!prepared)
             {
                 BucketDirectoryEntry? current = await WorkflowKernel.ReadBucketDirectoryAsync(txSrc, bucketId, ct);
@@ -1113,12 +1340,21 @@ internal static class CrossDomainRelayAndEpochRouting
                 {
                     targetEpoch = current.Epoch;
                 }
+                else if (current is not null &&
+                         string.Equals(current.OwnerCell, sourceCell, StringComparison.Ordinal) &&
+                         string.Equals(current.TargetCell, targetCell, StringComparison.Ordinal) &&
+                         current.Epoch == sourceEpoch &&
+                         current.Phase is BucketMovePhase.Preparing or BucketMovePhase.Sealed or BucketMovePhase.Copied)
+                {
+                    resumeInFlight = true;
+                }
                 else
                 {
                     return false;
                 }
             }
-            else
+
+            if (prepared || resumeInFlight)
             {
                 BucketSnapshotBundle snap = await WorkflowKernel.SealBucketSourceAsync(txSrc, txSrc, bucketId, sourceCell, sourceEpoch, ct);
                 await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTgt, txSrc, targetCell, snap, ct);
@@ -1162,9 +1398,20 @@ internal static class CrossDomainRelayAndEpochRouting
 /// </summary>
 internal sealed class CrossDomainHttpRelayClient : IDisposable
 {
+    private static readonly TimeSpan PerAttemptTimeout = TimeSpan.FromSeconds(10);
+    private static readonly JsonSerializerOptions RelayJsonOptions = new(JsonSerializerDefaults.Web);
+
     private readonly HttpClient httpClient;
     private readonly bool ownsClient;
     private readonly CapacityEscrowCoordinator? authSigner;
+
+    internal CrossDomainHttpRelayClient(
+        HttpClient httpClient,
+        byte[] authSigningKey,
+        bool ownsClient = false)
+        : this(httpClient, ownsClient, new CapacityEscrowCoordinator(authSigningKey))
+    {
+    }
 
     internal CrossDomainHttpRelayClient(
         HttpClient httpClient,
@@ -1182,6 +1429,21 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         {
             this.httpClient.Dispose();
         }
+    }
+
+    internal static Uri CombineEndpointUri(Uri baseUri, string route)
+    {
+        ArgumentNullException.ThrowIfNull(baseUri);
+        ArgumentException.ThrowIfNullOrWhiteSpace(route);
+        string basePath = baseUri.AbsolutePath.TrimEnd('/');
+        string relative = route.TrimStart('/');
+        var builder = new UriBuilder(baseUri)
+        {
+            Path = string.IsNullOrEmpty(basePath) ? "/" + relative : basePath + "/" + relative,
+            Query = string.Empty,
+            Fragment = string.Empty,
+        };
+        return builder.Uri;
     }
 
     internal Task<(HttpStatusCode StatusCode, CrossDomainInvocationHttpResponse Body)> RelayInvocationAsync(
@@ -1206,7 +1468,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         }
 
         return this.SendWithRetryAsync<CrossDomainInvocationHttpRequest, CrossDomainInvocationHttpResponse>(
-            new Uri(targetBaseUri, CrossDomainRelayAndEpochRouting.InvocationsRoute),
+            CombineEndpointUri(targetBaseUri, CrossDomainRelayAndEpochRouting.InvocationsRoute),
             dto,
             maxAttempts,
             ct);
@@ -1217,11 +1479,29 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         CrossDomainReplyHttpRequest dto,
         int maxAttempts = 3,
         CancellationToken ct = default)
-        => this.SendWithRetryAsync<CrossDomainReplyHttpRequest, CrossDomainReplyHttpResponse>(
-            new Uri(sourceBaseUri, CrossDomainRelayAndEpochRouting.RepliesRoute),
+    {
+        if (dto.AuthMacBase64 is null && this.authSigner is not null)
+        {
+            byte[] fp = Convert.FromBase64String(dto.ReplyFingerprintBase64);
+            var env = new CrossDomainReplyEnvelope(
+                dto.InvocationId,
+                dto.SourceDomain,
+                dto.TargetDomain,
+                dto.SourceRunId,
+                dto.SourceVisitId,
+                dto.ContractDigest,
+                fp,
+                dto.ReplyPayloadJson);
+            byte[] mac = this.authSigner.SignCrossDomainReply(env);
+            dto = dto with { AuthMacBase64 = Convert.ToBase64String(mac) };
+        }
+
+        return this.SendWithRetryAsync<CrossDomainReplyHttpRequest, CrossDomainReplyHttpResponse>(
+            CombineEndpointUri(sourceBaseUri, CrossDomainRelayAndEpochRouting.RepliesRoute),
             dto,
             maxAttempts,
             ct);
+    }
 
     internal Task<(HttpStatusCode StatusCode, EscrowCreditHttpResponse Body)> RelayEscrowCreditAsync(
         Uri targetBaseUri,
@@ -1229,7 +1509,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         int maxAttempts = 3,
         CancellationToken ct = default)
         => this.SendWithRetryAsync<EscrowCreditHttpRequest, EscrowCreditHttpResponse>(
-            new Uri(targetBaseUri, CrossDomainRelayAndEpochRouting.EscrowCreditRoute),
+            CombineEndpointUri(targetBaseUri, CrossDomainRelayAndEpochRouting.EscrowCreditRoute),
             dto,
             maxAttempts,
             ct);
@@ -1240,10 +1520,38 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         int maxAttempts = 2,
         CancellationToken ct = default)
         => this.SendWithRetryAsync<EscrowBorrowHttpRequest, EscrowBorrowHttpResponse>(
-            new Uri(peerBaseUri, CrossDomainRelayAndEpochRouting.EscrowBorrowRoute),
+            CombineEndpointUri(peerBaseUri, CrossDomainRelayAndEpochRouting.EscrowBorrowRoute),
             dto,
             maxAttempts,
             ct);
+
+    private static TResponse? TryCreateEmptyStatusFallback<TResponse>(HttpStatusCode statusCode)
+    {
+        if (typeof(TResponse) == typeof(CrossDomainInvocationHttpResponse) && statusCode == HttpStatusCode.Conflict)
+        {
+            return (TResponse)(object)new CrossDomainInvocationHttpResponse((short)CrossDomainAcceptStatus.Conflict, Guid.Empty, false, null);
+        }
+
+        if (typeof(TResponse) == typeof(CrossDomainReplyHttpResponse))
+        {
+            short code = statusCode == HttpStatusCode.Gone
+                ? (short)CrossDomainReplyStatus.SupersededOrUnknown
+                : (short)CrossDomainReplyStatus.Conflict;
+            return (TResponse)(object)new CrossDomainReplyHttpResponse(code);
+        }
+
+        if (typeof(TResponse) == typeof(EscrowCreditHttpResponse) && statusCode == HttpStatusCode.Conflict)
+        {
+            return (TResponse)(object)new EscrowCreditHttpResponse((short)EscrowCreditStatus.Conflict);
+        }
+
+        if (typeof(TResponse) == typeof(EscrowBorrowHttpResponse) && statusCode == HttpStatusCode.Conflict)
+        {
+            return (TResponse)(object)new EscrowBorrowHttpResponse((short)EscrowDebitStatus.Conflict, null);
+        }
+
+        return default;
+    }
 
     private async Task<(HttpStatusCode StatusCode, TResponse Body)> SendWithRetryAsync<TRequest, TResponse>(
         Uri uri,
@@ -1257,6 +1565,8 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
         {
             try
             {
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attemptCts.CancelAfter(PerAttemptTimeout);
                 using var request = new HttpRequestMessage(HttpMethod.Post, uri)
                 {
                     Version = HttpVersion.Version20,
@@ -1264,7 +1574,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
                     Content = JsonContent.Create(payload),
                 };
 
-                using HttpResponseMessage response = await this.httpClient.SendAsync(request, ct);
+                using HttpResponseMessage response = await this.httpClient.SendAsync(request, attemptCts.Token);
                 if ((int)response.StatusCode >= 500 && attempt < limit)
                 {
                     await Task.Delay(25 * attempt, ct);
@@ -1279,7 +1589,18 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
                         statusCode: response.StatusCode);
                 }
 
-                TResponse? body = await response.Content.ReadFromJsonAsync<TResponse>(cancellationToken: ct);
+                byte[] bodyBytes = await response.Content.ReadAsByteArrayAsync(attemptCts.Token);
+                if (bodyBytes.Length == 0)
+                {
+                    if (TryCreateEmptyStatusFallback<TResponse>(response.StatusCode) is { } fallback)
+                    {
+                        return (response.StatusCode, fallback);
+                    }
+
+                    throw new JsonException("Empty cross-domain relay response body.");
+                }
+
+                TResponse? body = JsonSerializer.Deserialize<TResponse>(bodyBytes, RelayJsonOptions);
                 return (response.StatusCode, body ?? throw new JsonException("Empty cross-domain relay response body."));
             }
             catch (Exception ex) when (attempt < limit &&

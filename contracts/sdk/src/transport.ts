@@ -62,9 +62,31 @@ export function checkTransportKeys(keys: TransportKeys): void {
   if (keys.signingKeyId !== undefined && !keyIdPattern.test(keys.signingKeyId)) {
     throw new RangeError("A transport key id has 1 to 64 ASCII letters, digits, '.', '_' or '-'.");
   }
-  for (const [id, key] of Object.entries(keys.verificationKeys ?? {})) {
+  if (
+    keys.replayWindowSeconds !== undefined &&
+    (!Number.isFinite(keys.replayWindowSeconds) || keys.replayWindowSeconds <= 0)
+  ) {
+    throw new RangeError("A transport replayWindowSeconds must be a positive finite number.");
+  }
+  const verificationEntries = Object.entries(keys.verificationKeys ?? {});
+  if (
+    verificationEntries.length > 0 &&
+    (keys.signingKeyId === undefined || keys.signingKeyId.length === 0)
+  ) {
+    throw new RangeError(
+      "A transport verificationKeys map needs signingKeyId to distinguish the active signing key.",
+    );
+  }
+  for (const [id, key] of verificationEntries) {
     if (!keyIdPattern.test(id) || key.length < smallestKeyLength) {
       throw new RangeError(`The verification key '${id}' has a bad id or fewer than 32 bytes.`);
+    }
+    if (
+      keys.signingKeyId !== undefined &&
+      id === keys.signingKeyId &&
+      Buffer.compare(Buffer.from(key), Buffer.from(keys.signingKey)) !== 0
+    ) {
+      throw new RangeError(`The verification key '${id}' conflicts with signingKey.`);
     }
   }
 }
@@ -237,16 +259,24 @@ export class Http2Peer {
     session.ref();
     const settled = new Promise<TransportReply>((resolve, reject) => {
       let status = 0;
+      let ended = false;
       const chunks: Buffer[] = [];
       stream.on("response", (responseHeaders) => {
         status = Number(responseHeaders[constants.HTTP2_HEADER_STATUS]);
       });
       stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-      stream.on("end", () => resolve({ status, body: Buffer.concat(chunks) }));
+      stream.on("end", () => {
+        ended = true;
+        resolve({ status, body: Buffer.concat(chunks) });
+      });
       stream.on("error", reject);
       stream.on("close", () => {
-        if (status === 0) {
-          reject(new Error(`The HTTP/2 stream to ${this.origin.origin} closed without an answer.`));
+        if (!ended) {
+          reject(
+            new Error(
+              `The HTTP/2 stream to ${this.origin.origin} closed without a complete answer.`,
+            ),
+          );
         }
       });
       if (body !== undefined) {
@@ -279,16 +309,14 @@ export class Http2Peer {
       return current;
     }
     const session = this.tls === undefined ? connect(this.origin) : connect(this.origin, this.tls);
-    session.on("error", () => {
+    const clearCurrent = (): void => {
       if (this.session === session) {
         this.session = undefined;
       }
-    });
-    session.on("close", () => {
-      if (this.session === session) {
-        this.session = undefined;
-      }
-    });
+    };
+    session.on("error", clearCurrent);
+    session.on("close", clearCurrent);
+    session.on("goaway", clearCurrent);
     session.unref();
     this.session = session;
     return session;

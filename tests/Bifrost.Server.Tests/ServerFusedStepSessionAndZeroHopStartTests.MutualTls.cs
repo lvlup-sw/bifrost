@@ -121,7 +121,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             return started;
         });
 
-        await using var worker = server.Companion!;
+        var worker = server.Companion!;
         using var client = CreateHttp2Client(server.Host.BaseUri, $"tenant-{arm}");
         await RegisterDeploymentAsync(client, $"dep-{arm}", worker.BaseUri);
 
@@ -216,6 +216,19 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 
     private sealed record ServerWithCompanion(RunningApp Host, RunningApp? Companion) : IAsyncDisposable
     {
-        public ValueTask DisposeAsync() => this.Host.DisposeAsync();
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await this.Host.DisposeAsync();
+            }
+            finally
+            {
+                if (this.Companion is not null)
+                {
+                    await this.Companion.DisposeAsync();
+                }
+            }
+        }
     }
 }
