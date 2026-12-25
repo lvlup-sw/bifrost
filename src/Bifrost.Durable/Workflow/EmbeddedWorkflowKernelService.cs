@@ -2140,6 +2140,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    /// <remarks>A busy retry can observe shutdown before the generation cancels the linked lease token.
+    /// In either order the stopping host must expire the lease for its successor.</remarks>
     private async Task RunKernelGrantAsync(
         EmbeddedPoolKernel initialPoolKernel,
         AllocatedWorkGrant initialRootGrant,
@@ -2812,7 +2814,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 return;
             }
         }
-        catch (OperationCanceledException) when (leaseCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested || leaseCts.IsCancellationRequested)
         {
             if (stoppingToken.IsCancellationRequested && trackedLease is not null && this.dataSource is not null)
             {

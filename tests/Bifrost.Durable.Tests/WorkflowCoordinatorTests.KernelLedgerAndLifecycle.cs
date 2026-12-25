@@ -175,6 +175,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// of the retries, the stop waits for the retry, which repeats while the row is held, and the old host never sends the
     /// expiry. When the row is released, that retry commits the result of the old host, 2. The replacing host gives 101.
     /// Control: the timed sweep of the live generation starts, and the same call with the stopped generation does not.
+    /// The generation cancels callbacks in reverse order. Register a gate after the lease has linked its token and before
+    /// the retry registers. This lets the retry see shutdown while the linked token still appears live.
     /// </remarks>
     [Test]
     [RecoveryCase(RecoveryCases.StaleCallback, CountHost.Embedded)]
@@ -239,6 +241,8 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             long retriesBefore = oldPool!.BusyRetryCount;
+            using var allowLeaseCancellation = new ManualResetEventSlim();
+            using var gate = oldGeneration.Token.Register(() => allowLeaseCancellation.Wait(ct));
             release.Release();
             while (oldPool.BusyRetryCount == retriesBefore)
             {
@@ -246,12 +250,20 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             var stopping = first.StopAsync(CancellationToken.None);
-            while (await CountWaitingSessionsAsync(observer, firstApplication, ct) == 0)
+            try
             {
-                await Task.Delay(5, ct);
+                while (await CountWaitingSessionsAsync(observer, firstApplication, ct) == 0)
+                {
+                    await Task.Delay(5, ct);
+                }
+
+                await Assert.That(oldGeneration.Token.IsCancellationRequested).IsTrue();
+            }
+            finally
+            {
+                allowLeaseCancellation.Set();
             }
 
-            await Assert.That(oldGeneration.Token.IsCancellationRequested).IsTrue();
             await held.RollbackAsync(ct);
             await stopping.WaitAsync(ct);
 
