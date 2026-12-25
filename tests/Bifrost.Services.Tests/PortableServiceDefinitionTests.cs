@@ -1,0 +1,445 @@
+// =============================================================================
+// <copyright file="PortableServiceDefinitionTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using Bifrost.Services.Compilation;
+
+namespace Bifrost.Services.Tests;
+
+/// <summary>Reads, validates and carries format 4 service declarations (task 2.5, DR-1, DR-2, DR-11).</summary>
+public sealed class PortableServiceDefinitionTests
+{
+    private const string LegacyModule =
+        "{\"serviceKey\":\"lib\",\"formatVersion\":1,\"pools\":[],\"jobs\":[],\"workflows\":[],\"schedules\":[]," +
+        "\"requiredCapabilities\":[],\"roleContracts\":[],\"imports\":[]}";
+
+    private static readonly string[] ModelNamespaces = ["Bifrost.Services", "Bifrost.Definitions"];
+
+    /// <summary>Gets the names of the valid service fixtures that list no feature.</summary>
+    /// <returns>The names.</returns>
+    public static IEnumerable<string> ValidServiceFixtureNames() => PortableDeclarationFixtures.Load()
+        .Where(fixture => fixture.Valid && fixture.Root == PortableServiceReader.DefinitionRoot && fixture.FirstFeature is null)
+        .Select(fixture => fixture.Name);
+
+    /// <summary>
+    /// Each member and enum value of the format 1 service model has a disposition in format 4: kept, replaced by an
+    /// expression, or excluded by name. A member without an entry fails the test, and so does an entry for a member
+    /// that does not exist. A table without one entry fails, so the check can fail.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task EveryMemberOfTheServiceModelHasADisposition()
+    {
+        var table = PortableServiceReader.MemberDispositions;
+
+        await Assert.That(Uncovered(table)).IsEmpty();
+        await Assert.That(Uncovered(table.Remove("NodeDefinition.Timeout"))).IsEquivalentTo(["missing NodeDefinition.Timeout"]);
+        await Assert.That(Uncovered(table.Add("NodeDefinition.Duration", "kept"))).IsEquivalentTo(["stale NodeDefinition.Duration"]);
+        await Assert.That(table.Values.All(disposition => disposition.StartsWith("kept", StringComparison.Ordinal)
+            || disposition.StartsWith("replaced by an expression", StringComparison.Ordinal)
+            || disposition.StartsWith("excluded: ", StringComparison.Ordinal))).IsTrue();
+    }
+
+    /// <summary>
+    /// The closed contract that the reader checks is the contract of the JSON Schema: each named model has the same
+    /// members, required members, closedness and member shapes, and each scalar has the same pattern. A schema with
+    /// one more required member fails the comparison.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task TheReaderChecksTheContractOfTheJsonSchema()
+    {
+        var schemas = LoadSchemaDefinitions();
+        var described = PortableServiceReader.DescribeContract();
+
+        await Assert.That(described.Count).IsGreaterThanOrEqualTo(90);
+        await Assert.That(ContractDifferences(described, schemas)).IsEmpty();
+
+        var broken = schemas.ToDictionary(entry => entry.Key, entry => entry.Value.DeepClone());
+        broken["ServiceJobV4"]!["required"]!.AsArray().Add("handler");
+        await Assert.That(ContractDifferences(described, broken)).IsEquivalentTo(["ServiceJobV4"]);
+    }
+
+    /// <summary>
+    /// Each valid service fixture compiles once the two base members that the graph validator refuses are removed.
+    /// Its digest is the SHA-256 of its canonical bytes.
+    /// </summary>
+    /// <param name="name">The fixture name.</param>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    [MethodDataSource(nameof(ValidServiceFixtureNames))]
+    public async Task AValidFixtureCompiles(string name)
+    {
+        var canonical = Canonical(CanonicalGraphJsonConformance.FixtureDocument(name));
+
+        var compilation = ServiceCompiler.CompileJson(canonical);
+
+        await Assert.That(compilation.Diagnostics.Select(diagnostic => $"{diagnostic.Code} {diagnostic.Path} {diagnostic.Message}")).IsEmpty();
+        await Assert.That(compilation.Service!.Digest).IsEqualTo(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonical))));
+        await Assert.That(compilation.Service.PortableJson).IsEqualTo(canonical);
+        await Assert.That(compilation.Service.Graph.FormatVersion).IsEqualTo(4);
+    }
+
+    /// <summary>
+    /// A changed guard changes the program digest and the coordinator manifest, and it leaves the worker and
+    /// dispatcher manifests equal: those roles bind to the job, pool and schema contracts only. A changed job handler
+    /// changes the worker manifest, so the comparison can fail.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task AChangedGuardLeavesTheWorkerAndDispatcherManifestsEqual()
+    {
+        var document = CanonicalGraphJsonConformance.FixtureDocument("branch-case/valid");
+        var changed = (JsonObject)document.DeepClone();
+        changed["workflows"]![1]!["steps"]![0]!["routes"]![0]!["expression"] = JsonNode.Parse(
+            "{\"kind\":\"literal\",\"value\":{\"type\":\"boolean\",\"value\":false}}");
+        var handler = (JsonObject)document.DeepClone();
+        handler["jobs"]![0]!["handler"] = "orders.charge.v2";
+
+        var original = Compile(document);
+        var guard = Compile(changed);
+        var job = Compile(handler);
+
+        await Assert.That(guard.Digest).IsNotEqualTo(original.Digest);
+        await Assert.That(RoleArtifacts.Write(guard.Coordinator)).IsNotEqualTo(RoleArtifacts.Write(original.Coordinator));
+        await Assert.That(RoleArtifacts.Write(guard.Worker)).IsEqualTo(RoleArtifacts.Write(original.Worker));
+        await Assert.That(RoleArtifacts.Write(guard.Dispatcher)).IsEqualTo(RoleArtifacts.Write(original.Dispatcher));
+        await Assert.That(RoleArtifacts.Write(job.Worker)).IsNotEqualTo(RoleArtifacts.Write(original.Worker));
+        await Assert.That(original.Coordinator.Header.GraphDigest).IsEqualTo(original.Digest);
+        await Assert.That(original.Worker.Header.GraphDigest).IsNotEqualTo(original.Digest);
+    }
+
+    /// <summary>
+    /// The coordinator manifest of a format 4 program asks the host for no function: each position carries its
+    /// expression. The worker still binds the job handler, and an emitting program gets the terminal capability and
+    /// role schema 2, which the coordinator reader accepts.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task ExpressionPositionsNeedNoHostFunction()
+    {
+        var service = Compile(CanonicalGraphJsonConformance.FixtureDocument("dispatch-request/valid"));
+        var emitting = Compile(CanonicalGraphJsonConformance.FixtureDocument("features-absent/valid"));
+        var requirements = RoleArtifacts.Requirements(service.Coordinator);
+        var guard = service.Graph.Workflows[1].Nodes[0].Edges[0].Function!;
+
+        await Assert.That(service.Coordinator.Bindings).IsEmpty();
+        await Assert.That(requirements.Bindings).IsEmpty();
+        await Assert.That(RoleArtifacts.ReadCoordinator(RoleArtifacts.Write(service.Coordinator), 1, service.Digest).Header.GraphDigest).IsEqualTo(service.Digest);
+        await Assert.That(emitting.Coordinator.Header.RequiredCapabilities).Contains(TerminalEmission.Capability);
+        await Assert.That(RoleArtifacts.ReadCoordinator(RoleArtifacts.Write(emitting.Coordinator), 2, emitting.Digest).Bindings).IsEmpty();
+        await Assert.That(service.Worker.Jobs.Select(job => job.Handler.Id)).IsEquivalentTo(["orders.charge", "orders.settle"]);
+        await Assert.That(guard.Id).IsEqualTo("portable.workflows.1.steps.0.routes.0.expression");
+        await Assert.That(guard.Expression).IsEqualTo("{\"input\":\"result\",\"kind\":\"field\",\"path\":[]}");
+    }
+
+    /// <summary>
+    /// A format 4 program can import a format 1 module. The import names the digest that the module has under the rule
+    /// of its own format, and a different digest gives <c>BF110</c>.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task AFormat4ProgramCanImportAFormat1Module()
+    {
+        var module = ServiceCompiler.ReadPortableJson(LegacyModule, out var moduleError)!;
+        var moduleDigest = ServiceCompiler.CompileJson(LegacyModule).Service!.Digest;
+        var modules = new Dictionary<VersionedKey, ServiceDefinition> { [new("lib", 1)] = module };
+
+        var program = WithImport(moduleDigest);
+        var compilation = ServiceCompiler.CompileJson(program, modules);
+        var wrong = ServiceCompiler.CompileJson(WithImport(new string('0', 64)), modules);
+
+        await Assert.That(moduleError).IsNull();
+        await Assert.That(compilation.Diagnostics).IsEmpty();
+        await Assert.That(compilation.Service!.Modules.Single().Digest).IsEqualTo(moduleDigest);
+        await Assert.That(compilation.Service.Modules.Single().Graph.FormatVersion).IsEqualTo(1);
+        await Assert.That(compilation.Service.Coordinator.Header.Imports.Single().Digest).IsEqualTo(moduleDigest);
+        await Assert.That(wrong.Diagnostics.Select(diagnostic => diagnostic.Code)).IsEquivalentTo(["BF110"]);
+    }
+
+    /// <summary>
+    /// A format 1 program can import a format 4 module, whose digest is the SHA-256 of its canonical bytes. A copy of
+    /// the module that was changed after it was read cannot use that identity.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task AFormat4ModuleIsHashedWithItsOwnRule()
+    {
+        var text = Canonical(CanonicalGraphJsonConformance.FixtureDocument("features-absent/valid"));
+        var module = ServiceCompiler.ReadPortableJson(text, out _)!;
+        var digest = ServiceCompiler.CompileJson(text).Service!.Digest;
+        var program = LegacyModule.Replace("\"lib\"", "\"app\"", StringComparison.Ordinal).Replace(
+            "\"imports\":[]", $"\"imports\":[{{\"key\":{{\"name\":\"orders\",\"version\":1}},\"digest\":\"{digest}\"}}]", StringComparison.Ordinal);
+
+        var accepted = ServiceCompiler.CompileJson(program, new Dictionary<VersionedKey, ServiceDefinition> { [new("orders", 1)] = module });
+        var changed = ServiceCompiler.CompileJson(
+            program, new Dictionary<VersionedKey, ServiceDefinition> { [new("orders", 1)] = module with { RequiredCapabilities = ["x.v1"] } });
+
+        await Assert.That(accepted.Diagnostics).IsEmpty();
+        await Assert.That(accepted.Service!.Modules.Single().Digest).IsEqualTo(digest);
+        await Assert.That(changed.Diagnostics.Select(diagnostic => diagnostic.Code)).IsEquivalentTo(["BF110"]);
+    }
+
+    /// <summary>
+    /// A format 4 model compiles only as the reader built it. A changed copy gives <c>BF102</c>, because its canonical
+    /// text no longer describes it.
+    /// </summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task AChangedFormat4ModelDoesNotCompile()
+    {
+        var graph = ServiceCompiler.ReadPortableJson(Canonical(CanonicalGraphJsonConformance.FixtureDocument("features-absent/valid")), out _)!;
+
+        var same = ServiceCompiler.Compile(graph);
+        var changed = ServiceCompiler.Compile(graph with { RequiredCapabilities = ["x.v1"] });
+        var built = ServiceCompiler.Compile(new ServiceDefinition("s", 4, [], [], [], [], [], [], []));
+
+        await Assert.That(same.Diagnostics).IsEmpty();
+        await Assert.That(changed.Diagnostics.Select(diagnostic => (diagnostic.Code, diagnostic.Path))).IsEquivalentTo([("BF102", "formatVersion")]);
+        await Assert.That(built.Diagnostics.Select(diagnostic => (diagnostic.Code, diagnostic.Path))).IsEquivalentTo([("BF102", "formatVersion")]);
+    }
+
+    /// <summary>A format 1 document cannot carry a member that only format 4 has.</summary>
+    /// <param name="member">The member and its value.</param>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    [Arguments("\"features\":[]")]
+    [Arguments("\"schemas\":[]")]
+    public async Task AFormat1DocumentCannotCarryFormat4Members(string member)
+    {
+        var compilation = ServiceCompiler.CompileJson(LegacyModule.Replace("\"imports\":[]", "\"imports\":[]," + member, StringComparison.Ordinal));
+
+        await Assert.That(compilation.Diagnostics.Select(diagnostic => (diagnostic.Code, diagnostic.Path))).IsEquivalentTo([("BF102", "formatVersion")]);
+    }
+
+    /// <summary>
+    /// The reader refuses a member that the contract does not declare, a missing required member and a value of the
+    /// wrong JSON type with <c>BF001</c> at its JSON pointer, a duplicate member name with <c>BF001</c>, and a value
+    /// outside its range with <c>BF103</c>.
+    /// </summary>
+    /// <param name="edit">The edit, as a JSON pointer, an equals sign and the new JSON value, or a pointer and a minus sign to remove the member.</param>
+    /// <param name="expected">The id and path of the diagnostic.</param>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    [Arguments("/pools/0/extra=1", "BF001 /pools/0")]
+    [Arguments("/pools/0/capacity-", "BF001 /pools/0/capacity")]
+    [Arguments("/pools/0/capacity=\"8\"", "BF001 /pools/0/capacity")]
+    [Arguments("/pools/0/capacity=8.5", "BF001 /pools/0/capacity")]
+    [Arguments("/pools/0/capacity=0", "BF103 /pools/0/capacity")]
+    [Arguments("/pools/0/capacity=1e30", "BF103 /pools/0/capacity")]
+    [Arguments("/serviceKey=\"-bad\"", "BF103 /serviceKey")]
+    [Arguments("/workflows/1/steps/0/kind=\"Wait\"", "BF001 /workflows/1/steps/0/kind")]
+    [Arguments("/workflows/1/steps/0/emit/projection/kind=\"call\"", "BF001 /workflows/1/steps/0/emit/projection/kind")]
+    [Arguments("/workflows/1/steps/0/routes=[]", "BF001 /workflows/1/steps/0")]
+    [Arguments("/jobs/0/receiptRetention=\"PT1.0S\"", "BF103 /jobs/0/receiptRetention")]
+    [Arguments("/jobs/0/receiptRetention=\"PT1S\\n\"", "BF103 /jobs/0/receiptRetention")]
+    [Arguments("/schemas/0/shape/properties/total/format=\"money\"", "BF001 /schemas/0/shape/properties/total/format")]
+    [Arguments("/workflows/1/steps/0/action={\"domainName\":\"\\u0085\",\"objectTypeName\":\"o\",\"actionName\":\"a\",\"note\":1}", "BF103 /workflows/1/steps/0/action/domainName")]
+    [Arguments("/workflows/1/steps/0/action={\"domainName\":\" \",\"objectTypeName\":\"o\",\"actionName\":\"a\"}", "BF103 /workflows/1/steps/0/action/domainName")]
+    public async Task TheReaderRefusesAMemberOutsideTheContract(string edit, string expected)
+    {
+        var document = CanonicalGraphJsonConformance.FixtureDocument("features-absent/valid");
+        var text = Edit(document, edit);
+
+        _ = ServiceCompiler.ReadPortableJson(text, out var diagnostic);
+
+        await Assert.That(diagnostic is null ? "accepted" : $"{diagnostic.Code} {diagnostic.Path}").IsEqualTo(expected);
+    }
+
+    /// <summary>An open model accepts a member that it does not declare: the action reference is open in the contract.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task AnOpenModelAcceptsAnUndeclaredMember()
+    {
+        var text = Edit(
+            CanonicalGraphJsonConformance.FixtureDocument("features-absent/valid"),
+            "/workflows/1/steps/0/action={\"domainName\":\"d\",\"objectTypeName\":\"o\",\"actionName\":\"a\",\"note\":1}");
+
+        var graph = ServiceCompiler.ReadPortableJson(text, out var diagnostic);
+
+        await Assert.That(diagnostic).IsNull();
+        await Assert.That(graph!.Workflows[1].Nodes[0].Action!.ActionName).IsEqualTo("a");
+    }
+
+    /// <summary>A repeated member name has no canonical form, so the reader refuses it with <c>BF001</c> at its place.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task ARepeatedMemberNameIsRefused()
+    {
+        var text = "{\"formatVersion\":4,\n\"serviceKey\":\"a\",\n\"serviceKey\":\"b\"}";
+
+        _ = ServiceCompiler.ReadPortableJson(text, out var diagnostic);
+
+        await Assert.That((diagnostic!.Code, diagnostic.Path, diagnostic.Source!.Line)).IsEqualTo(("BF001", "$", (int?)3));
+    }
+
+    private static List<string> Uncovered(IReadOnlyDictionary<string, string> table)
+    {
+        var found = new SortedSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<Type>([typeof(ServiceDefinition)]);
+        var seen = new HashSet<Type>();
+        while (pending.Count > 0)
+        {
+            var type = pending.Dequeue();
+            if (!seen.Add(type))
+            {
+                continue;
+            }
+
+            if (type.IsEnum)
+            {
+                foreach (var value in Enum.GetNames(type))
+                {
+                    found.Add($"{type.Name}.{value}");
+                }
+
+                continue;
+            }
+
+            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(property => property.Name != "EqualityContract"))
+            {
+                found.Add($"{type.Name}.{property.Name}");
+                var member = Unwrap(property.PropertyType);
+                if (member.Namespace is { } space && ModelNamespaces.Contains(space))
+                {
+                    pending.Enqueue(member);
+                }
+            }
+        }
+
+        return [.. found.Where(name => !table.ContainsKey(name)).Select(name => "missing " + name),
+            .. table.Keys.Where(name => !found.Contains(name)).Order(StringComparer.Ordinal).Select(name => "stale " + name)];
+    }
+
+    private static Type Unwrap(Type type) =>
+        Nullable.GetUnderlyingType(type) is { } inner ? inner
+        : type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ImmutableArray<>) ? type.GetGenericArguments()[0]
+        : type;
+
+    private static Dictionary<string, JsonNode> LoadSchemaDefinitions()
+    {
+        var directory = Path.Combine(Path.GetDirectoryName(PortableDeclarationFixtures.Directory)!, "..", "schemas", "json-schema");
+        var definitions = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
+        foreach (var file in new[] { "ServiceDefinitionV4.json", "PortableExpressionV1.json" })
+        {
+            foreach (var entry in JsonNode.Parse(File.ReadAllText(Path.Combine(directory, file)))!["$defs"]!.AsObject())
+            {
+                definitions[entry.Key] = entry.Value!;
+            }
+        }
+
+        var action = JsonNode.Parse(File.ReadAllText(Path.Combine(directory, "ActionReferenceV1.json")))!;
+        definitions["ActionReferenceV1"] = action;
+        return definitions;
+    }
+
+    private static List<string> ContractDifferences(IReadOnlyDictionary<string, string> described, IReadOnlyDictionary<string, JsonNode> schemas) =>
+        [.. described.Where(entry => !schemas.TryGetValue(entry.Key, out var schema) || DescribeSchema(schema) != entry.Value)
+            .Select(entry => entry.Key).Order(StringComparer.Ordinal)];
+
+    private static string DescribeSchema(JsonNode schema)
+    {
+        if (schema["anyOf"] is JsonArray arms)
+        {
+            return "anyOf " + string.Join(" ", arms.Select(arm => DescribeUse(arm!)).Order(StringComparer.Ordinal));
+        }
+
+        if (schema["unevaluatedProperties"] is { } value)
+        {
+            return "map<" + DescribeUse(value) + ">";
+        }
+
+        if (schema["enum"] is JsonArray values)
+        {
+            return "enum " + string.Join("|", values.Select(item => (string)item!));
+        }
+
+        var type = (string?)schema["type"];
+        if (type == "object")
+        {
+            var text = new StringBuilder("object");
+            text.Append(schema["additionalProperties"] is JsonValue closed && !(bool)closed ? " closed" : " open");
+            var required = schema["required"]?.AsArray().Select(item => (string)item!).ToHashSet(StringComparer.Ordinal) ?? [];
+            foreach (var property in schema["properties"]!.AsObject().OrderBy(property => property.Key, StringComparer.Ordinal))
+            {
+                text.Append(' ').Append(property.Key).Append(required.Contains(property.Key) ? "!" : "?").Append('=').Append(DescribeUse(property.Value!));
+            }
+
+            return text.ToString();
+        }
+
+        if (schema["const"] is { } constant)
+        {
+            return "const:" + constant.ToJsonString().Trim('"');
+        }
+
+        return type switch
+        {
+            "string" => "string" + ((int?)schema["minLength"] is 1 ? " min1" : string.Empty)
+                + ((string?)schema["pattern"] is { } pattern ? " pattern:" + pattern : string.Empty),
+            "integer" => $"integer[{(long)schema["minimum"]!},{(long)schema["maximum"]!}]",
+            "boolean" => "boolean",
+            "array" => "array<" + DescribeUse(schema["items"]!) + ">"
+                + ((int?)schema["minItems"] is { } minimum && minimum > 0 ? $" min{minimum}" : string.Empty)
+                + ((bool?)schema["uniqueItems"] is true ? " unique" : string.Empty),
+            _ => "unknown " + schema.ToJsonString(),
+        };
+    }
+
+    private static string DescribeUse(JsonNode schema) => (string?)schema["$ref"] is { } reference
+        ? "ref:" + reference[(reference.LastIndexOf('/') + 1)..].Replace(".json", string.Empty, StringComparison.Ordinal)
+        : DescribeSchema(schema);
+
+    private static string Canonical(JsonNode document) =>
+        CanonicalGraphJson.TryCanonicalize(Encoding.UTF8.GetBytes(document.ToJsonString()), out var canonical, out _)
+            ? Encoding.UTF8.GetString(canonical)
+            : throw new InvalidOperationException("The document has no canonical form.");
+
+    private static CompiledService Compile(JsonNode document)
+    {
+        var compilation = ServiceCompiler.CompileJson(Canonical(document));
+        return compilation.Service ?? throw new InvalidOperationException(string.Join("; ", compilation.Diagnostics.Select(diagnostic => $"{diagnostic.Code} {diagnostic.Path} {diagnostic.Message}")));
+    }
+
+    private static string WithImport(string digest)
+    {
+        var document = CanonicalGraphJsonConformance.FixtureDocument("features-absent/valid");
+        document["imports"] = JsonNode.Parse($"[{{\"key\":{{\"name\":\"lib\",\"version\":1}},\"digest\":\"{digest}\"}}]");
+        return Canonical(document);
+    }
+
+    private static string Edit(JsonObject document, string edit)
+    {
+        var remove = edit.EndsWith('-') && !edit.Contains('=', StringComparison.Ordinal);
+        var separator = edit.IndexOf('=', StringComparison.Ordinal);
+        var pointer = remove ? edit[..^1] : edit[..separator];
+        var segments = pointer.Split('/').Skip(1).ToArray();
+        JsonNode parent = document;
+        foreach (var segment in segments[..^1])
+        {
+            parent = parent is JsonArray array ? array[int.Parse(segment, System.Globalization.CultureInfo.InvariantCulture)]! : parent[segment]!;
+        }
+
+        var last = segments[^1];
+        if (remove)
+        {
+            parent.AsObject().Remove(last);
+            return document.ToJsonString();
+        }
+
+        var text = document.ToJsonString();
+        const string Marker = "\"__edit__\"";
+        parent[last] = "__edit__";
+        return document.ToJsonString().Replace(Marker, edit[(separator + 1)..], StringComparison.Ordinal) is var edited && edited != text
+            ? edited
+            : throw new InvalidOperationException("The edit changed nothing.");
+    }
+}

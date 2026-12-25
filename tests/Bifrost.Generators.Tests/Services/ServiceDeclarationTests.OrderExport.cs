@@ -65,7 +65,9 @@ public sealed partial class ServiceDeclarationTests
                 .ToDictionary(v => v.Identifier.Text, v => v.Initializer!.Value.GetFirstToken().ValueText, StringComparer.Ordinal);
             await Assert.That(constants["Role"]).IsEqualTo(role);
             await Assert.That(constants["GraphDigest"]).IsEqualTo(reference.Digest);
-            foreach (var (field, expected) in new[] { "RoleManifestJson", "RequirementsJson", "JobCatalogJson" }.Zip(expectedHashes))
+            var hashFields = new[] { "RoleManifestJson", "RequirementsJson", "JobCatalogJson" };
+            await Assert.That(expectedHashes.Length).IsEqualTo(hashFields.Length);
+            foreach (var (field, expected) in hashFields.Zip(expectedHashes))
             {
                 var hash = SHA256.HashData(Encoding.UTF8.GetBytes(constants[field]));
                 await Assert.That(Convert.ToHexStringLower(hash)).IsEqualTo(expected).Because(field);

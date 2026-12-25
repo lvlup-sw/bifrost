@@ -180,14 +180,26 @@ internal static partial class GraphValidator
         }
 #endif
 
-        if (graph.FormatVersion != (emits ? 2 : 1))
+        var portable = graph.FormatVersion == CanonicalGraphJson.PortableFormatVersion;
+        if (!portable && graph.FormatVersion != (emits ? 2 : 1))
         {
             Add(errors, "BF102", "formatVersion", "Unsupported service graph format version.");
         }
 
-        if (graph.NormalizationVersion is not null and not (>= ServiceCompiler.OrderedJoinNormalizationVersion and <= ServiceCompiler.CurrentNormalizationVersion))
+        if (portable
+            ? graph.NormalizationVersion is not null
+            : graph.NormalizationVersion is not null and not (>= ServiceCompiler.OrderedJoinNormalizationVersion and <= ServiceCompiler.CurrentNormalizationVersion))
         {
             Add(errors, "BF102", "normalizationVersion", "Unsupported service graph normalization version.");
+        }
+
+        if (portable)
+        {
+            ValidatePortableMembers(graph, errors);
+        }
+        else if (HasPortableMembers(graph))
+        {
+            Add(errors, "BF102", "formatVersion", "Only a format 4 declaration has features, schemas, run migrations and expressions.");
         }
 
         RequireId(graph.ServiceKey, "serviceKey", errors);
@@ -228,7 +240,7 @@ internal static partial class GraphValidator
                 Add(errors, "BF102", "capabilities", "The terminal capability belongs to an emitting coordinator.");
             }
 
-            if (!coordinatorHasTerminalCap)
+            if (!coordinatorHasTerminalCap && !portable)
             {
                 Add(errors, "BF102", "roles/Coordinator", "An emitting graph requires the PostgreSQL terminal emission capability.");
             }
@@ -268,11 +280,122 @@ internal static partial class GraphValidator
 
         foreach (var flow in workflows.Values)
         {
-            ValidateWorkflow(flow, jobs, workflows, errors);
+            ValidateWorkflow(flow, jobs, workflows, portable, errors);
         }
 
         ValidateWorkflowCallCycles(workflows, errors);
         ValidateBindingIds(graph, errors);
+    }
+
+    /// <summary>
+    /// Checks the members that only format 4 has. This host supports no feature. Each pinned schema has a unique
+    /// identifier and the digest of its shape, and each run migration continues at a node of its workflow.
+    /// </summary>
+    private static void ValidatePortableMembers(ServiceDefinition graph, List<CompilerDiagnostic> errors)
+    {
+        foreach (var feature in Items(graph.Features))
+        {
+            Add(errors, "BF102", "features", $"Unsupported service graph feature '{DisplayId(feature)}'.");
+        }
+
+        var schemaIds = CreateStringHashSet(Items(graph.Schemas).Length);
+        foreach (var schema in Items(graph.Schemas))
+        {
+            if (schema is null)
+            {
+                continue;
+            }
+
+            if (!schemaIds.Add(schema.Id))
+            {
+                Add(errors, "BF101", $"schemas/{DisplayId(schema.Id)}", "A schema identifier is declared more than once.");
+            }
+
+            if (schema.Shape is null || !StringComparer.Ordinal.Equals(schema.Digest, CanonicalShapeDigest(schema.Shape)))
+            {
+                Add(errors, "BF103", $"schemas/{DisplayId(schema.Id)}/digest", "The schema digest must be the SHA-256 of the RFC 8785 bytes of its shape.");
+            }
+        }
+
+        foreach (var workflow in Items(graph.Workflows))
+        {
+            if (workflow is null)
+            {
+                continue;
+            }
+
+            foreach (var migration in Items(workflow.Migrations))
+            {
+                if (migration is null || !Items(workflow.Nodes).Any(node => StringComparer.Ordinal.Equals(node?.Key, migration.Target)))
+                {
+                    Add(errors, "BF104", $"workflows/{workflow.Key?.Name}:{workflow.Key?.Version}/migrations/{DisplayId(migration?.Target)}",
+                        "A run migration must continue at a node of its workflow.");
+                }
+            }
+        }
+    }
+
+    /// <summary>Computes the digest of a schema shape: the SHA-256 of its RFC 8785 bytes, or null when the text has no canonical form.</summary>
+    private static string? CanonicalShapeDigest(string shape) =>
+        CanonicalGraphJson.TryCanonicalize(System.Text.Encoding.UTF8.GetBytes(shape), out var canonical, out _)
+            ? CanonicalGraphJson.ComputeDigest(canonical)
+            : null;
+
+    /// <summary>Tells whether a declaration has a member that only format 4 has.</summary>
+    private static bool HasPortableMembers(ServiceDefinition graph) =>
+        !graph.Features.IsDefault || !graph.Schemas.IsDefault ||
+        Items(graph.Workflows).Any(workflow => workflow is not null && !workflow.Migrations.IsDefault) ||
+        Bindings(graph).Any(binding => binding.Expression is not null);
+
+    /// <summary>Lists each binding of a declaration: job handlers, pool and schedule selectors, and each workflow position.</summary>
+    internal static IEnumerable<BindingReference> Bindings(ServiceDefinition graph)
+    {
+        var bindings = new List<BindingReference?>();
+        foreach (var pool in Items(graph.Pools))
+        {
+            bindings.Add(pool?.Tenant);
+            bindings.Add(pool?.FairnessKey);
+        }
+
+        foreach (var job in Items(graph.Jobs))
+        {
+            bindings.Add(job?.Handler);
+        }
+
+        foreach (var schedule in Items(graph.Schedules))
+        {
+            bindings.Add(schedule?.Input);
+        }
+
+        foreach (var workflow in Items(graph.Workflows))
+        {
+            foreach (var node in Items(workflow?.Nodes ?? default))
+            {
+                if (node is null)
+                {
+                    continue;
+                }
+
+                bindings.Add(node.Function);
+                bindings.Add(node.Dispatch?.Request);
+                bindings.Add(node.Dispatch?.Operation);
+                bindings.Add(node.Dispatch?.Deadline);
+                bindings.Add(node.Subworkflow?.Input);
+                bindings.Add(node.Subworkflow?.Completion);
+                bindings.Add(node.Compensation?.Function);
+                bindings.Add(node.Compensation?.Dispatch?.Request);
+                bindings.Add(node.Compensation?.Dispatch?.Operation);
+                bindings.Add(node.Compensation?.Dispatch?.Deadline);
+                bindings.Add(node.Compensation?.Dispatch?.OnSuccess);
+                bindings.Add(node.Emit?.Projection);
+                foreach (var edge in Items(node.Edges))
+                {
+                    bindings.Add(edge?.Function);
+                }
+            }
+        }
+
+        return bindings.OfType<BindingReference>();
     }
 
     private static ImmutableArray<T> NormalizeSorted<T>(

@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Generators.Diagnostics;
 using Bifrost.Generators.ServiceModel;
 using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;
@@ -47,6 +48,361 @@ internal sealed partial class DeclarationInterpreter
         var id = binding?.ConstructorArguments[0].Value as string ??
             (identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity)));
         return ServiceBuilder.DeclareBinding(this.RegisterBinding(id, expression, ServiceRole.Coordinator, lambda), output, inputs);
+    }
+
+    /// <summary>
+    /// Reads the explicit <c>Portable</c> preference on <c>[Service(...)]</c>: <c>true</c> for strict opt-in,
+    /// <c>false</c> for explicit opt-out, or <c>null</c> when omitted so eligible catalogs lower by default.
+    /// </summary>
+    internal bool? GetPortablePreference(INamedTypeSymbol catalog)
+    {
+        foreach (var attribute in catalog.GetAttributes())
+        {
+            if (attribute.AttributeClass is not { } type || !this.IsType(type, "Bifrost.Services.ServiceAttribute"))
+            {
+                continue;
+            }
+
+            foreach (var pair in attribute.NamedArguments)
+            {
+                if (pair.Key == "Portable" && pair.Value.Value is bool explicitValue)
+                {
+                    return explicitValue;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Tells whether a catalog explicitly requires portable lowering with <c>[Service(..., Portable = true)]</c>.</summary>
+    internal bool IsPortable(INamedTypeSymbol catalog) => this.GetPortablePreference(catalog) == true;
+
+    /// <summary>
+    /// Lowers every function position of a portable catalog to a portable expression (DR-6). The catalog opts in as a
+    /// whole, so each position must lower. A position that does not lower gives one diagnostic at the span of its first
+    /// form that has no portable equivalent.
+    /// </summary>
+    /// <param name="service">The compiled service of the catalog.</param>
+    /// <param name="diagnostics">Receives one diagnostic for each position that does not lower.</param>
+    /// <param name="fallback">The location of the catalog, for a position without a source span.</param>
+    /// <returns>The canonical text of the expression of each function, by binding identifier.</returns>
+    internal ImmutableArray<(string Id, string Expression)> LowerPortable(CompiledService service, List<Diagnostic> diagnostics, Location fallback)
+    {
+        var lowered = ImmutableArray.CreateBuilder<(string Id, string Expression)>();
+        var positions = PortablePositions(service.Graph, out var conflictingIds);
+        foreach (var position in positions.OrderBy(static p => p.Key, StringComparer.Ordinal))
+        {
+            var (workflow, inputs, childState) = position.Value;
+            var matches = this.bindings.Where(pair => pair.Key.Id == position.Key).Select(static pair => pair.Value).ToArray();
+            var implementation = matches.FirstOrDefault();
+            bool crossRoleMismatch = matches.Length > 1 && matches.Skip(1).Any(other => !matches[0].SameSource(other));
+            this.RouteGuards.TryGetValue(position.Key, out var route);
+            try
+            {
+                if (conflictingIds.Contains(position.Key) || crossRoleMismatch)
+                {
+                    var conflictLocation = this.locations
+                        .Where(pair => pair.Key.EndsWith("/" + position.Key, StringComparison.Ordinal))
+                        .Select(static pair => pair.Value)
+                        .FirstOrDefault() ?? fallback;
+                    throw new CheckedInlineExpression.PortableRefusal(
+                        "a binding identifier shared across positions with different portable inputs", conflictLocation, false);
+                }
+
+                var expression = implementation switch
+                {
+                    CheckedInlineExpression inline => inline,
+                    BindingImplementation.Named named => this.LowerNamedBinding(named.Method, route is not null),
+                    _ => throw new CheckedInlineExpression.PortableRefusal("a function that this compilation does not implement", fallback, false),
+                };
+                lowered.Add((position.Key, expression.ToPortable(inputs, childState, route?.ConstantValue)));
+            }
+            catch (CheckedInlineExpression.PortableRefusal refusal)
+            {
+                var location = refusal.Location ?? fallback;
+                var span = location.GetLineSpan();
+                var where = FormattableString.Invariant(
+                    $"{System.IO.Path.GetFileName(span.Path)}({span.StartLinePosition.Line + 1},{span.StartLinePosition.Character + 1})");
+                diagnostics.Add(refusal.Unchecked
+                    ? Diagnostic.Create(WorkflowDiagnostics.PortableArithmeticNotChecked, location, position.Key, workflow, where)
+                    : Diagnostic.Create(WorkflowDiagnostics.BindingNotPortable, location, position.Key, workflow, refusal.Construct, where));
+            }
+        }
+
+        return lowered.ToImmutable();
+    }
+
+    /// <summary>
+    /// Writes the format 4 document of a portable catalog. Each pinned schema takes its shape from the type that the
+    /// catalog binds to the schema identifier. A schema whose type has no portable shape, or whose identifier is bound
+    /// to two types, gives one diagnostic and no document.
+    /// </summary>
+    /// <param name="service">The compiled service of the catalog.</param>
+    /// <param name="expressions">The canonical expression of each function, by binding identifier.</param>
+    /// <param name="diagnostics">Receives one diagnostic for each schema that has no shape.</param>
+    /// <param name="fallback">The location of the catalog, for a schema without a source span.</param>
+    /// <returns>The RFC 8785 canonical text of the document, or null when a schema has no shape.</returns>
+    internal string? WritePortableDocument(
+        CompiledService service, ImmutableArray<(string Id, string Expression)> expressions, List<Diagnostic> diagnostics, Location fallback)
+    {
+        var graph = service.Graph;
+        if (this.InstallationOffsets.Count > 0)
+        {
+            var at = fallback.GetLineSpan();
+            var where = FormattableString.Invariant($"{System.IO.Path.GetFileName(at.Path)}({at.StartLinePosition.Line + 1},{at.StartLinePosition.Character + 1})");
+            diagnostics.Add(Diagnostic.Create(
+                WorkflowDiagnostics.BindingNotPortable, fallback, graph.ServiceKey, graph.ServiceKey,
+                "a schedule that starts a time after the installation, which has no instant until a host installs it", where));
+            return null;
+        }
+
+        var types = new Dictionary<string, ITypeSymbol>(StringComparer.Ordinal);
+        var conflicts = new HashSet<string>(StringComparer.Ordinal);
+        void Bind(string schema, ITypeSymbol? type)
+        {
+            if (type is null || schema.StartsWith("bifrost.", StringComparison.Ordinal) ||
+                schema.StartsWith("child-selection.v1.", StringComparison.Ordinal) || schema.StartsWith("child-completion.v1.", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (!types.TryGetValue(schema, out var known))
+            {
+                types[schema] = type;
+            }
+            else if (!SymbolEqualityComparer.Default.Equals(known, type))
+            {
+                conflicts.Add(schema);
+            }
+        }
+
+        foreach (var function in PortableBindings(graph))
+        {
+            var implementation = this.bindings.Where(pair => pair.Key.Id == function.Id).Select(static pair => pair.Value).FirstOrDefault();
+            if (implementation is not null && implementation.ParameterTypes.Length == function.InputSchemas.Length)
+            {
+                for (var index = 0; index < function.InputSchemas.Length; index++)
+                {
+                    Bind(function.InputSchemas[index], implementation.ParameterTypes[index]);
+                }
+
+                Bind(function.OutputSchema, implementation.ReturnType);
+            }
+        }
+
+        foreach (var job in graph.Jobs)
+        {
+            if (this.HandleTypes.TryGetValue(("Job", job.Key), out var arguments) && arguments.Length == 2)
+            {
+                Bind(job.InputSchema, arguments[0]);
+                Bind(job.ResultSchema, arguments[1]);
+            }
+        }
+
+        foreach (var workflow in graph.Workflows)
+        {
+            if (this.HandleTypes.TryGetValue(("Workflow", workflow.Key), out var arguments) && arguments.Length == 1)
+            {
+                Bind(workflow.StateSchema, arguments[0]);
+            }
+
+            foreach (var node in workflow.Nodes.Where(static n => n.Signal is not null))
+            {
+                var declared = this.ContractTypes.FirstOrDefault(pair => pair.Key.Kind == "DeclaredSignal" && pair.Key.Key.Name == node.Signal!.SignalName);
+                if (declared.Value.Length == 1)
+                {
+                    Bind(node.Signal!.PayloadSchema, declared.Value[0]);
+                }
+            }
+        }
+
+        var walker = new SerializedContractWalker(this.compilation);
+        var shapes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var schema in PortableServiceWriter.RequiredSchemas(graph))
+        {
+            string? shape = null;
+            string? refusal = conflicts.Contains(schema)
+                ? "two different types for one schema identifier"
+                : !types.TryGetValue(schema, out var type) ? "no type that this compilation knows" : null;
+            if (refusal is null)
+            {
+                shape = walker.Shape(types[schema], out refusal);
+            }
+
+            if (shape is null)
+            {
+                var location = types.TryGetValue(schema, out var named) ? named.Locations.FirstOrDefault(l => l.IsInSource) ?? fallback : fallback;
+                var span = location.GetLineSpan();
+                var where = FormattableString.Invariant(
+                    $"{System.IO.Path.GetFileName(span.Path)}({span.StartLinePosition.Line + 1},{span.StartLinePosition.Character + 1})");
+                diagnostics.Add(Diagnostic.Create(
+                    WorkflowDiagnostics.BindingNotPortable, location, schema, graph.ServiceKey, "a schema type with no portable shape (" + refusal + ")", where));
+                return null;
+            }
+
+            shapes[schema] = shape;
+        }
+
+        try
+        {
+            return PortableServiceWriter.Write(graph, expressions.ToDictionary(static e => e.Id, static e => e.Expression, StringComparer.Ordinal), shapes);
+        }
+        catch (InvalidOperationException error)
+        {
+            var span = fallback.GetLineSpan();
+            var where = FormattableString.Invariant(
+                $"{System.IO.Path.GetFileName(span.Path)}({span.StartLinePosition.Line + 1},{span.StartLinePosition.Character + 1})");
+            diagnostics.Add(Diagnostic.Create(
+                WorkflowDiagnostics.BindingNotPortable, fallback, graph.ServiceKey, graph.ServiceKey, error.Message, where));
+            return null;
+        }
+    }
+
+    /// <summary>Lists every function position of a graph.</summary>
+    private static IEnumerable<BindingReference> PortableBindings(ServiceDefinition graph)
+    {
+        var all = new List<BindingReference?>();
+        foreach (var pool in graph.Pools)
+        {
+            all.Add(pool.Tenant);
+            all.Add(pool.FairnessKey);
+        }
+
+        all.AddRange(graph.Schedules.Select(static schedule => schedule.Input));
+        foreach (var node in graph.Workflows.SelectMany(static workflow => workflow.Nodes))
+        {
+            all.Add(node.Function);
+            all.AddRange(node.Edges.Select(static edge => edge.Function));
+            all.AddRange([node.Dispatch?.Request, node.Dispatch?.Operation, node.Dispatch?.Deadline]);
+            all.AddRange([node.Subworkflow?.Input, node.Subworkflow?.Completion, node.Emit?.Projection]);
+            all.AddRange([node.Compensation?.Function, node.Compensation?.Dispatch?.Request, node.Compensation?.Dispatch?.Operation]);
+            all.AddRange([node.Compensation?.Dispatch?.Deadline, node.Compensation?.Dispatch?.OnSuccess]);
+        }
+
+        return all.OfType<BindingReference>();
+    }
+
+    /// <summary>Lowers the expression body of a named binding. A block body or a form that no binding allows has no portable form.</summary>
+    private CheckedInlineExpression LowerNamedBinding(IMethodSymbol method, bool selector)
+    {
+        var location = method.Locations.FirstOrDefault();
+        if (method.IsAsync || method.IsGenericMethod ||
+            method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not MethodDeclarationSyntax { ExpressionBody: not null } declaration ||
+            this.Operation(declaration) is not IMethodBodyOperation { ExpressionBody: { } body })
+        {
+            throw new CheckedInlineExpression.PortableRefusal("a named method without an expression body", location, false);
+        }
+
+        try
+        {
+            return CheckedInlineExpression.LowerNamed(this, method, body, selector);
+        }
+        catch (DeclarationException error)
+        {
+            throw new CheckedInlineExpression.PortableRefusal("C# that no binding allows", error.Location ?? location, false);
+        }
+    }
+
+    /// <summary>
+    /// Gives the named inputs of each function position of a graph, by binding identifier (DR-3). The rule is the one
+    /// that the evaluator applies when it compiles a format 4 program, so a lowered expression reads the same inputs.
+    /// </summary>
+    private static Dictionary<string, (string Workflow, ImmutableArray<string> Inputs, bool ChildState)> PortablePositions(
+        ServiceDefinition graph,
+        out HashSet<string> conflicts)
+    {
+        var positions = new Dictionary<string, (string Workflow, ImmutableArray<string> Inputs, bool ChildState)>(StringComparer.Ordinal);
+        var conflicting = new HashSet<string>(StringComparer.Ordinal);
+        void Add(BindingReference? function, string workflow, bool childState, params string[] inputs)
+        {
+            if (function is not null)
+            {
+                if (positions.TryGetValue(function.Id, out var existing))
+                {
+                    if (existing.ChildState != childState || !existing.Inputs.AsSpan().SequenceEqual(inputs))
+                    {
+                        conflicting.Add(function.Id);
+                    }
+
+                    return;
+                }
+
+                positions[function.Id] = (workflow, [.. inputs], childState);
+            }
+        }
+
+        foreach (var pool in graph.Pools)
+        {
+            Add(pool.Tenant, graph.ServiceKey, false, "input");
+            Add(pool.FairnessKey, graph.ServiceKey, false, "input");
+        }
+
+        foreach (var schedule in graph.Schedules)
+        {
+            Add(schedule.Input, graph.ServiceKey, false, "occurrence");
+        }
+
+        foreach (var workflow in graph.Workflows)
+        {
+            var name = workflow.Key.Name;
+            foreach (var node in workflow.Nodes)
+            {
+                if (node.Kind == NodeKind.Join)
+                {
+                    Add(node.Function, name, false, "state", "arms");
+                }
+                else
+                {
+                    Add(node.Function, name, false, "state");
+                }
+
+                foreach (var edge in node.Edges)
+                {
+                    var second = edge.Kind switch
+                    {
+                        EdgeKind.Success => "result",
+                        EdgeKind.Failure => "failure",
+                        EdgeKind.Cancelled => "cancellation",
+                        EdgeKind.Superseded => "supersession",
+                        EdgeKind.ReviewRequired => "review",
+                        EdgeKind.Signaled => "payload",
+                        _ => null,
+                    };
+                    Add(edge.Function, name, false, second is null ? ["state"] : ["state", second]);
+                }
+
+                if (node.Dispatch is { } dispatch)
+                {
+                    Add(dispatch.Request, name, false, "state");
+                    Add(dispatch.Operation, name, false, "state");
+                    Add(dispatch.Deadline, name, false, "state");
+                }
+
+                if (node.Subworkflow is { } call)
+                {
+                    Add(call.Input, name, false, "state");
+                    Add(call.Completion, name, call.MaxOutstanding is null, "state", "child");
+                }
+
+                if (node.Compensation is { } compensation)
+                {
+                    Add(compensation.Function, name, false, "state", "compensation");
+                    if (compensation.Dispatch is { } undo)
+                    {
+                        Add(undo.Request, name, false, "state", "compensation");
+                        Add(undo.Operation, name, false, "state", "compensation");
+                        Add(undo.Deadline, name, false, "state", "compensation");
+                        Add(undo.OnSuccess, name, false, "state", "result");
+                    }
+                }
+
+                Add(node.Emit?.Projection, name, false, "state", "receipt");
+            }
+        }
+
+        conflicts = conflicting;
+        return positions;
     }
 
     private static DeclarationException UnsafeBinding(IOperation operation)
@@ -104,13 +460,40 @@ internal sealed partial class DeclarationInterpreter
                 _ => false,
             });
 
-    private bool IsDataRecord(INamedTypeSymbol type) =>
-        (this.IsFrameworkValueRecord(type) && this.CanName(type)) ||
-        (type is { IsRecord: true, IsSealed: true } && (type.IsValueType || type.BaseType?.SpecialType == SpecialType.System_Object)
-            && this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly)
-            && type.DeclaringSyntaxReferences.Length != 0
-            && type.DeclaringSyntaxReferences.All(r => r.GetSyntax() is RecordDeclarationSyntax declaration &&
-                declaration.Members.All(member => member is MethodDeclarationSyntax ||
-                    member is PropertyDeclarationSyntax { Initializer: null, AccessorList: { } list } &&
-                    list.Accessors.All(a => a.Body is null && a.ExpressionBody is null))));
+    private bool IsDataRecord(INamedTypeSymbol type)
+    {
+        if (this.IsFrameworkValueRecord(type) && this.CanName(type))
+        {
+            return true;
+        }
+
+        if (type is not { IsRecord: true, IsSealed: true })
+        {
+            return false;
+        }
+
+        if (type.IsValueType)
+        {
+            return this.HasPureRecordDeclarations(type);
+        }
+
+        for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            if (!this.HasPureRecordDeclarations(current))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool HasPureRecordDeclarations(INamedTypeSymbol type) =>
+        type.IsRecord
+        && this.compilation.IsSymbolAccessibleWithin(type, this.compilation.Assembly)
+        && type.DeclaringSyntaxReferences.Length != 0
+        && type.DeclaringSyntaxReferences.All(static r => r.GetSyntax() is RecordDeclarationSyntax declaration &&
+            declaration.Members.All(static member => member is MethodDeclarationSyntax ||
+                member is PropertyDeclarationSyntax { Initializer: null, AccessorList: { } list } &&
+                list.Accessors.All(static a => a.Body is null && a.ExpressionBody is null)));
 }

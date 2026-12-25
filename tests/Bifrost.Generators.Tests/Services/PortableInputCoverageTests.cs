@@ -8,6 +8,18 @@ namespace Bifrost.Generators.Tests.Services;
 /// <summary>Discovers the portable input contract and checks it against the property and JSON fixtures.</summary>
 public sealed class PortableInputCoverageTests
 {
+    /// <summary>
+    /// The members that only a format 4 document has. Property-authored C# lowers to format 1 or 2, which refuses
+    /// them, so no golden of this test can show them. The format 4 tests of the runtime cover them with the shared
+    /// contract fixtures.
+    /// </summary>
+    private static readonly string[] Format4Only =
+    [
+        "BindingReference.Expression", "SchemaDefinition.Digest", "SchemaDefinition.Id", "SchemaDefinition.Shape",
+        "ServiceDefinition.Features", "ServiceDefinition.Schemas", "WorkflowDefinition.Migrations",
+        "WorkflowMigration.SourceGraphDigest", "WorkflowMigration.SourceWorkflow", "WorkflowMigration.State", "WorkflowMigration.Target",
+    ];
+
     [Test]
     public async Task EachPortableFieldAndEnumValueHasAnAuthoredWitness()
     {
@@ -21,7 +33,8 @@ public sealed class PortableInputCoverageTests
             Observe(typeof(ServiceDefinition), json.RootElement, witnessed);
         }
 
-        var missing = expected.Except(witnessed).Order(StringComparer.Ordinal).ToArray();
+        await Assert.That(Format4Only.Except(expected).ToArray()).IsEmpty().Because("each format 4 member that is exempt here exists");
+        var missing = expected.Except(witnessed).Except(Format4Only).Order(StringComparer.Ordinal).ToArray();
         await Assert.That(missing).IsEmpty()
             .Because("Each portable field and enum value must appear with a meaningful value in a golden compared with property-authored C#: "
                 + string.Join(", ", missing));

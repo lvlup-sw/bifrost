@@ -4,7 +4,7 @@ using Bifrost.Services.Routes;
 
 namespace ContentPipeline;
 
-[Service("content-pipeline")]
+[Service("content-pipeline", Portable = true)]
 internal static partial class ContentCatalog
 {
     private const string StateSchema = "content-pipeline.state";

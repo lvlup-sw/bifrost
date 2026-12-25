@@ -392,6 +392,67 @@ public sealed partial class LocalWorkflowSleepSignalMemoizationTests
         await Assert.That(result.State.Total).IsEqualTo(155);
     }
 
+    [Test]
+    public async Task MultiMonthSleepAndSignalTimeoutSlicePastRuntimeTimerCeilingOnFakeClock()
+    {
+        var anchor = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(anchor);
+        var timers = new TimerSignalingTimeProvider(clock);
+        var svc = Service.Create("local-multi-month");
+        var stateSchema = new Schema<FlowState>(StateSchemaId);
+        var signalSchema = new Schema<WebhookPayload>(SignalSchemaId);
+
+        svc.Workflow("long-wait", 1, stateSchema)
+            .Sleep("long-sleep", TimeSpan.FromDays(60), "long-signal")
+            .Signal(
+                "long-signal",
+                "payment.webhook",
+                signalSchema,
+                "coord.apply-signal",
+                ApplyWebhook,
+                signaled: "done",
+                timedOut: "done",
+                onTimedOutBinding: "coord.on-timeout",
+                onTimedOut: MarkTimedOut,
+                policy: static p => p.Timeout(TimeSpan.FromDays(60)))
+            .End("done")
+            .Entry("long-sleep");
+
+        var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
+        var workerBindings = new WorkerBindings(compiled.Worker, compiled.Digest);
+        await using var dispatcher = new LocalDispatcher(
+            compiled.Dispatcher,
+            workerBindings.Build(),
+            compiled.Digest,
+            new Dictionary<string, LocalPoolLimits>(),
+            timers);
+        var runner = new LocalWorkflowRunner(
+            compiled,
+            new TestBindings(anchor),
+            dispatcher,
+            new LocalWorkflowJobs(),
+            timers);
+
+        var runTask = runner.RunAsync(
+            new VersionedKey("long-wait", 1),
+            new LocalWorkflowScope { Tenant = "tenant-a", Scope = "long-wait-1" },
+            new FlowState(7, "start"),
+            SleepSignalTestJsonContext.Default.FlowState);
+
+        await timers.WaitForArmedTimersAsync(1);
+        clock.Advance(TimeSpan.FromDays(50));
+        await timers.WaitForArmedTimersAsync(2);
+        clock.Advance(TimeSpan.FromDays(15));
+        await timers.WaitForArmedTimersAsync(3);
+        clock.Advance(TimeSpan.FromDays(50));
+        await timers.WaitForArmedTimersAsync(4);
+        clock.Advance(TimeSpan.FromDays(15));
+
+        var result = await runTask.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        await Assert.That(result.Outcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(result.State).IsEqualTo(new FlowState(-7, "timed-out"));
+    }
+
     private static FlowState ApplyWebhook(FlowState state, WebhookPayload payload) =>
         state with { Total = state.Total + payload.Amount, Status = $"signaled:{payload.Source}" };
 

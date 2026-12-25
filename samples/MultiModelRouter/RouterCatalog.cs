@@ -4,7 +4,7 @@ using Bifrost.Services.Routes;
 
 namespace MultiModelRouter;
 
-[Service("multi-model-router")]
+[Service("multi-model-router", Portable = true)]
 internal static partial class RouterCatalog
 {
     internal static Pool Routing { get; } = new("routing")

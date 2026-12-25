@@ -6,11 +6,17 @@ public sealed partial class InMemoryWorkflowScheduleJournal
 {
     private readonly Dictionary<ScheduleScope, Delivery> owners = [];
     private readonly Dictionary<ScheduleScope, Delivery> successors = [];
+    private int ownerCount;
 
     // Called from the dispatch callback under the journal gate. Keep the actual task
     // even after its worker returns a permit or its schedule is replaced.
     internal void TrackExecution(WorkflowOccurrence occurrence, Task execution)
     {
+        if (Volatile.Read(ref this.ownerCount) == 0)
+        {
+            return;
+        }
+
         lock (this.gate)
         {
             if (this.owners.TryGetValue(occurrence.Scope, out var owner) && owner.Occurrence.Id == occurrence.Id)
@@ -22,6 +28,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal
 
     private void ReserveOccurrence(WorkflowScheduleState state, Delivery delivery, DateTimeOffset now)
     {
+        if (state.Schedule.Overlap == ScheduleOverlapPolicy.QueueAll && this.owners.Count == 0 && this.successors.Count == 0)
+        {
+            return;
+        }
+
         var scope = state.Schedule.Scope;
         this.RefreshOwner(state, now);
         if (!this.owners.ContainsKey(scope))
@@ -29,6 +40,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal
             if (state.Schedule.Overlap != ScheduleOverlapPolicy.QueueAll && delivery.Pending)
             {
                 this.owners.Add(scope, delivery);
+                Volatile.Write(ref this.ownerCount, this.owners.Count);
             }
 
             return;
@@ -51,6 +63,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal
 
     private void RefreshOwner(WorkflowScheduleState state, DateTimeOffset now)
     {
+        if (this.owners.Count == 0 && this.successors.Count == 0)
+        {
+            return;
+        }
+
         var scope = state.Schedule.Scope;
         if (this.successors.TryGetValue(scope, out var waiting) &&
             (!waiting.Pending || state.Lifecycle == ScheduleLifecycle.Removed))
@@ -69,6 +86,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal
         if (!this.successors.TryGetValue(scope, out var next))
         {
             this.owners.Remove(scope);
+            Volatile.Write(ref this.ownerCount, this.owners.Count);
         }
         else if (state.Lifecycle == ScheduleLifecycle.Active)
         {

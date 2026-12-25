@@ -16,7 +16,11 @@ using Bifrost.Services.Compilation;
 namespace Bifrost.Execution.Continuation;
 
 /// <summary>Selects transitions for one pinned workflow from committed execution outcomes.</summary>
-public sealed class ContinuationPlanner
+/// <remarks>
+/// This type checks a visit against the pinned workflow and builds the stored intent and mutation.
+/// It takes each edge, each reducer result and each prepared dispatch from <see cref="WorkflowPlanner"/>, which it gives its identities.
+/// </remarks>
+public sealed class ContinuationPlanner : IWorkflowIdentitySource
 {
     private const long MaxWireInteger = 9_007_199_254_740_991;
     private static readonly ConditionalWeakTable<CoordinatorManifest, CachedCoordinatorManifest> ManifestCache = new();
@@ -24,7 +28,7 @@ public sealed class ContinuationPlanner
     private readonly WorkflowTransitionTable transitions;
     private readonly string graphDigest;
     private readonly ActivationManifest? activation;
-    private readonly IContinuationBindings bindings;
+    private readonly WorkflowPlanner planner;
     private readonly Func<Guid> nextId;
     private readonly FrozenDictionary<VersionedKey, CoordinatorJobContract> jobs;
 
@@ -71,7 +75,7 @@ public sealed class ContinuationPlanner
         }
 
         this.activation = activation;
-        this.bindings = bindings;
+        this.planner = new WorkflowPlanner(transitions, bindings);
         this.nextId = nextId ?? Guid.CreateVersion7;
         this.jobs = cached.GetJobs(manifest);
     }
@@ -123,21 +127,10 @@ public sealed class ContinuationPlanner
             throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nodeParamName);
         }
 
-        ImmutableArray<JsonElement> stateArgument = [state];
-        JsonElement request = this.bindings.Invoke(dispatch.Request!, stateArgument);
-        var invocationId = this.CreateId();
-        string operationKey = dispatch.Operation is { } operation
-            ? new OperationKey(this.bindings.Invoke(operation, stateArgument).GetString()!).Value
-            : invocationId.ToString("N");
-        var deadline = this.bindings.Invoke(dispatch.Deadline!, stateArgument).GetDateTimeOffset().ToUniversalTime();
-        if (request.ValueKind == JsonValueKind.Undefined)
-        {
-            throw new InvalidOperationException("The request binding did not return its declared JSON value.");
-        }
-
-        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(request).ToArray();
-        return new DispatchIntent(run, slot.Key, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
-            operationKey, deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
+        var prepared = this.planner.PrepareDispatch(dispatch, slot.Key, state, this);
+        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
+        return new DispatchIntent(run, slot.Key, cursorId, prepared.InvocationId, job.Key, job.InputSchema, job.ResultSchema,
+            prepared.Operation, prepared.Deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
         {
             Executable = this.activation?.GetExecutable(job.Key),
             ExecutionTimeout = definition.Timeout,
@@ -176,28 +169,11 @@ public sealed class ContinuationPlanner
             throw new ArgumentException("The node must declare a compiled compensating job contract.", nameof(node));
         }
 
-        var contextJson = JsonSerializer.SerializeToElement(context, ContinuationJsonContext.Default.CompensationContext);
-        ImmutableArray<JsonElement> arguments = [state, contextJson];
-        JsonElement request = this.bindings.Invoke(compDispatch.Request!, arguments);
-        if (request.ValueKind == JsonValueKind.Undefined)
-        {
-            throw new InvalidOperationException("The compensation request binding did not return its declared JSON value.");
-        }
-
-        var invocationId = this.CreateId();
-        string baseKey = compDispatch.Operation is { } operation
-            ? new OperationKey(this.bindings.Invoke(operation, arguments).GetString()!).Value
-            : invocationId.ToString("N");
-        string operationKey = attempt == 1
-            ? baseKey
-            : new OperationKey($"{baseKey}:attempt-{attempt}").Value;
-        var deadline = compDispatch.Deadline is { } deadlineBinding
-            ? this.bindings.Invoke(deadlineBinding, arguments).GetDateTimeOffset().ToUniversalTime()
-            : defaultDeadline.ToUniversalTime();
-
-        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(request).ToArray();
-        return new DispatchIntent(run, node, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
-            operationKey, deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
+        var contextJson = this.planner.CompensationArgument(context);
+        var prepared = this.planner.PrepareCompensation(compDispatch, node, state, contextJson, attempt, defaultDeadline, this);
+        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(prepared.Request).ToArray();
+        return new DispatchIntent(run, node, cursorId, prepared.InvocationId, job.Key, job.InputSchema, job.ResultSchema,
+            prepared.Operation, prepared.Deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
         {
             Executable = this.activation?.GetExecutable(job.Key),
             AuthoredRetry = compDispatch.Retry,
@@ -281,21 +257,6 @@ public sealed class ContinuationPlanner
     private static bool IsOutcome(EdgeKind kind) => kind is EdgeKind.Success or EdgeKind.Failure
         or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired;
 
-    private static JsonElement ReducerArgument(CommittedDispatchOutcome outcome) => outcome.Kind switch
-    {
-        EdgeKind.Success => outcome.Result,
-        EdgeKind.Failure => JsonSerializer.SerializeToElement(
-            new DispatchFailure(outcome.FailureCode ?? "failed", outcome.Detail), ContinuationJsonContext.Default.DispatchFailure),
-        EdgeKind.Cancelled => JsonSerializer.SerializeToElement(
-            new DispatchCancellation(outcome.Detail), ContinuationJsonContext.Default.DispatchCancellation),
-        EdgeKind.Superseded => JsonSerializer.SerializeToElement(
-            new DispatchSupersession(outcome.Notification.Address.Generation), ContinuationJsonContext.Default.DispatchSupersession),
-        EdgeKind.ReviewRequired => JsonSerializer.SerializeToElement(
-            new DispatchReviewRequired(outcome.FailureCode ?? "review-required", outcome.Detail),
-            ContinuationJsonContext.Default.DispatchReviewRequired),
-        _ => throw new InvalidOperationException("The outcome has no reducer argument."),
-    };
-
     private ContinuationDecision Select(ContinuationObservation observation, CommittedDispatchOutcome outcome)
     {
         var visit = observation.Visit;
@@ -306,7 +267,7 @@ public sealed class ContinuationPlanner
             || !this.jobs.TryGetValue(visit.Intent.Job, out var job)
             || visit.Intent.InputSchema != job.InputSchema || visit.Intent.ResultSchema != job.ResultSchema
             || !IsOutcome(kind)
-            || sourceSlot.FindEdge(kind, out var targetIndex) is not { } edge)
+            || this.planner.Edge(in sourceSlot, kind, out var targetIndex) is not { } edge)
         {
             if (sourceSlot.Key is not null && !sourceSlot.EdgesInitialized
                 && sourceSlot.Definition.Dispatch?.Job == visit.Intent.Job
@@ -326,9 +287,10 @@ public sealed class ContinuationPlanner
             return Reconcile("The committed success result does not match the job's result schema.");
         }
 
-        var state = edge.Function is { } reducer
-            ? this.bindings.Invoke(reducer, [observation.State, ReducerArgument(outcome)]).Clone()
-            : observation.State.Clone();
+        var state = edge.Function is null
+            ? observation.State.Clone()
+            : this.planner.Reduce(edge, observation.State, new WorkflowDispatchOutcome(
+                kind, outcome.Result, outcome.FailureCode, outcome.Detail, outcome.Notification.Address.Generation));
         if (state.ValueKind == JsonValueKind.Undefined)
         {
             throw new InvalidOperationException("The continuation reducer did not return its declared workflow state.");
@@ -371,6 +333,9 @@ public sealed class ContinuationPlanner
 
     private bool Matches(WorkflowRunIdentity run) => run.Workflow == this.transitions.Key && run.GraphDigest == this.graphDigest
         && run.ActivationId == this.activation?.Identity;
+
+    /// <inheritdoc />
+    Guid IWorkflowIdentitySource.Next(WorkflowIdentityRole role, VersionedKey workflow, string node) => this.CreateId();
 
     private Guid CreateId()
     {

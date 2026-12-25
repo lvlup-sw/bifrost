@@ -77,7 +77,7 @@ public static partial class LocalExecutionRegistration
         var workerRegistration = RoleArtifacts.Requirements(manifest);
         services.AddBifrostHostPreflight(new(workerRequirements,
             new(HostExecutionMode.Local, workerRegistration.Bindings, workerRegistration.SchemaIds, [.. registeredCapabilities], []),
-            ServiceRole.Worker, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
+            ServiceRole.Worker, compiled.Worker.Header.GraphDigest, source, RequiredMode: HostExecutionMode.Local));
 
         if (schedules is not null && !schedules.Matches(compiled.Dispatcher))
         {
@@ -97,10 +97,13 @@ public static partial class LocalExecutionRegistration
             .Concat(dependencies).Concat(schedules?.Resources ?? []);
         services.AddBifrostHostPreflight(new(dispatcherRequirements,
             new(HostExecutionMode.Local, [.. projections], [.. schemas], [.. registeredCapabilities], [.. resources]),
-            ServiceRole.Dispatcher, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
+            ServiceRole.Dispatcher, compiled.Dispatcher.Header.GraphDigest, source, RequiredMode: HostExecutionMode.Local)
+        {
+            WorkerGraphDigest = compiled.Worker.Header.GraphDigest,
+        });
 
         services.AddSingleton(createWorker);
-        services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), compiled.Digest,
+        services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), compiled.Dispatcher.Header.GraphDigest,
             configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings, receiptLifetime));
         services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
         var autoscaling = configuredLimits.Where(pool => pool.Value.Autoscaling is not null)

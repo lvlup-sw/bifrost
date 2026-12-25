@@ -316,10 +316,18 @@ internal sealed class PortableTypeChecker
         switch (op)
         {
             case "equal" or "not-equal":
-                var leftKind = left.Kind == Kind.Null ? right.Kind : left.Kind;
-                var rightKind = right.Kind == Kind.Null ? left.Kind : right.Kind;
-                if (!Comparable.Contains(Name(leftKind)) || leftKind != rightKind
-                    || (left.Kind == Kind.Null && !right.Nullable) || (right.Kind == Kind.Null && !left.Nullable))
+                if (left.Kind == Kind.Null || right.Kind == Kind.Null)
+                {
+                    var other = left.Kind == Kind.Null ? right : left;
+                    if (other.Kind == Kind.Null || !other.Nullable)
+                    {
+                        throw new TypeFaultException("a test against null needs a value that can be null");
+                    }
+
+                    return Scalar(Kind.Boolean);
+                }
+
+                if (!Comparable.Contains(Name(left.Kind)) || left.Kind != right.Kind)
                 {
                     throw new TypeFaultException("equality needs two values of one scalar type");
                 }

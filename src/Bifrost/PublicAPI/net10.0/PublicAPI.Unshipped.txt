@@ -23,3 +23,47 @@ Bifrost.Execution.Continuation.WorkflowActivationInputs.ExecutionDeadline.get ->
 Bifrost.Execution.Continuation.WorkflowActivationInputs.ExecutionDeadline.init -> void
 Bifrost.Execution.LocalWorkflowJobs.FailureObserver.get -> System.Func<string!, System.Guid, System.Exception!, System.Threading.Tasks.Task!>?
 Bifrost.Execution.LocalWorkflowJobs.FailureObserver.init -> void
+Bifrost.Services.BindingReference.Expression.get -> string?
+Bifrost.Services.BindingReference.Expression.init -> void
+Bifrost.Services.SchemaDefinition
+Bifrost.Services.SchemaDefinition.Digest.get -> string!
+Bifrost.Services.SchemaDefinition.Digest.init -> void
+Bifrost.Services.SchemaDefinition.Id.get -> string!
+Bifrost.Services.SchemaDefinition.Id.init -> void
+Bifrost.Services.SchemaDefinition.SchemaDefinition(string! Id, string! Digest, string! Shape) -> void
+Bifrost.Services.SchemaDefinition.Shape.get -> string!
+Bifrost.Services.SchemaDefinition.Shape.init -> void
+Bifrost.Services.ServiceDefinition.Features.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Services.ServiceDefinition.Features.init -> void
+Bifrost.Services.ServiceDefinition.Schemas.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.SchemaDefinition!>
+Bifrost.Services.ServiceDefinition.Schemas.init -> void
+Bifrost.Services.WorkflowDefinition.Migrations.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Services.WorkflowMigration!>
+Bifrost.Services.WorkflowDefinition.Migrations.init -> void
+Bifrost.Services.WorkflowMigration
+Bifrost.Services.WorkflowMigration.SourceGraphDigest.get -> string!
+Bifrost.Services.WorkflowMigration.SourceGraphDigest.init -> void
+Bifrost.Services.WorkflowMigration.SourceWorkflow.get -> Bifrost.Services.VersionedKey!
+Bifrost.Services.WorkflowMigration.SourceWorkflow.init -> void
+Bifrost.Services.WorkflowMigration.State.get -> string!
+Bifrost.Services.WorkflowMigration.State.init -> void
+Bifrost.Services.WorkflowMigration.Target.get -> string!
+Bifrost.Services.WorkflowMigration.Target.init -> void
+Bifrost.Services.WorkflowMigration.WorkflowMigration(string! SourceGraphDigest, Bifrost.Services.VersionedKey! SourceWorkflow, string! Target, string! State) -> void
+Bifrost.Services.ServiceAttribute.Portable.get -> bool
+Bifrost.Services.ServiceAttribute.Portable.set -> void
+Bifrost.Services.Compilation.PortableDurationConverter
+Bifrost.Services.Compilation.PortableDurationConverter.PortableDurationConverter() -> void
+Bifrost.Services.Compilation.PortableInstantConverter
+Bifrost.Services.Compilation.PortableInstantConverter.PortableInstantConverter() -> void
+override Bifrost.Services.Compilation.PortableDurationConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> System.TimeSpan
+override Bifrost.Services.Compilation.PortableDurationConverter.Write(System.Text.Json.Utf8JsonWriter! writer, System.TimeSpan value, System.Text.Json.JsonSerializerOptions! options) -> void
+override Bifrost.Services.Compilation.PortableInstantConverter.Read(ref System.Text.Json.Utf8JsonReader reader, System.Type! typeToConvert, System.Text.Json.JsonSerializerOptions! options) -> System.DateTimeOffset
+override Bifrost.Services.Compilation.PortableInstantConverter.Write(System.Text.Json.Utf8JsonWriter! writer, System.DateTimeOffset value, System.Text.Json.JsonSerializerOptions! options) -> void
+Bifrost.Execution.LocalWorkflowJsonResult.ReviewReason.get -> string?
+Bifrost.Execution.LocalWorkflowJsonResult.ReviewReason.init -> void
+Bifrost.Execution.LocalWorkflowRunResult<TState>.ReviewReason.get -> string?
+Bifrost.Execution.LocalWorkflowRunResult<TState>.ReviewReason.init -> void
+Bifrost.Services.Compilation.DispatchJobContract.ResultSchema.get -> string?
+Bifrost.Services.Compilation.DispatchJobContract.ResultSchema.init -> void
+Bifrost.Services.Compilation.HostActivationCheck.WorkerGraphDigest.get -> string?
+Bifrost.Services.Compilation.HostActivationCheck.WorkerGraphDigest.init -> void

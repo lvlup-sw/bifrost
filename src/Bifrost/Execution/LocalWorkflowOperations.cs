@@ -1,8 +1,10 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
 using Bifrost.Execution.Continuation;
+using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -55,6 +57,9 @@ internal sealed class LocalWorkflowRegistry(
     private readonly Dictionary<WorkflowRunIdentity, LocalWorkflowEntry> deliveries = [];
     private readonly Dictionary<WorkflowRunId, LocalWorkflowEntry> runs = [];
     private readonly string activation = Guid.NewGuid().ToString("N");
+
+    // Each run gets its own runner. A format 4 program takes its compiled functions from this cache, so a run compiles nothing.
+    private readonly PortableProgramCache? programs = PortableFunctions.IsPortable(service) ? new PortableProgramCache(PortableProgramCacheLimits.Default) : null;
     private Task? shutdown;
 
     internal WorkflowRunIdentity? Identify<TState>(WorkflowHandle<TState> handle, string tenant, string deliveryKey)
@@ -80,6 +85,15 @@ internal sealed class LocalWorkflowRegistry(
     {
         var reader = this.Reader<TState>();
         var input = JsonSerializer.SerializeToElement(state, reader);
+        if (this.programs is { } cache)
+        {
+            using var lease = cache.Acquire(new PortableProgramKey(run.Tenant, service.Digest, PortableProgramCache.SemanticsVersion), service);
+            if (lease.Functions.CheckIngested(handle.StateSchema, JsonMarshal.GetRawUtf8Value(input)) is not null)
+            {
+                return new WorkflowStartResult<TState>.Rejected(JobStartFailure.InvalidRequest);
+            }
+        }
+
         LocalWorkflowEntry entry;
         bool replay;
         lock (this.gate)
@@ -98,7 +112,7 @@ internal sealed class LocalWorkflowRegistry(
                     return new WorkflowStartResult<TState>.Rejected(JobStartFailure.Full);
                 }
 
-                var runner = new LocalWorkflowRunner(service, bindings, dispatcher, jobs, clock);
+                var runner = new LocalWorkflowRunner(service, bindings, dispatcher, jobs, clock, approvalHandler: null, this.programs);
                 entry = new LocalWorkflowEntry(run, handle, input, runner, signals, capacity);
                 this.deliveries.Add(run, entry);
                 this.runs.Add(entry.Id, entry);
