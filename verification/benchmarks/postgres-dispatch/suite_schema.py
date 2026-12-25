@@ -197,17 +197,19 @@ def write_suite_summary_csv(
 ) -> list[dict[str, str]]:
     """Aggregate per-round suite observations into the unified DR-1 suite-summary.csv schema."""
     preflight_arms = (parity_preflight or {}).get("arms", {}) if isinstance(parity_preflight, dict) else {}
-    grouped: dict[tuple[str, str, int], list[dict[str, object]]] = {}
+    grouped: dict[tuple[str, str, int, str, str], list[dict[str, object]]] = {}
     for row in raw_rows:
         arm = str(row.get("arm") or row.get("mode") or "").strip()
         engine = str(row.get("engine") or "").strip()
         depth = int(row.get("depth") or row.get("jobs") or 0)
+        payload_bytes = str(row.get("payload_bytes") or "64").strip() or "64"
+        handler_delay_ms = str(row.get("handler_delay_ms") or "0").strip() or "0"
         if not arm or depth <= 0:
             continue
-        grouped.setdefault((arm, engine, depth), []).append(row)
+        grouped.setdefault((arm, engine, depth, payload_bytes, handler_delay_ms), []).append(row)
 
     summary_rows: list[dict[str, str]] = []
-    for (arm, engine, depth), group in sorted(grouped.items()):
+    for (arm, engine, depth, payload_bytes, handler_delay_ms), group in sorted(grouped.items()):
         workload = str(group[0].get("workload") or workload_from_arm(arm))
         suite_code = str(group[0].get("suite") or SUITE_CODE_FOR_WORKLOAD.get(workload, "baseline"))
         bucket = topology_bucket_for(arm)
@@ -234,8 +236,8 @@ def write_suite_summary_csv(
             "depth": str(depth),
             "runs": str(len(group)),
             "fault_rate": str(group[0].get("fault_rate") or fault_rate_for_workload(workload)),
-            "payload_bytes": str(group[0].get("payload_bytes") or "64"),
-            "handler_delay_ms": str(group[0].get("handler_delay_ms") or "0"),
+            "payload_bytes": payload_bytes,
+            "handler_delay_ms": handler_delay_ms,
             "runs_per_s": f"{med_rate:.1f}" if math.isfinite(med_rate) else "",
             "runs_per_s_min": f"{min(valid_rates):.1f}" if valid_rates else "",
             "runs_per_s_max": f"{max(valid_rates):.1f}" if valid_rates else "",

@@ -1,0 +1,111 @@
+suite,topology_bucket,workload,arm,engine,pg_major,depth,runs,fault_rate,payload_bytes,handler_delay_ms,runs_per_s,runs_per_s_min,runs_per_s_max,logical_steps_per_s,commits_per_unit,stmts_per_unit,wal_b_per_unit,db_ms_per_unit,wal_syncs_per_unit,store_cpu_ms_per_unit,worker_cpu_ms_per_unit,p50_ms,p95_ms,p99_ms,wake_lag_p99_ms,quiet_tenant_p99_ms,recovery_takeover_ms,barrier_verified,census_verified
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-fifo-noisy-neighbor,Bifrost-allocator,16,32,1,0.00,64,2,131.0,131.0,131.0,131.0,2.1197,8.292,2196.4,76.019,1.1109,4.7178,4.0504,240.365,589.218,611.519,,611.519,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-keyed-relaxed-noisy-neighbor,Bifrost-allocator,16,32,1,0.00,64,2,50.6,50.6,50.6,50.6,4.6635,17.776,4825.1,206.446,2.3822,13.8873,6.3738,199.899,547.980,813.129,,813.129,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-per-tenant-noisy-neighbor,Bifrost-allocator,16,32,1,0.00,64,2,74.8,74.8,74.8,74.8,3.9021,11.515,3602.1,147.740,1.8807,10.5677,3.7891,118.703,568.603,724.249,,724.249,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-relaxed-noisy-neighbor,Bifrost-allocator,16,32,1,0.00,64,2,110.1,110.1,110.1,110.1,2.1782,8.253,2603.6,94.723,1.1325,6.4492,3.0900,199.728,621.005,702.631,,702.631,,true,true
+C3,embedded-in-process,mixed-ops-crash,bifrost-c3-bloat-search-mixed-ops-crash,Bifrost-workflow,16,32,1,0.00,64,0,636.6,636.6,636.6,1909.8,0.6250,4.125,4523.8,0.789,0.0625,1.5672,1.0475,1.667,3.545,3.545,,,,true,true
+C3,embedded-in-process,mixed-ops-crash,bifrost-c3-schedules-mixed-ops-crash,Bifrost-workflow,16,32,1,0.00,64,0,69.5,69.5,69.5,208.5,8.7708,39.438,5619.1,2.960,0.9375,9.6500,11.7176,,,,,,,true,true
+C3,embedded-in-process,mixed-ops-crash,bifrost-c3-sigkill-recovery-mixed-ops-crash,Bifrost-workflow,16,32,1,0.00,64,400,2.4,2.4,2.4,7.2,,,,,,,,,,,,,5531.5,true,true
+C1,http2-server,noisy-neighbor,bifrost-server-c1-keyed-noisy-neighbor,Bifrost-server,16,32,1,0.00,64,2,161.4,161.4,161.4,161.4,3.1589,6.493,6279.8,4.151,1.1238,5.1999,7.6861,62.856,113.001,169.287,,169.287,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,32768,0,140.3,140.3,140.3,420.9,13.7500,0.812,9187.6,3.985,2.0312,4.7899,8.7146,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,32768,10,125.5,125.5,125.5,376.5,14.0312,0.812,9607.1,4.155,2.4688,5.0021,8.9159,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,32768,50,85.3,85.3,85.3,255.9,14.7812,1.125,9590.8,5.611,2.5625,7.2954,10.8064,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,4096,0,380.0,380.0,380.0,1140.0,0.3438,0.438,6012.9,1.234,0.1875,1.5356,2.9614,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,4096,10,217.7,217.7,217.7,653.1,0.4688,0.562,6468.3,1.670,0.3125,2.1198,6.2143,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,4096,50,132.2,132.2,132.2,396.6,14.2188,0.750,6488.5,1.299,2.0625,2.0277,5.1470,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,64,0,336.5,336.5,336.5,1009.5,13.6250,0.719,6046.8,1.185,1.9375,1.5652,3.0513,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,64,10,388.9,388.9,388.9,1166.7,0.4688,0.344,5955.1,0.651,0.3125,0.9379,2.3063,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,16,32,1,0.00,64,50,149.9,149.9,149.9,449.7,14.0625,0.469,5984.8,0.772,2.0312,1.3634,8.8265,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,32768,0,136.4,136.4,136.4,409.2,15.3438,10.344,7836.5,4.674,1.9062,6.9597,5.4438,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,32768,10,151.3,151.3,151.3,453.9,13.7812,10.219,7578.2,4.244,1.8438,6.1898,5.1469,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,32768,50,110.8,110.8,110.8,332.4,16.4688,11.250,7565.2,3.464,2.0000,5.7767,5.2698,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,4096,0,334.6,334.6,334.6,1003.8,4.7188,6.125,5544.9,2.066,0.1875,2.8014,2.9402,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,4096,10,232.9,232.9,232.9,698.7,15.7188,6.875,5510.9,2.040,1.8438,3.2066,3.1022,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,4096,50,123.6,123.6,123.6,370.8,14.6562,12.312,5613.6,2.578,1.8438,5.0143,4.5008,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,64,0,343.5,343.5,343.5,1030.5,14.0938,7.688,5625.0,1.676,1.8125,2.3345,2.3142,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,64,10,267.6,267.6,267.6,802.8,13.7812,5.969,5974.2,1.895,1.8438,2.9089,1.8716,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,16,32,1,0.00,64,50,128.0,128.0,128.0,384.0,14.5312,10.094,5603.1,1.823,1.8750,4.0704,4.8628,,,,,,,true,true
+C1,embedded-in-process,noisy-neighbor,dbos-c1-partitioned-noisy-neighbor,DBOS-Go-1.10.0,16,32,1,0.00,64,2,176.3,176.3,176.3,176.3,5.3675,20.892,3589.5,1.623,1.2313,3.7168,2.3781,1012.602,1021.958,1065.853,,1065.853,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,32768,0,128.5,128.5,128.5,385.5,3.9375,32.625,4609.2,3.219,1.9375,12.2525,6.9216,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,32768,10,118.1,118.1,118.1,354.3,5.3438,32.594,4632.1,4.040,3.0625,13.4875,7.9922,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,32768,50,70.5,70.5,70.5,211.5,3.9375,32.500,4601.2,7.865,2.6875,19.2722,11.3184,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,4096,0,168.5,168.5,168.5,505.5,1.5938,32.406,4064.6,2.012,0.7812,10.0991,4.8045,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,4096,10,152.9,152.9,152.9,458.7,1.7500,32.469,4058.9,2.652,0.5938,10.3308,5.6060,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,4096,50,91.8,91.8,91.8,275.4,2.5000,32.688,4044.4,1.899,1.3750,12.5550,6.9222,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,64,0,152.3,152.3,152.3,456.9,2.0312,32.562,4076.5,3.318,0.8125,10.2789,4.5684,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,64,10,127.3,127.3,127.3,381.9,4.0938,32.562,4074.9,2.546,1.9375,11.6605,5.9212,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,16,32,1,0.00,64,50,99.3,99.3,99.3,297.9,4.0000,32.625,4042.5,1.524,2.5000,11.3117,5.6433,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,32768,0,15.2,15.2,15.2,45.5,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,32768,10,15.7,15.7,15.7,47.1,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,32768,50,14.4,14.4,14.4,43.2,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,4096,0,18.7,18.7,18.7,56.2,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,4096,10,17.7,17.7,17.7,53.0,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,4096,50,17.5,17.5,17.5,52.5,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,64,0,18.0,18.0,18.0,54.0,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,64,10,15.5,15.5,15.5,46.5,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),16,32,1,0.00,64,50,15.9,15.9,15.9,47.6,,,,,,,,,,,,,,true,true
+C1,http2-server,noisy-neighbor,restate-go-c1-keyed-noisy-neighbor,Restate-1.8.1,16,600,1,0.00,64,2,88.6,88.6,88.6,88.6,,8.955,3865.4,7.717,2.0350,7.7167,4.9216,76.052,125.962,143.867,,143.867,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,32768,0,168.2,168.2,168.2,504.6,,11.000,36790.9,7.812,0.9375,7.8125,5.9954,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,32768,10,151.7,151.7,151.7,455.1,,10.969,36789.4,8.438,1.0938,8.4375,6.3600,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,32768,50,97.2,97.2,97.2,291.6,,10.969,36796.5,10.000,1.6875,10.0000,5.8866,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,4096,0,146.3,146.3,146.3,438.9,,11.000,8115.4,8.750,0.8438,8.7500,6.2355,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,4096,10,161.3,161.3,161.3,483.9,,11.000,8115.8,8.438,0.8750,8.4375,4.6664,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,4096,50,100.6,100.6,100.6,301.8,,10.969,8121.8,9.688,1.6562,9.6875,3.6390,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,64,0,165.6,165.6,165.6,496.8,,10.969,4073.9,8.438,0.7812,8.4375,5.0797,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,64,10,148.7,148.7,148.7,446.1,,11.000,4079.5,7.812,0.9688,7.8125,4.0187,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,16,32,1,0.00,64,50,100.6,100.6,100.6,301.8,,11.000,4088.1,10.000,1.6875,10.0000,8.9704,,,,,,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-fifo-noisy-neighbor,Bifrost-allocator,19,32,1,0.00,64,2,144.3,144.3,144.3,144.3,2.0211,8.241,2212.8,69.976,1.0410,4.0742,3.9999,267.879,519.936,701.287,,701.287,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-keyed-relaxed-noisy-neighbor,Bifrost-allocator,19,32,1,0.00,64,2,110.9,110.9,110.9,110.9,2.1844,8.228,2896.9,91.407,1.1222,6.3658,2.9816,254.423,635.257,806.515,,806.515,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-per-tenant-noisy-neighbor,Bifrost-allocator,19,32,1,0.00,64,2,75.8,75.8,75.8,75.8,3.9130,11.769,3867.4,144.836,1.7966,10.6996,4.0285,104.073,595.035,716.734,,716.734,,true,true
+C1,embedded-in-process,noisy-neighbor,bifrost-c1-relaxed-noisy-neighbor,Bifrost-allocator,19,32,1,0.00,64,2,52.1,52.1,52.1,52.1,4.9000,18.450,4537.1,189.176,2.5200,13.3154,6.5521,209.040,664.325,960.288,,960.288,,true,true
+C3,embedded-in-process,mixed-ops-crash,bifrost-c3-bloat-search-mixed-ops-crash,Bifrost-workflow,19,32,1,0.00,64,0,569.2,569.2,569.2,1707.6,2.5938,4.094,5584.2,1.062,0.0938,1.7771,1.0939,0.986,5.580,5.580,,,,true,true
+C3,embedded-in-process,mixed-ops-crash,bifrost-c3-schedules-mixed-ops-crash,Bifrost-workflow,19,32,1,0.00,64,0,71.6,71.6,71.6,214.8,5.9792,36.396,7111.6,4.206,0.0833,10.5753,11.9755,,,,,,,true,true
+C3,embedded-in-process,mixed-ops-crash,bifrost-c3-sigkill-recovery-mixed-ops-crash,Bifrost-workflow,19,32,1,0.00,64,400,2.6,2.6,2.6,7.8,,,,,,,,,,,,,5521.1,true,true
+C1,http2-server,noisy-neighbor,bifrost-server-c1-keyed-noisy-neighbor,Bifrost-server,19,32,1,0.00,64,2,161.3,161.3,161.3,161.3,3.6291,7.340,6516.0,4.078,1.2975,5.2432,7.8720,52.105,90.692,150.238,,150.238,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,32768,0,143.3,143.3,143.3,429.9,13.1250,0.562,9669.9,2.308,0.4375,3.2156,9.0724,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,32768,10,148.6,148.6,148.6,445.8,13.5625,0.781,8694.7,2.353,0.4688,3.3879,9.1133,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,32768,50,107.9,107.9,107.9,323.7,14.4375,1.031,8670.0,2.369,0.6250,3.4410,8.9351,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,4096,0,395.9,395.9,395.9,1187.7,13.0938,0.312,8569.0,1.241,0.3438,1.3640,2.3307,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,4096,10,224.2,224.2,224.2,672.6,13.1562,0.594,8328.3,1.483,0.4062,1.8781,7.0126,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,4096,50,124.6,124.6,124.6,373.8,14.2188,0.750,8321.9,1.395,0.4375,2.0629,5.2026,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,64,0,370.0,370.0,370.0,1110.0,13.6250,0.250,8776.6,0.924,0.3438,1.0722,2.1871,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,64,10,295.8,295.8,295.8,887.4,13.0938,0.344,8783.2,0.932,0.3125,1.2811,4.6908,,,,,,,true,true
+C2,http2-server,payload-io-matrix,bifrost-server-wf-payload-io-matrix,Bifrost-server,19,32,1,0.00,64,50,151.7,151.7,151.7,455.1,14.1562,0.312,8774.8,0.702,0.4062,1.2137,3.0454,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,32768,0,231.4,231.4,231.4,694.2,13.6875,7.562,8080.6,2.437,0.0000,3.8501,4.3961,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,32768,10,186.8,186.8,186.8,560.4,13.6875,10.625,8074.7,2.475,0.0000,4.3526,4.7031,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,32768,50,117.5,117.5,117.5,352.5,14.6875,12.406,7826.7,3.017,0.0312,5.6707,4.8127,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,4096,0,311.6,311.6,311.6,934.8,13.3750,5.938,8323.2,1.705,0.0000,2.4065,2.8902,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,4096,10,241.2,241.2,241.2,723.6,13.6875,7.094,8315.9,2.140,0.0000,3.1023,3.7576,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,4096,50,138.4,138.4,138.4,415.2,14.6250,10.500,8836.1,1.865,0.0312,4.0819,3.4044,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,64,0,324.0,324.0,324.0,972.0,13.3125,6.594,7693.6,1.577,0.0000,2.3656,2.5136,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,64,10,279.9,279.9,279.9,839.7,13.6875,6.812,8197.9,1.722,0.0000,2.9413,1.8136,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,bifrost-wf-payload-io-matrix,Bifrost-workflow,19,32,1,0.00,64,50,144.4,144.4,144.4,433.2,14.5000,9.188,7652.2,1.668,0.0000,3.7508,4.2470,,,,,,,true,true
+C1,embedded-in-process,noisy-neighbor,dbos-c1-partitioned-noisy-neighbor,DBOS-Go-1.10.0,19,32,1,0.00,64,2,164.7,164.7,164.7,164.7,5.1570,20.178,3703.9,1.690,0.9263,3.7450,2.4343,1022.044,1187.787,1255.248,,1255.248,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,32768,0,132.2,132.2,132.2,396.6,8.2500,32.438,7544.8,2.563,6.1562,12.3033,7.0033,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,32768,10,121.7,121.7,121.7,365.1,8.9062,32.344,7572.2,6.730,6.5312,11.9545,7.2327,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,32768,50,90.2,90.2,90.2,270.6,8.7188,32.500,7538.5,3.379,6.7188,13.1368,7.3132,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,4096,0,144.6,144.6,144.6,433.8,8.9375,32.656,6581.1,2.882,6.6875,11.8869,5.5881,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,4096,10,163.7,163.7,163.7,491.1,9.0312,32.344,6590.2,1.506,6.6562,9.9116,4.6682,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,4096,50,94.5,94.5,94.5,283.5,8.9062,32.438,6566.7,3.533,6.6875,12.1136,6.4980,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,64,0,106.7,106.7,106.7,320.1,8.9062,32.344,7408.9,6.078,6.2500,15.5606,7.0382,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,64,10,95.6,95.6,95.6,286.8,2.7500,32.344,7421.2,2.920,1.1250,17.2759,7.3310,,,,,,,true,true
+C2,embedded-in-process,payload-io-matrix,dbos-wf-payload-io-matrix,DBOS-Go-1.10.0,19,32,1,0.00,64,50,92.2,92.2,92.2,276.6,2.4375,32.438,7401.5,2.121,1.4062,13.0728,5.5392,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,32768,0,16.4,16.4,16.4,49.1,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,32768,10,17.3,17.3,17.3,52.0,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,32768,50,15.7,15.7,15.7,47.1,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,4096,0,18.1,18.1,18.1,54.3,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,4096,10,18.0,18.0,18.0,54.0,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,4096,50,15.8,15.8,15.8,47.5,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,64,0,18.0,18.0,18.0,53.9,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,64,10,17.6,17.6,17.6,52.7,,,,,,,,,,,,,,true,true
+C2,event-driven-broker,payload-io-matrix,inngest-wf-payload-io-matrix,Inngest 1.57.0 (live),19,32,1,0.00,64,50,15.6,15.6,15.6,46.9,,,,,,,,,,,,,,true,true
+C1,http2-server,noisy-neighbor,restate-go-c1-keyed-noisy-neighbor,Restate-1.8.1,19,600,1,0.00,64,2,96.2,96.2,96.2,96.2,,8.360,3561.1,6.950,1.8033,6.9500,4.6027,78.433,108.194,115.069,,115.069,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,32768,0,132.6,132.6,132.6,397.8,,11.000,36793.5,8.750,1.1562,8.7500,4.8718,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,32768,10,137.3,137.3,137.3,411.9,,10.969,36788.7,8.750,1.0312,8.7500,4.6258,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,32768,50,91.3,91.3,91.3,273.9,,11.000,36799.5,9.688,1.6562,9.6875,6.5647,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,4096,0,192.0,192.0,192.0,576.0,,11.000,8115.8,6.562,0.8750,6.5625,3.2896,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,4096,10,148.7,148.7,148.7,446.1,,11.000,8117.6,8.125,1.0312,8.1250,5.4903,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,4096,50,98.4,98.4,98.4,295.2,,11.000,8125.1,10.000,1.6562,10.0000,4.3918,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,64,0,158.7,158.7,158.7,476.1,,11.000,4079.1,7.500,0.9375,7.5000,5.4893,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,64,10,153.3,153.3,153.3,459.9,,11.000,4079.5,7.812,0.9688,7.8125,7.1530,,,,,,,true,true
+C2,http2-server,payload-io-matrix,restate-go-wf-payload-io-matrix,Restate-1.8.1,19,32,1,0.00,64,50,97.4,97.4,97.4,292.2,,10.906,4078.1,9.062,1.6875,9.0625,6.4817,,,,,,,true,true

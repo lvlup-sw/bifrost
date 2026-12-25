@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -13,6 +14,7 @@ const workflow = mode === "inngest-workflow";
 const barrierProbe = mode === "barrier-probe";
 const suiteABarrierProbe = mode === "suite-a-barrier-probe";
 const suiteBBarrierProbe = mode === "suite-b-barrier-probe";
+const suiteCBarrierProbe = mode === "suite-c-barrier-probe";
 const suiteAModes = new Set([
   "inngest-wf-fork4",
   "inngest-wf-branch-loop",
@@ -24,8 +26,12 @@ const suiteBModes = new Set([
   "inngest-wf-sleep-timers",
   "inngest-wf-signal-late",
 ]);
+const suiteCModes = new Set([
+  "inngest-wf-payload-io-matrix",
+]);
 const isSuiteA = suiteAModes.has(mode);
 const isSuiteB = suiteBModes.has(mode);
+const isSuiteC = suiteCModes.has(mode);
 const allowedModes = new Set([
   "inngest-live",
   "inngest-workflow",
@@ -33,8 +39,10 @@ const allowedModes = new Set([
   "barrier-probe",
   "suite-a-barrier-probe",
   "suite-b-barrier-probe",
+  "suite-c-barrier-probe",
   ...suiteAModes,
   ...suiteBModes,
+  ...suiteCModes,
 ]);
 const baseUrl = process.env.INNGEST_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !allowedModes.has(mode)) {
@@ -61,7 +69,31 @@ let a3ReleaseSeq = -1;
 let b1AfterSleepSeq = -1;
 let b2AfterWaitSeq = -1;
 let b2Payload = null;
+let c2Step1Seq = -1;
+let c2Step3Seq = -1;
+let c2ProbeChecksum = 0;
+let activeC2PayloadBytes = 64;
 const readyToSignal = new Set();
+
+function buildC2Payload(index, targetBytes) {
+  const prefix = `run:${String(index).padStart(8, "0")}:`;
+  if (targetBytes <= prefix.length) return prefix.slice(0, targetBytes);
+  const fill = String.fromCharCode(97 + (index % 26));
+  return prefix + fill.repeat(targetBytes - prefix.length);
+}
+
+function computeC2Checksum(payload, index, stepIndex) {
+  const hash = createHash("sha256").update(payload, "utf8").digest();
+  const val = hash.readUInt32LE(0) & 0x0fffffff;
+  return (val % 1_000_000) + (index * 7) + stepIndex;
+}
+
+function parseIntListEnv(name, fallback) {
+  const raw = (process.env[name] ?? "").trim();
+  if (!raw) return fallback;
+  const parsed = raw.split(",").map(x => Number(x.trim())).filter(n => Number.isInteger(n) && n >= 0);
+  return parsed.length > 0 ? parsed : fallback;
+}
 
 function expectedFork4Checksum(index) {
   let sum = 0;
@@ -88,6 +120,9 @@ function expectedResultFor(index) {
   }
   if (mode === "inngest-wf-sleep-timers") return (index + 1) * 2;
   if (mode === "inngest-wf-signal-late") return (index + 10) + (100 + index) + 1;
+  if (mode === "inngest-wf-payload-io-matrix") {
+    return computeC2Checksum(buildC2Payload(index, activeC2PayloadBytes), index, 3);
+  }
   return 0;
 }
 
@@ -180,7 +215,31 @@ const fn = client.createFunction(
       return 1;
     }
 
-    if (mode === "inngest-wf-sleep-timers") {
+    if (suiteCBarrierProbe) {
+      const p32k = buildC2Payload(0, 32768);
+      let checksum = 0;
+      for (let s = 1; s <= 3; s++) {
+        checksum = await step.run(`probe-c2-step-${s}`, async () => {
+          if (s === 1) c2Step1Seq = httpRequestSeq;
+          if (s === 3) c2Step3Seq = httpRequestSeq;
+          await sleep(5);
+          return computeC2Checksum(p32k, 0, s);
+        });
+      }
+      c2ProbeChecksum = checksum;
+      runs.set(index, runId);
+      return checksum;
+    }
+
+    if (mode === "inngest-wf-payload-io-matrix") {
+      const { payload, delayMs } = event.data;
+      for (let s = 1; s <= 3; s++) {
+        result = await step.run(`c2-step-${s}`, async () => {
+          if (delayMs > 0) await sleep(delayMs);
+          return computeC2Checksum(payload, index, s);
+        });
+      }
+    } else if (mode === "inngest-wf-sleep-timers") {
       const delayMs = 50 + ((index % 10) * 20);
       await step.sleep("b1-sleep", `${delayMs}ms`);
       result = await step.run("after-wake", () => (index + 1) * 2);
@@ -265,14 +324,18 @@ function runBytes(id) {
 }
 
 // The pinned server records terminal history in UTC in function_finishes.created_at.
-async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
+async function measure(jobs, timeoutMs, rate = 0, ramp = 0, payloadBytes = 64, delayMs = 0) {
   cell++;
   size = jobs;
+  activeC2PayloadBytes = payloadBytes;
   runs.clear();
   sagaAttempts.clear();
   readyToSignal.clear();
   const events = Array.from({ length: jobs }, (_, index) => ({
-    name: "bench/job", data: { index, batch: cell, key: `${cell}-${index}` },
+    name: "bench/job",
+    data: mode === "inngest-wf-payload-io-matrix"
+      ? { index, batch: cell, key: `${cell}-${index}`, payload: buildC2Payload(index, payloadBytes), delayMs }
+      : { index, batch: cell, key: `${cell}-${index}` },
   }));
   await db.query("CHECKPOINT");
   entries = rate ? new Float64Array(jobs) : null;
@@ -321,7 +384,7 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
         if (new Set(runs.values()).size !== jobs) throw new Error("Duplicate run ID");
         runIds = Array.from({ length: jobs }, (_, i) => runBytes(runs.get(i)));
       }
-      if (isSuiteA || isSuiteB) {
+      if (isSuiteA || isSuiteB || isSuiteC) {
         const { rows } = await db.query(
           "SELECT status, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status",
           [runIds],
@@ -369,7 +432,9 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
     await writeFile(file + ".start-ns", BigInt(Math.round(startMs * 1e6)).toString());
     await writeFile(file, lines.join("\n") + "\n");
   }
-  return { jobs, seconds, completed };
+  return mode === "inngest-wf-payload-io-matrix"
+    ? { jobs, seconds, completed, payload_bytes: payloadBytes, handler_delay_ms: delayMs }
+    : { jobs, seconds, completed };
 }
 
 const inngestHandler = serve({ client, functions: [fn, escalationChildFn] });
@@ -463,8 +528,53 @@ try {
       },
     }));
     if (!passed) process.exitCode = 1;
+  } else if (suiteCBarrierProbe) {
+    runs.clear();
+    cell = 1;
+    size = 1;
+    c2Step1Seq = -1;
+    c2Step3Seq = -1;
+    c2ProbeChecksum = 0;
+    await client.send([{ name: "bench/job", data: { index: 0, batch: 1, key: "probe-c2-0" } }]);
+    const deadline = performance.now() + 60_000;
+    while (runs.size < 1) {
+      if (invalid) throw invalid;
+      if (performance.now() > deadline) throw new Error("Inngest suite-c-barrier-probe timed out");
+      await sleep(10);
+    }
+    const runIdBytes = runBytes(runs.get(0));
+    let finished = false;
+    let completedSteps = 0;
+    while (performance.now() < deadline) {
+      const { rows } = await db.query(
+        "SELECT status FROM function_finishes WHERE run_id = $1",
+        [runIdBytes],
+      );
+      if (rows.length > 0 && rows[0].status === "Completed") {
+        finished = true;
+        const spanRes = await db.query(
+          "SELECT count(*)::int AS steps FROM spans WHERE name = 'executor.step' AND status = 'Completed'",
+        );
+        completedSteps = spanRes.rows[0]?.steps ?? 0;
+        if (completedSteps >= 3) break;
+      }
+      await sleep(15);
+    }
+    const expChecksum = computeC2Checksum(buildC2Payload(0, 32768), 0, 3);
+    const c2Ok = finished && completedSteps >= 3 && c2ProbeChecksum === expChecksum;
+    console.log(JSON.stringify({
+      suite: "suite-c",
+      passed: c2Ok,
+      arms: {
+        "inngest-wf-payload-io-matrix": {
+          step_barrier_verified: c2Ok,
+          detail: `completed_executor_steps=${completedSteps}>=3, checksum_match=${c2ProbeChecksum === expChecksum}`,
+        },
+      },
+    }));
+    if (!c2Ok) process.exitCode = 1;
   } else {
-    await measure((isSuiteA || isSuiteB) ? 32 : (workflow ? 64 : 200), 120_000);
+    await measure((isSuiteA || isSuiteB || isSuiteC) ? 16 : (workflow ? 64 : 200), 120_000, 0, 0, 64, 0);
     const rows = [];
     if (paced) {
       const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
@@ -472,6 +582,17 @@ try {
         const rate = Number(value);
         const count = Math.round(rate * (3 + seconds));
         rows.push(await measure(count, Math.max(120_000, count * 200), rate, 3 * rate));
+      }
+    } else if (mode === "inngest-wf-payload-io-matrix") {
+      const payloads = parseIntListEnv("BENCH_C2_PAYLOADS", [64, 4096, 32768]);
+      const delays = parseIntListEnv("BENCH_C2_DELAYS", [0, 10, 50]);
+      for (const depth of depths.split(",")) {
+        const n = Number(depth);
+        for (const payloadBytes of payloads) {
+          for (const delayMs of delays) {
+            rows.push(await measure(n, Math.max(1_800_000, n * 1000), 0, 0, payloadBytes, delayMs));
+          }
+        }
       }
     } else {
       for (const depth of depths.split(",")) {

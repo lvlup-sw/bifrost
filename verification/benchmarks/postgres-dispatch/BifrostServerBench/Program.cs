@@ -109,6 +109,12 @@ internal static partial class Program
             return;
         }
 
+        if (string.Equals(mode, "suite-c-barrier-probe", StringComparison.OrdinalIgnoreCase))
+        {
+            await SuiteCServer.RunBarrierProbeAsync(host, monitorConn);
+            return;
+        }
+
         if (string.Equals(mode, "latency", StringComparison.OrdinalIgnoreCase))
         {
             foreach (int rate in BenchLatency.Rates())
@@ -126,6 +132,23 @@ internal static partial class Program
             foreach (int runs in depths)
             {
                 await EmitLineAsync(writer, await RunPortableCellAsync(host, monitorConn, mode.ToLowerInvariant(), runs));
+            }
+
+            return;
+        }
+
+        if (SuiteCServer.IsSuiteCMode(mode))
+        {
+            await EmitLineAsync(writer, SuiteCServer.CsvHeader);
+            foreach (string subMode in SuiteCServer.ExpandModes(mode))
+            {
+                foreach (int runs in depths)
+                {
+                    foreach (string row in await SuiteCServer.RunModeRowsAsync(host, monitorConn, subMode, runs))
+                    {
+                        await EmitLineAsync(writer, row);
+                    }
+                }
             }
 
             return;

@@ -53,6 +53,8 @@ internal static class RestateBenchRunner
         "restate-go-wf-saga-compensate",
         "restate-go-wf-sleep-timers",
         "restate-go-wf-signal-late",
+        "restate-go-c1-keyed-noisy-neighbor",
+        "restate-go-wf-payload-io-matrix",
         "restate-latency",
         "restate-go-latency",
     ];
@@ -62,6 +64,9 @@ internal static class RestateBenchRunner
 
     private static bool IsSuiteBMode(string mode) =>
         mode is "restate-go-wf-sleep-timers" or "restate-go-wf-signal-late";
+
+    public static bool IsSuiteCMode(string mode) =>
+        mode is "restate-go-c1-keyed-noisy-neighbor" or "restate-go-wf-payload-io-matrix";
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
     private const int TunedPartitions = 4;
@@ -289,11 +294,35 @@ internal static class RestateBenchRunner
                         }
                     }
 
+                    bool needsSuiteCBarrier = official && sdkModes.Any(IsSuiteCMode);
+                    bool suiteCC1Ok = false;
+                    bool suiteCC2Ok = false;
+                    string? suiteCDetail = null;
+                    if (needsSuiteCBarrier)
+                    {
+                        string queryUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{adminPort}/query");
+                        using var probeReq = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{ingressPort}/DispatchBenchService/SuiteCBarrierProbe")
+                        {
+                            Content = new StringContent(JsonSerializer.Serialize(new { adminQueryUrl = queryUrl }), Encoding.UTF8, JsonMediaType),
+                        };
+                        using var probeResp = await http.SendAsync(probeReq);
+                        probeResp.EnsureSuccessStatusCode();
+                        using var doc = JsonDocument.Parse(await probeResp.Content.ReadAsStringAsync());
+                        suiteCC1Ok = doc.RootElement.GetProperty("c1Ok").GetBoolean();
+                        suiteCC2Ok = doc.RootElement.GetProperty("c2Ok").GetBoolean();
+                        suiteCDetail = doc.RootElement.GetProperty("detail").GetString();
+                        if ((!suiteCC1Ok || !suiteCC2Ok) && !allowUnverifiedBarrier)
+                        {
+                            failures.Add($"{sdkName}: Suite C barrier probe FAILED ({suiteCDetail})");
+                        }
+                    }
+
                     foreach (string mode in sdkModes)
                     {
                         bool isWorkflow = mode.EndsWith("-workflow", StringComparison.Ordinal);
                         bool isSuiteA = IsSuiteAMode(mode);
                         bool isSuiteB = IsSuiteBMode(mode);
+                        bool isSuiteC = IsSuiteCMode(mode);
                         bool? modeBarrier = isWorkflow
                             ? barrierVerified
                             : isSuiteA
@@ -305,8 +334,10 @@ internal static class RestateBenchRunner
                                 }
                                 : isSuiteB
                                     ? mode == "restate-go-wf-sleep-timers" ? suiteBSleepOk : suiteBSignalOk
-                                    : null;
-                        string? modeDetail = isWorkflow ? barrierDetail : (isSuiteA ? suiteADetail : (isSuiteB ? suiteBDetail : null));
+                                    : isSuiteC
+                                        ? mode == "restate-go-c1-keyed-noisy-neighbor" ? suiteCC1Ok : suiteCC2Ok
+                                        : null;
+                        string? modeDetail = isWorkflow ? barrierDetail : (isSuiteA ? suiteADetail : (isSuiteB ? suiteBDetail : (isSuiteC ? suiteCDetail : null)));
                         armResults[mode] = new Dictionary<string, object?>
                         {
                             ["sdk"] = sdkName,
@@ -319,7 +350,7 @@ internal static class RestateBenchRunner
                             ["passed"] = actualStreams == expectedStreams
                                 && actualCpus == expectedCpus
                                 && logBytes == 0
-                                && (!(isWorkflow || isSuiteA || isSuiteB) || modeBarrier == true),
+                                && (!(isWorkflow || isSuiteA || isSuiteB || isSuiteC) || modeBarrier == true),
                         };
                     }
                 }
@@ -603,6 +634,14 @@ internal static class RestateBenchRunner
                 {
                     await RunLatencyAsync(gates, http, ingressPort, adminPort, mode, rate: jobs);
                     row = string.Empty;
+                }
+                else if (mode == "restate-go-c1-keyed-noisy-neighbor")
+                {
+                    row = await RunSuiteCC1KeyedAsync(containerEngine, cid, http, ingressPort, metricsPort, mode, jobs);
+                }
+                else if (mode == "restate-go-wf-payload-io-matrix")
+                {
+                    row = await RunSuiteCC2MatrixAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
                 }
                 else if (isLiveSend)
                 {
@@ -905,6 +944,240 @@ internal static class RestateBenchRunner
 
         var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         return FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
+    }
+
+    // The noisy tenant builds a backlog before the quiet tenants start sending requests.
+    private static async Task<string> RunSuiteCC1KeyedAsync(
+        string containerEngine,
+        string cid,
+        HttpClient http,
+        int ingressPort,
+        int metricsPort,
+        string mode,
+        int jobs)
+    {
+        int windowSec = int.TryParse(Environment.GetEnvironmentVariable("BENCH_C1_SECONDS"), CultureInfo.InvariantCulture, out int parsedSec) && parsedSec > 0
+            ? parsedSec
+            : 6;
+        const int quietTenantCount = 10;
+        int quietPerTenant = Math.Max(8, 10 * windowSec);
+        int totalQuiet = quietTenantCount * quietPerTenant;
+        int noisyInitial = Math.Max(256, jobs * 4);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(6));
+        var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
+        long startTick = Stopwatch.GetTimestamp();
+
+        await SendBatchAsync(
+            http,
+            noisyInitial,
+            _ => ($"http://127.0.0.1:{ingressPort}/restate/send/C1TenantObject/noisy-0/RunWork", null),
+            cts.Token);
+
+        using var noisyCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        Task noisyFlood = Task.Run(async () =>
+        {
+            int seq = noisyInitial;
+            while (!noisyCts.Token.IsCancellationRequested)
+            {
+                try
+                {
+                    await SendAsync(
+                        http,
+                        $"http://127.0.0.1:{ingressPort}/restate/send/C1TenantObject/noisy-0/RunWork",
+                        seq.ToString(CultureInfo.InvariantCulture),
+                        limitKey: null,
+                        noisyCts.Token);
+                    seq++;
+                    await Task.Delay(5, noisyCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }, CancellationToken.None);
+
+        var quietLatencies = new System.Collections.Concurrent.ConcurrentBag<double>();
+        var perTenantRates = new double[quietTenantCount];
+        var quietTasks = new Task[quietTenantCount];
+        for (int t = 0; t < quietTenantCount; t++)
+        {
+            int tenantIdx = t;
+            quietTasks[t] = Task.Run(async () =>
+            {
+                string tenantUrl = $"http://127.0.0.1:{ingressPort}/C1TenantObject/quiet-{tenantIdx}/RunWork";
+                long tenantStart = Stopwatch.GetTimestamp();
+                double intervalMs = (windowSec * 1000.0) / quietPerTenant;
+                for (int i = 0; i < quietPerTenant; i++)
+                {
+                    double dueMs = i * intervalMs;
+                    double elapsedMs = Stopwatch.GetElapsedTime(tenantStart).TotalMilliseconds;
+                    if (dueMs > elapsedMs + 1.0)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(dueMs - elapsedMs), cts.Token);
+                    }
+
+                    long callStart = Stopwatch.GetTimestamp();
+                    using var req = new HttpRequestMessage(HttpMethod.Post, tenantUrl)
+                    {
+                        Version = HttpVersion.Version20,
+                        VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                        Content = new StringContent(i.ToString(CultureInfo.InvariantCulture), Encoding.UTF8, JsonMediaType),
+                    };
+                    using var resp = await http.SendAsync(req, cts.Token);
+                    resp.EnsureSuccessStatusCode();
+                    string body = await resp.Content.ReadAsStringAsync(cts.Token);
+                    int got = int.Parse(body.Trim(), CultureInfo.InvariantCulture);
+                    if (got != i + 1)
+                    {
+                        throw new InvalidOperationException($"Restate C1 checksum mismatch for quiet-{tenantIdx}/{i}: got {got}, expected {i + 1}");
+                    }
+
+                    quietLatencies.Add(Stopwatch.GetElapsedTime(callStart).TotalMilliseconds);
+                }
+
+                double tenantSec = Math.Max(0.001, Stopwatch.GetElapsedTime(tenantStart).TotalSeconds);
+                perTenantRates[tenantIdx] = quietPerTenant / tenantSec;
+            }, cts.Token);
+        }
+
+        await Task.WhenAll(quietTasks);
+        await noisyCts.CancelAsync();
+        await noisyFlood;
+
+        double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+        var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
+
+        double[] sorted = quietLatencies.ToArray();
+        Array.Sort(sorted);
+        double p50 = Percentile(sorted, 0.50);
+        double p95 = Percentile(sorted, 0.95);
+        double p99 = Percentile(sorted, 0.99);
+        double jain = ComputeJain(perTenantRates);
+
+        string baseRow = FormatCsvRow(mode, totalQuiet, drainSeconds, drainSeconds, drainSeconds, before, after);
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{baseRow},{totalQuiet},64,2,{p50:F3},{p95:F3},{p99:F3},{p99:F3},,{jain:F4}");
+    }
+
+    private static async Task<string> RunSuiteCC2MatrixAsync(
+        IRestateGates gates,
+        string containerEngine,
+        string cid,
+        HttpClient http,
+        int ingressPort,
+        int adminPort,
+        int metricsPort,
+        string mode,
+        int jobs)
+    {
+        int[] payloads = ParseIntListEnv("BENCH_C2_PAYLOADS", [64, 4096, 32768]);
+        int[] delays = ParseIntListEnv("BENCH_C2_DELAYS", [0, 10, 50]);
+        var rows = new List<string>(payloads.Length * delays.Length);
+
+        foreach (int payloadBytes in payloads)
+        {
+            foreach (int delayMs in delays)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
+                await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
+
+                var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
+                long startTick = Stopwatch.GetTimestamp();
+
+                await SendBatchAsync(
+                    http,
+                    jobs,
+                    _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/C2PayloadIo", null),
+                    cts.Token,
+                    idx => JsonSerializer.Serialize(new
+                    {
+                        runId = idx,
+                        payload = BuildC2Payload(idx, payloadBytes),
+                        delayMs,
+                    }));
+
+                await gates.WaitJobsCompletedAsync(cts.Token);
+                double eventSpan = await WaitDurableCompletedAsync(
+                    http,
+                    adminPort,
+                    "DispatchBenchService",
+                    "C2PayloadIo",
+                    expectedCompleted: jobs,
+                    cts.Token,
+                    sinceMs);
+                double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+                var (handlerSeconds, handlerSpan) = await gates.ReadHandlerSpanAsync(startTick, drainSeconds);
+                double firstToLastHandler = eventSpan > 0 ? eventSpan : handlerSpan;
+                var after = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
+
+                string baseRow = FormatCsvRow(mode, jobs, drainSeconds, handlerSeconds, firstToLastHandler, before, after);
+                rows.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{baseRow},{jobs},{payloadBytes},{delayMs},,,,,,"));
+            }
+        }
+
+        return string.Join('\n', rows);
+    }
+
+    private static string BuildC2Payload(int runId, int targetBytes)
+    {
+        string prefix = string.Create(CultureInfo.InvariantCulture, $"run:{runId:D8}:");
+        if (targetBytes <= prefix.Length)
+        {
+            return prefix[..targetBytes];
+        }
+
+        char fill = (char)('a' + (runId % 26));
+        return prefix + new string(fill, targetBytes - prefix.Length);
+    }
+
+    private static int[] ParseIntListEnv(string envVar, int[] fallback)
+    {
+        string? raw = Environment.GetEnvironmentVariable(envVar);
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return fallback;
+        }
+
+        int[] parsed = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => int.TryParse(s, CultureInfo.InvariantCulture, out int v) ? v : -1)
+            .Where(v => v >= 0)
+            .ToArray();
+        return parsed.Length > 0 ? parsed : fallback;
+    }
+
+    private static double Percentile(double[] sorted, double q)
+    {
+        if (sorted.Length == 0)
+        {
+            return 0.0;
+        }
+
+        int idx = Math.Clamp((int)Math.Ceiling(q * sorted.Length) - 1, 0, sorted.Length - 1);
+        return sorted[idx];
+    }
+
+    private static double ComputeJain(double[] values)
+    {
+        if (values.Length == 0)
+        {
+            return 1.0;
+        }
+
+        double sum = 0.0;
+        double sumSq = 0.0;
+        foreach (double v in values)
+        {
+            sum += v;
+            sumSq += v * v;
+        }
+
+        return sumSq <= 0.0 ? 1.0 : (sum * sum) / (values.Length * sumSq);
     }
 
     private static string FormatCsvRow(
