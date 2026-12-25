@@ -57,6 +57,7 @@ PROJECTS=(
   tests/Bifrost.Agents.AgentFramework.Tests/Bifrost.Agents.AgentFramework.Tests.csproj
   tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj
   tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj
+  tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj
   tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj
   tests/Bifrost.Caching.Fusion.Tests/Bifrost.Caching.Fusion.Tests.csproj
   tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj
@@ -236,7 +237,7 @@ project_index() {
 # Every roster project must be in exactly one lane; run_tests checks that.
 SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
 LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quartz.Tests Bifrost.Templates.Tests)
-LANE_ROSLYN=(Bifrost.Generators.Tests)
+LANE_ROSLYN=(Bifrost.Generators.Tests Bifrost.Analyzers.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
   Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests

@@ -7,6 +7,8 @@
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.PostgreSQL" Version="17.0.1" />
+    <!-- Aspire.Hosting 17.0.1 still selects YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h). -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <!-- Build tooling -->
     <PackageVersion Include="Lvlup.Build" Version="2.0.1" />
     <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
