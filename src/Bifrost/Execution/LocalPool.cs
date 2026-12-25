@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 
+using Bifrost.Concurrency;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -45,6 +46,10 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private TenantQueue? recycledTenant;
     private OrderedWorkerStart? recycledOrderedStart;
     private ConcurrentWorkerStart? recycledConcurrentStart;
+    private readonly int maxPooledArenaLanes = Math.Clamp(Math.Max(limits.Concurrency * 2, 16), 16, 64);
+    private DequeueLane?[]? recycledNullLanes;
+    private int recycledNullLaneCount;
+    private int liveArenaNullLanes;
     private readonly bool fastEligible =
         ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotationRelaxedPriority &&
         dependencies.Count == 0 && limits.OperationQuotas is not { Count: > 0 } &&
@@ -509,7 +514,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         if (!tenant.TryResolveKeyLocked(fairnessKey, out var key))
         {
-            key = tenant.RentKeyQueue(fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
+            key = tenant.RentKeyQueue(this, fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
             key.Attached = true;
             tenant.Keys.Add(fairnessKey, key);
             tenant.LastKey = key;
@@ -648,7 +653,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         if (!tenant.TryResolveKeyLocked(fairnessKey, out var key))
         {
-            key = tenant.RentKeyQueue(fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
+            key = tenant.RentKeyQueue(this, fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
             key.Attached = true;
             tenant.Keys.Add(fairnessKey, key);
             tenant.LastKey = key;
@@ -1627,15 +1632,88 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             key.Attached = false;
             tenant.Keys.Remove(key.Name);
-            tenant.RecycleKeyQueue(key);
+            tenant.RecycleKeyQueue(this, key);
         }
 
         if (tenant.Active == 0 && tenant.Pending == 0 && tenant.ParkingReserve == 0)
         {
             tenant.Attached = false;
             this.tenants.Remove(tenant.Name);
+            if (this.recycledTenant is { } previousTenant && !ReferenceEquals(previousTenant, tenant))
+            {
+                previousTenant.ReleaseRecycledKeyLanes(this);
+            }
+
             this.recycledTenant = tenant;
         }
+    }
+
+    internal int RecycledNullLaneCountForTest => this.recycledNullLaneCount;
+
+    internal int MaxPooledArenaLanesForTest => this.maxPooledArenaLanes;
+
+    internal bool HasFastPriorityTopArenaForTest(string tenant) =>
+        this.fastEngine?.HasTenantPriorityTopArenaForTest(tenant) ?? false;
+
+    private DequeueLane RentNullLane(int stripes)
+    {
+        if (this.recycledNullLanes is { } cache)
+        {
+            for (int i = this.recycledNullLaneCount - 1; i >= 0; i--)
+            {
+                var candidate = cache[i]!;
+                if (candidate.Stripes == stripes)
+                {
+                    int last = --this.recycledNullLaneCount;
+                    cache[i] = cache[last];
+                    cache[last] = null;
+                    return candidate;
+                }
+            }
+        }
+
+        if (this.liveArenaNullLanes < this.maxPooledArenaLanes)
+        {
+            ++this.liveArenaNullLanes;
+            return new DequeueLane(null, stripes, PriorityQueueStripeAllocation.Eager, arenaPooled: true);
+        }
+
+        return new DequeueLane(null, stripes, PriorityQueueStripeAllocation.Lazy, arenaPooled: false);
+    }
+
+    private void ReturnNullLane(DequeueLane lane)
+    {
+        if (lane.Dependency is not null || !lane.IsArenaPooled)
+        {
+            return;
+        }
+
+        lane.ResetIdle(retainSinglePage: true);
+        if (this.stopped)
+        {
+            --this.liveArenaNullLanes;
+            return;
+        }
+
+        if (this.recycledNullLaneCount < this.maxPooledArenaLanes)
+        {
+            (this.recycledNullLanes ??= new DequeueLane?[this.maxPooledArenaLanes])[this.recycledNullLaneCount++] = lane;
+        }
+        else
+        {
+            --this.liveArenaNullLanes;
+        }
+    }
+
+    private void ClearRecycledNullLanes()
+    {
+        if (this.recycledNullLanes is { } cache && this.recycledNullLaneCount > 0)
+        {
+            Array.Clear(cache, 0, this.recycledNullLaneCount);
+            this.recycledNullLaneCount = 0;
+        }
+
+        this.liveArenaNullLanes = 0;
     }
 
     private TenantQueue RentTenantQueue(string tenantName)
@@ -1796,7 +1874,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             if (this.stopped)
             {
+                this.recycledTenant?.ReleaseRecycledKeyLanes(this);
                 this.recycledTenant = null;
+                this.ClearRecycledNullLanes();
                 this.Observer?.Complete();
                 if (!this.aborting && !this.drained.Task.IsCompleted) this.abortSignal.Dispose();
                 this.drained.TrySetResult();
@@ -1850,15 +1930,33 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal LinkedList<KeyQueue> ReadyKeys { get; } = new();
 
-        internal void RecycleKeyQueue(KeyQueue key)
+        internal void RecycleKeyQueue(LocalPool pool, KeyQueue key)
         {
             if (key.CanRecycleIdle)
             {
+                if (this.recycledKey is { } evicted && !ReferenceEquals(evicted, key))
+                {
+                    evicted.ReleaseIdleLanes(pool);
+                }
+
                 this.recycledKey = key;
+            }
+            else
+            {
+                key.ReleaseIdleLanes(pool);
             }
         }
 
-        internal KeyQueue RentKeyQueue(string keyName, RelaxedDispatchTopology? topology, bool projected, int projectedStripes)
+        internal void ReleaseRecycledKeyLanes(LocalPool pool)
+        {
+            if (this.recycledKey is { } cached)
+            {
+                cached.ReleaseIdleLanes(pool);
+                this.recycledKey = null;
+            }
+        }
+
+        internal KeyQueue RentKeyQueue(LocalPool pool, string keyName, RelaxedDispatchTopology? topology, bool projected, int projectedStripes)
         {
             if (this.recycledKey is { } cached && StringComparer.Ordinal.Equals(cached.Name, keyName))
             {
@@ -1866,21 +1964,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return cached;
             }
 
-            return new KeyQueue(keyName, topology, projected, projectedStripes);
+            return new KeyQueue(pool, keyName, topology, projected, projectedStripes);
         }
     }
 
     private sealed class KeyQueue
     {
-        // Above one ticket per logical stripe, each admission moves one source stripe into the growing
-        // concurrent queue without duplicating tickets across both structures.
+        private readonly LocalPool ownerPool;
         private readonly RelaxedDispatchTopology? shallowTopology;
         private readonly int cpqStripes;
         private ConcurrentKeyQueue? growing;
         private int copiedStripes;
 
-        internal KeyQueue(string name, RelaxedDispatchTopology? topology, bool projected, int projectedStripes)
+        internal KeyQueue(LocalPool ownerPool, string name, RelaxedDispatchTopology? topology, bool projected, int projectedStripes)
         {
+            this.ownerPool = ownerPool;
             this.Name = name;
             if (topology is null)
             {
@@ -1895,7 +1993,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             else
             {
                 this.cpqStripes = projected ? projectedStripes : topology.StripeCount;
-                this.Concurrent = new(this.cpqStripes);
+                this.Concurrent = new(ownerPool, this.cpqStripes);
             }
         }
 
@@ -1918,6 +2016,12 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         internal ConcurrentKeyQueue? Concurrent { get; private set; }
 
         internal bool CanRecycleIdle => this.shallowTopology is null && this.growing is null;
+
+        internal void ReleaseIdleLanes(LocalPool pool)
+        {
+            this.Concurrent?.ReleaseIdleLanes(pool);
+            this.growing?.ReleaseIdleLanes(pool);
+        }
 
         internal int Count => this.Concurrent is { } concurrent ? concurrent.Count : this.Ordered!.Count + (this.growing?.Count ?? 0);
 
@@ -1953,7 +2057,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return;
             }
 
-            this.growing ??= new(this.cpqStripes);
+            this.growing ??= new(this.ownerPool, this.cpqStripes);
             int stripe = this.shallowTopology.GetStripe(attempt.Rank.AdmissionSequence);
             if (stripe < this.copiedStripes)
             {
@@ -1984,6 +2088,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             if (!removed) return false;
             if (this.Ordered!.Count + this.growing.Count == 0)
             {
+                this.growing.ReleaseIdleLanes(this.ownerPool);
                 this.growing = null;
                 this.copiedStripes = 0;
             }
@@ -2007,6 +2112,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 cancelled += growing.CancelMatching(relay, pool);
                 if (this.Ordered.Count + growing.Count == 0)
                 {
+                    growing.ReleaseIdleLanes(this.ownerPool);
                     this.growing = null;
                     this.copiedStripes = 0;
                 }

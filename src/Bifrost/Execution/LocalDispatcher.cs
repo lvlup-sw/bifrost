@@ -598,6 +598,8 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
 
     internal int ReadLiveGrants(string pool) => this.RequirePool(pool).CurrentLiveGrants;
 
+    internal LocalPool GetPoolForTest(string pool) => this.RequirePool(pool);
+
     private LocalPool RequirePool(string pool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
