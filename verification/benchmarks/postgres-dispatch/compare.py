@@ -55,13 +55,33 @@ DEFAULT_EXTERNAL_MODES = "all"
 DEFAULT_DBOS_MODES = "dbos-default,dbos-local-w4,dbos-local-w32,dbos-keyed-local,dbos-keyed-poll10,dbos-workflow"
 DEFAULT_RESTATE_MODES = (
     "restate-strict4,restate-w32,restate-w128,restate-default,restate-default-p4,"
-    "restate-keyed-rules,restate-go-default,restate-go-default-p4,restate-workflow,restate-go-workflow"
+    "restate-keyed-rules,restate-go-default,restate-go-default-p4,restate-go-keyed-rules,restate-go-workflow"
+)
+DEFAULT_HTTP2_MAX_STREAMS = 1024
+CROSS_SDK_EQUIVALENCE_PAIRS = (
+    ("restate-default", "restate-go-default"),
+    ("restate-default-p4", "restate-go-default-p4"),
+    ("restate-keyed-rules", "restate-go-keyed-rules"),
 )
 WORKFLOW_STEPS = 3
+# Count dispatched steps per verified run. Approval and signal each have two
+# dispatches around a wait. The cross-pool program dispatches once in each pool.
+WORKFLOW_DISPATCHES = {
+    "bifrost-workflow": WORKFLOW_STEPS,
+    "bifrost-server-workflow": WORKFLOW_STEPS,
+    "restate-workflow": WORKFLOW_STEPS,
+    "restate-go-workflow": WORKFLOW_STEPS,
+    "dbos-workflow": WORKFLOW_STEPS,
+    "inngest-workflow": WORKFLOW_STEPS,
+    **{
+        f"bifrost-server-{name}": 2 if name in ("approval", "signal", "crosspool") else WORKFLOW_STEPS
+        for name in PORTABLE_SERVER_ARMS
+    },
+}
 # The paced-latency workload: each engine's headline arm under open-loop arrivals (see Shared/BenchLatency.cs).
 LATENCY_BIFROST_POLICIES = "Relaxed,Fifo,KeyedRelaxed"
 LATENCY_EXTERNAL_MODES = "tickerq-latency,hangfire-latency"
-LATENCY_RESTATE_MODES = "restate-latency"
+LATENCY_RESTATE_MODES = "restate-latency,restate-go-latency"
 LATENCY_DBOS_MODES = "dbos-latency"
 WARP_ENGINES = ("warp-dispatcher", "warp-dispatcher-prefetch")
 WARP_WORKERS = ("4", "10", "default")
@@ -179,7 +199,7 @@ def start_store(engine: str, cpus: str, args: list[str]) -> tuple[str, str, Path
         if engine == "docker" and os.getuid() != 0:
             mount += ["--user", f"{os.getuid()}:{os.getgid()}"]
     try:
-        cid, mode = start_pinned_container(engine, cpus, args, mount)
+        cid, mode = start_pinned_container(engine, cpus, ["-e", "PGDATA=/var/lib/postgresql/data", *args], mount)
         return cid, mode, directory
     except BaseException:
         remove_store_mount(engine, directory)
@@ -400,6 +420,153 @@ def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, mode
         (out / f"{label}.toml").write_text(f"# env: {env}\n# partitions={cfg.get('default-num-partitions')} replication={cfg.get('default-replication')}\n" + dump, encoding="utf-8")
 
 
+def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str]) -> dict[str, object]:
+    """Run InngestBench's two-step barrier-probe against an isolated Inngest server."""
+    with contextlib.ExitStack() as stack:
+        def start(command):
+            cid, _ = start_pinned_container(args.engine, args.store_cpus, command)
+            stack.callback(subprocess.run, [args.engine, "rm", "-fv", cid], stdout=subprocess.DEVNULL)
+            return cid
+
+        redis = start(["-p", "127.0.0.1::6379", REDIS_IMAGE, "redis-server", "--appendonly", "yes",
+                       "--appendfsync", "always", "--save", ""])
+        redis_port = subprocess.check_output([args.engine, "port", redis, "6379/tcp"], text=True).strip().rsplit(":", 1)[1]
+        db_name = "inngest_probe"
+        pg.psql(f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};")
+        database = f"{pg.url}/{db_name}"
+        event_key, signing_key = "0" * 64, "1" * 64
+        inngest = start([
+            "--add-host=host.containers.internal:host-gateway", "-p", "127.0.0.1::8288", INNGEST_IMAGE,
+            "inngest", "start", "--no-discovery", "--no-poll", "--host", "0.0.0.0", "--port", "8288",
+            "--postgres-uri", database.replace("127.0.0.1", "host.containers.internal"),
+            "--redis-uri", f"redis://host.containers.internal:{redis_port}",
+            "--event-key", event_key, "--signing-key", signing_key,
+        ])
+        port = subprocess.check_output([args.engine, "port", inngest, "8288/tcp"], text=True).strip().rsplit(":", 1)[1]
+        base_url = f"http://127.0.0.1:{port}"
+        for _ in range(150):
+            try:
+                with urllib.request.urlopen(base_url + "/health", timeout=1) as response:
+                    if response.status == 200:
+                        break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("Inngest barrier-probe server did not become healthy")
+        probe_env = {k: v for k, v in os.environ.items() if not k.startswith("INNGEST_")}
+        probe_env.update(INNGEST_BASE_URL=base_url, INNGEST_EVENT_KEY=event_key, INNGEST_SIGNING_KEY=signing_key,
+                         INNGEST_DEV="0", BENCH_DATABASE_URL=database)
+        output = subprocess.check_output([*pin, "node", "bench.mjs", "barrier-probe"], cwd=INNGEST_DIR, text=True, env=probe_env)
+        return json.loads(output.strip().splitlines()[-1])
+
+
+def run_parity_preflight(
+    args,
+    out: Path,
+    pin: list[str],
+    env: dict[str, str],
+    worker_count: int,
+    *,
+    dotnet: str,
+    external_dll: Path | None,
+    bifrost_workflow_dll: Path | None,
+    bifrost_server_dll: Path | None,
+    dbos_bin: Path | None,
+    run_restate: bool,
+    run_bifrost_workflow: bool,
+    run_bifrost_server_workflow: bool,
+    run_dbos_workflow: bool,
+    run_inngest_workflow: bool,
+) -> dict[str, object]:
+    """Fail-closed parity preflight across all selected workflow engines and Restate endpoints."""
+    arms: dict[str, dict[str, object]] = {}
+    failures: list[str] = []
+
+    if run_restate and external_dll is not None:
+        cmd = [*pin, dotnet, str(external_dll), "--restate-preflight", args.engine, RESTATE_IMAGE, args.restate_modes, args.store_cpus]
+        if args.allow_unverified_barrier:
+            cmd.append("--allow-unverified-barrier")
+        raw = subprocess.check_output(cmd, text=True, env=env)
+        restate_verdict = json.loads(raw.strip().splitlines()[-1])
+        arms.update(restate_verdict.get("arms", {}))
+        failures.extend(restate_verdict.get("failures", []))
+
+    need_pg_probe = run_bifrost_workflow or run_bifrost_server_workflow or run_dbos_workflow or run_inngest_workflow
+    if need_pg_probe:
+        pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
+        try:
+            probes: list[tuple[str, list[str]]] = []
+            if run_bifrost_workflow and bifrost_workflow_dll is not None:
+                probes.append(("bifrost-workflow", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe"]))
+            if run_bifrost_server_workflow and bifrost_server_dll is not None:
+                probes.append(("bifrost-server-workflow", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "barrier-probe"]))
+            if run_dbos_workflow and dbos_bin is not None:
+                probes.append(("dbos-workflow", [*pin, str(dbos_bin), "--barrier-probe", pg.url]))
+            for arm_name, cmd in probes:
+                raw = subprocess.check_output(cmd, text=True, env=env)
+                verdict = json.loads(raw.strip().splitlines()[-1])
+                verified = bool(verdict.get("step_barrier_verified"))
+                arms[arm_name] = {
+                    **verdict,
+                    "passed": verified,
+                }
+                if not verified and not args.allow_unverified_barrier:
+                    failures.append(f"{arm_name}: step durability barrier probe FAILED ({verdict.get('detail')})")
+            if run_inngest_workflow:
+                verdict = run_inngest_barrier_probe(args, pg, pin)
+                verified = bool(verdict.get("step_barrier_verified"))
+                arms["inngest-workflow"] = {
+                    **verdict,
+                    "passed": verified,
+                }
+                if not verified and not args.allow_unverified_barrier:
+                    failures.append(f"inngest-workflow: step durability barrier probe FAILED ({verdict.get('detail')})")
+        finally:
+            pg.close()
+
+    result: dict[str, object] = {
+        "passed": len(failures) == 0,
+        "http2_max_streams": DEFAULT_HTTP2_MAX_STREAMS,
+        "worker_cpus": worker_count,
+        "arms": arms,
+        "failures": failures,
+    }
+    record_parity_preflight(out, result)
+    if failures:
+        raise RuntimeError("Benchmark parity preflight failed: " + "; ".join(failures))
+    return result
+
+
+def record_parity_preflight(out: Path, verdict: dict[str, object]) -> None:
+    path = out / "host.json"
+    if not path.exists():
+        return
+    host = json.loads(path.read_text(encoding="utf-8"))
+    host["parity_preflight"] = verdict
+    path.write_text(json.dumps(host, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_cross_sdk_work_equivalence(summary_rows: list[dict[str, object]], max_relative_delta: float = 0.05) -> None:
+    """Assert paired same-engine SDK arms commit equivalent records and WAL bytes per job."""
+    by_key = {(str(r["arm"]), str(r["jobs"])): r for r in summary_rows}
+    for left, right in CROSS_SDK_EQUIVALENCE_PAIRS:
+        depths = {jobs for arm, jobs in by_key if arm == left} & {jobs for arm, jobs in by_key if arm == right}
+        for jobs in sorted(depths):
+            a, b = by_key[(left, jobs)], by_key[(right, jobs)]
+            for field in ("stmts_per_job_median", "wal_b_per_job_median"):
+                av, bv = a.get(field, ""), b.get(field, "")
+                if av in ("", None) or bv in ("", None):
+                    continue
+                af, bf = float(av), float(bv)
+                denom = max(abs(af), abs(bf), 1e-9)
+                delta = abs(af - bf) / denom
+                if delta > max_relative_delta:
+                    raise ValueError(
+                        f"Cross-SDK work divergence at depth {jobs} for {left} vs {right} on {field}: "
+                        f"{af} vs {bf} ({delta * 100:.1f}% > {max_relative_delta * 100:.1f}%)"
+                    )
+
+
 def run_inngest(args, pg: Postgres, mode: str, pin: list[str], output: Path, rnd: int = 1) -> None:
     """Run an isolated self-hosted server, queue and Node SDK worker against this round's store."""
     with contextlib.ExitStack() as stack:
@@ -546,7 +713,13 @@ def main() -> None:
     parser.add_argument("--warm-wal", action="store_true",
                         help="Measure a separately labelled warm store with recycled 16 MiB WAL segments and min_wal_size=512MB.")
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
+    parser.add_argument("--allow-unverified-barrier", action="store_true",
+                        help="Diagnostic only: allow workflow arms that fail the sequential step durability barrier probe.")
+    global POSTGRES_IMAGE
+    parser.add_argument("--pg-image", default=POSTGRES_IMAGE,
+                        help=f"PostgreSQL container image (default {POSTGRES_IMAGE}; supports PostgreSQL 16–19).")
     args = parser.parse_args()
+    POSTGRES_IMAGE = args.pg_image
     inngest_modes = [] if args.inngest_modes == "none" else args.inngest_modes.split(",")
     if len(set(inngest_modes)) != len(inngest_modes) or set(inngest_modes) - {"inngest-live", "inngest-workflow", "inngest-latency"}:
         parser.error("Select distinct inngest-live,inngest-workflow,inngest-latency modes or none")
@@ -600,7 +773,12 @@ def main() -> None:
     if worker_count == 0:
         raise RuntimeError(f"--worker-cpus {args.worker_cpus} names no CPU this process may use")
     pin = [taskset, "-c", args.worker_cpus]
-    env = {**os.environ, "DOTNET_PROCESSOR_COUNT": str(worker_count), "GOMAXPROCS": str(worker_count)}
+    env = {
+        **os.environ,
+        "DOTNET_PROCESSOR_COUNT": str(worker_count),
+        "GOMAXPROCS": str(worker_count),
+        "BENCH_HTTP2_MAX_STREAMS": str(DEFAULT_HTTP2_MAX_STREAMS),
+    }
     prebuilt = args.prebuilt.resolve() if args.prebuilt else None
     if prebuilt:
         manifest = verify_prebuilt(prebuilt)
@@ -709,6 +887,23 @@ def main() -> None:
         )
         if run_restate:
             verify_restate_durability(args.engine, dotnet, external_dll, args.restate_modes, out)
+        run_parity_preflight(
+            args,
+            out,
+            pin,
+            env,
+            worker_count,
+            dotnet=dotnet,
+            external_dll=external_dll,
+            bifrost_workflow_dll=bifrost_workflow_dll,
+            bifrost_server_dll=bifrost_server_dll,
+            dbos_bin=dbos_bin,
+            run_restate=run_restate,
+            run_bifrost_workflow=run_bifrost_workflow,
+            run_bifrost_server_workflow=run_bifrost_server_workflow,
+            run_dbos_workflow=run_dbos and any(m.strip() in ("all", "dbos-workflow") for m in args.dbos_modes.split(",")),
+            run_inngest_workflow="inngest-workflow" in inngest_modes,
+        )
 
         blocks = []
         if run_bifrost:
@@ -878,6 +1073,14 @@ def parse_cpuset(spec: str) -> set[int]:
     return cpus
 
 
+def wal_sync_count(pg: "Postgres") -> int:
+    """Cumulative WAL fsyncs across PostgreSQL 16-17 (pg_stat_wal.wal_sync) and 18+ (pg_stat_io)."""
+    ver_num = int(pg.psql("SELECT current_setting('server_version_num')::int").strip())
+    if ver_num >= 180000:
+        return int(pg.psql("SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal'").strip())
+    return int(pg.psql("SELECT wal_sync::bigint FROM pg_stat_wal").strip())
+
+
 def store_cpu_ns(pg: "Postgres") -> int:
     """The PostgreSQL container's CPU in nanoseconds, or -1 when its cgroup counter cannot be read."""
     text = pg.psql(STORE_CPU_SQL)
@@ -921,11 +1124,11 @@ def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_
                 # the count includes Warp's own seeding, a handful of transactions.
                 # Store CPU is read the same way, so it is an upper bound that includes Warp's seeding. Worker CPU is
                 # left out: around the whole process it is mostly .NET start-up.
-                syncs_before = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip())
+                syncs_before = wal_sync_count(pg)
                 store_before = store_cpu_ns(pg)
                 subprocess.run(cmd, check=True, env=env)
                 store_after = store_cpu_ns(pg)
-                syncs = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip()) - syncs_before
+                syncs = wal_sync_count(pg) - syncs_before
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.syncs").write_text(str(syncs), encoding="utf-8")
                 store = store_after - store_before if store_before >= 0 and store_after >= 0 else -1
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.cpu").write_text(str(store), encoding="utf-8")
@@ -1003,6 +1206,7 @@ def write_summary_csv(out: Path) -> None:
         "steps_per_s_median",
         *(f"{c}_median" for c in counters),
     ]
+    summary_rows: list[dict[str, object]] = []
     with (out / "summary.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fieldnames)
         w.writeheader()
@@ -1011,11 +1215,11 @@ def write_summary_csv(out: Path) -> None:
             # Historical embedded runs only checked step outcomes. Never promote them
             # to verified workflow completions, even when mixed with newer rounds.
             completed = [r.get("completed_workflows") for r in runs]
-            if any(completed):
-                if arm not in ("bifrost-workflow", "bifrost-server-workflow", "restate-workflow", "restate-go-workflow", "dbos-workflow", "inngest-workflow") or any(
-                    not count or int(count) != int(jobs) for count in completed
-                ):
-                    raise ValueError(f"{arm} at depth {jobs}: inconsistent workflow completion counts {completed}")
+            dispatches = WORKFLOW_DISPATCHES.get(arm)
+            if any(completed) and (dispatches is None or any(not count or int(count) != int(jobs) for count in completed)):
+                raise ValueError(f"{arm} at depth {jobs}: inconsistent workflow completion counts {completed}")
+            if dispatches is None:
+                dispatches = WORKFLOW_STEPS if "workflow" in arm or mode == "workflow" else 1
             configuration = {}
             for field in ("inflight", "workers", "prefetch", "pool_capacity"):
                 values = {r.get(field, "") for r in runs}
@@ -1040,13 +1244,14 @@ def write_summary_csv(out: Path) -> None:
                 "completed_workflows_per_s_median": f"{median_of(rates):.1f}" if all(completed) else "",
                 "completed_workflows_per_s_min": f"{rates[0]:.1f}" if all(completed) else "",
                 "completed_workflows_per_s_max": f"{rates[-1]:.1f}" if all(completed) else "",
-                # Workflow arms run three durable steps per job; every other arm runs one.
-                "steps_per_s_median": f"{median_of(rates) * (WORKFLOW_STEPS if 'workflow' in arm or mode == 'workflow' else 1):.1f}",
+                "steps_per_s_median": f"{median_of(rates) * dispatches:.1f}",
             }
             for c in counters:
                 vals = [float(r[c]) for r in runs if r.get(c) not in (None, "")]
                 row[f"{c}_median"] = f"{median_of(vals):.4f}" if vals else ""
             w.writerow(row)
+            summary_rows.append(row)
+    verify_cross_sdk_work_equivalence(summary_rows)
 
 
 def percentile(sorted_values: list[float], q: float) -> float:

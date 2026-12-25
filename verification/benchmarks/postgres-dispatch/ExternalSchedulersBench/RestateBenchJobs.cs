@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
 
 using Restate.Sdk;
 
@@ -109,6 +112,55 @@ public sealed class DispatchBenchService
         return total;
     }
 
+    /// <summary>
+    /// Verifies the sequential step durability barrier by querying Restate's <c>sys_journal</c>
+    /// for <c>step0</c>'s completed entry from inside <c>step1</c>.
+    /// </summary>
+    [Handler]
+    public async Task<BarrierProbeResult> BarrierProbe(Context ctx, BarrierProbeRequest request)
+    {
+        string invId = ctx.InvocationId;
+        long step0Done = 0;
+        await ctx.Run("step0", () =>
+        {
+            step0Done = Stopwatch.GetTimestamp();
+            return "step0-done";
+        });
+        return await ctx.Run("step1", async () =>
+        {
+            double gapMs = Stopwatch.GetElapsedTime(step0Done).TotalMilliseconds;
+            var (cnt, detail) = await QueryStep0CompletedCountAsync(request.AdminQueryUrl, invId);
+            return new BarrierProbeResult(cnt >= 1, cnt, gapMs, $"{detail}, step_gap_ms={gapMs:F2}");
+        });
+    }
+
+    private static readonly HttpClient ProbeHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    private static async Task<(long Count, string Detail)> QueryStep0CompletedCountAsync(string adminQueryUrl, string invId)
+    {
+        string sql = $"SELECT count(1) AS cnt FROM sys_journal WHERE id = '{invId}' AND entry_type = 'Notification: Run'";
+        using var req = new HttpRequestMessage(HttpMethod.Post, adminQueryUrl)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { query = sql }), Encoding.UTF8, new MediaTypeHeaderValue("application/json")),
+        };
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var resp = await ProbeHttp.SendAsync(req);
+        string body = await resp.Content.ReadAsStringAsync();
+        if (!resp.IsSuccessStatusCode)
+        {
+            return (0, $"admin query HTTP {(int)resp.StatusCode}: {body}");
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        if (!doc.RootElement.TryGetProperty("rows", out var rows) || rows.GetArrayLength() == 0)
+        {
+            return (0, "no rows returned from sys_journal");
+        }
+
+        long cnt = rows[0].GetProperty("cnt").GetInt64();
+        return (cnt, $"sys_journal completed step0 count={cnt} for {invId}");
+    }
+
     [Handler]
     public Task Hold(Context ctx, int slot)
     {
@@ -118,6 +170,10 @@ public sealed class DispatchBenchService
         return RestateGates.WaitReleaseAsync();
     }
 }
+
+public sealed record BarrierProbeRequest(string AdminQueryUrl);
+
+public sealed record BarrierProbeResult(bool Step0DurableBeforeStep1, long JournalCount, double StepGapMs, string? Detail);
 
 [VirtualObject]
 public sealed class DispatchBenchObject

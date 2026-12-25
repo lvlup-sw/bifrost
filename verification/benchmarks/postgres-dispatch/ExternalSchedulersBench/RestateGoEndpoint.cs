@@ -55,6 +55,8 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
 {
     private readonly Process process;
     private readonly HttpClient control;
+    private long steadyStateLogBytes;
+    private int trackingLogs;
 
     private RestateGoEndpoint(Process process, int servicePort, int controlPort)
     {
@@ -69,10 +71,13 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
 
     public int ServicePort { get; }
 
+    /// <summary>Total bytes emitted by restategobench on stdout/stderr during steady-state execution.</summary>
+    public long SteadyStateLogBytes => Volatile.Read(ref this.steadyStateLogBytes);
+
     /// <summary>The running endpoint's process ID, so worker CPU can include the SDK endpoint as well as the driver.</summary>
     public static int? ActiveProcessId { get; private set; }
 
-    public static async Task<RestateGoEndpoint> StartAsync()
+    public static async Task<RestateGoEndpoint> StartAsync(int http2MaxStreams)
     {
         string binary = Environment.GetEnvironmentVariable("RESTATE_GO_BENCH_BIN")
             ?? throw new InvalidOperationException("RESTATE_GO_BENCH_BIN must point at the restategobench binary.");
@@ -87,13 +92,38 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         psi.ArgumentList.Add(servicePort.ToString(CultureInfo.InvariantCulture));
         psi.ArgumentList.Add(controlPort.ToString(CultureInfo.InvariantCulture));
         psi.Environment["GOMAXPROCS"] = Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT") ?? "4";
+        psi.Environment["BENCH_HTTP2_MAX_STREAMS"] = http2MaxStreams.ToString(CultureInfo.InvariantCulture);
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start restategobench.");
+        var endpoint = new RestateGoEndpoint(process, servicePort, controlPort);
+        process.ErrorDataReceived += (_, e) => endpoint.CountLogLine(e.Data);
+        process.OutputDataReceived += (_, e) => endpoint.CountLogLine(e.Data);
         process.BeginErrorReadLine();
         process.BeginOutputReadLine();
-        var endpoint = new RestateGoEndpoint(process, servicePort, controlPort);
         ActiveProcessId = process.Id;
         await endpoint.WaitReadyAsync(TimeSpan.FromSeconds(30));
+        endpoint.ResetSteadyStateLogCounter();
         return endpoint;
+    }
+
+    public void ResetSteadyStateLogCounter()
+    {
+        Volatile.Write(ref this.steadyStateLogBytes, 0);
+        Volatile.Write(ref this.trackingLogs, 1);
+    }
+
+    public async Task<string> ReadPreflightJsonAsync(CancellationToken ct = default)
+    {
+        using var resp = await this.control.GetAsync("preflight", ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadAsStringAsync(ct);
+    }
+
+    private void CountLogLine(string? line)
+    {
+        if (line is not null && Volatile.Read(ref this.trackingLogs) == 1)
+        {
+            Interlocked.Add(ref this.steadyStateLogBytes, line.Length + 1);
+        }
     }
 
     public async Task ResetAsync(int expectedJobs, int expectedHolds)

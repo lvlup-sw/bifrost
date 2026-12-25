@@ -19,3 +19,5 @@ echo "--- Repository conventions (base ${base:0:12})"
 bash scripts/ci/conventions.sh "$base"
 echo '--- Quality gates'
 bash scripts/ci/quality.sh
+echo '--- Benchmark harness parity tests'
+python3 -m unittest discover -s verification/benchmarks/postgres-dispatch -p 'test_*.py'

@@ -24,6 +24,13 @@ internal static class RestateBenchRunner
 {
     private static readonly MediaTypeHeaderValue JsonMediaType = new("application/json");
 
+    private const int DefaultHttp2MaxStreams = 1024;
+
+    public static int ConfiguredHttp2MaxStreams() =>
+        int.TryParse(Environment.GetEnvironmentVariable("BENCH_HTTP2_MAX_STREAMS"), CultureInfo.InvariantCulture, out int parsed) && parsed > 0
+            ? parsed
+            : DefaultHttp2MaxStreams;
+
     public static string[] AllModes =>
     [
         "restate-strict4",
@@ -36,9 +43,11 @@ internal static class RestateBenchRunner
         "restate-live-send",
         "restate-go-default",
         "restate-go-default-p4",
+        "restate-go-keyed-rules",
         "restate-workflow",
         "restate-go-workflow",
         "restate-latency",
+        "restate-go-latency",
     ];
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
@@ -65,6 +74,361 @@ internal static class RestateBenchRunner
         }
 
         return env;
+    }
+
+    /// <summary>
+    /// Runs fail-closed parity preflight checks (HTTP/2 stream limit, worker CPU count, zero steady-state logging,
+    /// and the black-box sequential step durability barrier probe) for the requested Restate modes.
+    /// </summary>
+    public static async Task<string> RunPreflightAsync(
+        string containerEngine,
+        string restateImage,
+        string modeFilter,
+        string storeCpuset,
+        bool allowUnverifiedBarrier)
+    {
+        string[] modes = AllModes
+            .Where(m => string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase)
+                || modeFilter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+
+        int expectedStreams = ConfiguredHttp2MaxStreams();
+        int expectedCpus = int.TryParse(Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT"), CultureInfo.InvariantCulture, out int cpus) && cpus > 0
+            ? cpus
+            : Environment.ProcessorCount;
+
+        var armResults = new Dictionary<string, object>(StringComparer.Ordinal);
+        var failures = new List<string>();
+
+        foreach (bool official in new[] { false, true })
+        {
+            string[] sdkModes = modes
+                .Where(m => m.StartsWith("restate-go-", StringComparison.Ordinal) == official)
+                .ToArray();
+            if (sdkModes.Length == 0)
+            {
+                continue;
+            }
+
+            bool needsWorkflowBarrier = sdkModes.Any(m => m.EndsWith("-workflow", StringComparison.Ordinal));
+            string sdkName = official ? "restate-sdk-go" : "restate-sdk-dotnet";
+            string containerName = string.Create(
+                CultureInfo.InvariantCulture,
+                $"agy-restate-preflight-{(official ? "go" : "dotnet")}-{Environment.ProcessId}");
+            string cid = await StartPinnedRestateContainerAsync(containerEngine, containerName, storeCpuset, "restate-default", restateImage);
+            try
+            {
+                int ingressPort = await ReadMappedPortAsync(containerEngine, cid, "8080/tcp");
+                int adminPort = await ReadMappedPortAsync(containerEngine, cid, "9070/tcp");
+
+                using var handler = new SocketsHttpHandler
+                {
+                    EnableMultipleHttp2Connections = true,
+                    MaxConnectionsPerServer = 64,
+                };
+                using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+                await WaitClusterReadyAsync(http, adminPort, TimeSpan.FromSeconds(30));
+
+                await using RestateGoEndpoint? goEndpoint = official ? await RestateGoEndpoint.StartAsync(expectedStreams) : null;
+                IRestateGates gates = goEndpoint is null ? InProcessRestateGates.Instance : goEndpoint;
+
+                WebApplication? app = null;
+                if (!official)
+                {
+                    app = StartDotNetEndpoint(expectedStreams);
+                    await app.StartAsync();
+                }
+
+                try
+                {
+                    int rawEndpointPort = goEndpoint?.ServicePort ?? GetBoundPort(app!);
+                    await using DelayingTcpProxy? proxy = needsWorkflowBarrier ? DelayingTcpProxy.Start(rawEndpointPort) : null;
+                    int endpointPort = proxy?.ListenPort ?? rawEndpointPort;
+                    await RegisterDeploymentAsync(http, adminPort, endpointPort);
+
+                    int actualStreams = expectedStreams;
+                    int actualCpus = expectedCpus;
+                    string actualLogMode = "clear";
+                    if (goEndpoint is not null)
+                    {
+                        using var doc = JsonDocument.Parse(await goEndpoint.ReadPreflightJsonAsync());
+                        actualStreams = doc.RootElement.GetProperty("http2_max_streams").GetInt32();
+                        actualCpus = doc.RootElement.GetProperty("worker_cpus").GetInt32();
+                        actualLogMode = doc.RootElement.GetProperty("log_mode").GetString() ?? "unknown";
+                    }
+
+                    if (actualStreams != expectedStreams)
+                    {
+                        failures.Add($"{sdkName}: http2_max_streams={actualStreams}, expected {expectedStreams}");
+                    }
+
+                    if (actualCpus != expectedCpus)
+                    {
+                        failures.Add($"{sdkName}: worker_cpus={actualCpus}, expected {expectedCpus}");
+                    }
+
+                    if (actualLogMode is not ("discard" or "clear" or "error"))
+                    {
+                        failures.Add($"{sdkName}: log_mode={actualLogMode} is not silent");
+                    }
+
+                    goEndpoint?.ResetSteadyStateLogCounter();
+                    await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject: false, warmJobs: 64);
+                    long logBytes = goEndpoint?.SteadyStateLogBytes ?? 0;
+                    if (logBytes > 0)
+                    {
+                        failures.Add($"{sdkName}: emitted {logBytes} bytes on stdout/stderr during steady-state warmup");
+                    }
+
+                    bool? barrierVerified = null;
+                    string? barrierDetail = null;
+                    if (needsWorkflowBarrier)
+                    {
+                        const int injectedDelayMs = 50;
+                        proxy!.DelayServerToSdkMs = injectedDelayMs;
+                        var probe = await InvokeBarrierProbeAsync(http, ingressPort, adminPort);
+                        proxy.DelayServerToSdkMs = 0;
+                        bool waitedForAck = probe.StepGapMs >= injectedDelayMs - 10;
+                        barrierVerified = probe.Step0DurableBeforeStep1 && waitedForAck;
+                        barrierDetail = probe.Detail;
+                        if (barrierVerified != true && !allowUnverifiedBarrier)
+                        {
+                            failures.Add($"{sdkName}: step durability barrier probe FAILED ({probe.Detail}; expected step_gap_ms>={injectedDelayMs - 10} under {injectedDelayMs}ms server-ack delay)");
+                        }
+                    }
+
+                    foreach (string mode in sdkModes)
+                    {
+                        bool isWorkflow = mode.EndsWith("-workflow", StringComparison.Ordinal);
+                        armResults[mode] = new Dictionary<string, object?>
+                        {
+                            ["sdk"] = sdkName,
+                            ["http2_max_streams"] = actualStreams,
+                            ["worker_cpus"] = actualCpus,
+                            ["log_mode"] = actualLogMode,
+                            ["steady_state_log_bytes"] = logBytes,
+                            ["step_barrier_verified"] = isWorkflow ? barrierVerified : null,
+                            ["step_barrier_detail"] = isWorkflow ? barrierDetail : null,
+                            ["passed"] = actualStreams == expectedStreams
+                                && actualCpus == expectedCpus
+                                && logBytes == 0
+                                && (!isWorkflow || barrierVerified == true),
+                        };
+                    }
+                }
+                finally
+                {
+                    if (app is not null)
+                    {
+                        await app.StopAsync();
+                        await app.DisposeAsync();
+                    }
+                }
+            }
+            finally
+            {
+                await StopAndRemoveContainerAsync(containerEngine, cid);
+            }
+        }
+
+        string json = JsonSerializer.Serialize(
+            new Dictionary<string, object>
+            {
+                ["passed"] = failures.Count == 0,
+                ["expected_http2_max_streams"] = expectedStreams,
+                ["expected_worker_cpus"] = expectedCpus,
+                ["arms"] = armResults,
+                ["failures"] = failures,
+            },
+            new JsonSerializerOptions { WriteIndented = false });
+
+        if (failures.Count > 0)
+        {
+            await Console.Error.WriteLineAsync(json);
+            throw new InvalidOperationException("Restate parity preflight failed: " + string.Join("; ", failures));
+        }
+
+        return json;
+    }
+
+    private static WebApplication StartDotNetEndpoint(int http2MaxStreams)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Limits.Http2.MaxStreamsPerConnection = http2MaxStreams;
+            kestrel.Listen(IPAddress.Any, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        });
+        builder.Services.AddRestate(opts =>
+        {
+            opts.AddService<DispatchBenchService>();
+            opts.AddVirtualObject<DispatchBenchObject>();
+        });
+
+        var app = builder.Build();
+        app.MapRestate();
+        return app;
+    }
+
+    private static async Task<BarrierProbeResult> InvokeBarrierProbeAsync(HttpClient http, int ingressPort, int adminPort)
+    {
+        string url = $"http://127.0.0.1:{ingressPort}/DispatchBenchService/BarrierProbe";
+        string payload = JsonSerializer.Serialize(new { adminQueryUrl = $"http://127.0.0.1:{adminPort}/query" });
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            Content = new StringContent(payload, Encoding.UTF8, JsonMediaType),
+        };
+        using var resp = await http.SendAsync(req);
+        string body = await resp.Content.ReadAsStringAsync();
+        if (!resp.IsSuccessStatusCode)
+        {
+            return new BarrierProbeResult(false, 0, 0, $"BarrierProbe HTTP {(int)resp.StatusCode}: {body}");
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        bool ok = doc.RootElement.TryGetProperty("step0DurableBeforeStep1", out var b) && b.GetBoolean();
+        long count = doc.RootElement.TryGetProperty("journalCount", out var c) && c.ValueKind == JsonValueKind.Number ? c.GetInt64() : 0;
+        double gapMs = doc.RootElement.TryGetProperty("stepGapMs", out var g) && g.ValueKind == JsonValueKind.Number ? g.GetDouble() : 0;
+        string? detail = doc.RootElement.TryGetProperty("detail", out var d) ? d.GetString() : body;
+        return new BarrierProbeResult(ok, count, gapMs, detail);
+    }
+
+    /// <summary>
+    /// Minimal TCP relay used only during preflight to inject a deterministic delay on server-to-SDK packets
+    /// so BarrierProbe can distinguish a real RunCompletionNotification wait from fire-and-forget pipelining.
+    /// </summary>
+    private sealed class DelayingTcpProxy : IAsyncDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener listener;
+        private readonly CancellationTokenSource cts = new();
+        private readonly Task acceptLoop;
+        private int delayServerToSdkMs;
+
+        private DelayingTcpProxy(System.Net.Sockets.TcpListener listener, int targetPort)
+        {
+            this.listener = listener;
+            this.ListenPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            this.acceptLoop = Task.Run(() => this.AcceptLoopAsync(targetPort));
+        }
+
+        public int ListenPort { get; }
+
+        public int DelayServerToSdkMs
+        {
+            get => Volatile.Read(ref this.delayServerToSdkMs);
+            set => Volatile.Write(ref this.delayServerToSdkMs, value);
+        }
+
+        public static DelayingTcpProxy Start(int targetPort)
+        {
+            var listener = new System.Net.Sockets.TcpListener(IPAddress.Any, 0);
+            listener.Start();
+            return new DelayingTcpProxy(listener, targetPort);
+        }
+
+        private async Task AcceptLoopAsync(int targetPort)
+        {
+            try
+            {
+                while (!this.cts.IsCancellationRequested)
+                {
+                    var inbound = await this.listener.AcceptTcpClientAsync(this.cts.Token);
+                    _ = Task.Run(() => this.PumpConnectionAsync(inbound, targetPort));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private async Task PumpConnectionAsync(System.Net.Sockets.TcpClient inbound, int targetPort)
+        {
+            using (inbound)
+            using (var outbound = new System.Net.Sockets.TcpClient())
+            {
+                try
+                {
+                    await outbound.ConnectAsync(IPAddress.Loopback, targetPort, this.cts.Token);
+                    var inStream = inbound.GetStream();
+                    var outStream = outbound.GetStream();
+                    var serverToSdk = this.CopyAsync(inStream, outStream, applyDelay: true);
+                    var sdkToServer = this.CopyAsync(outStream, inStream, applyDelay: false);
+                    await Task.WhenAny(serverToSdk, sdkToServer);
+                }
+                catch (IOException)
+                {
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+
+        private async Task CopyAsync(Stream src, Stream dst, bool applyDelay)
+        {
+            byte[] buf = new byte[16384];
+            while (true)
+            {
+                int n = await src.ReadAsync(buf, this.cts.Token);
+                if (n <= 0)
+                {
+                    break;
+                }
+
+                if (applyDelay)
+                {
+                    int delay = this.DelayServerToSdkMs;
+                    if (delay > 0)
+                    {
+                        await Task.Delay(delay, this.cts.Token);
+                    }
+                }
+
+                await dst.WriteAsync(buf.AsMemory(0, n), this.cts.Token);
+                await dst.FlushAsync(this.cts.Token);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.cts.CancelAsync();
+            this.listener.Stop();
+            try
+            {
+                await this.acceptLoop;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            this.cts.Dispose();
+        }
+    }
+
+    private static async Task StopAndRemoveContainerAsync(string containerEngine, string cid)
+    {
+        try
+        {
+            await ExecCaptureAsync(containerEngine, ["kill", cid], TimeSpan.FromSeconds(15));
+        }
+        catch (InvalidOperationException)
+        {
+        }
+
+        try
+        {
+            await ExecCaptureAsync(containerEngine, ["rm", "-f", "-v", cid], TimeSpan.FromSeconds(30));
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     /// <remarks>
@@ -104,28 +468,15 @@ internal static class RestateBenchRunner
 
             await WaitClusterReadyAsync(http, adminPort, TimeSpan.FromSeconds(30));
 
+            int http2MaxStreams = ConfiguredHttp2MaxStreams();
             bool official = mode.StartsWith("restate-go-", StringComparison.Ordinal);
-            await using RestateGoEndpoint? goEndpoint = official ? await RestateGoEndpoint.StartAsync() : null;
+            await using RestateGoEndpoint? goEndpoint = official ? await RestateGoEndpoint.StartAsync(http2MaxStreams) : null;
             IRestateGates gates = goEndpoint is null ? InProcessRestateGates.Instance : goEndpoint;
 
             WebApplication? app = null;
             if (!official)
             {
-                var builder = WebApplication.CreateSlimBuilder();
-                builder.Logging.ClearProviders();
-                builder.WebHost.ConfigureKestrel(kestrel =>
-                {
-                    kestrel.Limits.Http2.MaxStreamsPerConnection = 1024;
-                    kestrel.Listen(IPAddress.Any, 0, listen => listen.Protocols = HttpProtocols.Http2);
-                });
-                builder.Services.AddRestate(opts =>
-                {
-                    opts.AddService<DispatchBenchService>();
-                    opts.AddVirtualObject<DispatchBenchObject>();
-                });
-
-                app = builder.Build();
-                app.MapRestate();
+                app = StartDotNetEndpoint(http2MaxStreams);
                 await app.StartAsync();
             }
 
@@ -135,38 +486,48 @@ internal static class RestateBenchRunner
                 await RegisterDeploymentAsync(http, adminPort, endpointPort);
 
                 bool isVirtualObject = mode == "restate-virtual-object";
-                bool isLiveSend = mode == "restate-live-send";
-                bool isKeyedRules = mode == "restate-keyed-rules";
+                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal);
+                bool isKeyedRules = mode is "restate-keyed-rules" or "restate-go-keyed-rules";
 
                 await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
+                goEndpoint?.ResetSteadyStateLogCounter();
 
+                string row;
                 if (mode.EndsWith("-latency", StringComparison.Ordinal))
                 {
                     await RunLatencyAsync(gates, http, ingressPort, adminPort, mode, rate: jobs);
-                    return string.Empty;
+                    row = string.Empty;
                 }
-
-                if (isLiveSend)
+                else if (isLiveSend)
                 {
-                    return await RunLiveSendAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                    row = await RunLiveSendAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
                 }
-
-                if (isVirtualObject)
+                else if (isVirtualObject)
                 {
-                    return await RunVirtualObjectDrainAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                    row = await RunVirtualObjectDrainAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                }
+                else
+                {
+                    row = await RunScopedServiceDrainAsync(
+                        gates,
+                        containerEngine,
+                        cid,
+                        http,
+                        ingressPort,
+                        adminPort,
+                        metricsPort,
+                        mode,
+                        jobs,
+                        isKeyedRules);
                 }
 
-                return await RunScopedServiceDrainAsync(
-                    gates,
-                    containerEngine,
-                    cid,
-                    http,
-                    ingressPort,
-                    adminPort,
-                    metricsPort,
-                    mode,
-                    jobs,
-                    isKeyedRules);
+                if (goEndpoint is not null && goEndpoint.SteadyStateLogBytes > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Parity violation: restategobench emitted {goEndpoint.SteadyStateLogBytes} log bytes during measured cell {mode}/{jobs}.");
+                }
+
+                return row;
             }
             finally
             {
@@ -179,21 +540,7 @@ internal static class RestateBenchRunner
         }
         finally
         {
-            try
-            {
-                await ExecCaptureAsync(containerEngine, ["kill", cid], TimeSpan.FromSeconds(15));
-            }
-            catch (InvalidOperationException)
-            {
-            }
-
-            try
-            {
-                await ExecCaptureAsync(containerEngine, ["rm", "-f", "-v", cid], TimeSpan.FromSeconds(30));
-            }
-            catch (InvalidOperationException)
-            {
-            }
+            await StopAndRemoveContainerAsync(containerEngine, cid);
         }
     }
 
@@ -254,7 +601,7 @@ internal static class RestateBenchRunner
             "restate-strict4" => """[{"pattern":"bench","limits":{"concurrency":4}}]""",
             "restate-w32" => """[{"pattern":"bench","limits":{"concurrency":32}}]""",
             "restate-w128" => """[{"pattern":"bench","limits":{"concurrency":128}}]""",
-            "restate-keyed-rules" => """[{"pattern":"bench","limits":{"concurrency":128}},{"pattern":"bench/*","limits":{"concurrency":32}}]""",
+            "restate-keyed-rules" or "restate-go-keyed-rules" => """[{"pattern":"bench","limits":{"concurrency":128}},{"pattern":"bench/*","limits":{"concurrency":32}}]""",
             "restate-default" or "restate-default-p4" or "restate-go-default" or "restate-go-default-p4"
                 or "restate-workflow" or "restate-go-workflow" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),
@@ -348,6 +695,7 @@ internal static class RestateBenchRunner
         string mode,
         int jobs)
     {
+        string handlerName = mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run";
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
         long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
         await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
@@ -358,7 +706,7 @@ internal static class RestateBenchRunner
         await SendBatchAsync(
             http,
             jobs,
-            _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/Run", null),
+            _ => ($"http://127.0.0.1:{ingressPort}/restate/send/DispatchBenchService/{handlerName}", null),
             cts.Token);
 
         await gates.WaitJobsCompletedAsync(cts.Token);
@@ -366,7 +714,7 @@ internal static class RestateBenchRunner
             http,
             adminPort,
             "DispatchBenchService",
-            "Run",
+            handlerName,
             expectedCompleted: jobs,
             cts.Token,
             sinceMs);

@@ -65,7 +65,7 @@ internal static partial class Program
         string? outputPath = args.Length > 4 ? args[4] : null;
         int repeats = args.Length > 5 ? Math.Max(1, int.Parse(args[5], CultureInfo.InvariantCulture)) : 1;
 
-        string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
         string[] allPolicies = ["Fifo", "Exact", "Relaxed", "Keyed", "KeyedExact", "KeyedRelaxed"];
         string[] allModes = ["default", "cold", .. HostedModes, "strict4", "window20", "window32", "window64", "asyncgrant", "latency"];
 
@@ -160,7 +160,7 @@ internal static partial class Program
         try
         {
             string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             bool cold = mode == "cold";
             bool hosted = HostedModes.Contains(mode);
@@ -805,6 +805,9 @@ internal static partial class Program
             await flush.ExecuteNonQueryAsync();
         }
 
+        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         string sql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -814,7 +817,7 @@ internal static partial class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                (SELECT wal_sync::bigint FROM pg_stat_wal)
+                {walSyncExpr}
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("db", dbName);

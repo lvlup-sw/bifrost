@@ -17,10 +17,16 @@
 package main
 
 import (
-	"context"
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,6 +35,20 @@ import (
 	restate "github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/server"
 )
+
+const defaultHTTP2MaxStreams = 1024
+
+func configuredHTTP2MaxStreams() int {
+	raw := os.Getenv("BENCH_HTTP2_MAX_STREAMS")
+	if raw == "" {
+		return defaultHTTP2MaxStreams
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return defaultHTTP2MaxStreams
+	}
+	return v
+}
 
 type gates struct {
 	mu           sync.Mutex
@@ -92,6 +112,92 @@ func (DispatchBenchService) Steps3(ctx restate.Context, jobID int) (int, error) 
 	return total, DispatchBenchService{}.Run(ctx, jobID)
 }
 
+// BarrierProbeRequest is the input to BarrierProbe.
+type BarrierProbeRequest struct {
+	AdminQueryURL string `json:"adminQueryUrl"`
+}
+
+// BarrierProbeResult reports whether step0 was already durably committed in Restate's
+// sys_journal at the moment step1 began executing, plus the elapsed gap between steps.
+type BarrierProbeResult struct {
+	Step0DurableBeforeStep1 bool    `json:"step0DurableBeforeStep1"`
+	JournalCount            int64   `json:"journalCount"`
+	StepGapMs               float64 `json:"stepGapMs"`
+	Detail                  string  `json:"detail,omitempty"`
+}
+
+// BarrierProbe verifies the sequential step durability barrier by querying Restate's
+// sys_journal for step0's completed entry from inside step1 and measuring the inter-step gap.
+func (DispatchBenchService) BarrierProbe(ctx restate.Context, req BarrierProbeRequest) (BarrierProbeResult, error) {
+	invID := ctx.Request().ID
+	var step0Done time.Time
+	_, err := restate.Run(ctx, func(restate.RunContext) (string, error) {
+		step0Done = time.Now()
+		return "step0-done", nil
+	}, restate.WithName("step0"))
+	if err != nil {
+		return BarrierProbeResult{}, err
+	}
+
+	return restate.Run(ctx, func(restate.RunContext) (BarrierProbeResult, error) {
+		gapMs := float64(time.Since(step0Done).Microseconds()) / 1000.0
+		cnt, detail, qerr := queryStep0CompletedCount(req.AdminQueryURL, invID)
+		if qerr != nil {
+			return BarrierProbeResult{
+				Step0DurableBeforeStep1: false,
+				JournalCount:            0,
+				StepGapMs:               gapMs,
+				Detail:                  qerr.Error(),
+			}, nil
+		}
+		return BarrierProbeResult{
+			Step0DurableBeforeStep1: cnt >= 1,
+			JournalCount:            cnt,
+			StepGapMs:               gapMs,
+			Detail:                  fmt.Sprintf("%s, step_gap_ms=%.2f", detail, gapMs),
+		}, nil
+	}, restate.WithName("step1"))
+}
+
+func queryStep0CompletedCount(adminQueryURL, invID string) (int64, string, error) {
+	sql := fmt.Sprintf("SELECT count(1) AS cnt FROM sys_journal WHERE id = '%s' AND entry_type = 'Notification: Run'", invID)
+	payload, err := json.Marshal(map[string]string{"query": sql})
+	if err != nil {
+		return 0, "", err
+	}
+	req, err := http.NewRequest(http.MethodPost, adminQueryURL, bytes.NewReader(payload))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, "", fmt.Errorf("admin query HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	var parsed struct {
+		Rows []struct {
+			Cnt int64 `json:"cnt"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return 0, "", fmt.Errorf("decode admin query: %w (%s)", err, string(body))
+	}
+	if len(parsed.Rows) == 0 {
+		return 0, "no rows returned from sys_journal", nil
+	}
+	return parsed.Rows[0].Cnt, fmt.Sprintf("sys_journal completed step0 count=%d for %s", parsed.Rows[0].Cnt, invID), nil
+}
+
 // Hold parks until the runner releases the backlog.
 func (DispatchBenchService) Hold(_ restate.Context, _ int) error {
 	c := current.Load()
@@ -108,6 +214,7 @@ func main() {
 		os.Exit(2)
 	}
 	current.Store(g)
+	maxStreams := configuredHTTP2MaxStreams()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +248,15 @@ func main() {
 		c := current.Load()
 		fmt.Fprintf(w, "%d,%d", c.firstNs.Load(), c.doneNs.Load())
 	})
+	mux.HandleFunc("GET /preflight", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sdk":               "restate-sdk-go",
+			"http2_max_streams": maxStreams,
+			"worker_cpus":       runtime.GOMAXPROCS(0),
+			"log_mode":          "discard",
+		})
+	})
 	go func() {
 		if err := http.ListenAndServe("127.0.0.1:"+os.Args[2], mux); err != nil {
 			fmt.Fprintln(os.Stderr, "control:", err)
@@ -148,9 +264,29 @@ func main() {
 		}
 	}()
 
-	if err := server.NewRestate().
+	handler, err := server.NewRestate().
+		WithLogger(slog.DiscardHandler, true).
 		Bind(restate.Reflect(DispatchBenchService{})).
-		Start(context.Background(), "0.0.0.0:"+os.Args[1]); err != nil {
+		Handler()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "restate handler:", err)
+		os.Exit(1)
+	}
+
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
+	srv := &http.Server{
+		Handler:           handler,
+		Protocols:         &protocols,
+		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	listener, err := net.Listen("tcp", "0.0.0.0:"+os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "restate listen:", err)
+		os.Exit(1)
+	}
+	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "restate:", err)
 		os.Exit(1)
 	}

@@ -10,8 +10,9 @@ import pg from "pg";
 const [mode, depths] = process.argv.slice(2);
 const paced = mode === "inngest-latency";
 const workflow = mode === "inngest-workflow";
+const barrierProbe = mode === "barrier-probe";
 const baseUrl = process.env.INNGEST_BASE_URL;
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !["inngest-live", "inngest-workflow", "inngest-latency"].includes(mode)) {
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !["inngest-live", "inngest-workflow", "inngest-latency", "barrier-probe"].includes(mode)) {
   throw new Error("Run with compare.py against a local Inngest server");
 }
 const client = new Inngest({ id: "dispatch-bench", baseUrl, isDev: false });
@@ -21,12 +22,27 @@ let invalid;
 let entries;
 let cell = 0;
 let size = 0;
+let httpRequestSeq = 0;
+let step1RequestSeq = -1;
+let step2RequestSeq = -1;
 const fn = client.createFunction(
   { id: mode, retries: 0, triggers: [{ event: "bench/job" }] },
   async ({ event, runId, step }) => {
     const { index, batch } = event.data;
     if (entries) entries[index] = performance.now();
     let result = 0;
+    if (barrierProbe) {
+      result = await step.run("step-1", () => {
+        step1RequestSeq = httpRequestSeq;
+        return 1;
+      });
+      result = await step.run("step-2", () => {
+        step2RequestSeq = httpRequestSeq;
+        return result + 1;
+      });
+      runs.set(index, runId);
+      return result;
+    }
     if (workflow) {
       for (let i = 1; i <= 3; i++) {
         result = await step.run("increment-" + i, () => result + 1);
@@ -124,7 +140,11 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
   return { jobs, seconds, completed };
 }
 
-const server = createServer(serve({ client, functions: [fn] }));
+const inngestHandler = serve({ client, functions: [fn] });
+const server = createServer((req, res) => {
+  httpRequestSeq++;
+  return inngestHandler(req, res);
+});
 try {
   await db.connect();
   server.listen(0, "127.0.0.1");
@@ -132,21 +152,46 @@ try {
   const endpoint = `http://127.0.0.1:${server.address().port}/api/inngest`;
   const sync = await fetch(endpoint, { method: "PUT" });
   if (!sync.ok) throw new Error(`Registration failed: ${await sync.text()}`);
-  await measure(workflow ? 64 : 200, 120_000);
-  const rows = [];
-  if (paced) {
-    const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
-    for (const value of process.env.BENCH_LATENCY_RATES.split(",")) {
-      const rate = Number(value);
-      const count = Math.round(rate * (3 + seconds));
-      rows.push(await measure(count, Math.max(120_000, count * 200), rate, 3 * rate));
+  if (barrierProbe) {
+    step1RequestSeq = -1;
+    step2RequestSeq = -1;
+    runs.clear();
+    cell = 1;
+    size = 1;
+    await client.send([{ name: "bench/job", data: { index: 0, batch: 1 } }]);
+    const deadline = performance.now() + 60_000;
+    while (runs.size < 1) {
+      if (invalid) throw invalid;
+      if (performance.now() > deadline) throw new Error("Inngest barrier-probe timed out");
+      await sleep(10);
+    }
+    const verified = step1RequestSeq > 0 && step2RequestSeq > step1RequestSeq;
+    console.log(JSON.stringify({
+      arm: "inngest-workflow",
+      step_barrier_verified: verified,
+      log_mode: "silent",
+      detail: `step1_http_req=${step1RequestSeq}, step2_http_req=${step2RequestSeq}`,
+    }));
+    if (!verified) {
+      process.exitCode = 1;
     }
   } else {
-    for (const depth of depths.split(",")) {
-      rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * (workflow ? 500 : 200))));
+    await measure(workflow ? 64 : 200, 120_000);
+    const rows = [];
+    if (paced) {
+      const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
+      for (const value of process.env.BENCH_LATENCY_RATES.split(",")) {
+        const rate = Number(value);
+        const count = Math.round(rate * (3 + seconds));
+        rows.push(await measure(count, Math.max(120_000, count * 200), rate, 3 * rate));
+      }
+    } else {
+      for (const depth of depths.split(",")) {
+        rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * (workflow ? 500 : 200))));
+      }
     }
+    console.log(JSON.stringify(rows));
   }
-  console.log(JSON.stringify(rows));
 } finally {
   server.close();
   await db.end();

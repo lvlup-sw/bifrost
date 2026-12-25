@@ -33,7 +33,7 @@ internal static partial class Program
         try
         {
             string benchConn = $"{host};Database={dbName};Application Name=bifrost-worker;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;No Reset On Close=true;Max Auto Prepare=64;Auto Prepare Min Usages=2";
             await using var warmDataSource = NpgsqlDataSource.Create(benchConn);
             await using var producerSource = NpgsqlDataSource.Create(harnessConn);
             await SeedAndWarmAsync(warmDataSource, harnessConn, mode, policy, total, seedBench: false);

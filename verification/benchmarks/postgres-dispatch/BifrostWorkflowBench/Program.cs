@@ -55,12 +55,115 @@ internal static class Program
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         string host = args[0];
+        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe", StringComparison.Ordinal))
+        {
+            await RunBarrierProbeAsync(host);
+            return;
+        }
+
         int[] depths = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
         await using StreamWriter? output = args.Length > 2 ? new StreamWriter(args[2]) : null;
         await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows");
         foreach (int runs in depths)
         {
             await EmitAsync(output, await RunCellAsync(host, runs));
+        }
+    }
+
+    private static async Task RunBarrierProbeAsync(string hostConn)
+    {
+        string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_probe_{Environment.TickCount64}");
+        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
+        await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
+        try
+        {
+            string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
+            string probeConn = $"{hostConn};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
+            var graph = BenchFlow.CompiledService;
+            string digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location)));
+            var bindings = new BenchFlowContinuationBindings(BenchJson.Default.Options).Activate(graph.Coordinator, digest);
+            var deployment = new WorkflowDeployment
+            {
+                Bindings = bindings,
+                Workers = [.. graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, digest, digest, digest, digest))],
+                Settings = JsonSerializer.SerializeToElement(new { environment = "benchmark" }),
+                Capabilities = [],
+            };
+            long step1DurableCount = -1;
+            using var app = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).ConfigureServices(services =>
+            {
+                services.AddScoped<IDurableWorkflowStartPolicy, AllowAll>();
+                services.AddScoped(_ => new RemoteJobPrincipal { TenantId = "bench-tenant", ActorId = "bench-producer" });
+                services.AddSingleton<IDurableResultReader>(new NumberReader(digest));
+                services.AddSingleton<IWorkerEffectReconciler>(new NoEffects());
+                var limits = new SupervisorLimits
+                {
+                    Budget = BenchFlow.PoolKey,
+                    CpuSlots = Slots,
+                    ProviderPermits = Slots,
+                    SpendLimit = 1_000_000,
+                    LaunchSpend = 1,
+                    WaitSlots = 1,
+                    ExternalWait = TimeSpan.FromMinutes(1),
+                    HeartbeatLease = TimeSpan.FromSeconds(30),
+                    ExecutionTimeout = TimeSpan.FromMinutes(5),
+                };
+                var routes = new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(job =>
+                    new DurableJobRoute(graph.Digest, job.Key, BenchFlow.PoolKey, new() { Pool = Slots, PerTenant = Slots })
+                    {
+                        Pending = new() { Pool = 128, PerTenant = 128 },
+                    }));
+                var schemas = new DurableWorkflowSchemas { Documents = "bench_docs", Messages = "bench_messages", Queues = "bench_queues" };
+                var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
+                services.AddBifrost(graph, BenchJson.Default.Options)
+                    .UsePostgres(connection, schemas)
+                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling,
+                        KernelOverride is { } enabled ? workflow => workflow.UseWorkflowKernel = enabled : null)
+                    .Bind(BenchFlow.Jobs.StepV1, async (_, input, _, _) =>
+                    {
+                        if (input == 1)
+                        {
+                            string sql = UseWorkflowKernel
+                                ? "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2"
+                                : "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run' AND coalesce(payload#>>'{State,value}', payload#>>'{State,Value}')::int >= 1";
+                            Volatile.Write(ref step1DurableCount, await ScalarAsync(probeConn, sql));
+                        }
+
+                        return input + 1;
+                    });
+            }).Build();
+            await app.Services.MigrateBifrostWorkflowStorageAsync(CancellationToken.None);
+            await app.StartAsync();
+            try
+            {
+                await StartRunsAsync(app.Services, "probe", 1);
+                await WaitForSuccessAsync(connection, 1, TimeSpan.FromMinutes(1));
+            }
+            finally
+            {
+                await app.StopAsync();
+            }
+
+            long observed = Volatile.Read(ref step1DurableCount);
+            bool verified = observed >= 1;
+            int cpus = int.TryParse(Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT"), CultureInfo.InvariantCulture, out int c) && c > 0 ? c : Environment.ProcessorCount;
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                arm = "bifrost-workflow",
+                step_barrier_verified = verified,
+                worker_cpus = cpus,
+                log_mode = "clear",
+                detail = $"step1 durable row count observed at step2 entry={observed}",
+            }));
+            if (!verified)
+            {
+                throw new InvalidOperationException($"Bifrost embedded step1 was not durably committed before step2 ran (observed={observed}).");
+            }
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await ExecAsync(monitorConn, $"DROP DATABASE IF EXISTS {dbName} WITH (FORCE)");
         }
     }
 
@@ -78,11 +181,12 @@ internal static class Program
     private static async Task<string> RunCellAsync(string hostConn, int runs)
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
-        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
         await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
+            string harnessConn = $"{hostConn};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
             var graph = BenchFlow.CompiledService;
             string digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location)));
             var bindings = new BenchFlowContinuationBindings(BenchJson.Default.Options).Activate(graph.Coordinator, digest);
@@ -131,29 +235,29 @@ internal static class Program
             try
             {
                 await StartRunsAsync(app.Services, "warm", WarmupRuns);
-                await WaitForSuccessAsync(connection, WarmupRuns, TimeSpan.FromMinutes(2));
-                await ExecAsync(connection, "VACUUM ANALYZE");
+                await WaitForSuccessAsync(harnessConn, WarmupRuns, TimeSpan.FromMinutes(2));
+                await ExecAsync(harnessConn, "VACUUM ANALYZE");
                 await Task.Delay(TimeSpan.FromMilliseconds(1200));
                 await ExecAsync(monitorConn, "CHECKPOINT");
                 await ExecAsync(monitorConn, "SELECT pg_stat_statements_reset()");
                 var before = await ReadCountersAsync(monitorConn, dbName);
-                var walStart = await BenchWal.PositionAsync(connection);
+                var walStart = await BenchWal.PositionAsync(harnessConn);
                 var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
                 long start = Stopwatch.GetTimestamp();
                 await StartRunsAsync(app.Services, "run", runs);
                 await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"starts accepted after {Stopwatch.GetElapsedTime(start).TotalSeconds:F2}s"));
-                long completed = await WaitForSuccessAsync(connection, WarmupRuns + runs, TimeSpan.FromMinutes(30));
+                long completed = await WaitForSuccessAsync(harnessConn, WarmupRuns + runs, TimeSpan.FromMinutes(30));
                 double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                 var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
-                var walEnd = await BenchWal.PositionAsync(connection);
+                var walEnd = await BenchWal.PositionAsync(harnessConn);
                 var after = await ReadCountersAsync(monitorConn, dbName);
                 await TraceStatementsAsync(monitorConn, dbName, $"embedded/{runs}");
-                await BenchWal.ReportAsync(connection, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
-                await WorkflowCensus.VerifyAsync(connection, WarmupRuns + runs, Steps, embedded: !UseWorkflowKernel);
+                await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
+                await WorkflowCensus.VerifyAsync(harnessConn, WarmupRuns + runs, Steps, embedded: !UseWorkflowKernel);
                 if (UseWorkflowKernel)
                 {
-                    long documents = await ScalarAsync(connection, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
+                    long documents = await ScalarAsync(harnessConn, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
                     if (documents != 0)
                     {
                         throw new InvalidOperationException($"Kernel runs wrote {documents} fallback workflow run records.");
@@ -325,6 +429,9 @@ internal static class Program
             await flush.ExecuteNonQueryAsync();
         }
 
+        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         await using var cmd = new NpgsqlCommand($"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -334,7 +441,7 @@ internal static class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                (SELECT wal_sync::bigint FROM pg_stat_wal)
+                {walSyncExpr}
             """, conn);
         cmd.Parameters.AddWithValue("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();

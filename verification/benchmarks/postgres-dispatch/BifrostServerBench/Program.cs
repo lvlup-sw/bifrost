@@ -89,7 +89,13 @@ internal static partial class Program
             ? args[2].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray()
             : [64, 2048, 20000];
         string? outputPath = args.Length > 3 ? args[3] : null;
-        string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
+
+        if (string.Equals(mode, "barrier-probe", StringComparison.OrdinalIgnoreCase))
+        {
+            await RunWorkflowBarrierProbeAsync(host, monitorConn);
+            return;
+        }
 
         if (string.Equals(mode, "latency", StringComparison.OrdinalIgnoreCase))
         {
@@ -161,7 +167,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null, keyed);
             await using var server = await StartServerAsync(serverConn, pendingCapacity: DrainWarmupJobs + jobs + 1024, keyed);
@@ -230,6 +236,70 @@ internal static partial class Program
     /// <see cref="ServerWorkflowRuntime.StartWorkflowAsync"/> directly with a precomputed start, and each step runs through
     /// <see cref="HttpStepExecutor.InProcessHandler"/>: the same persistence kernel with no HTTP hop (#533 T-00).
     /// </summary>
+    private static Func<string, ValueTask>? workflowStepBarrierCheck;
+
+    private static async Task RunWorkflowBarrierProbeAsync(string host, string monitorConn)
+    {
+        int seq = Interlocked.Increment(ref databaseSequence);
+        string dbName = string.Create(CultureInfo.InvariantCulture, $"bsrv_probe_{seq}");
+        await RecreateDatabaseAsync(monitorConn, dbName);
+        try
+        {
+            string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
+
+            long step1DurableCount = -1;
+            workflowStepBarrierCheck = async node =>
+            {
+                if (string.Equals(node, "step2", StringComparison.Ordinal))
+                {
+                    await using var conn = new NpgsqlConnection(harnessConn);
+                    await conn.OpenAsync();
+                    await using var cmd = new NpgsqlCommand(
+                        CommentPrefix + "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2",
+                        conn);
+                    Volatile.Write(ref step1DurableCount, Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+                }
+            };
+            try
+            {
+                await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
+                await using var server = await StartServerAsync(serverConn, pendingCapacity: 1024);
+                using var http = CreateHttp2Client(server.BaseUri);
+
+                await RegisterDeploymentAsync(http, worker.BaseUri);
+                await ApplyWhatIfAsync(harnessConn);
+                await StartWorkflowRunsOverHttp2Async(http, "probe", 1);
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+                await WaitWorkflowsSucceededAsync(harnessConn, 1, cts.Token);
+            }
+            finally
+            {
+                workflowStepBarrierCheck = null;
+            }
+
+            long observed = Volatile.Read(ref step1DurableCount);
+            bool verified = observed >= 1;
+            int cpus = int.TryParse(Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT"), CultureInfo.InvariantCulture, out int c) && c > 0 ? c : Environment.ProcessorCount;
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                arm = "bifrost-server-workflow",
+                step_barrier_verified = verified,
+                worker_cpus = cpus,
+                log_mode = "clear",
+                detail = $"bifrost_server.workflow_run revision>=2 count at step2 entry={observed}",
+            }));
+            if (!verified)
+            {
+                throw new InvalidOperationException($"Bifrost.Server step1 was not durably committed before step2 ran (observed={observed}).");
+            }
+        }
+        finally
+        {
+            await DropDatabaseAsync(monitorConn, dbName);
+        }
+    }
+
     private static async Task<string> RunWorkflowCellAsync(string host, string monitorConn, int runs, bool inProcess = false)
     {
         int seq = Interlocked.Increment(ref databaseSequence);
@@ -238,7 +308,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
             await using var server = await StartServerAsync(serverConn, pendingCapacity: (WorkflowWarmupRuns + runs) * WorkflowSteps + 1024);
@@ -324,7 +394,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             long[] handlerNs = new long[plan.TotalJobs];
             await using var worker = await StartSdkWorkerAsync(idx =>
@@ -699,10 +769,15 @@ internal static partial class Program
                     .AddJobHandler<BenchStepRequest, BenchStepOutput>(
                         "wf-step-job",
                         1,
-                        (ctx, req, _) =>
+                        async (ctx, req, _) =>
                         {
                             if (ctx.ContinuationContext is { } cont)
                             {
+                                if (workflowStepBarrierCheck is { } check)
+                                {
+                                    await check(cont.CurrentNode).ConfigureAwait(false);
+                                }
+
                                 var current = cont.CurrentState.Payload is JsonElement el
                                     ? JsonSerializer.Deserialize<BenchFlowState>(el.GetRawText(), WireOptions)!
                                     : new BenchFlowState(0, 0);
@@ -748,7 +823,7 @@ internal static partial class Program
                                 });
                             }
 
-                            return ValueTask.FromResult(new BenchStepOutput(req.StepOrdinal));
+                            return new BenchStepOutput(req.StepOrdinal);
                         });
             });
         var app = builder.Build();
@@ -1238,6 +1313,9 @@ internal static partial class Program
             await flush.ExecuteNonQueryAsync();
         }
 
+        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         string sql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -1247,7 +1325,7 @@ internal static partial class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                (SELECT wal_sync::bigint FROM pg_stat_wal)
+                {walSyncExpr}
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("db", dbName);

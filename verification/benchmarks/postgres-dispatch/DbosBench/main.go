@@ -31,6 +31,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -143,6 +144,13 @@ func workflowFor(mode string) string {
 }
 
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe" {
+		if err := runBarrierProbe(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "barrier probe failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--child" {
 		if err := runChild(os.Args[2], os.Args[3], os.Args[4], mustAtoi(os.Args[5])); err != nil {
 			fmt.Fprintln(os.Stderr, "child failed:", err)
@@ -158,6 +166,78 @@ func main() {
 		fmt.Fprintln(os.Stderr, "dbosbench failed:", err)
 		os.Exit(1)
 	}
+}
+
+func runBarrierProbe(baseURL string) error {
+	ctx := context.Background()
+	dbName := fmt.Sprintf("dbos_probe_%d", time.Now().UnixNano()%1_000_000)
+	if err := recreateDatabase(baseURL, dbName); err != nil {
+		return err
+	}
+	defer func() { _ = dropDatabase(baseURL, dbName) }()
+
+	workerURL := dbURL(baseURL, dbName, "dbos-worker")
+	harnessURL := dbURL(baseURL, dbName, harnessTag)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	dctx, err := dbos.NewContext(ctx, dbos.Config{
+		DatabaseURL:        workerURL,
+		AppName:            appName,
+		ApplicationVersion: "bench-v1",
+		Logger:             logger,
+	})
+	if err != nil {
+		return err
+	}
+
+	probeWf := func(wfCtx dbos.Context, _ int) (bool, error) {
+		wfID, err := wfCtx.GetWorkflowID()
+		if err != nil {
+			return false, err
+		}
+		if _, err := dbos.RunAsStep(wfCtx, func(context.Context) (string, error) {
+			return "step0-done", nil
+		}); err != nil {
+			return false, err
+		}
+		return dbos.RunAsStep(wfCtx, func(stepCtx context.Context) (bool, error) {
+			conn, err := pgx.Connect(stepCtx, harnessURL)
+			if err != nil {
+				return false, err
+			}
+			defer conn.Close(stepCtx)
+			var cnt int64
+			if err := conn.QueryRow(stepCtx, commentPrefix+"SELECT count(1) FROM dbos.operation_outputs WHERE workflow_uuid = $1", wfID).Scan(&cnt); err != nil {
+				return false, err
+			}
+			return cnt >= 1, nil
+		})
+	}
+	dbos.RegisterWorkflow(dctx, probeWf, dbos.WithWorkflowName("barrierProbe"))
+	if err := dbos.Launch(dctx); err != nil {
+		return err
+	}
+	defer dbos.Shutdown(dctx, 10*time.Second)
+
+	handle, err := dbos.RunWorkflow(dctx, probeWf, 0)
+	if err != nil {
+		return err
+	}
+	verified, err := handle.GetResult()
+	if err != nil {
+		return err
+	}
+	out, _ := json.Marshal(map[string]any{
+		"arm":                   "dbos-workflow",
+		"step_barrier_verified": verified,
+		"worker_cpus":           runtime.GOMAXPROCS(0),
+		"log_mode":              "error",
+		"detail":                fmt.Sprintf("dbos.operation_outputs visible before step1: %v", verified),
+	})
+	fmt.Println(string(out))
+	if !verified {
+		return fmt.Errorf("dbos step0 was not durably committed in dbos.operation_outputs before step1 ran")
+	}
+	return nil
 }
 
 func optionalArg(i int) string {
@@ -261,7 +341,12 @@ func taggedLine(output, prefix string) (string, error) {
 }
 
 func dbURL(baseURL, dbName, application string) string {
-	return fmt.Sprintf("%s/%s?application_name=%s", strings.TrimRight(baseURL, "/"), dbName, application)
+	url := fmt.Sprintf("%s/%s?application_name=%s", strings.TrimRight(baseURL, "/"), dbName, application)
+	if application == harnessTag {
+		// PG 18+ strips SQL comments from pg_stat_statements.query, so disable tracking on harness sessions directly.
+		url += "&options=-c%20pg_stat_statements.track%3Dnone"
+	}
+	return url
 }
 
 // workerPoolConns matches the Maximum Pool Size the .NET arms' worker connections use.
@@ -327,13 +412,16 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 		return err
 	}
 
-	// Preload the measured backlog through the official client onto a queue no
-	// executor polls (outside the window).
-	if err := preload(ctx, workerURL, "job", parkedQueue, workflowFor(mode), jobs, keyed); err != nil {
-		return fmt.Errorf("preload: %w", err)
-	}
-	if n, err := countStatus(ctx, harness, "job-%", "ENQUEUED"); err != nil || n != int64(jobs) {
-		return fmt.Errorf("expected %d ENQUEUED, got %d (%v)", jobs, n, err)
+	liveWorkflow := mode == "dbos-workflow"
+	if !liveWorkflow {
+		// Preload the measured backlog through the official client onto a queue no
+		// executor polls (outside the window).
+		if err := preload(ctx, workerURL, "job", parkedQueue, workflowFor(mode), jobs, keyed); err != nil {
+			return fmt.Errorf("preload: %w", err)
+		}
+		if n, err := countStatus(ctx, harness, "job-%", "ENQUEUED"); err != nil || n != int64(jobs) {
+			return fmt.Errorf("expected %d ENQUEUED, got %d (%v)", jobs, n, err)
+		}
 	}
 	if _, err := harness.Exec(ctx, commentPrefix+"VACUUM ANALYZE"); err != nil {
 		return err
@@ -362,17 +450,24 @@ func runChild(baseURL, dbName, mode string, jobs int) error {
 
 	handled.Store(0)
 	lastHandleNs.Store(0)
-	tx, err := harness.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, commentPrefix+"UPDATE dbos.workflow_status SET queue_name = $1 WHERE queue_name = $2", queueName, parkedQueue); err != nil {
-		_ = tx.Rollback(ctx)
-		return err
-	}
-	clockStart = time.Now()
-	if err := tx.Commit(ctx); err != nil {
-		return err
+	if liveWorkflow {
+		clockStart = time.Now()
+		if err := preload(ctx, workerURL, "job", queueName, workflowFor(mode), jobs, keyed); err != nil {
+			return fmt.Errorf("live workflow submit: %w", err)
+		}
+	} else {
+		tx, err := harness.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, commentPrefix+"UPDATE dbos.workflow_status SET queue_name = $1 WHERE queue_name = $2", queueName, parkedQueue); err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		clockStart = time.Now()
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
 	}
 	// Wait in-process until every workflow body ran, then confirm durable SUCCESS
 	// rows with a 5 ms poll (the harness polls only the tail of the drain, so its
@@ -526,6 +621,12 @@ func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counte
 	if _, err := monitor.Exec(ctx, "SELECT pg_stat_force_next_flush()"); err != nil {
 		return counters{}, err
 	}
+	var verNum int
+	_ = monitor.QueryRow(ctx, commentPrefix+"SELECT current_setting('server_version_num')::int").Scan(&verNum)
+	walSyncExpr := "(SELECT wal_sync::bigint FROM pg_stat_wal)"
+	if verNum >= 180000 {
+		walSyncExpr = "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+	}
 	var c counters
 	err := monitor.QueryRow(ctx, `
 		SELECT
@@ -536,7 +637,7 @@ func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counte
 		    (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
 		     WHERE d.datname = $1 AND s.query NOT LIKE '%`+harnessTag+`%'),
 		    (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = $1),
-		    (SELECT wal_sync::bigint FROM pg_stat_wal)`, dbName).
+		    `+walSyncExpr, dbName).
 		Scan(&c.statements, &c.walBytes, &c.dbMs, &c.commits, &c.walSyncs)
 	return c, err
 }
