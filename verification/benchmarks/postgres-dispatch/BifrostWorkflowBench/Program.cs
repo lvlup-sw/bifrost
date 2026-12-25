@@ -54,6 +54,14 @@ internal static class Program
     public static async Task Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (args.Length >= 4 && string.Equals(args[0], "--suite-c3-worker", StringComparison.Ordinal))
+        {
+            int submitRuns = args.Length >= 5 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 0;
+            int holdMs = args.Length >= 6 ? int.Parse(args[5], CultureInfo.InvariantCulture) : 0;
+            await SuiteCRunner.RunC3ChildWorkerAsync(args[1], args[2], args[3], submitRuns, holdMs);
+            return;
+        }
+
         string host = args[0];
         if (args.Length > 1 && string.Equals(args[1], "--barrier-probe", StringComparison.Ordinal))
         {
@@ -70,6 +78,12 @@ internal static class Program
         if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-b", StringComparison.Ordinal))
         {
             await SuiteBRunner.RunBarrierProbeAsync(host);
+            return;
+        }
+
+        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-c", StringComparison.Ordinal))
+        {
+            await SuiteCRunner.RunBarrierProbeAsync(host);
             return;
         }
 
@@ -91,6 +105,23 @@ internal static class Program
                 foreach (int runs in depths)
                 {
                     await EmitAsync(output, await SuiteBRunner.RunCellAsync(host, mode, runs));
+                }
+            }
+
+            return;
+        }
+
+        if (SuiteCRunner.IsSuiteCMode(modeArg.Split(',')[0]))
+        {
+            await EmitAsync(output, SuiteCRunner.CsvHeader);
+            foreach (string mode in SuiteCRunner.ExpandModes(modeArg))
+            {
+                foreach (int runs in depths)
+                {
+                    foreach (string row in await SuiteCRunner.RunModeRowsAsync(host, mode, runs))
+                    {
+                        await EmitAsync(output, row);
+                    }
                 }
             }
 

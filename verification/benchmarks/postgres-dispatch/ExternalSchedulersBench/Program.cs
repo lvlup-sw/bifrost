@@ -180,10 +180,13 @@ internal static class Program
                 || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
             .ToArray();
 
+        bool isSuiteC = modes.Any(RestateBenchRunner.IsSuiteCMode);
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,run");
+            isSuiteC
+                ? "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,payload_bytes,handler_delay_ms,p50_ms,p95_ms,p99_ms,quiet_tenant_p99_ms,recovery_takeover_ms,jain_fairness,run"
+                : "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,run");
 
         foreach (string mode in modes)
         {
@@ -201,12 +204,22 @@ internal static class Program
             {
                 for (int run = 1; run <= repeats; run++)
                 {
-                    string row = await RestateBenchRunner
+                    string rawRows = await RestateBenchRunner
                         .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs, storeCpuset);
-                    string completed = mode.EndsWith("-workflow", StringComparison.Ordinal)
-                        ? jobs.ToString(CultureInfo.InvariantCulture)
-                        : string.Empty;
-                    await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{row},{completed},{run}"));
+                    if (isSuiteC)
+                    {
+                        foreach (string line in rawRows.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{line},{run}"));
+                        }
+                    }
+                    else
+                    {
+                        string completed = mode.EndsWith("-workflow", StringComparison.Ordinal)
+                            ? jobs.ToString(CultureInfo.InvariantCulture)
+                            : string.Empty;
+                        await EmitLineAsync(fileWriter, string.Create(CultureInfo.InvariantCulture, $"{rawRows},{completed},{run}"));
+                    }
                 }
             }
         }

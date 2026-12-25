@@ -479,7 +479,7 @@ class ParityInvariants(unittest.TestCase):
 
         self.assertEqual(compare.parse_suites("baseline"), {"baseline"})
         self.assertEqual(compare.parse_suites("suite-a"), {"suite-a"})
-        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a", "suite-b"})
+        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a", "suite-b", "suite-c"})
         with self.assertRaises(ValueError):
             compare.parse_suites("unknown-suite")
 
@@ -571,6 +571,130 @@ class ParityInvariants(unittest.TestCase):
         cells = ab.parse_cells("suite-b")
         self.assertTrue(any(c.label == "emb-sleep-timers:64" for c in cells))
         self.assertTrue(any(c.label == "srv-tx-admit-emit:64" for c in cells))
+
+    def test_suite_c_parsing_matrix_schema_and_static_parity(self) -> None:
+        import ab  # noqa: PLC0415
+        import suite_schema  # noqa: PLC0415
+
+        self.assertEqual(compare.parse_suites("suite-c"), {"suite-c"})
+        self.assertIn("suite-c", compare.parse_suites("all"))
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-c1-per-tenant-noisy-neighbor"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-c3-sigkill-recovery-mixed-ops-crash"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("dbos-c1-partitioned-noisy-neighbor"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-server-c1-keyed-noisy-neighbor"), suite_schema.TOPOLOGY_HTTP2_SERVER)
+        self.assertEqual(suite_schema.topology_bucket_for("restate-go-c1-keyed-noisy-neighbor"), suite_schema.TOPOLOGY_HTTP2_SERVER)
+        self.assertEqual(suite_schema.topology_bucket_for("inngest-wf-payload-io-matrix"), suite_schema.TOPOLOGY_EVENT_BROKER)
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-c1-per-tenant-noisy-neighbor"), "noisy-neighbor")
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-wf-payload-io-matrix"), "payload-io-matrix")
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-c3-bloat-search-mixed-ops-crash"), "mixed-ops-crash")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["noisy-neighbor"], "C1")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["payload-io-matrix"], "C2")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["mixed-ops-crash"], "C3")
+
+        # C2 matrix cells with distinct (payload_bytes, handler_delay_ms) must stay distinct in suite-summary.csv.
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            raw_rows = [
+                {
+                    "engine": "Bifrost.Durable (embedded)",
+                    "mode": "bifrost-wf-payload-io-matrix",
+                    "jobs": "32",
+                    "payload_bytes": "64",
+                    "handler_delay_ms": "0",
+                    "drain_per_s": "150.0",
+                },
+                {
+                    "engine": "Bifrost.Durable (embedded)",
+                    "mode": "bifrost-wf-payload-io-matrix",
+                    "jobs": "32",
+                    "payload_bytes": "32768",
+                    "handler_delay_ms": "50",
+                    "drain_per_s": "40.0",
+                },
+                {
+                    "engine": "Bifrost.Durable (embedded)",
+                    "mode": "bifrost-c1-per-tenant-noisy-neighbor",
+                    "jobs": "1200",
+                    "payload_bytes": "64",
+                    "handler_delay_ms": "2",
+                    "drain_per_s": "200.0",
+                    "quiet_tenant_p99_ms": "12.500",
+                },
+                {
+                    "engine": "Bifrost.Durable (embedded)",
+                    "mode": "bifrost-c3-sigkill-recovery-mixed-ops-crash",
+                    "jobs": "32",
+                    "payload_bytes": "64",
+                    "handler_delay_ms": "0",
+                    "drain_per_s": "15.0",
+                    "recovery_takeover_ms": "1250.0",
+                },
+            ]
+            preflight = {
+                "passed": True,
+                "arms": {
+                    "bifrost-wf-payload-io-matrix": {"step_barrier_verified": True},
+                    "bifrost-c1-per-tenant-noisy-neighbor": {"step_barrier_verified": True},
+                    "bifrost-c3-sigkill-recovery-mixed-ops-crash": {"step_barrier_verified": True},
+                },
+            }
+            summary = suite_schema.write_suite_summary_csv(out / "suite-summary.csv", raw_rows, "19", preflight)
+            self.assertEqual(len(summary), 4)
+            self.assertEqual(qualify.check_suite_summary(out), 4)
+            c2_rows = [r for r in summary if r["workload"] == "payload-io-matrix"]
+            self.assertEqual({(r["payload_bytes"], r["handler_delay_ms"]) for r in c2_rows}, {("64", "0"), ("32768", "50")})
+            c1_row = next(r for r in summary if r["workload"] == "noisy-neighbor")
+            self.assertEqual(c1_row["quiet_tenant_p99_ms"], "12.500")
+            c3_row = next(r for r in summary if r["workload"] == "mixed-ops-crash")
+            self.assertEqual(c3_row["recovery_takeover_ms"], "1250.0")
+
+        # Static parity check: every Suite C runner implements barrier probes and C1/C2/C3 contracts.
+        suite_c_sources = {
+            "BifrostWorkflowBench/SuiteCRunner.cs": (
+                "bifrost-c1-fifo-noisy-neighbor",
+                "bifrost-c1-per-tenant-noisy-neighbor",
+                "bifrost-wf-payload-io-matrix",
+                "bifrost-c3-bloat-search-mixed-ops-crash",
+                "bifrost-c3-schedules-mixed-ops-crash",
+                "bifrost-c3-sigkill-recovery-mixed-ops-crash",
+                "Seq Scan",
+                "Process.Start",
+            ),
+            "BifrostServerBench/SuiteCServer.cs": (
+                "bifrost-server-c1-keyed-noisy-neighbor",
+                "bifrost-server-wf-payload-io-matrix",
+            ),
+            "DbosBench/suite_c.go": (
+                "runSuiteCBarrierProbe",
+                "dbos-c1-partitioned-noisy-neighbor",
+                "dbos-wf-payload-io-matrix",
+            ),
+            "RestateGoBench/suite_c.go": (
+                "C1TenantObject",
+                "C2PayloadIo",
+                "SuiteCBarrierProbe",
+            ),
+            "ExternalSchedulersBench/RestateBenchRunner.cs": (
+                "restate-go-c1-keyed-noisy-neighbor",
+                "restate-go-wf-payload-io-matrix",
+                "SuiteCBarrierProbe",
+            ),
+            "InngestBench/bench.mjs": (
+                "suite-c-barrier-probe",
+                "inngest-wf-payload-io-matrix",
+            ),
+        }
+        for rel, tokens in suite_c_sources.items():
+            src = (compare.HERE / rel).read_text(encoding="utf-8")
+            for tok in tokens:
+                self.assertIn(tok, src, f"{rel} missing required Suite C token {tok!r}")
+
+        # ab.py Suite C preset & selectors parse cleanly.
+        self.assertIn("suite-c", ab.CELL_PRESETS)
+        cells = ab.parse_cells("suite-c")
+        self.assertTrue(any(c.label == "emb-noisy-neighbor:64" for c in cells))
+        self.assertTrue(any(c.label == "emb-mixed-ops-crash:64" for c in cells))
+        self.assertTrue(any(c.label == "srv-payload-io-matrix:64" for c in cells))
 
 
 if __name__ == "__main__":

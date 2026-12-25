@@ -146,6 +146,15 @@ SUITE_B_CELLS = (
 )
 SUITE_B_EMB_MODES = ("sleep-timers", "signal-late", "signal-early", "approval", "tx-admit-emit")
 SUITE_B_SRV_MODES = ("sleep-timers", "signal-late", "signal-early", "tx-admit-emit")
+SUITE_C_CELLS = (
+    "emb-noisy-neighbor:64",
+    "emb-payload-io-matrix:64",
+    "emb-mixed-ops-crash:64",
+    "srv-noisy-neighbor:64",
+    "srv-payload-io-matrix:64",
+)
+SUITE_C_EMB_MODES = ("noisy-neighbor", "payload-io-matrix", "mixed-ops-crash")
+SUITE_C_SRV_MODES = ("noisy-neighbor", "payload-io-matrix")
 CELL_PRESETS: dict[str, tuple[str, ...]] = {
     "low-depth": LOW_DEPTH_CELLS,
     "keyed-guard": KEYED_GUARD_CELLS,
@@ -153,6 +162,7 @@ CELL_PRESETS: dict[str, tuple[str, ...]] = {
     "post-t2": POST_T2_CELLS,
     "suite-a": SUITE_A_CELLS,
     "suite-b": SUITE_B_CELLS,
+    "suite-c": SUITE_C_CELLS,
 }
 
 
@@ -229,7 +239,7 @@ def parse_cell(text: str) -> Cell:
         return Cell(f"emb:{depth}", "BifrostWorkflowBench.dll", [depth])
     if kind.startswith("emb-") and len(parts) == 2:
         mode = kind[len("emb-"):]
-        if mode in SUITE_A_EMB_MODES or mode in SUITE_B_EMB_MODES:
+        if mode in SUITE_A_EMB_MODES or mode in SUITE_B_EMB_MODES or mode in SUITE_C_EMB_MODES:
             depth = parse_depth(parts[1], token)
             return Cell(f"emb-{mode}:{depth}", "BifrostWorkflowBench.dll", ["--mode", mode, depth])
     if kind == "srv" and len(parts) == 2:
@@ -237,7 +247,7 @@ def parse_cell(text: str) -> Cell:
         return Cell(f"srv:{depth}", "BifrostServerBench.dll", ["workflow", depth])
     if kind.startswith("srv-") and len(parts) == 2:
         mode = kind[len("srv-"):]
-        if mode in SUITE_A_SRV_MODES or mode in SUITE_B_SRV_MODES:
+        if mode in SUITE_A_SRV_MODES or mode in SUITE_B_SRV_MODES or mode in SUITE_C_SRV_MODES:
             depth = parse_depth(parts[1], token)
             return Cell(f"srv-{mode}:{depth}", "BifrostServerBench.dll", [mode, depth])
     if kind == "srvinproc" and len(parts) == 2:

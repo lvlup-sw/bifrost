@@ -289,6 +289,7 @@ func main() {
 	handler, err := server.NewRestate().
 		WithLogger(slog.DiscardHandler, true).
 		Bind(restate.Reflect(DispatchBenchService{})).
+		Bind(restate.Reflect(C1TenantObject{})).
 		Handler()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "restate handler:", err)

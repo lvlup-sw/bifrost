@@ -186,6 +186,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 2 && os.Args[1] == "--barrier-probe-suite-c" {
+		if err := runSuiteCBarrierProbe(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "suite-c barrier probe failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--child" {
 		if err := runChild(os.Args[2], os.Args[3], os.Args[4], mustAtoi(os.Args[5])); err != nil {
 			fmt.Fprintln(os.Stderr, "child failed:", err)
@@ -310,11 +317,21 @@ func runSuite(baseURL, modeFilter, depthsCSV, outPath string) error {
 			hasSuiteB = true
 		}
 	}
+	suiteCModes := []string{"dbos-c1-partitioned-noisy-neighbor", "dbos-wf-payload-io-matrix"}
+	var selectedC []string
+	for _, m := range suiteCModes {
+		if strings.EqualFold(modeFilter, "suite-c") || containsFold(requested, m) {
+			selectedC = append(selectedC, m)
+		}
+	}
 	var depths []int
 	for _, d := range strings.Split(depthsCSV, ",") {
 		if strings.TrimSpace(d) != "" {
 			depths = append(depths, mustAtoi(d))
 		}
+	}
+	if len(selectedC) > 0 && len(modes) == 0 {
+		return runSuiteCSuite(baseURL, selectedC, depths, outPath)
 	}
 
 	var out io.Writer = os.Stdout
