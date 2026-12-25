@@ -84,7 +84,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         await bench.RunToEndAsync("three");
-        await WaitForKernelQuietAsync(bench);
 
         long before = bench.LaneCalls;
         long snapshots = bench.Exchanges.Count("read_workflow_snapshots_v1");
@@ -111,7 +110,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         await bench.RunToEndAsync("bare");
-        await WaitForKernelQuietAsync(bench);
         long calls = bench.KernelCalls;
         long lanes = bench.LaneCalls;
         await bench.RunToEndAsync("bare");
@@ -137,7 +135,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync(evidence: evidence);
         await bench.RunToEndAsync("comp");
-        await WaitForKernelQuietAsync(bench);
         long lanes = bench.LaneCalls;
         long reads = bench.Exchanges.Count("/*evidence*/");
         long mark = bench.Exchanges.Exchanges;
@@ -181,13 +178,13 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         var first = await bench.StartAsync("signal");
-        await bench.WaitForStatusAsync(first.Receipt.Scope, "Waiting");
+        await bench.WaitForCountedStatusAsync(first.Receipt.Scope, "Waiting");
         long registrations = bench.Exchanges.Count("register_wait_v1(");
         long handOffs = bench.FinishCalls - bench.Exchanges.Count("advance_leases_v2(");
         long starts = bench.Exchanges.Count("advance_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
         var second = await bench.StartAsync("signal");
-        await bench.WaitForStatusAsync(second.Receipt.Scope, "Waiting");
+        await bench.WaitForCountedStatusAsync(second.Receipt.Scope, "Waiting");
 
         await Assert.That(bench.Exchanges.Count("register_wait_v1(") - registrations).IsEqualTo(1L);
         await Assert.That(bench.Exchanges.Count("advance_leases_v2(") - starts).IsEqualTo(1L);
@@ -300,7 +297,7 @@ public sealed partial class WorkflowCoordinatorTests
         long wakes = bench.Exchanges.Count("read_workflow_snapshots_v1(") + bench.Exchanges.Count("apply_wait_inputs_v1(");
         long mark = bench.Exchanges.Exchanges;
         bench.ReleaseHeld();
-        await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
+        await bench.WaitForCountedStatusAsync(run.Receipt.Scope, "Succeeded");
 
         await Assert.That(bench.FinishCalls - finishes).IsEqualTo(1L).Because(shape + ": " + string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
         await Assert.That(bench.Exchanges.Count("read_workflow_snapshots_v1(") + bench.Exchanges.Count("apply_wait_inputs_v1(") - wakes).IsEqualTo(2L);
@@ -321,7 +318,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync(otherPoolCapacity: 1);
         await bench.RunToEndAsync("cross");
-        await bench.Services.GetRequiredService<EmbeddedWorkflowKernelService>().WaitForIdleAsync(bench.Token);
         if (!room)
         {
             await bench.StartAsync("solo-other", CountBench.HeldOtherInput);
@@ -332,17 +328,13 @@ public sealed partial class WorkflowCoordinatorTests
         long claims = bench.Exchanges.Count("claim_queued_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
         var run = await bench.StartAsync("cross");
-        if (room)
-        {
-            await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
-        }
-        else
+        if (!room)
         {
             await bench.WaitForHandOffAsync(handOffs + 1);
             bench.ReleaseHeldOther();
-            await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
         }
 
+        await bench.WaitForCountedStatusAsync(run.Receipt.Scope, "Succeeded");
         await Assert.That(bench.Exchanges.Count("hand_off_cross_pool_v1(") - handOffs).IsEqualTo(1L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
         await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L)
             .Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
@@ -886,6 +878,7 @@ public sealed partial class WorkflowCoordinatorTests
                     host.Services.GetRequiredService<DurableDispatchRoutes>());
                 await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
                 await host.StartAsync(bench.Token);
+                await WaitForKernelQuietAsync(bench);
                 return bench;
             }
             catch
@@ -930,7 +923,14 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task RunToEndAsync(string workflow)
         {
             var started = await this.StartAsync(workflow);
-            await this.WaitForStatusAsync(started.Receipt.Scope, "Succeeded");
+            await this.WaitForCountedStatusAsync(started.Receipt.Scope, "Succeeded");
+        }
+
+        /// <summary>The observer may see a commit before Npgsql logs the command on the host connection.</summary>
+        public async Task WaitForCountedStatusAsync(string runScope, string status)
+        {
+            await this.WaitForStatusAsync(runScope, status);
+            await WaitForKernelQuietAsync(this);
         }
 
         public async Task<Guid> PendingApprovalAsync(string runScope) =>
