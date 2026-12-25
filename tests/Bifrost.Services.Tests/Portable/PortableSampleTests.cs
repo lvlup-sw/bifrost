@@ -125,14 +125,8 @@ public sealed class PortableSampleTests
     [Test]
     public async Task EachSampleIsConvertedOrListedWithItsReason()
     {
-        var root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "bifrost.slnx")))
-        {
-            root = Path.GetDirectoryName(root) ?? throw new InvalidOperationException("The repository root was not found.");
-        }
-
         var declared = new Dictionary<string, bool>(StringComparer.Ordinal);
-        foreach (var directory in Directory.EnumerateDirectories(Path.Combine(root, "samples")))
+        foreach (var directory in Directory.EnumerateDirectories(Path.Combine(TestRepository.Root, "samples")))
         {
             var sources = Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
                 .Where(path => !path.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal))

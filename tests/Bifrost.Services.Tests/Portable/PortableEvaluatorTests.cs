@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -262,7 +261,7 @@ public sealed class PortableEvaluatorTests
         await Assert.That(words).IsEqualTo(PortableFaultKind.Type);
 
         var floating = new Regex(@"\b(double|float|Double|Single|Half|NFloat)\b|Math\.(Pow|Round|Floor|Ceiling)|From(Milliseconds|Seconds|Minutes|Hours|Days)\(", RegexOptions.CultureInvariant);
-        string folder = Path.Combine(SourceFolder(), "..", "..", "..", "src", "Bifrost", "Execution", "Portable");
+        string folder = Path.Combine(TestRepository.Root, "src", "Bifrost", "Execution", "Portable");
         string[] sources = Directory.GetFiles(folder, "*.cs");
         await Assert.That(sources.Length).IsGreaterThanOrEqualTo(4);
         foreach (string source in sources)
@@ -872,9 +871,6 @@ public sealed class PortableEvaluatorTests
         string printed = (whole.Length == 0 ? "0" : whole) + (scale == 0 ? string.Empty : "." + fraction);
         return negative && printed.Any(character => character is >= '1' and <= '9') ? "-" + printed : printed;
     }
-
-    private static string SourceFolder([CallerFilePath] string path = "") =>
-        Path.GetDirectoryName(path) ?? throw new InvalidOperationException("CallerFilePath must include a directory.");
 
     /// <summary>The state of the legacy counter workflow.</summary>
     private sealed record CounterState(long Count, string Note);

@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Bifrost.Tests.Traces;
 
 namespace Bifrost.Services.Tests.Traces;
@@ -124,11 +123,9 @@ public sealed class TraceReplayTests
     [Test]
     public async Task StateModelDoesNotReferenceTheProduct()
     {
-        string source = await File.ReadAllTextAsync(Path.Combine(SourceFolder(), "Shared", "TraceStateModel.cs"));
+        string source = await File.ReadAllTextAsync(Path.Combine(TestRepository.Root, "tests", "Bifrost.Services.Tests", "Traces", "Shared", "TraceStateModel.cs"));
         var usings = source.Split('\n').Where(line => line.StartsWith("using ", StringComparison.Ordinal)).Select(line => line.Trim()).ToArray();
         await Assert.That(usings).IsEquivalentTo(["using System.Text.Json;"]);
         await Assert.That(source.Contains("TraceEval", StringComparison.Ordinal)).IsFalse();
     }
-
-    private static string SourceFolder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
 }
