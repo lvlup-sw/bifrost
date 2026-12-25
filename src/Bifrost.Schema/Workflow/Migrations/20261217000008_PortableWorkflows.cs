@@ -754,7 +754,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     /// It writes only when the pool, the visit or the kind changes, and it never changes a row of kind 0, 1 or 3. A sleep row
     /// (kind 2) changes only when the run has a visit row: a sleep that has no timer visit owns its wake time, so a signal
     /// that is buffered during that sleep leaves the row as it is. It returns the kind, or null. The caller holds the run
-    /// lock.
+    /// lock. Each replacement takes a fresh queue sequence. A concurrent claim can lock the new row while still
+    /// reading the previous run revision. Its update joins by sequence, so it leaves the replacement due.
     /// </para>
     /// <para>
     /// <c>open_visit_v1</c> inserts the visit of a sleep (2), a signal wait (4) or an approval (5).
@@ -934,6 +935,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             VALUES (v_pool, p_tenant, p_wf_name, p_wf_ver, p_scope, v_visit, p_now, v_due, v_kind)
             ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
             SET pool = EXCLUDED.pool,
+                queued_seq = EXCLUDED.queued_seq,
                 invocation_id = EXCLUDED.invocation_id,
                 queued_at = EXCLUDED.queued_at,
                 not_before = EXCLUDED.not_before,

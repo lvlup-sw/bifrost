@@ -61,6 +61,85 @@ public sealed class WorkflowKernelLaneProtocolTests
     private static readonly AllocationLimits Wide = new() { Pool = 64, PerTenant = 64, FirstInFirstOut = true };
 
     /// <summary>
+    /// A signal that is ready to run is replaced by an immediate sleep while a claim is open. PostgreSQL can follow
+    /// the update when it locks the queue row while still reading the earlier revision of the run. That claim must
+    /// leave the new visit to the next statement so it cannot lease a sleep that its snapshot cannot serve.
+    /// </summary>
+    /// <param name="brokenStore">Reuse the old queue sequence to reproduce the stale claim.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AClaimThatStartedBeforeAWaitWasReplacedLeavesTheNewWakeDue(bool brokenStore)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        if (brokenStore)
+        {
+            await db.ReplaceInFunctionAsync("sync_wait_queue_v1", "queued_seq = EXCLUDED.queued_seq,", string.Empty);
+        }
+
+        await db.ExecuteAsync("""
+            SELECT kt.start('a', 100);
+            UPDATE bifrost_server.workflow_run
+            SET status = 'Waiting', active_work_id = NULL, lease_id = NULL, lease_expires_at = NULL, current_node = 'await-go'
+            WHERE scope = 'a';
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            VALUES ('p1', 't', 'flow', 1, 'a', kt.u(110), now(), now(), 6);
+            """);
+        await db.ReplaceInFunctionAsync(
+            "claim_due_waits_v1", "SELECT clock_timestamp() AS now", "SELECT clock_timestamp() AS now FROM pg_advisory_xact_lock(1201)");
+
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        var ct = timeout.Token;
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        await using var writer = await db.Direct.OpenConnectionAsync(ct);
+        await using var tx = await writer.BeginTransactionAsync(ct);
+        await using (var hold = new NpgsqlCommand("SELECT pg_advisory_xact_lock(1201)", writer, tx))
+        {
+            await hold.ExecuteNonQueryAsync(ct);
+        }
+
+        var claim = kernel.ClaimDueWaitsAsync("p1", 1, ct);
+        while (!claim.IsCompleted && !await db.IsBlockingAsync(writer.ProcessID, ct))
+        {
+            await Task.Delay(10, ct);
+        }
+
+        await Assert.That(claim.IsCompleted).IsFalse().Because("the claim must have its statement snapshot before the visit changes");
+        await using (var replace = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run SET revision = 2, current_node = 'nap' WHERE scope = 'a';
+            SELECT bifrost_server.open_visit_v1(
+                '', 't', 'flow', 1, 'a', 1, 2, 'nap', 'p1', 2::smallint, kt.u(111), now(), NULL, NULL, NULL, NULL, NULL, now());
+            SELECT bifrost_server.sync_wait_queue_v1(kt.u(100), 't', 'flow', 1, 'a', 1, 2, now());
+            """,
+            writer,
+            tx))
+        {
+            await replace.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        var earlier = await claim;
+        var next = await kernel.ClaimDueWaitsAsync("p1", 1, ct);
+        if (brokenStore)
+        {
+            await Assert.That(earlier.Count).IsEqualTo(1);
+            await Assert.That(earlier[0].CursorId).IsEqualTo(U(111));
+            await Assert.That(earlier[0].Revision).IsEqualTo(1);
+            await Assert.That(earlier[0].CurrentNode).IsEqualTo("await-go");
+            await Assert.That(next.Count).IsEqualTo(0).Because("the stale claim leased the new visit");
+            return;
+        }
+
+        await Assert.That(earlier.Count).IsEqualTo(0).Because("the old snapshot cannot evaluate the replacement timer");
+        await Assert.That(next.Count).IsEqualTo(1).Because("the new timer is due without waiting for the old claim to expire");
+        await Assert.That(next[0].CursorId).IsEqualTo(U(111));
+        await Assert.That(next[0].Revision).IsEqualTo(2);
+        await Assert.That(next[0].CurrentNode).IsEqualTo("nap");
+    }
+
+    /// <summary>
     /// The depth test of lane pacing returns while another thread holds the lock of each of the four lanes. The earlier
     /// form took three of those locks, so it waited here. Detects: a lane that holds its lock delays the pacing of the
     /// other lanes.
