@@ -52,17 +52,17 @@ finish() {
   fi
 }
 
-# Run the lock-wait cases of the durable and server test projects. Fail when the database is missing or
-# when a project has no case that saw its write blocked.
-verify_lock_wait_cases() {
-  local ledger="$work/lock-wait-ledger.tsv" project
+# The source run needs the full Durable suite. Collect its ledger there because some kernel cases
+# live outside the LockWait classes. The server's kernel protocol suite has the same requirement.
+test_durable_and_lock_wait_cases() {
+  local ledger="$work/lock-wait-ledger.tsv"
   [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
-  : >"$ledger"
-  for project in Durable Server; do
-    BIFROST_LOCK_WAIT_LEDGER="$ledger" dotnet "tests/Bifrost.$project.Tests/bin/Release/net10.0/Bifrost.$project.Tests.dll" \
-      --treenode-filter '/*/*/*LockWait*/*'
-    require_lock_wait_cases "$ledger" "Bifrost.$project.Tests"
-  done
+  BIFROST_LOCK_WAIT_LEDGER="$ledger" dotnet tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll \
+    --maximum-parallel-tests 8
+  require_lock_wait_cases "$ledger" Bifrost.Durable.Tests
+  BIFROST_LOCK_WAIT_LEDGER="$ledger" dotnet tests/Bifrost.Server.Tests/bin/Release/net10.0/Bifrost.Server.Tests.dll \
+    --treenode-filter '/*/*/(*LockWait*|WorkflowKernelProtocolSqlTests)/*'
+  require_lock_wait_cases "$ledger" Bifrost.Server.Tests
 }
 
 dotnet_ef_tool() {
@@ -218,12 +218,10 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then
     # The coverage run already checks each assembly's ledger during its full test run.
-    verify_lock_wait_cases
-    for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators Bifrost.Transport; do
-      parallel=()
-      if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
+    test_durable_and_lock_wait_cases
+    for suite in Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators Bifrost.Transport; do
       test_folder="Bifrost.${suite#Bifrost.}.Tests"
-      dotnet "tests/$test_folder/bin/Release/net10.0/Bifrost.${suite#Bifrost.}.Tests.dll" "${parallel[@]}"
+      dotnet "tests/$test_folder/bin/Release/net10.0/Bifrost.${suite#Bifrost.}.Tests.dll"
     done
   fi
   bash samples/Bifrost.RuntimeParity/verify.sh postgres "${parity_options[@]}"

@@ -42,6 +42,9 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     private const string WrongScope = "wrong scope";
     private const string ClockReadBeforeTheLock = "clock read before the lock";
 
+    // Each case waits for this interval in database time. Only the harness deadlines scale with host load.
+    private const string ProbeLease = "3 seconds";
+
     private const string RunHolder = """
         SELECT 1 FROM bifrost_allocation.generation WHERE tenant = 't' AND scope = 'wf:flow@1:x' FOR NO KEY UPDATE;
         SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'x' FOR NO KEY UPDATE;
@@ -370,11 +373,9 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         LeaseWrite spec = LeaseWrites.Single(write => write.Name == caseName[..split]);
         string variant = caseName[(split + 2)..];
         bool liveLease = variant is LiveLease or ReplacedOwner or WrongScope;
-        TimeSpan lease = TestTiming.Deadline(TimeSpan.FromSeconds(3));
-        string notional = Interval(lease);
 
         await using var db = await KernelDatabase.CreateAsync();
-        await db.ExecuteAsync(spec.Setup.Replace("{lease}", liveLease ? "1 hour" : notional, StringComparison.Ordinal));
+        await db.ExecuteAsync(spec.Setup.Replace("{lease}", liveLease ? "1 hour" : ProbeLease, StringComparison.Ordinal));
         if (variant == ClockReadBeforeTheLock)
         {
             await ReadClockAtEntryAsync(db, spec.Deciding);
@@ -395,7 +396,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             Name = caseName,
             ConnectionString = db.Source.ConnectionString,
             HolderSql = variant == WrongScope ? spec.WrongScopeHolder ?? spec.Holder : spec.Holder,
-            LeaseExpirySql = liveLease ? $"SELECT clock_timestamp() + interval '{notional}'" : spec.Expiry,
+            LeaseExpirySql = liveLease ? $"SELECT clock_timestamp() + interval '{ProbeLease}'" : spec.Expiry,
             BlockedStatement = "bifrost_server.",
             HolderSqlBeforeRelease = beforeRelease,
             StartAfterExpiry = variant == ExpiredAtEntry,
@@ -650,9 +651,6 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         ClockReadBeforeTheLock => spec.LiveLeaseRefuses ? (spec.Refused, false) : (spec.Applied, true),
         _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, "An unknown lease variant."),
     };
-
-    private static string Interval(TimeSpan value) =>
-        ((long)value.TotalMilliseconds).ToString(CultureInfo.InvariantCulture) + " milliseconds";
 
     /// <summary>One kernel function that checks a lease, with the calls and the results of its lease cases.</summary>
     private sealed record LeaseWrite
