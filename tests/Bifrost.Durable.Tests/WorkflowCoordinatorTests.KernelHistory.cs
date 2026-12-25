@@ -111,7 +111,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>
     /// The observer of a kernel host runs before the flush of a transition and after its commit. It sees no write point
     /// between them, because a kernel call is one exchange. A run that the observer faults before the flush commits
-    /// nothing, and the next delivery commits it once.
+    /// nothing, and the next delivery commits it once. An unrelated admission on the host must not take the fault.
     /// </summary>
     [Test]
     public async Task AnObserverRunsBeforeTheFlushAndAfterTheCommitOfAKernelDecision()
@@ -144,7 +144,9 @@ public sealed partial class WorkflowCoordinatorTests
             var grants = new HashSet<string>(StringComparer.Ordinal) { "orders.approve" };
             var decision = Guid.NewGuid();
 
-            observer.FaultBeforeCommitOnce();
+            observer.FaultBeforeCommitOnce(pending.CursorId);
+            var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
+            _ = await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, static (_, _) => Task.FromResult(true), ct);
             await Assert.ThrowsAsync<FixtureFault>(async () => _ = await inspection.DecideApprovalAsync(pending.CursorId, decision, "manager-user", true, grants, ct));
             await Assert.That(observer.Moments(ExecutionTransaction.Resume)).IsEquivalentTo(
                 [TransactionMoment.BeforeBegin, TransactionMoment.BeforeCommit], TUnit.Assertions.Enums.CollectionOrdering.Matching);
@@ -169,9 +171,9 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed class RecordingObserver : ITransactionObserver
     {
         private readonly System.Collections.Concurrent.ConcurrentQueue<TransactionCheckpoint> seen = new();
-        private int faultBeforeCommit;
+        private string? cursorToFault;
 
-        public void FaultBeforeCommitOnce() => Interlocked.Exchange(ref this.faultBeforeCommit, 1);
+        public void FaultBeforeCommitOnce(Guid cursorId) => Volatile.Write(ref this.cursorToFault, cursorId.ToString("N"));
 
         public void Clear() => this.seen.Clear();
 
@@ -181,7 +183,10 @@ public sealed partial class WorkflowCoordinatorTests
         public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
             this.seen.Enqueue(checkpoint);
-            if (checkpoint.Moment == TransactionMoment.BeforeCommit && Interlocked.Exchange(ref this.faultBeforeCommit, 0) == 1)
+            if (checkpoint.Transaction == ExecutionTransaction.Resume &&
+                checkpoint.Moment == TransactionMoment.BeforeCommit &&
+                string.Equals(Volatile.Read(ref this.cursorToFault), checkpoint.InvocationId, StringComparison.Ordinal) &&
+                Interlocked.Exchange(ref this.cursorToFault, null) is not null)
             {
                 throw new FixtureFault();
             }
