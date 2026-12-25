@@ -134,7 +134,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000007_KernelEmissionAndDeliveryReceipts", "3765928a7e5c963ac5a79efb1e341a777462f450f1233c40d11acfb542b46a0a"),
                 ("20261217000008_PortableWorkflows", "944c7708b89a7f4bbaa0ac99ff1d881b46836e020134ad56b1d0e03a482eba06"),
                 ("20261222000009_AdaptiveLaneCursor", "52f10530b6b002e519736302040b4a1239a85b4d6ef6078279357a2411003244"),
-                ("20261222000010_CrossDomainInvocations", "8385b180e55ba87a16fcc1d867c733d306b34d752354f5648d667f86516a01d0"),
+                ("20261222000010_CrossDomainInvocations", "770148afe63e8bc92060e4a2154ecbb4b36cbbcb18f3c4b17991c29494e2d7d6"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };
