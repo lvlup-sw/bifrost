@@ -620,7 +620,9 @@ internal abstract partial class WorkflowKernel
     /// of a kernel run is due to be taken (1 or 0), and the earliest future instant of a carrier of a kernel run in Unix
     /// milliseconds (-1 for none). A carrier is due when its lease ended or was never taken and its parked retry or its
     /// yield is due. The future instant is the end of a live lease, or the due time of a parked retry or a yield. It carries
-    /// the recovery fence, so a pool with nothing to do costs this statement and the rollback.
+    /// the recovery fence, so a pool with nothing to do costs this statement and the rollback. Both reads use the same
+    /// statement time so a deadline crossed during the probe is either due or still schedules a wake. Round that wake
+    /// up to the first millisecond at or after the deadline.
     /// </summary>
     private const string CarrierIntakeProbeSql = """
         SELECT ARRAY[
@@ -637,19 +639,19 @@ internal abstract partial class WorkflowKernel
                 JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
                 WHERE ow.pool = $1
                   AND i.outcome_kind IS NULL
-                  AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= clock_timestamp())
-                  AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
-                  AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
+                  AND (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())
+                  AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp())
+                  AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= statement_timestamp())
                   AND starts_with(i.payload, '{"bifrost.kernel.run":')))::int::bigint,
             COALESCE((
-                SELECT floor(extract(epoch FROM min(CASE
-                    WHEN i.lease_expires_at > clock_timestamp() THEN i.lease_expires_at
+                SELECT ceil(extract(epoch FROM min(CASE
+                    WHEN i.lease_expires_at > statement_timestamp() THEN i.lease_expires_at
                     ELSE i.external_recheck_at END)) * 1000)::bigint
                 FROM bifrost_allocation.open_work AS ow
                 JOIN bifrost_allocation.intent AS i ON i.tenant = ow.tenant AND i.invocation_id = ow.invocation_id
                 WHERE ow.pool = $1
                   AND i.outcome_kind IS NULL
-                  AND (i.lease_expires_at > clock_timestamp() OR (i.lease_id IS NULL AND i.external_recheck_at > clock_timestamp()))
+                  AND (i.lease_expires_at > statement_timestamp() OR (i.lease_id IS NULL AND i.external_recheck_at > statement_timestamp()))
                   AND starts_with(i.payload, '{"bifrost.kernel.run":')), -1)]
         """;
 

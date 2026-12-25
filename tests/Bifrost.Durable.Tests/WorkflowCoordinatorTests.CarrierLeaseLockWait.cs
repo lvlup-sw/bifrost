@@ -233,6 +233,45 @@ public sealed partial class WorkflowCoordinatorTests
             await bench.AssertTheRunSucceedsAfterTwoAttemptsAsync();
         }
 
+        /// <summary>
+        /// The document pump can reserve the last slot for a poll just as the carrier timer fires. It releases an
+        /// unused slot without sending another wake. The next ordinary sweep must still find the parked retry.
+        /// </summary>
+        [Test]
+        public async Task AParkedRetryKeepsItsWakeWhenTheOnlyLocalSlotIsBusy()
+        {
+            using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+            var ct = timeout.Token;
+            await using var bench = await CarrierBench.StartAsync(carried: true, TimeSpan.FromMinutes(1), LongLease);
+            bench.FailTheFirstAttempt();
+            await bench.WaitForRowsAsync(rows => rows.LeaseId is null && rows.SupervisorRetryAt is not null, "the parked row");
+            var service = bench.Kernel;
+            await service.WaitForIdleAsync(ct);
+            await Assert.That(service.TryGetPoolKernel(bench.Prefix, out var pool) && pool.NeedsCarrier).IsTrue();
+            var slots = pool!.SlotTracker;
+            await Assert.That(slots.MaxInFlight).IsEqualTo(1);
+            while (slots.TryReserve(1) == 0)
+            {
+                await slots.WaitForReleaseAsync(TimeSpan.FromSeconds(1), ct);
+            }
+
+            try
+            {
+                pool.CompleteCarrierHintObservation(pool.ReadCarrierHintSequence(), moreWork: false);
+                await bench.MakeRetryDueAsync();
+                await service.SweepPoolAsync(bench.Prefix, reclaimExpired: true, ct, checkTimedHorizon: true);
+                await service.WaitForIdleAsync(ct);
+                await Assert.That(pool.CarrierHint).IsTrue().Because("a full pool has not yet inspected the due retry");
+            }
+            finally
+            {
+                slots.Release(1);
+            }
+
+            await service.SweepPoolAsync(bench.Prefix, reclaimExpired: true, ct);
+            await bench.AssertTheRunSucceedsAfterTwoAttemptsAsync();
+        }
+
         [Test]
         [MethodDataSource(nameof(RouteCases))]
         public async Task AWriteUnderALeaseThatIsExpiredAtEntryIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool document)
@@ -477,6 +516,12 @@ public sealed partial class WorkflowCoordinatorTests
             public Guid WorkId { get; private set; }
 
             public int Attempts => Volatile.Read(ref this.attempts);
+
+            public EmbeddedWorkflowKernelService Kernel => this.host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+
+            public Task MakeRetryDueAsync() => ExecuteOnAsync(
+                this.ownerConnectionString,
+                this.UpdateRowSql("supervisor_retry_at = statement_timestamp(), external_recheck_at = statement_timestamp()"));
 
             private string RowSql => $"FROM bifrost_allocation.intent WHERE tenant = '{this.Tenant}' AND work_id = '{this.WorkId}'";
 

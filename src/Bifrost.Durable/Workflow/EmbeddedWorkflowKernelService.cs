@@ -1404,7 +1404,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// The intake of a pool that needs a carrier (DR-8, U-12): the pool kernel takes the intents of kernel runs from the
     /// allocator, in the order of the pool and within the free local places, and runs each step under its carrier lease.
     /// The step is rebuilt from the run row. A sweep that is not a wake (start, pool timer or peer wake) probes only while
-    /// the last intake left a hint of more work, so an idle pool sends no new poll. The pool timer is armed for the earliest
+    /// a hint of more work remains, so an idle pool sends no new poll. A wake leaves a hint until an intake can check it,
+    /// even when the document pump temporarily holds the last slot. The pool timer is armed for the earliest
     /// end of a live carrier lease, so a lease that another host lost is found when it ends (DR-8 (f)). A step whose
     /// activation this host does not know keeps its carrier until the lease ends, so a host that knows it takes it back.
     /// </summary>
@@ -1414,7 +1415,11 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <returns>A task that completes when the taken steps are dispatched.</returns>
     private async Task TakeCarriedStepsAsync(EmbeddedPoolKernel poolKernel, bool wake, CancellationToken cancellationToken)
     {
-        if (!wake && !poolKernel.CarrierHint)
+        if (wake)
+        {
+            poolKernel.MarkCarrierHint();
+        }
+        else if (!poolKernel.CarrierHint)
         {
             return;
         }

@@ -1087,8 +1087,9 @@ public sealed class WorkflowKernelLaneProtocolTests
         var again = await first.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None);
         await Assert.That(again.Steps.Count).IsEqualTo(0).Because("a live carrier is not taken again");
         await Assert.That(again.EarliestLiveExpiry).IsNotNull();
-        await Assert.That(Math.Abs((again.EarliestLiveExpiry!.Value - step.Step.Grant.Lease!.ExpiresAt).TotalMilliseconds)).IsLessThan(1.0)
-            .Because("the intake reports the end of the live carrier lease, so the host arms the pool timer for it");
+        var leaseLag = (again.EarliestLiveExpiry!.Value - step.Step.Grant.Lease!.ExpiresAt).TotalMilliseconds;
+        await Assert.That(leaseLag).IsGreaterThanOrEqualTo(0.0).And.IsLessThan(1.0)
+            .Because("the pool timer must wake at the first whole millisecond at or after lease expiry");
 
         await db.ExecuteAsync($"UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE work_id = '{step.Step.Grant.WorkId}'");
         var fresh = new LaneKernel(db.Lanes, "q", fifo, new LanePool(8, releaseTwice: false));
@@ -1279,8 +1280,9 @@ public sealed class WorkflowKernelLaneProtocolTests
             .Because("the park clears the lease, adds the delay to its own sample, writes supervisor_waiting false and counts the attempt");
         var before = await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None);
         await Assert.That(before.Steps.Count).IsEqualTo(0).Because("a parked retry is not taken before it is due");
-        await Assert.That(Math.Abs((before.EarliestLiveExpiry!.Value - due!.Value).TotalMilliseconds)).IsLessThan(1.0)
-            .Because("the intake reports the due time, so the host arms the pool timer for it");
+        var retryLag = (before.EarliestLiveExpiry!.Value - due!.Value).TotalMilliseconds;
+        await Assert.That(retryLag).IsGreaterThanOrEqualTo(0.0).And.IsLessThan(1.0)
+            .Because("the pool timer must wake at the first whole millisecond at or after the retry is due");
 
         await db.ExecuteAsync($"UPDATE bifrost_allocation.intent SET supervisor_retry_at = clock_timestamp() - interval '1 second', external_recheck_at = clock_timestamp() - interval '1 second' WHERE work_id = '{work}'");
         var retried = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
