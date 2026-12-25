@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 
@@ -2309,14 +2311,17 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 await this.PrepareShardSessionsAsync(connections, sessions, warmPlpgsqlPlans: false, cancellationToken);
             }
 
-            int subQueues = Math.Max(4, Math.Min(16, this.topology!.StripeCount));
-            var workQueue = ConcurrentPriorityQueue<ShardedWorkItem, long>.Create(
+            int subQueues = this.ResolveShardedQueueStripes(actualShards);
+            var workQueue = ConcurrentPriorityQueue<int, long>.Create(
                 new ConcurrentPriorityQueueOptions<long>
                 {
-                    SubQueueCount = subQueues,
-                    Stickiness = 4,
+                    StripeCount = subQueues,
+                    Stickiness = 1,
                     BufferCapacity = 8,
+                    LocalityMode = PriorityQueueLocalityMode.Auto,
+                    StripeAllocation = PriorityQueueStripeAllocation.Eager,
                 });
+            var slotTable = new ShardedWorkSlotTable(actualShards, this.targetWindow, this.options.MaxGrantBatchSize);
 
             var completionChannels = new Channel<AllocationCompletionItem>[actualShards];
             for (int s = 0; s < actualShards; s++)
@@ -2336,7 +2341,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
             var workers = new Task[this.options.WorkerCount];
             for (int w = 0; w < workers.Length; w++)
             {
-                workers[w] = this.RunShardedWorkerAsync(w, workQueue, completionChannels, state);
+                workers[w] = this.RunShardedWorkerAsync(w, workQueue, slotTable, completionChannels, state);
             }
 
             var pumps = new Task[actualShards];
@@ -2352,6 +2357,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                     shardFlush,
                     sessions[s]!,
                     workQueue,
+                    slotTable,
                     completionChannels[s].Reader,
                     state,
                     stopWhenDrained,
@@ -2361,13 +2367,14 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
 
             async Task RunMonitoredPumpAsync(
                 int idx, int shardCount, int sw, int sf, PreparedShardSession sess,
-                ConcurrentPriorityQueue<ShardedWorkItem, long> wq,
+                ConcurrentPriorityQueue<int, long> wq,
+                ShardedWorkSlotTable slots,
                 ChannelReader<AllocationCompletionItem> cr,
                 ShardedPumpState st, bool swd, long? ec, CancellationToken cancellationToken)
             {
                 try
                 {
-                    await this.RunShardPumpAsync(idx, shardCount, sw, sf, sess, wq, cr, st, swd, ec, cancellationToken);
+                    await this.RunShardPumpAsync(idx, shardCount, sw, sf, sess, wq, slots, cr, st, swd, ec, cancellationToken);
                 }
                 catch
                 {
@@ -2487,13 +2494,52 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     /// wakes the other pumps in case another dispatcher owns all capacity on this shard.
     /// </para>
     /// </remarks>
+    private int ResolveShardedQueueStripes(int actualShards) =>
+        ResolveShardedQueueStripes(this.topology!, this.options.WorkerCount, actualShards);
+
+    internal static int ResolveShardedQueueStripes(RelaxedDispatchTopology topology, int workerCount, int actualShards)
+    {
+        if (topology.ExplicitSizing)
+        {
+            return Math.Max(4, topology.StripeCount);
+        }
+
+        int targetStripes = Math.Max(4, Math.Max(topology.StripeCount, Math.Max(workerCount * 2, actualShards * 4)));
+        return Math.Clamp((int)BitOperations.RoundUpToPowerOf2((uint)targetStripes), 4, 64);
+    }
+
+    private static void PublishGrantedBatch(
+        int shardIndex,
+        ReadOnlySpan<ShardedWorkItem> granted,
+        ShardedWorkSlotTable slotTable,
+        ref ConcurrentPriorityQueue<int, long>.WorkerSession pumpSession,
+        ref (int Element, long Priority)[] enqueueBatch)
+    {
+        if (enqueueBatch.Length < granted.Length)
+        {
+            enqueueBatch = new (int Element, long Priority)[granted.Length];
+        }
+
+        var span = enqueueBatch.AsSpan(0, granted.Length);
+        slotTable.AllocateBatch(shardIndex, granted, span);
+        if (granted.Length == 1)
+        {
+            pumpSession.Enqueue(span[0].Element, span[0].Priority);
+        }
+        else
+        {
+            pumpSession.EnqueueRange(span);
+        }
+    }
+
     private async Task RunShardPumpAsync(
         int shardIndex,
         int actualShards,
         int shardWindow,
         int shardFlushThreshold,
         PreparedShardSession session,
-        ConcurrentPriorityQueue<ShardedWorkItem, long> workQueue,
+        ConcurrentPriorityQueue<int, long> workQueue,
+        ShardedWorkSlotTable slotTable,
         ChannelReader<AllocationCompletionItem> completionReader,
         ShardedPumpState state,
         bool stopWhenDrained,
@@ -2502,6 +2548,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     {
         var pendingCompletions = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
         var grantBuffer = new List<ShardedWorkItem>(shardWindow);
+        var pumpSession = workQueue.CreateSession();
+        var enqueueBatch = new (int Element, long Priority)[Math.Max(1, Math.Max(shardWindow, this.options.MaxGrantBatchSize))];
         int grantCap = this.options.MaxGrantBatchSize;
         int lowDepthYield = Math.Max(1, Math.Min(shardWindow / 4, grantCap / 2));
         int expandYield = Math.Min(grantCap, shardWindow);
@@ -2680,12 +2728,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 pendingCompletions.Clear();
                 if (handoffGranted.Length > 0)
                 {
-                    for (int i = 0; i < handoffGranted.Length; i++)
-                    {
-                        ref readonly var item = ref handoffGranted[i];
-                        workQueue.Enqueue(item, item.Grant.Rank);
-                    }
-
+                    PublishGrantedBatch(shardIndex, handoffGranted, slotTable, ref pumpSession, ref enqueueBatch);
                     Interlocked.Add(ref state.QueuedForWorkers, handoffGranted.Length);
                     state.PulseWorkers();
                 }
@@ -2859,12 +2902,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                             : -1L;
                         Interlocked.Add(ref state.TotalOutstandingLeases, grantedItems.Length);
                         Interlocked.Decrement(ref state.ActiveGrantCalls);
-                        for (int i = 0; i < grantedItems.Length; i++)
-                        {
-                            ref readonly var item = ref grantedItems[i];
-                            workQueue.Enqueue(item, item.Grant.Rank);
-                        }
-
+                        PublishGrantedBatch(shardIndex, grantedItems, slotTable, ref pumpSession, ref enqueueBatch);
                         Interlocked.Add(ref state.QueuedForWorkers, grantedItems.Length);
                         state.PulseWorkers();
                         continue;
@@ -3283,22 +3321,98 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
 
     private async Task RunShardedWorkerAsync(
         int workerIndex,
-        ConcurrentPriorityQueue<ShardedWorkItem, long> workQueue,
+        ConcurrentPriorityQueue<int, long> workQueue,
+        ShardedWorkSlotTable slotTable,
         Channel<AllocationCompletionItem>[] completionChannels,
         ShardedPumpState state)
     {
+        const int MiniBatchSize = 4;
         var workerWake = state.WorkerWakes[workerIndex];
+        var workerSession = workQueue.CreateSession();
+        var miniBatch = new (int Element, long Priority)[MiniBatchSize];
+        int syncStreak = 0;
+        int batchThreshold = this.options.WorkerCount * 2;
+
         while (true)
         {
-            while (workQueue.TryDequeue(out var item, out _))
+            while (true)
             {
-                await this.RunShardedItemAsync(item, completionChannels, state);
+                if (syncStreak >= 2 && Volatile.Read(ref state.QueuedForWorkers) >= batchThreshold)
+                {
+                    int popped = workerSession.TryDequeueRange(miniBatch);
+                    if (popped == 0)
+                    {
+                        break;
+                    }
+
+                    for (int i = 0; i < popped; i++)
+                    {
+                        var batchItem = slotTable.Take(miniBatch[i].Element);
+                        var runTask = this.RunShardedItemAsync(batchItem, completionChannels, state);
+                        if (runTask.IsCompletedSuccessfully)
+                        {
+                            if (syncStreak < 2)
+                            {
+                                syncStreak++;
+                            }
+                        }
+                        else
+                        {
+                            syncStreak = 0;
+                            int remaining = popped - i - 1;
+                            if (remaining > 0)
+                            {
+                                workerSession.EnqueueRange(miniBatch.AsSpan(i + 1, remaining));
+                                state.PulseWorkers();
+                            }
+
+                            await runTask;
+                            break;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (!workerSession.TryDequeue(out int slot, out _))
+                {
+                    break;
+                }
+
+                var item = slotTable.Take(slot);
+                var singleTask = this.RunShardedItemAsync(item, completionChannels, state);
+                if (singleTask.IsCompletedSuccessfully)
+                {
+                    if (syncStreak < 2)
+                    {
+                        syncStreak++;
+                    }
+                }
+                else
+                {
+                    syncStreak = 0;
+                    await singleTask;
+                }
             }
 
             long waitTicket = workerWake.PrepareWait();
-            if (workQueue.TryDequeue(out var racedItem, out _))
+            if (workerSession.TryDequeue(out int racedSlot, out _))
             {
-                await this.RunShardedItemAsync(racedItem, completionChannels, state);
+                var racedItem = slotTable.Take(racedSlot);
+                var racedTask = this.RunShardedItemAsync(racedItem, completionChannels, state);
+                if (racedTask.IsCompletedSuccessfully)
+                {
+                    if (syncStreak < 2)
+                    {
+                        syncStreak++;
+                    }
+                }
+                else
+                {
+                    syncStreak = 0;
+                    await racedTask;
+                }
+
                 continue;
             }
 
@@ -3307,28 +3421,67 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 break;
             }
 
+            syncStreak = 0;
             await workerWake.WaitAsync(waitTicket);
         }
     }
 
     /// <summary>Runs one sharded grant and queues its completion. A grant completed inline or with no outcome queues nothing.</summary>
-    private async Task RunShardedItemAsync(
+    private ValueTask RunShardedItemAsync(
         ShardedWorkItem item,
         Channel<AllocationCompletionItem>[] completionChannels,
         ShardedPumpState state)
     {
         Interlocked.Decrement(ref state.QueuedForWorkers);
         Interlocked.Increment(ref state.ActiveWorkers);
+        ValueTask<AllocationOutcome> handlerTask;
+        try
+        {
+            handlerTask = this.handler(item.Grant, CancellationToken.None);
+        }
+        catch
+        {
+            this.FinishShardedItem(item, DefaultFailureOutcome, completionChannels, state);
+            return ValueTask.CompletedTask;
+        }
+
+        if (handlerTask.IsCompletedSuccessfully)
+        {
+#pragma warning disable VSTHRD103
+            this.FinishShardedItem(item, handlerTask.Result, completionChannels, state);
+#pragma warning restore VSTHRD103
+            return ValueTask.CompletedTask;
+        }
+
+        return this.AwaitShardedItemAsync(item, handlerTask, completionChannels, state);
+    }
+
+    private async ValueTask AwaitShardedItemAsync(
+        ShardedWorkItem item,
+        ValueTask<AllocationOutcome> handlerTask,
+        Channel<AllocationCompletionItem>[] completionChannels,
+        ShardedPumpState state)
+    {
         AllocationOutcome outcome;
         try
         {
-            outcome = await this.handler(item.Grant, CancellationToken.None);
+            outcome = await handlerTask;
         }
         catch
         {
             outcome = DefaultFailureOutcome;
         }
 
+        this.FinishShardedItem(item, outcome, completionChannels, state);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void FinishShardedItem(
+        ShardedWorkItem item,
+        AllocationOutcome outcome,
+        Channel<AllocationCompletionItem>[] completionChannels,
+        ShardedPumpState state)
+    {
         var grant = item.Grant;
         if (grant.CompletedInline)
         {
@@ -3361,6 +3514,165 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     }
 
     internal readonly record struct ShardedWorkItem(AllocatedWorkGrant Grant, int AssignedShard);
+
+    internal sealed class ShardedWorkSlotTable
+    {
+        private const int PageShift = 8;
+        private const int PageSize = 1 << PageShift;
+        private const int PageMask = PageSize - 1;
+        private const int MaxInitialPagesPerPump = 8;
+
+        private readonly Lock growthGate = new();
+        private readonly PumpPartition[] partitions;
+        private WorkSlot[][] pages;
+        private int pageCount;
+
+        internal ShardedWorkSlotTable(int actualShards, int targetWindow, int maxGrantBatchSize)
+        {
+            int shardCount = Math.Max(1, actualShards);
+            int perShardTarget = Math.Max(1, (targetWindow + shardCount - 1) / shardCount) + Math.Max(1, maxGrantBatchSize);
+            int initialPagesPerPump = Math.Clamp((perShardTarget + PageSize - 1) >> PageShift, 1, MaxInitialPagesPerPump);
+            int totalInitialPages = shardCount * initialPagesPerPump;
+
+            this.pages = new WorkSlot[Math.Max(16, totalInitialPages * 2)][];
+            this.partitions = new PumpPartition[shardCount];
+            for (int s = 0; s < shardCount; s++)
+            {
+                var owned = new int[Math.Max(4, initialPagesPerPump * 2)];
+                for (int p = 0; p < initialPagesPerPump; p++)
+                {
+                    int pageIdx = this.pageCount++;
+                    this.pages[pageIdx] = new WorkSlot[PageSize];
+                    owned[p] = pageIdx;
+                }
+
+                this.partitions[s] = new PumpPartition(owned, initialPagesPerPump);
+            }
+        }
+
+        internal void AllocateBatch(
+            int shardIndex,
+            ReadOnlySpan<ShardedWorkItem> items,
+            Span<(int Element, long Priority)> destination)
+        {
+            var partition = this.partitions[shardIndex];
+            var table = Volatile.Read(ref this.pages);
+            for (int i = 0; i < items.Length; i++)
+            {
+                ref readonly var item = ref items[i];
+                int slot = this.AllocateOne(partition, ref table, item);
+                destination[i] = (slot, item.Grant.Rank);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ShardedWorkItem Take(int slot)
+        {
+            var table = Volatile.Read(ref this.pages);
+            ref var cell = ref table[slot >> PageShift][slot & PageMask];
+            var grant = cell.Grant!;
+            int assignedShard = cell.AssignedShard;
+            Volatile.Write(ref cell.Grant, null);
+            return new ShardedWorkItem(grant, assignedShard);
+        }
+
+        private int AllocateOne(PumpPartition partition, ref WorkSlot[][] table, in ShardedWorkItem item)
+        {
+            int ownedCount = partition.OwnedCount;
+            int totalSlots = ownedCount << PageShift;
+            int pageCursor = partition.PageCursor;
+            int slotCursor = partition.SlotCursor;
+
+            for (int probed = 0; probed < totalSlots; probed++)
+            {
+                int pageIdx = partition.OwnedPages[pageCursor];
+                var page = table[pageIdx];
+                if (Volatile.Read(ref page[slotCursor].Grant) is null)
+                {
+                    page[slotCursor].AssignedShard = item.AssignedShard;
+                    Volatile.Write(ref page[slotCursor].Grant, item.Grant);
+                    int nextSlot = slotCursor + 1;
+                    if (nextSlot == PageSize)
+                    {
+                        partition.SlotCursor = 0;
+                        partition.PageCursor = pageCursor + 1 == ownedCount ? 0 : pageCursor + 1;
+                    }
+                    else
+                    {
+                        partition.SlotCursor = nextSlot;
+                        partition.PageCursor = pageCursor;
+                    }
+
+                    return (pageIdx << PageShift) | slotCursor;
+                }
+
+                if (++slotCursor == PageSize)
+                {
+                    slotCursor = 0;
+                    pageCursor = pageCursor + 1 == ownedCount ? 0 : pageCursor + 1;
+                }
+            }
+
+            int newPageIdx = this.AllocatePage(out var freshPage, out table);
+            partition.AddOwnedPage(newPageIdx);
+            freshPage[0].AssignedShard = item.AssignedShard;
+            Volatile.Write(ref freshPage[0].Grant, item.Grant);
+            partition.PageCursor = partition.OwnedCount - 1;
+            partition.SlotCursor = 1;
+            return newPageIdx << PageShift;
+        }
+
+        private int AllocatePage(out WorkSlot[] freshPage, out WorkSlot[][] currentTable)
+        {
+            using (this.growthGate.EnterScope())
+            {
+                int current = this.pageCount;
+                if ((long)(current + 1) * PageSize > Array.MaxLength)
+                {
+                    throw new InvalidOperationException("The sharded work slot table reached the maximum array length.");
+                }
+
+                var table = this.pages;
+                if (current == table.Length)
+                {
+                    var expanded = new WorkSlot[table.Length * 2][];
+                    Array.Copy(table, expanded, current);
+                    Volatile.Write(ref this.pages, expanded);
+                    table = expanded;
+                }
+
+                freshPage = new WorkSlot[PageSize];
+                Volatile.Write(ref table[current], freshPage);
+                Volatile.Write(ref this.pageCount, current + 1);
+                currentTable = table;
+                return current;
+            }
+        }
+
+        private struct WorkSlot
+        {
+            internal AllocatedWorkGrant? Grant;
+            internal int AssignedShard;
+        }
+
+        private sealed class PumpPartition(int[] ownedPages, int ownedCount)
+        {
+            internal int[] OwnedPages = ownedPages;
+            internal int OwnedCount = ownedCount;
+            internal int PageCursor;
+            internal int SlotCursor;
+
+            internal void AddOwnedPage(int pageIndex)
+            {
+                if (this.OwnedCount == this.OwnedPages.Length)
+                {
+                    Array.Resize(ref this.OwnedPages, this.OwnedPages.Length * 2);
+                }
+
+                this.OwnedPages[this.OwnedCount++] = pageIndex;
+            }
+        }
+    }
 
     private readonly record struct CompletionSegmentParameters(
         NpgsqlParameter<ArraySegment<string>> Tenants,

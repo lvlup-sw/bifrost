@@ -1554,6 +1554,85 @@ public sealed class PostgresAllocatorOptimizationTests
         };
     }
 
+    /// <summary>Verifies that sharded worker guarded mini-batching re-enqueues unstarted grants immediately when a handler transitions to async.</summary>
+    [Test]
+    public async Task ShardedDispatcherGuardedMiniBatchReEnqueuesUnstartedTailWhenHandlerGoesAsync()
+    {
+        const int totalGrants = 64;
+        var sample = new AllocationRequest(
+            "tenant-minibatch",
+            "scope-minibatch",
+            1,
+            Guid.NewGuid(),
+            "pool-minibatch",
+            "op-1",
+            "{\"ok\":1}",
+            new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero))
+        {
+            FairnessKey = "fk-minibatch",
+        };
+        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+
+        using var server = new MiniPgResponder(sample, fp);
+        server.RemainingShardedGrants = totalGrants;
+        await using var dataSource = server.CreateDataSource();
+
+        var relaxedLimits = new AllocationLimits
+        {
+            Pool = 64,
+            PerTenant = 64,
+            FairnessKey = new DurableFairnessLimits { Pending = 256, Concurrency = 64 },
+            RelaxedPriority = new DurableRelaxedPriority(4, 16),
+        };
+
+        int seen = 0;
+        var blockedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var dispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            "pool-minibatch",
+            relaxedLimits,
+            (grant, _) =>
+            {
+                int seq = Interlocked.Increment(ref seen);
+                if (seq == 9)
+                {
+                    blockedEntered.TrySetResult();
+                    return WaitAndSucceedAsync(releaseBlocked.Task);
+                }
+
+                if (seq >= 15)
+                {
+                    releaseBlocked.TrySetResult();
+                }
+
+                return ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok"));
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 2,
+                PrefetchPerWorker = 16,
+                MaxShardSessions = 2,
+                MaxGrantBatchSize = 16,
+                CompletionBatchSize = 8,
+                CompletionFlushInterval = TimeSpan.Zero,
+                PollDelay = TimeSpan.Zero,
+            });
+
+        long drained = await dispatcher.DrainAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        await Assert.That(blockedEntered.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(releaseBlocked.Task.IsCompletedSuccessfully).IsTrue();
+        await Assert.That(drained).IsEqualTo(totalGrants);
+        await Assert.That(seen).IsEqualTo(totalGrants);
+
+        static async ValueTask<AllocationOutcome> WaitAndSucceedAsync(Task gate)
+        {
+            await gate.WaitAsync(TimeSpan.FromSeconds(10));
+            return new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok-async");
+        }
+    }
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ValidateResult")]
     private static extern string? InvokeValidateResult(
         DurableOutcomeWriter writer,
