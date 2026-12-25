@@ -293,6 +293,9 @@ internal sealed class ThreadHandle
         return _clusterIndex;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int NextOpCounter() => _ops++;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RefreshProcessorId()
     {

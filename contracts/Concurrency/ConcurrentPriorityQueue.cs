@@ -14,10 +14,12 @@ namespace Bifrost.Concurrency;
 /// <typeparam name="TElement">The element type.</typeparam>
 /// <typeparam name="TPriority">The priority type.</typeparam>
 /// <remarks>
-/// <para>Default sizing uses <c>ConcurrencyLevel = Math.Clamp(Environment.ProcessorCount, 1, 32)</c>,
-/// giving <c>RoundUpToPowerOf2(4 × ConcurrencyLevel)</c> stripes, stickiness 1, per-stripe buffer
-/// capacity 8 (0 for single-stripe queues), eager stripe allocation with a cache-line-aligned top-priority
-/// arena, and <see cref="PriorityQueueLocalityMode.Auto"/> locality routing.</para>
+/// <para>Default sizing uses an elastic active-stripe horizon that starts at up to 16 active stripes
+/// and expands on lock contention up to <c>RoundUpToPowerOf2(4 × Environment.ProcessorCount)</c>
+/// (capped at 1024), contracting back when contention subsides. Default tuning uses stickiness 1,
+/// per-stripe buffer capacity 8 (0 for single-stripe queues), eager stripe allocation with a
+/// cache-line-aligned top-priority arena, and <see cref="PriorityQueueLocalityMode.Auto"/> locality
+/// routing.</para>
 /// <para>Operations use stripe locks and retries; the queue is neither lock-free nor wait-free.
 /// A stalled lock holder can delay an operation indefinitely.</para>
 /// <para>TryDequeue is relaxed. No deterministic rank-error or wall-clock waiting bound is promised.
@@ -42,15 +44,24 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     internal const int OccupancyStrideShift = 4;
     internal const int OccupancyStrideWords = 1 << OccupancyStrideShift;
 
-    private const int DefaultStickiness = 1;
+    private const int DefaultInitialElasticStripes = 16;
+    private const int ElasticMinMaxStripes = 4;
+    private const int ElasticMaxStripesCap = 1024;
+    private const int ElasticExpansionCollisionMask = 31;
+    private const int ElasticCalmWindowsToContract = 4;
     private const int LocalityWindowMask = 4095;
 
-    private static readonly int s_defaultStripeCount =
-        (int)BitOperations.RoundUpToPowerOf2((uint)(4 * Math.Clamp(Environment.ProcessorCount, 1, 32)));
+    private static readonly int s_defaultMaxStripeCount = Math.Clamp(
+        (int)BitOperations.RoundUpToPowerOf2((uint)(4 * Math.Max(1, Environment.ProcessorCount))),
+        ElasticMinMaxStripes,
+        ElasticMaxStripesCap);
 
     private readonly SubQueue<TElement, TPriority>[] _queues;
     private readonly SubQueue<TElement, TPriority>? _emptyStripe;
-    private readonly int _subQueueMask;
+    private readonly bool _isElastic;
+    private readonly int _initialStripeMask;
+    private readonly int _maxStripeMask;
+    private readonly Lock? _expandLock;
     private readonly ulong[] _occupancy;
     private readonly int _occupancyWords;
     private readonly IComparer<TPriority>? _comparer;
@@ -64,7 +75,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private readonly PriorityQueueLocalityMode _localityMode;
     private readonly bool _localityCapable;
     private readonly int _localityMask;
-    private readonly int _localityCpuShift;
+    private int _enqueueStripeMask;
+    private int _dequeueStripeMask;
+    private int _materializedStripeCount;
+    private int _elasticCollisions;
+    private int _elasticCalmWindows;
+    private int _localityCpuShift;
     private ulong _currentProducerClusters;
     private ulong _previousProducerClusters;
     private int _localityActive;
@@ -90,7 +106,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
     }
 
-    private ConcurrentPriorityQueue(ConcurrentPriorityQueueOptions<TPriority> options)
+    private ConcurrentPriorityQueue(
+        ConcurrentPriorityQueueOptions<TPriority> options,
+        int? elasticInitialOverride = null,
+        int? elasticMaxOverride = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.Capacity is <= 0)
@@ -123,45 +142,64 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             throw new ArgumentOutOfRangeException(nameof(options), "StripeAllocation is not a valid enum value.");
         }
 
-        int requestedStripes = options.StripeCount
-            ?? (options.ConcurrencyLevel is int concurrency
-                ? (int)BitOperations.RoundUpToPowerOf2((uint)(4 * Math.Clamp(concurrency, 1, 256)))
-                : s_defaultStripeCount);
-        int count = (int)BitOperations.RoundUpToPowerOf2((uint)requestedStripes);
+        int maxCount;
+        int initialCount;
+        if (elasticInitialOverride.HasValue && elasticMaxOverride.HasValue)
+        {
+            maxCount = (int)BitOperations.RoundUpToPowerOf2((uint)elasticMaxOverride.Value);
+            initialCount = Math.Min((int)BitOperations.RoundUpToPowerOf2((uint)elasticInitialOverride.Value), maxCount);
+        }
+        else if (options.StripeCount.HasValue || options.ConcurrencyLevel.HasValue)
+        {
+            int requestedStripes = options.StripeCount
+                ?? (int)BitOperations.RoundUpToPowerOf2((uint)(4 * Math.Clamp(options.ConcurrencyLevel!.Value, 1, 256)));
+            maxCount = (int)BitOperations.RoundUpToPowerOf2((uint)requestedStripes);
+            initialCount = maxCount;
+        }
+        else
+        {
+            maxCount = s_defaultMaxStripeCount;
+            initialCount = Math.Min(DefaultInitialElasticStripes, maxCount);
+        }
+
+        _isElastic = maxCount > initialCount;
+        _initialStripeMask = initialCount - 1;
+        _maxStripeMask = maxCount - 1;
+        _enqueueStripeMask = initialCount - 1;
+        _dequeueStripeMask = initialCount - 1;
+        _materializedStripeCount = initialCount;
+        _expandLock = _isElastic ? new Lock() : null;
 
         _stickiness = ValidateStickiness(options.Stickiness);
         _bufferCapacity = options.BufferCapacity is int explicitBuffer
             ? ValidateBufferCapacity(explicitBuffer)
-            : (count > 1 ? DefaultBufferCapacity : 0);
+            : (maxCount > 1 ? DefaultBufferCapacity : 0);
 
         int boundedCapacity = options.Capacity ?? -1;
         _comparer = PriorityComparerHelpers.InitializeComparer(options.Comparer);
         _boundedCapacity = boundedCapacity;
-        _subQueueMask = count - 1;
         _boundedCounter = boundedCapacity > 0 ? new int[65] : null;
 
         bool deferStripes = options.StripeAllocation == PriorityQueueStripeAllocation.Lazy;
-        if (!deferStripes && boundedCapacity / BoundedSlotCache.MinCapacityPerBucket >= count)
+        if (!deferStripes && boundedCapacity / BoundedSlotCache.MinCapacityPerBucket >= maxCount)
         {
-            _returns = new BoundedSlotCache(count);
+            _returns = new BoundedSlotCache(maxCount);
         }
 
         _localityMode = options.LocalityMode;
-        if (count >= 16 && _localityMode != PriorityQueueLocalityMode.Disabled)
+        if (maxCount >= 16 && initialCount >= 4 && _localityMode != PriorityQueueLocalityMode.Disabled)
         {
-            int logicalPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, ThreadHandle.TopologicalLogicalCpuCount));
             const int span = 4;
             _localityMask = span - 1;
-            int deltaLog2 = BitOperations.Log2((uint)count) - BitOperations.Log2((uint)logicalPow2);
-            _localityCpuShift = Math.Clamp(4 - Math.Min(deltaLog2, 2), 2, 15);
+            _localityCpuShift = ComputeLocalityCpuShift(initialCount);
             _localityCapable = _localityMode == PriorityQueueLocalityMode.Enabled || ThreadHandle.TopologicalClusterCount >= 2;
             _localityActive = _localityMode == PriorityQueueLocalityMode.Enabled ? 1 : 0;
         }
 
-        _occupancyWords = (count + 63) >> 6;
+        _occupancyWords = (maxCount + 63) >> 6;
         _occupancy = new ulong[_occupancyWords << OccupancyStrideShift];
 
-        _queues = new SubQueue<TElement, TPriority>[count];
+        _queues = new SubQueue<TElement, TPriority>[maxCount];
         if (deferStripes)
         {
             _emptyStripe = new(options.Comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
@@ -169,10 +207,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
         else
         {
-            ulong[] arena = TopSlotArena.Allocate(count, out int arenaBase);
+            ulong[] arena = TopSlotArena.Allocate(maxCount, out int arenaBase);
             _topArena = arena;
             _topArenaBase = arenaBase;
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < initialCount; i++)
             {
                 _queues[i] = new(
                     options.Comparer,
@@ -194,11 +232,25 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     public static ConcurrentPriorityQueue<TElement, TPriority> Create(ConcurrentPriorityQueueOptions<TPriority> options)
         => new(options);
 
+    internal static ConcurrentPriorityQueue<TElement, TPriority> CreateElasticForTest(
+        int initialActiveStripes,
+        int maxStripes,
+        ConcurrentPriorityQueueOptions<TPriority>? options = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(initialActiveStripes, ElasticMinMaxStripes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxStripes, initialActiveStripes);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxStripes, ElasticMaxStripesCap);
+        return new(options ?? new ConcurrentPriorityQueueOptions<TPriority>(), initialActiveStripes, maxStripes);
+    }
+
     /// <summary>Gets the maximum item count, or <see langword="null"/> for an unbounded queue.</summary>
     public int? Capacity => _boundedCapacity > 0 ? _boundedCapacity : null;
 
-    /// <summary>Gets the actual power-of-two stripe count.</summary>
-    public int StripeCount => _queues.Length;
+    /// <summary>Gets the current active power-of-two stripe count.</summary>
+    public int StripeCount => Volatile.Read(ref _enqueueStripeMask) + 1;
+
+    /// <summary>Gets the maximum power-of-two stripe capacity.</summary>
+    public int MaxStripeCount => _queues.Length;
 
     /// <summary>Gets the configured sampling stickiness.</summary>
     public int Stickiness => _stickiness;
@@ -234,6 +286,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
     /// <summary>Gets the number of sub-queues. Exposed for tests; equals <c>_queues.Length</c>.</summary>
     internal int SubQueueCountForTest => _queues.Length;
+
+    /// <summary>Gets the current dequeue horizon stripe count. Exposed for tests.</summary>
+    internal int DequeueStripeCountForTest => Volatile.Read(ref _dequeueStripeMask) + 1;
+
+    /// <summary>Gets the number of materialized stripes. Exposed for tests.</summary>
+    internal int MaterializedStripeCountForTest => Volatile.Read(ref _materializedStripeCount);
+
+    /// <summary>Gets a value indicating whether this instance uses elastic stripe sizing.</summary>
+    internal bool IsElasticForTest => _isElastic;
 
     /// <summary>Gets the resolved stickiness factor <c>s</c>. Exposed for tests.</summary>
     internal int StickinessForTest => _stickiness;
@@ -286,6 +347,127 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReadEnqueueStripeMask()
+        => _isElastic ? Volatile.Read(ref _enqueueStripeMask) : _enqueueStripeMask;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReadDequeueStripeMask()
+        => _isElastic ? Volatile.Read(ref _dequeueStripeMask) : _dequeueStripeMask;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReadLocalityCpuShift()
+        => _isElastic ? Volatile.Read(ref _localityCpuShift) : _localityCpuShift;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReadMaterializedOccupancyWords()
+        => _isElastic ? ((Volatile.Read(ref _materializedStripeCount) + 63) >> 6) : _occupancyWords;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal void RecordElasticContention()
+    {
+        int collisions = Interlocked.Increment(ref _elasticCollisions);
+        if ((collisions & ElasticExpansionCollisionMask) == 0
+            && Volatile.Read(ref _enqueueStripeMask) < _maxStripeMask)
+        {
+            TryExpandElasticHorizon();
+        }
+    }
+
+    internal void RecordElasticContentionForTest(int collisions)
+    {
+        if (!_isElastic)
+        {
+            return;
+        }
+
+        for (int i = 0; i < collisions; i++)
+        {
+            RecordElasticContention();
+        }
+    }
+
+    internal void TickElasticWindowForTest()
+    {
+        if (_isElastic)
+        {
+            OnElasticWindowTick();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal void OnElasticWindowTick()
+    {
+        int collisions = Interlocked.Exchange(ref _elasticCollisions, 0);
+        if (collisions > 0)
+        {
+            Volatile.Write(ref _elasticCalmWindows, 0);
+            return;
+        }
+
+        if (Volatile.Read(ref _enqueueStripeMask) > _initialStripeMask
+            && Interlocked.Increment(ref _elasticCalmWindows) >= ElasticCalmWindowsToContract)
+        {
+            lock (_expandLock!)
+            {
+                if (Volatile.Read(ref _elasticCollisions) == 0 && _enqueueStripeMask > _initialStripeMask)
+                {
+                    int target = (_enqueueStripeMask + 1) >> 1;
+                    Volatile.Write(ref _enqueueStripeMask, target - 1);
+                    if (_localityCapable)
+                    {
+                        Volatile.Write(ref _localityCpuShift, ComputeLocalityCpuShift(target));
+                    }
+
+                    Volatile.Write(ref _elasticCalmWindows, 0);
+                }
+            }
+        }
+
+        if (Volatile.Read(ref _dequeueStripeMask) > Volatile.Read(ref _enqueueStripeMask))
+        {
+            TryTightenDequeueHorizon();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal void TryTightenDequeueHorizon()
+    {
+        lock (_expandLock!)
+        {
+            int enqueueCount = _enqueueStripeMask + 1;
+            int dequeueCount = _dequeueStripeMask + 1;
+            if (dequeueCount > enqueueCount && !HasOccupiedStripeAbove(enqueueCount))
+            {
+                Volatile.Write(ref _dequeueStripeMask, enqueueCount - 1);
+            }
+        }
+    }
+
+    internal void ResetElasticHorizon()
+    {
+        if (!_isElastic)
+        {
+            return;
+        }
+
+        lock (_expandLock!)
+        {
+            Volatile.Write(ref _elasticCollisions, 0);
+            Volatile.Write(ref _elasticCalmWindows, 0);
+            Volatile.Write(ref _enqueueStripeMask, _initialStripeMask);
+            if (_localityCapable)
+            {
+                Volatile.Write(ref _localityCpuShift, ComputeLocalityCpuShift(_initialStripeMask + 1));
+            }
+
+            if (!HasOccupiedStripeAbove(_initialStripeMask + 1))
+            {
+                Volatile.Write(ref _dequeueStripeMask, _initialStripeMask);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ObserveProducerCluster(int clusterIndex, int opCounter)
     {
         ulong bit = 1UL << (clusterIndex & 63);
@@ -324,6 +506,100 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             Volatile.Write(ref _previousProducerClusters, 0UL);
             Volatile.Write(ref _localityActive, 0);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TryExpandElasticHorizon()
+    {
+        lock (_expandLock!)
+        {
+            int current = _enqueueStripeMask + 1;
+            if (current >= _queues.Length)
+            {
+                return;
+            }
+
+            int target = Math.Min(_queues.Length, current << 1);
+            if (_emptyStripe is null)
+            {
+                int materialized = _materializedStripeCount;
+                if (materialized < target)
+                {
+                    ulong[] arena = _topArena!;
+                    int arenaBase = _topArenaBase;
+                    for (int i = materialized; i < target; i++)
+                    {
+                        var stripe = new SubQueue<TElement, TPriority>(
+                            _comparer,
+                            i,
+                            _occupancy,
+                            _bufferCapacity,
+                            _boundedCounter,
+                            arena,
+                            arenaBase + (i << TopSlotArena.StrideShift),
+                            OccupancyStrideShift,
+                            _returns);
+                        Volatile.Write(ref _queues[i], stripe);
+                    }
+
+                    Volatile.Write(ref _materializedStripeCount, target);
+                }
+            }
+            else if (_materializedStripeCount < target)
+            {
+                Volatile.Write(ref _materializedStripeCount, target);
+            }
+
+            if (_localityCapable)
+            {
+                Volatile.Write(ref _localityCpuShift, ComputeLocalityCpuShift(target));
+            }
+
+            int newMask = target - 1;
+            if (newMask > _dequeueStripeMask)
+            {
+                Volatile.Write(ref _dequeueStripeMask, newMask);
+            }
+
+            Volatile.Write(ref _enqueueStripeMask, newMask);
+            Volatile.Write(ref _elasticCollisions, 0);
+            Volatile.Write(ref _elasticCalmWindows, 0);
+        }
+    }
+
+    private bool HasOccupiedStripeAbove(int startStripe)
+    {
+        int limit = _materializedStripeCount;
+        if (startStripe >= limit)
+        {
+            return false;
+        }
+
+        ulong[] occupancy = _occupancy;
+        int firstWord = startStripe >> 6;
+        int lastWord = (limit - 1) >> 6;
+        for (int w = firstWord; w <= lastWord; w++)
+        {
+            ulong bits = Volatile.Read(ref occupancy[w << OccupancyStrideShift]);
+            if (w == firstWord)
+            {
+                bits &= ulong.MaxValue << (startStripe & 63);
+            }
+
+            if (bits != 0UL)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int ComputeLocalityCpuShift(int stripeCount)
+    {
+        int logicalPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, ThreadHandle.TopologicalLogicalCpuCount));
+        int deltaLog2 = BitOperations.Log2((uint)stripeCount) - BitOperations.Log2((uint)logicalPow2);
+        return Math.Clamp(4 - Math.Min(deltaLog2, 2), 2, 15);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -36,6 +36,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             int cluster = handle.GetClusterIndexHint(out int op);
             ObserveProducerCluster(cluster, op);
+            if (_isElastic && (op & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+        }
+        else if (_isElastic && (handle.NextOpCounter() & LocalityWindowMask) == 0)
+        {
+            OnElasticWindowTick();
         }
 
         bool useLocality = IsLocalityActiveFast;
@@ -62,6 +70,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             int cluster = handle.GetClusterIndexHint(out int op);
             ObserveProducerCluster(cluster, op);
+            if (_isElastic && (op & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+        }
+        else if (_isElastic && (handle.NextOpCounter() & LocalityWindowMask) == 0)
+        {
+            OnElasticWindowTick();
         }
 
         bool useLocality = IsLocalityActiveFast;
@@ -153,7 +169,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         bool useLocality)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadEnqueueStripeMask();
         SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
         int offset = 0;
 
@@ -166,7 +182,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             while (true)
             {
                 int index = useLocality && misses == 0
-                    ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, mask, _localityMask, _localityCpuShift)
+                    ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, mask, _localityMask, ReadLocalityCpuShift())
                     : (int)(ThreadHandle.AdvanceSeed(ref seed) & (ulong)mask);
                 SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
                 if (stripe == emptyStripe)
@@ -178,6 +194,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 {
                     offset += pushed;
                     break;
+                }
+
+                if (_isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _enqueueStripeMask);
                 }
 
                 if ((++misses & 3) == 0)
@@ -204,7 +226,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadEnqueueStripeMask();
         SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
         int committed = 0;
 
@@ -219,7 +241,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 while (true)
                 {
                     int index = useLocality && misses == 0
-                        ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, mask, _localityMask, _localityCpuShift)
+                        ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, mask, _localityMask, ReadLocalityCpuShift())
                         : (int)(ThreadHandle.AdvanceSeed(ref seed) & (ulong)mask);
                     SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
                     if (stripe == emptyStripe)
@@ -240,6 +262,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     {
                         committed += pushed;
                         throw;
+                    }
+
+                    if (_isElastic)
+                    {
+                        RecordElasticContention();
+                        mask = Volatile.Read(ref _enqueueStripeMask);
                     }
 
                     if ((++misses & 3) == 0)
@@ -331,7 +359,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadDequeueStripeMask();
         ulong[]? arena = _topArena;
         int arenaBaseOffset = _topArenaBase;
         bool eagerStripes = _emptyStripe is null;
@@ -353,7 +381,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
                 else if (useLocality && round == 0)
                 {
-                    ThreadHandle.NextLocalityTwoDistinct(ref seed, topoRank, mask, _localityMask, _localityCpuShift, out i, out j);
+                    ThreadHandle.NextLocalityTwoDistinct(ref seed, topoRank, mask, _localityMask, ReadLocalityCpuShift(), out i, out j);
                 }
                 else
                 {
@@ -418,10 +446,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
 
                 SubQueue<TElement, TPriority> chosen = eagerStripes ? queues[chosenIndex] : Volatile.Read(ref queues[chosenIndex]);
-                if (chosen.TryLockedPopBatch(destination.Slice(totalPopped, sliceCap), hasBound, bound, ref totalPopped) == SubQueuePopStatus.Success)
+                SubQueuePopStatus popStatus = chosen.TryLockedPopBatch(destination.Slice(totalPopped, sliceCap), hasBound, bound, ref totalPopped);
+                if (popStatus == SubQueuePopStatus.Success)
                 {
                     roundMadeProgress = true;
                     break;
+                }
+
+                if (popStatus == SubQueuePopStatus.Contended && _isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _dequeueStripeMask);
                 }
             }
 
@@ -440,6 +475,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         if (totalPopped > 0)
         {
             return totalPopped;
+        }
+
+        if (_isElastic && Volatile.Read(ref _dequeueStripeMask) > Volatile.Read(ref _enqueueStripeMask))
+        {
+            TryTightenDequeueHorizon();
         }
 
         if (TryDequeueVerificationScan(out TElement? scanElem, out TPriority? scanPrio))

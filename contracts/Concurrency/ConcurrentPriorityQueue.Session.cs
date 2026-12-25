@@ -34,9 +34,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         private int _clusterIndex;
         private int _ops;
         private int _stuckEnqIndex;
+        private int _stuckEnqMask;
         private int _stuckEnqRemaining;
         private int _stuckDeqI;
         private int _stuckDeqJ;
+        private int _stuckDeqMask;
         private int _stuckDeqRemaining;
 
         internal WorkerSession(ConcurrentPriorityQueue<TElement, TPriority> queue)
@@ -71,18 +73,31 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
 
                 q.ObserveProducerCluster(_clusterIndex, op);
+                if (q._isElastic && (op & LocalityWindowMask) == 0)
+                {
+                    q.OnElasticWindowTick();
+                }
+            }
+            else if (q._isElastic && (_ops++ & LocalityWindowMask) == 0)
+            {
+                q.OnElasticWindowTick();
             }
 
             bool useLocality = q.IsLocalityActiveFast;
             if (q._boundedCapacity <= 0 && q._emptyStripe is null && q._stickiness == 1)
             {
-                int mask = q._subQueueMask;
+                int mask = q.ReadEnqueueStripeMask();
                 int idx = useLocality
-                    ? NextLocalityEnqueueIndex(mask, q._localityMask, q._localityCpuShift)
+                    ? NextLocalityEnqueueIndex(mask, q._localityMask, q.ReadLocalityCpuShift())
                     : (int)(ThreadHandle.AdvanceSeed(ref _seed) & (ulong)mask);
                 if (q._queues[idx].TryLockedPush(element, priority))
                 {
                     return true;
+                }
+
+                if (q._isElastic)
+                {
+                    q.RecordElasticContention();
                 }
             }
 
@@ -95,7 +110,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             ConcurrentPriorityQueue<TElement, TPriority> q = _queue ?? ThrowUninitialized();
             SubQueue<TElement, TPriority>[] queues = q._queues;
-            int mask = q._subQueueMask;
+            int mask = q.ReadDequeueStripeMask();
             int stickiness = q._stickiness;
             ulong[]? arena = q._topArena;
             bool useLocality = q.IsLocalityActiveFast;
@@ -108,9 +123,19 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 {
                     SampleDequeuePair(q, mask, stickiness, useLocality, round, out i, out int j);
                     int chosenIndex = q.SelectArenaChoice(ref arenaBase, i, j);
-                    if (chosenIndex >= 0 && queues[chosenIndex].TryLockedPop(out element, out priority) == SubQueuePopStatus.Success)
+                    if (chosenIndex >= 0)
                     {
-                        return true;
+                        SubQueuePopStatus popStatus = queues[chosenIndex].TryLockedPop(out element, out priority);
+                        if (popStatus == SubQueuePopStatus.Success)
+                        {
+                            return true;
+                        }
+
+                        if (popStatus == SubQueuePopStatus.Contended && q._isElastic)
+                        {
+                            q.RecordElasticContention();
+                            mask = Volatile.Read(ref q._dequeueStripeMask);
+                        }
                     }
 
                     if (stickiness > 1)
@@ -173,9 +198,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 RefreshProcessorId();
             }
 
-            if (observeProducer && q.IsAutoLocalityEnabled)
+            if (observeProducer)
             {
-                q.ObserveProducerCluster(_clusterIndex, op);
+                if (q.IsAutoLocalityEnabled)
+                {
+                    q.ObserveProducerCluster(_clusterIndex, op);
+                }
+
+                if (q._isElastic && (op & LocalityWindowMask) == 0)
+                {
+                    q.OnElasticWindowTick();
+                }
             }
 
             return _cpuId;
@@ -200,7 +233,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 if (useLocality && round == 0)
                 {
-                    NextLocalityTwoDistinct(mask, q._localityMask, q._localityCpuShift, out i, out j);
+                    NextLocalityTwoDistinct(mask, q._localityMask, q.ReadLocalityCpuShift(), out i, out j);
                 }
                 else
                 {
@@ -209,7 +242,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
             else if (useLocality && round == 0)
             {
-                NextStickyLocalityPair(mask, q._localityMask, q._localityCpuShift, stickiness, out i, out j);
+                NextStickyLocalityPair(mask, q._localityMask, q.ReadLocalityCpuShift(), stickiness, out i, out j);
             }
             else
             {
@@ -225,7 +258,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             [MaybeNullWhen(false)] out TPriority priority)
         {
             SubQueue<TElement, TPriority>[] queues = q._queues;
-            int mask = q._subQueueMask;
+            int mask = q.ReadDequeueStripeMask();
             int stickiness = q._stickiness;
             bool eagerStripes = q._emptyStripe is null;
             int i = 0;
@@ -236,9 +269,19 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
                 SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
                 int chosenIndex = q.SelectStripeChoice(qI, qJ, i, j);
-                if (chosenIndex >= 0 && (chosenIndex == i ? qI : qJ).TryLockedPop(out element, out priority) == SubQueuePopStatus.Success)
+                if (chosenIndex >= 0)
                 {
-                    return true;
+                    SubQueuePopStatus popStatus = (chosenIndex == i ? qI : qJ).TryLockedPop(out element, out priority);
+                    if (popStatus == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+
+                    if (popStatus == SubQueuePopStatus.Contended && q._isElastic)
+                    {
+                        q.RecordElasticContention();
+                        mask = Volatile.Read(ref q._dequeueStripeMask);
+                    }
                 }
 
                 if (stickiness > 1)
@@ -264,7 +307,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             SubQueue<TElement, TPriority>[] queues = q._queues;
             SubQueue<TElement, TPriority>? emptyStripe = q._emptyStripe;
-            int mask = q._subQueueMask;
+            int mask = q.ReadEnqueueStripeMask();
             int stickiness = q._stickiness;
             int misses = 0;
 
@@ -281,6 +324,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                             return true;
                         }
 
+                        if (q._isElastic)
+                        {
+                            q.RecordElasticContention();
+                            mask = Volatile.Read(ref q._enqueueStripeMask);
+                        }
+
                         if ((++misses & 3) == 0)
                         {
                             Thread.SpinWait(1);
@@ -291,7 +340,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 while (true)
                 {
                     int idx = useLocality && misses == 0
-                        ? NextStickyLocalityIndex(mask, q._localityMask, q._localityCpuShift, stickiness)
+                        ? NextStickyLocalityIndex(mask, q._localityMask, q.ReadLocalityCpuShift(), stickiness)
                         : NextStickyIndex(mask, stickiness);
                     if (queues[idx].TryLockedPush(element, priority))
                     {
@@ -299,6 +348,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     }
 
                     _stuckEnqRemaining = 0;
+                    if (q._isElastic)
+                    {
+                        q.RecordElasticContention();
+                        mask = Volatile.Read(ref q._enqueueStripeMask);
+                    }
+
                     if ((++misses & 3) == 0)
                     {
                         Thread.SpinWait(1);
@@ -310,10 +365,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 int idx = stickiness == 1
                     ? (useLocality && misses == 0
-                        ? NextLocalityEnqueueIndex(mask, q._localityMask, q._localityCpuShift)
+                        ? NextLocalityEnqueueIndex(mask, q._localityMask, q.ReadLocalityCpuShift())
                         : (int)(ThreadHandle.AdvanceSeed(ref _seed) & (ulong)mask))
                     : (useLocality && misses == 0
-                        ? NextStickyLocalityIndex(mask, q._localityMask, q._localityCpuShift, stickiness)
+                        ? NextStickyLocalityIndex(mask, q._localityMask, q.ReadLocalityCpuShift(), stickiness)
                         : NextStickyIndex(mask, stickiness));
                 SubQueue<TElement, TPriority> stripe = Volatile.Read(ref queues[idx]);
                 if (stripe == emptyStripe)
@@ -331,6 +386,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     _stuckEnqRemaining = 0;
                 }
 
+                if (q._isElastic)
+                {
+                    q.RecordElasticContention();
+                    mask = Volatile.Read(ref q._enqueueStripeMask);
+                }
+
                 if ((++misses & 3) == 0)
                 {
                     Thread.SpinWait(1);
@@ -346,11 +407,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             SubQueue<TElement, TPriority>[] queues = q._queues;
             SubQueue<TElement, TPriority>? emptyStripe = q._emptyStripe;
-            int mask = q._subQueueMask;
+            int mask = q.ReadEnqueueStripeMask();
             int stickiness = q._stickiness;
             int idx = stickiness == 1
-                ? (useLocality ? NextLocalityEnqueueIndex(mask, q._localityMask, q._localityCpuShift) : (int)(ThreadHandle.AdvanceSeed(ref _seed) & (ulong)mask))
-                : (useLocality ? NextStickyLocalityIndex(mask, q._localityMask, q._localityCpuShift, stickiness) : NextStickyIndex(mask, stickiness));
+                ? (useLocality ? NextLocalityEnqueueIndex(mask, q._localityMask, q.ReadLocalityCpuShift()) : (int)(ThreadHandle.AdvanceSeed(ref _seed) & (ulong)mask))
+                : (useLocality ? NextStickyLocalityIndex(mask, q._localityMask, q.ReadLocalityCpuShift(), stickiness) : NextStickyIndex(mask, stickiness));
             if ((q._returns is null || !q._returns.TryTake(1)) && q.ReserveBulkBoundedSlots(1, requireAll: true) == 0)
             {
                 return false;
@@ -374,6 +435,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     if (stickiness > 1)
                     {
                         _stuckEnqRemaining = 0;
+                    }
+
+                    if (q._isElastic)
+                    {
+                        q.RecordElasticContention();
+                        mask = Volatile.Read(ref q._enqueueStripeMask);
                     }
 
                     idx = stickiness == 1
@@ -422,13 +489,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int NextStickyIndex(int mask, int stickiness)
         {
-            if (_stuckEnqRemaining > 0)
+            if (_stuckEnqRemaining > 0 && _stuckEnqMask == mask)
             {
                 _stuckEnqRemaining--;
                 return _stuckEnqIndex;
             }
 
             _stuckEnqIndex = (int)(ThreadHandle.AdvanceSeed(ref _seed) & (ulong)mask);
+            _stuckEnqMask = mask;
             _stuckEnqRemaining = stickiness - 1;
             return _stuckEnqIndex;
         }
@@ -436,13 +504,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int NextStickyLocalityIndex(int mask, int localMask, int cpuShift, int stickiness)
         {
-            if (_stuckEnqRemaining > 0)
+            if (_stuckEnqRemaining > 0 && _stuckEnqMask == mask)
             {
                 _stuckEnqRemaining--;
                 return _stuckEnqIndex;
             }
 
             _stuckEnqIndex = NextLocalityEnqueueIndex(mask, localMask, cpuShift);
+            _stuckEnqMask = mask;
             _stuckEnqRemaining = stickiness - 1;
             return _stuckEnqIndex;
         }
@@ -450,7 +519,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void NextStickyPair(int mask, int stickiness, out int i, out int j)
         {
-            if (_stuckDeqRemaining > 0)
+            if (_stuckDeqRemaining > 0 && _stuckDeqMask == mask)
             {
                 _stuckDeqRemaining--;
                 i = _stuckDeqI;
@@ -461,13 +530,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             NextTwoDistinct(mask, out i, out j);
             _stuckDeqI = i;
             _stuckDeqJ = j;
+            _stuckDeqMask = mask;
             _stuckDeqRemaining = stickiness - 1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void NextStickyLocalityPair(int mask, int localMask, int cpuShift, int stickiness, out int i, out int j)
         {
-            if (_stuckDeqRemaining > 0)
+            if (_stuckDeqRemaining > 0 && _stuckDeqMask == mask)
             {
                 _stuckDeqRemaining--;
                 i = _stuckDeqI;
@@ -478,6 +548,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             NextLocalityTwoDistinct(mask, localMask, cpuShift, out i, out j);
             _stuckDeqI = i;
             _stuckDeqJ = j;
+            _stuckDeqMask = mask;
             _stuckDeqRemaining = stickiness - 1;
         }
 

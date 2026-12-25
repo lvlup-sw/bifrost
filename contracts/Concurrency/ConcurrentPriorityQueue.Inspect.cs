@@ -159,7 +159,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     public bool TryDequeueBestObserved([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
-        bool eager = _emptyStripe is null;
+        bool readVolatile = _emptyStripe is not null || _isElastic;
 
         for (int attempt = 0; attempt < DequeueMinRetryLimit; attempt++)
         {
@@ -169,7 +169,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 break;
             }
 
-            SubQueue<TElement, TPriority> subQueue = eager ? queues[winner] : Volatile.Read(ref queues[winner]);
+            SubQueue<TElement, TPriority> subQueue = readVolatile ? Volatile.Read(ref queues[winner]) : queues[winner];
 
             if (!subQueue.TryEnterLock())
             {
@@ -206,11 +206,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private bool TryScanForMinimum(out int winner, out TPriority minimum)
     {
         ulong[] occupancy = _occupancy;
-        int wordCount = _occupancyWords;
+        int wordCount = ReadMaterializedOccupancyWords();
         SubQueue<TElement, TPriority>[] queues = _queues;
         ulong[]? arena = _topArena;
         int arenaBaseOffset = _topArenaBase;
-        bool eager = _emptyStripe is null;
+        bool readVolatile = _emptyStripe is not null || _isElastic;
 
         winner = -1;
         minimum = default!;
@@ -240,7 +240,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
                 else
                 {
-                    SubQueue<TElement, TPriority> sq = eager ? queues[i] : Volatile.Read(ref queues[i]);
+                    SubQueue<TElement, TPriority> sq = readVolatile ? Volatile.Read(ref queues[i]) : queues[i];
                     if (!sq.TryReadTop(out top, out empty) || empty)
                     {
                         continue;
@@ -269,11 +269,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private int ScanMinAndRunnerUp(out bool hasRunnerUp, out TPriority runnerUp)
     {
         ulong[] occupancy = _occupancy;
-        int wordCount = _occupancyWords;
+        int wordCount = ReadMaterializedOccupancyWords();
         SubQueue<TElement, TPriority>[] queues = _queues;
         ulong[]? arena = _topArena;
         int arenaBaseOffset = _topArenaBase;
-        bool eager = _emptyStripe is null;
+        bool readVolatile = _emptyStripe is not null || _isElastic;
 
         int winner = -1;
         TPriority minimum = default!;
@@ -304,7 +304,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
                 else
                 {
-                    SubQueue<TElement, TPriority> sq = eager ? queues[i] : Volatile.Read(ref queues[i]);
+                    SubQueue<TElement, TPriority> sq = readVolatile ? Volatile.Read(ref queues[i]) : queues[i];
                     if (!sq.TryReadTop(out top, out empty) || empty)
                     {
                         continue;

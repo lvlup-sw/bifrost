@@ -168,6 +168,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             return true;
         }
 
+        if (_isElastic && Volatile.Read(ref _dequeueStripeMask) > Volatile.Read(ref _enqueueStripeMask))
+        {
+            TryTightenDequeueHorizon();
+        }
+
         return TryDequeueVerificationScan(out element, out priority);
     }
 
@@ -185,7 +190,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadDequeueStripeMask();
         ThreadHandle handle = ThreadHandle.Current;
         int stickiness = _stickiness;
         ulong[]? arena = _topArena;
@@ -212,9 +217,19 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
 
                 int chosenIndex = SelectArenaChoice(ref arenaBase, i, j);
-                if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
+                if (chosenIndex >= 0)
                 {
-                    return true;
+                    SubQueuePopStatus popStatus = TryPopStripe(queues[chosenIndex], out element, out priority);
+                    if (popStatus == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+
+                    if (popStatus == SubQueuePopStatus.Contended && _isElastic)
+                    {
+                        RecordElasticContention();
+                        mask = Volatile.Read(ref _dequeueStripeMask);
+                    }
                 }
 
                 if (stickiness > 1)
@@ -247,9 +262,19 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
             SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
             int chosenIndex = SelectStripeChoice(qI, qJ, i, j);
-            if (chosenIndex >= 0 && TryPopStripe(chosenIndex == i ? qI : qJ, out element, out priority) == SubQueuePopStatus.Success)
+            if (chosenIndex >= 0)
             {
-                return true;
+                SubQueuePopStatus popStatus = TryPopStripe(chosenIndex == i ? qI : qJ, out element, out priority);
+                if (popStatus == SubQueuePopStatus.Success)
+                {
+                    return true;
+                }
+
+                if (popStatus == SubQueuePopStatus.Contended && _isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _dequeueStripeMask);
+                }
             }
 
             if (stickiness > 1)
@@ -265,12 +290,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private bool TryDequeueLocality([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadDequeueStripeMask();
         ThreadHandle handle = ThreadHandle.Current;
         int stickiness = _stickiness;
         ulong[]? arena = _topArena;
         int localMask = _localityMask;
-        int cpuShift = _localityCpuShift;
+        int cpuShift = ReadLocalityCpuShift();
         int i = 0;
 
         if (TopSlot<TPriority>.UsesInline && arena is not null)
@@ -300,9 +325,20 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
 
                 int chosenIndex = SelectArenaChoice(ref arenaBase, i, j);
-                if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
+                if (chosenIndex >= 0)
                 {
-                    return true;
+                    SubQueuePopStatus popStatus = TryPopStripe(queues[chosenIndex], out element, out priority);
+                    if (popStatus == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+
+                    if (popStatus == SubQueuePopStatus.Contended && _isElastic)
+                    {
+                        RecordElasticContention();
+                        mask = Volatile.Read(ref _dequeueStripeMask);
+                        cpuShift = Volatile.Read(ref _localityCpuShift);
+                    }
                 }
 
                 if (stickiness > 1)
@@ -341,9 +377,20 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
             SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
             int chosenIndex = SelectStripeChoice(qI, qJ, i, j);
-            if (chosenIndex >= 0 && TryPopStripe(chosenIndex == i ? qI : qJ, out element, out priority) == SubQueuePopStatus.Success)
+            if (chosenIndex >= 0)
             {
-                return true;
+                SubQueuePopStatus popStatus = TryPopStripe(chosenIndex == i ? qI : qJ, out element, out priority);
+                if (popStatus == SubQueuePopStatus.Success)
+                {
+                    return true;
+                }
+
+                if (popStatus == SubQueuePopStatus.Contended && _isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _dequeueStripeMask);
+                    cpuShift = Volatile.Read(ref _localityCpuShift);
+                }
             }
 
             if (stickiness > 1)
@@ -360,7 +407,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         ref ulong first = ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift);
         ref ulong second = ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift);
-        if (TopSlot<TPriority>.UsesPacked32)
+        if (TopSlot<TPriority>.UsesInline && TopSlot<TPriority>.UsesPacked32)
         {
             ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
             ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
@@ -438,7 +485,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private bool TryRouteViaOccupancy(int startStripe, [MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
         ulong[] occupancy = _occupancy;
-        int wordCount = _occupancyWords;
+        int wordCount = ReadMaterializedOccupancyWords();
         int wordMask = wordCount - 1;
         int startWord = (startStripe >> 6) & wordMask;
         int startBit = startStripe & 63;
@@ -527,22 +574,37 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         ulong[]? topArena = _topArena;
         int topArenaBase = _topArenaBase;
         SpinWait spinner = default;
+        int initialScanCount = _isElastic ? Volatile.Read(ref _materializedStripeCount) : queues.Length;
+        int stackCap = Math.Min(initialScanCount, 256);
+        Span<ulong> stackVersions = stackalloc ulong[stackCap];
         ulong[]? rentedVersions = null;
-        Span<ulong> versions = queues.Length <= 256
-            ? stackalloc ulong[queues.Length]
-            : (rentedVersions = ArrayPool<ulong>.Shared.Rent(queues.Length)).AsSpan(0, queues.Length);
 
         try
         {
         while (true)
         {
+            int scanCount = _isElastic ? Volatile.Read(ref _materializedStripeCount) : queues.Length;
+            if (scanCount > stackVersions.Length && (rentedVersions is null || rentedVersions.Length < scanCount))
+            {
+                if (rentedVersions is not null)
+                {
+                    ArrayPool<ulong>.Shared.Return(rentedVersions);
+                }
+
+                rentedVersions = ArrayPool<ulong>.Shared.Rent(scanCount);
+            }
+
+            Span<ulong> versions = scanCount <= stackVersions.Length
+                ? stackVersions.Slice(0, scanCount)
+                : rentedVersions.AsSpan(0, scanCount);
+
             int emptyObserved = 0;
             bool passVoided = false;
 
             if (topArena is not null && this.DebugBeforeVerificationIndex is null)
             {
                 ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(topArena), topArenaBase);
-                for (int index = 0; index < queues.Length; index++)
+                for (int index = 0; index < scanCount; index++)
                 {
                     ulong obs = Volatile.Read(ref Unsafe.Add(ref arenaBase, index << TopSlotArena.StrideShift));
                     if ((obs & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit)
@@ -571,7 +633,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
             else
             {
-                for (int index = 0; index < queues.Length; index++)
+                for (int index = 0; index < scanCount; index++)
                 {
                     this.DebugBeforeVerificationIndex?.Invoke(index);
 
@@ -600,9 +662,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
             }
 
-            if (!passVoided && ConfirmEmptySnapshot(queues, topArena, topArenaBase, versions))
+            if (!passVoided && ConfirmEmptySnapshot(queues, topArena, topArenaBase, scanCount, versions))
             {
-                Debug.Assert(emptyObserved == queues.Length, "A non-voided pass must have observed every sub-queue empty.");
+                Debug.Assert(emptyObserved == scanCount, "A non-voided pass must have observed every sub-queue empty.");
                 _debugLastFalseScanEmptyObservations = emptyObserved;
                 element = default;
                 priority = default;
@@ -622,20 +684,22 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     }
 
     /// <summary>
-    /// Confirms that every stripe still holds the exact even, empty seqlock version recorded during Pass 1,
-    /// proving that all stripes were simultaneously empty at the boundary between Pass 1 and Pass 2.
+    /// Confirms that every materialized stripe still holds the exact even, empty seqlock version recorded
+    /// during Pass 1 and that no new stripes were materialized mid-scan, proving that all stripes were
+    /// simultaneously empty at the boundary between Pass 1 and Pass 2.
     /// </summary>
-    private static bool ConfirmEmptySnapshot(
+    private bool ConfirmEmptySnapshot(
         SubQueue<TElement, TPriority>[] queues,
         ulong[]? topArena,
         int topArenaBase,
+        int scanCount,
         ReadOnlySpan<ulong> versions)
     {
         if (topArena is not null)
         {
             ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(topArena), topArenaBase);
             ref ulong expectedBase = ref MemoryMarshal.GetReference(versions);
-            for (int index = 0; index < queues.Length; index++)
+            for (int index = 0; index < scanCount; index++)
             {
                 if (Volatile.Read(ref Unsafe.Add(ref arenaBase, index << TopSlotArena.StrideShift))
                     != Unsafe.Add(ref expectedBase, index))
@@ -644,10 +708,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
             }
 
-            return true;
+            return !_isElastic || Volatile.Read(ref _materializedStripeCount) == scanCount;
         }
 
-        for (int index = 0; index < queues.Length; index++)
+        for (int index = 0; index < scanCount; index++)
         {
             if (!Volatile.Read(ref queues[index]).TryReadStableObservation(out ulong version, out bool empty)
                 || !empty
@@ -657,7 +721,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
         }
 
-        return true;
+        return !_isElastic || Volatile.Read(ref _materializedStripeCount) == scanCount;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -666,11 +730,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private SubQueuePopStatus TryPopFrom(int index, out TElement element, out TPriority priority)
-        => (_emptyStripe is null ? _queues[index] : Volatile.Read(ref _queues[index])).TryLockedPop(out element, out priority);
+        => (_emptyStripe is null && !_isElastic ? _queues[index] : Volatile.Read(ref _queues[index])).TryLockedPop(out element, out priority);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private SubQueuePopStatus TryPopFrom(int index, out TElement element, out TPriority priority, out ulong emptyVersion)
-        => (_emptyStripe is null ? _queues[index] : Volatile.Read(ref _queues[index])).TryLockedPop(out element, out priority, out emptyVersion);
+        => (_emptyStripe is null && !_isElastic ? _queues[index] : Volatile.Read(ref _queues[index])).TryLockedPop(out element, out priority, out emptyVersion);
 
     /// <summary>
     /// Compares two priorities through the dual path: the devirtualized

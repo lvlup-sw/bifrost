@@ -128,14 +128,27 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             int cluster = handle.GetClusterIndexHint(out int op);
             ObserveProducerCluster(cluster, op);
+            if (_isElastic && (op & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+        }
+        else if (_isElastic && (handle.NextOpCounter() & LocalityWindowMask) == 0)
+        {
+            OnElasticWindowTick();
         }
 
         bool useLocality = IsLocalityActiveFast;
         if (_boundedCapacity <= 0 && _emptyStripe is null && _stickiness == 1 && !useLocality)
         {
-            if (_queues[handle.NextIndex(_subQueueMask)].TryLockedPush(element, priority))
+            if (_queues[handle.NextIndex(ReadEnqueueStripeMask())].TryLockedPush(element, priority))
             {
                 return true;
+            }
+
+            if (_isElastic)
+            {
+                RecordElasticContention();
             }
         }
 
@@ -146,7 +159,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private bool EnqueueCoreSlow(ThreadHandle handle, TElement element, TPriority priority, bool useLocality)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadEnqueueStripeMask();
         int stickiness = _stickiness;
         SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
 
@@ -161,10 +174,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 if (useLocality)
                 {
-                    int localIdx = handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift);
+                    int localIdx = handle.NextLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift());
                     if (queues[localIdx].TryLockedPush(element, priority))
                     {
                         return true;
+                    }
+
+                    if (_isElastic)
+                    {
+                        RecordElasticContention();
+                        mask = Volatile.Read(ref _enqueueStripeMask);
                     }
                 }
 
@@ -174,6 +193,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     if (queues[handle.NextIndex(mask)].TryLockedPush(element, priority))
                     {
                         return true;
+                    }
+
+                    if (_isElastic)
+                    {
+                        RecordElasticContention();
+                        mask = Volatile.Read(ref _enqueueStripeMask);
                     }
 
                     if ((++misses & 3) == 0)
@@ -187,7 +212,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             while (true)
             {
                 int idx = useLocality && stickyMisses == 0
-                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift, stickiness)
+                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift(), stickiness)
                     : handle.NextStickyIndex(mask, stickiness);
                 if (queues[idx].TryLockedPush(element, priority))
                 {
@@ -195,6 +220,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 }
 
                 handle.ResetStickyEnqueue();
+                if (_isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _enqueueStripeMask);
+                }
+
                 if ((++stickyMisses & 3) == 0)
                 {
                     Thread.SpinWait(1);
@@ -207,10 +238,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         {
             int index = stickiness == 1
                 ? (useLocality && deferredMisses == 0
-                    ? handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift)
+                    ? handle.NextLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift())
                     : handle.NextIndex(mask))
                 : (useLocality && deferredMisses == 0
-                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift, stickiness)
+                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift(), stickiness)
                     : handle.NextStickyIndex(mask, stickiness));
             var stripe = Volatile.Read(ref queues[index]);
             if (stripe == emptyStripe)
@@ -228,6 +259,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 handle.ResetStickyEnqueue();
             }
 
+            if (_isElastic)
+            {
+                RecordElasticContention();
+                mask = Volatile.Read(ref _enqueueStripeMask);
+            }
+
             deferredMisses++;
         }
     }
@@ -243,8 +280,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         bool useLocality)
     {
         int index = stickiness == 1
-            ? (useLocality ? handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift) : handle.NextIndex(mask))
-            : (useLocality ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift, stickiness) : handle.NextStickyIndex(mask, stickiness));
+            ? (useLocality ? handle.NextLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift()) : handle.NextIndex(mask))
+            : (useLocality ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift(), stickiness) : handle.NextStickyIndex(mask, stickiness));
         if ((_returns is null || !_returns.TryTake(1)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
         {
             return false;
@@ -268,6 +305,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 if (stickiness > 1)
                 {
                     handle.ResetStickyEnqueue();
+                }
+
+                if (_isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _enqueueStripeMask);
                 }
 
                 index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);

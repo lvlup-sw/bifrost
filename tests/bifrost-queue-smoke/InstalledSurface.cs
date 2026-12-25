@@ -11,9 +11,11 @@ internal static class InstalledSurface
         };
         var queue = ConcurrentPriorityQueue<string, int>.Create(options);
         Check(queue.Capacity == options.Capacity && queue.StripeCount == options.StripeCount &&
+            queue.MaxStripeCount == options.StripeCount &&
             queue.Stickiness == options.Stickiness && queue.BufferCapacity == options.BufferCapacity &&
             ReferenceEquals(queue.Comparer, options.Comparer), "configuration");
-        Check(new ConcurrentPriorityQueue<string, int>().IsEmpty, "default construction");
+        var defaultQueue = new ConcurrentPriorityQueue<string, int>();
+        Check(defaultQueue.IsEmpty && defaultQueue.StripeCount <= defaultQueue.MaxStripeCount, "default construction");
         var ordered = new ConcurrentPriorityQueue<string, int>(comparer);
         ordered.Enqueue("lower", 1);
         ordered.Enqueue("higher", 2);

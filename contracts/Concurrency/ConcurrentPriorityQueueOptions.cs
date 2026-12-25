@@ -47,15 +47,17 @@ public sealed class ConcurrentPriorityQueueOptions<TPriority>
 
     /// <summary>
     /// Gets the expected number of concurrent producers and consumers accessing this queue.
-    /// Resolved to <c>RoundUpToPowerOf2(4 × ConcurrencyLevel)</c> stripes. Mutually exclusive with
-    /// <see cref="StripeCount"/>. When both are <see langword="null"/>, defaults to
-    /// <c>Math.Clamp(Environment.ProcessorCount, 1, 32)</c>.
+    /// Resolved to a fixed <c>RoundUpToPowerOf2(4 × ConcurrencyLevel)</c> stripe count. Mutually
+    /// exclusive with <see cref="StripeCount"/>. When both are <see langword="null"/>, the queue
+    /// uses elastic sizing that starts at up to <c>16</c> active stripes and expands up to
+    /// <c>RoundUpToPowerOf2(4 × Environment.ProcessorCount)</c> (capped at <c>1024</c>) under lock
+    /// contention, contracting back when contention subsides.
     /// </summary>
     public int? ConcurrencyLevel { get; init; }
 
     /// <summary>
-    /// Gets an explicit stripe count override (rounded up to a power of two). Mutually exclusive with
-    /// <see cref="ConcurrencyLevel"/>.
+    /// Gets an explicit fixed stripe count override (rounded up to a power of two). Mutually
+    /// exclusive with <see cref="ConcurrencyLevel"/>.
     /// </summary>
     public int? StripeCount { get; init; }
 

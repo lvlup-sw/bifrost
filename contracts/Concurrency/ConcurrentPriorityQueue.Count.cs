@@ -51,9 +51,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         get
         {
             ulong[] occupancy = _occupancy;
-            int wordCount = _occupancyWords;
+            int wordCount = ReadMaterializedOccupancyWords();
             SubQueue<TElement, TPriority>[] queues = _queues;
-            bool eager = _emptyStripe is null;
+            bool readVolatile = _emptyStripe is not null || _isElastic;
             long sum = 0;
 
             for (int w = 0; w < wordCount; w++)
@@ -63,7 +63,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 while (bits != 0)
                 {
                     int idx = wordBase + BitOperations.TrailingZeroCount(bits);
-                    var stripe = eager ? queues[idx] : Volatile.Read(ref queues[idx]);
+                    var stripe = readVolatile ? Volatile.Read(ref queues[idx]) : queues[idx];
                     sum += stripe.VolatileCount;
                     bits &= bits - 1;
                 }
@@ -101,9 +101,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         get
         {
             ulong[] occupancy = _occupancy;
-            int wordCount = _occupancyWords;
+            int wordCount = ReadMaterializedOccupancyWords();
             SubQueue<TElement, TPriority>[] queues = _queues;
-            bool eager = _emptyStripe is null;
+            bool readVolatile = _emptyStripe is not null || _isElastic;
 
             for (int w = 0; w < wordCount; w++)
             {
@@ -112,7 +112,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 while (bits != 0)
                 {
                     int idx = wordBase + BitOperations.TrailingZeroCount(bits);
-                    var stripe = eager ? queues[idx] : Volatile.Read(ref queues[idx]);
+                    var stripe = readVolatile ? Volatile.Read(ref queues[idx]) : queues[idx];
                     if (stripe.VolatileCount != 0)
                     {
                         return false;

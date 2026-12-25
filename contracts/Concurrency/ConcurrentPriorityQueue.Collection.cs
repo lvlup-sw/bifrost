@@ -75,10 +75,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         long hint = Count;
         int capacityHint = hint <= 0 ? 0 : hint >= int.MaxValue ? int.MaxValue : (int)hint;
         var buffer = new List<(TElement Element, TPriority Priority)>(capacityHint);
+        int limit = _isElastic ? Volatile.Read(ref _materializedStripeCount) : _queues.Length;
+        bool readVolatile = _emptyStripe is not null || _isElastic;
 
-        for (int i = 0; i < _queues.Length; i++)
+        for (int i = 0; i < limit; i++)
         {
-            var t = _emptyStripe is null ? _queues[i] : Volatile.Read(ref _queues[i]);
+            var t = readVolatile ? Volatile.Read(ref _queues[i]) : _queues[i];
             if (t != _emptyStripe)
             {
                 t.SnapshotTo(buffer);
@@ -115,9 +117,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </remarks>
     public void Clear()
     {
-        for (int i = 0; i < _queues.Length; i++)
+        int limit = _isElastic ? Volatile.Read(ref _materializedStripeCount) : _queues.Length;
+        bool readVolatile = _emptyStripe is not null || _isElastic;
+        for (int i = 0; i < limit; i++)
         {
-            var t = _emptyStripe is null ? _queues[i] : Volatile.Read(ref _queues[i]);
+            var t = readVolatile ? Volatile.Read(ref _queues[i]) : _queues[i];
             if (t != _emptyStripe)
             {
                 t.LockedClear();
@@ -125,6 +129,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         ResetLocalityWindow();
+        ResetElasticHorizon();
     }
 
     /// <summary>
