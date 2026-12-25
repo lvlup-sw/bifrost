@@ -1913,7 +1913,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     /// <summary>
     /// A carried step whose admission window passes before any grant has a recovery path (U-12, DR-8), and its pending row
-    /// does not stay in the pool. The carrier pool has one place and an admission window of two seconds. Run A takes the
+    /// does not stay in the pool. The carrier pool has one place and an admission window of four seconds. Run A takes the
     /// place, and its step waits in its handler. Run B commits its carried step into the pool, so its intent and pending row
     /// wait. The case waits until the database clock passes the deadline of that row, an observed fact, and runs one pass of
     /// the deadline sweeper. Not cancelled: run B ends with the planned <c>DeadlineElapsed</c> continuation (Failed), its
@@ -1940,7 +1940,7 @@ public sealed partial class WorkflowCoordinatorTests
         string schema = "p" + Guid.NewGuid().ToString("N");
         string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         string tenant = "t" + Guid.NewGuid().ToString("N");
-        var carrierLimits = new AllocationLimits { Pool = 1, PerTenant = 1, MaximumAdmissionWindow = TimeSpan.FromSeconds(2) };
+        var carrierLimits = new AllocationLimits { Pool = 1, PerTenant = 1, MaximumAdmissionWindow = TimeSpan.FromSeconds(4) };
         var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int carriedSteps = 0;
@@ -1971,10 +1971,11 @@ public sealed partial class WorkflowCoordinatorTests
             string carrierPool = host.PhysicalPool + "c";
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
             sweeper.KernelCarriersLeftAlone = broken;
+            await host.Services.GetRequiredService<EmbeddedWorkflowKernelService>().WaitForIdleAsync(ct);
             var runA = host.NewRun(tenant);
             var runB = host.NewRun(tenant);
             await Assert.That(await host.Coordinator.StartAsync(runA, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            await held.Task.WaitAsync(ct);
+            await held.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(15)), ct);
             await Assert.That(await host.Coordinator.StartAsync(runB, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
             await host.WaitForAsync("the waiting intent of the carried step of " + runB.Scope, async () =>
                 await ScalarTextAsync(connection, "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", ct, carrierPool) == "1"

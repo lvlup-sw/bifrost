@@ -389,8 +389,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// Returns when two reads of the kernel exchange count, 300 ms apart, are the same: the kernel of the host has finished
-    /// what the last run left. The supervisor of a recovery host keeps polling, so the case watches the kernel calls only.
+    /// Waits for the kernel's startup sweep and pending work to finish. The recovery supervisor keeps polling independently.
     /// </summary>
     private static Task WaitForKernelQuietAsync(CountBench bench) =>
         bench.Services.GetRequiredService<EmbeddedWorkflowKernelService>().WaitForIdleAsync(bench.Token);
