@@ -24,14 +24,20 @@ public sealed class CapacityEscrowTests
 
         string dbA = $"bifrost_esca_{Guid.NewGuid():N}"[..31];
         string dbB = $"bifrost_escb_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbA, ct);
-        await CreateDatabaseAsync(baseConn, dbB, ct);
-
-        var dsA = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
-        var dsB = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
+        bool createdA = false;
+        bool createdB = false;
+        NpgsqlDataSource? dsA = null;
+        NpgsqlDataSource? dsB = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, dbA, ct);
+            createdA = true;
+            await CreateDatabaseAsync(baseConn, dbB, ct);
+            createdB = true;
+
+            dsA = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbA }.ConnectionString);
+            dsB = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbB }.ConnectionString);
             foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
             {
                 await using var conn = await ds.OpenConnectionAsync(ct);
@@ -219,10 +225,25 @@ public sealed class CapacityEscrowTests
         }
         finally
         {
-            await dsA.DisposeAsync();
-            await dsB.DisposeAsync();
-            await DropDatabaseAsync(baseConn, dbA);
-            await DropDatabaseAsync(baseConn, dbB);
+            if (dsA is not null)
+            {
+                await dsA.DisposeAsync();
+            }
+
+            if (dsB is not null)
+            {
+                await dsB.DisposeAsync();
+            }
+
+            if (createdA)
+            {
+                await DropDatabaseAsync(baseConn, dbA);
+            }
+
+            if (createdB)
+            {
+                await DropDatabaseAsync(baseConn, dbB);
+            }
         }
     }
 
@@ -237,14 +258,20 @@ public sealed class CapacityEscrowTests
 
         string dbLender = $"bifrost_elnd_{Guid.NewGuid():N}"[..31];
         string dbBorrower = $"bifrost_ebrw_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbLender, ct);
-        await CreateDatabaseAsync(baseConn, dbBorrower, ct);
-
-        await using var dsLender = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbLender }.ConnectionString);
-        await using var dsBorrower = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbBorrower }.ConnectionString);
+        bool createdLender = false;
+        bool createdBorrower = false;
+        NpgsqlDataSource? dsLender = null;
+        NpgsqlDataSource? dsBorrower = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, dbLender, ct);
+            createdLender = true;
+            await CreateDatabaseAsync(baseConn, dbBorrower, ct);
+            createdBorrower = true;
+
+            dsLender = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbLender }.ConnectionString);
+            dsBorrower = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbBorrower }.ConnectionString);
             const string pool = "auto-escrow-pool";
             byte[] key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             var coordinator = new CapacityEscrowCoordinator(key);
@@ -287,8 +314,25 @@ public sealed class CapacityEscrowTests
         }
         finally
         {
-            await DropDatabaseAsync(baseConn, dbLender);
-            await DropDatabaseAsync(baseConn, dbBorrower);
+            if (dsLender is not null)
+            {
+                await dsLender.DisposeAsync();
+            }
+
+            if (dsBorrower is not null)
+            {
+                await dsBorrower.DisposeAsync();
+            }
+
+            if (createdLender)
+            {
+                await DropDatabaseAsync(baseConn, dbLender);
+            }
+
+            if (createdBorrower)
+            {
+                await DropDatabaseAsync(baseConn, dbBorrower);
+            }
         }
     }
 
