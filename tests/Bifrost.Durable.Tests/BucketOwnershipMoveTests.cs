@@ -363,7 +363,7 @@ public sealed class BucketOwnershipMoveTests
         finally
         {
             var cleanupFailures = new List<string>();
-            await CleanupDockerResourceAsync($"rm -f {standbyName} {primaryName}", cleanupFailures);
+            await CleanupDockerResourceAsync($"rm -f -v {standbyName} {primaryName}", cleanupFailures);
             await CleanupDockerResourceAsync($"network rm {netName}", cleanupFailures);
             if (cleanupFailures.Count > 0)
             {
