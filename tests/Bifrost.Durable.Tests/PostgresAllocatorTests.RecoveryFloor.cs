@@ -282,7 +282,9 @@ public sealed class PostgresAllocatorRecoveryFloorTests
     }
 
     [Test]
-    public async Task PostgresWorkDispatcherReclaimsExpiredLeasesUnderOrdinarySaturationByDefault(CancellationToken ct)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PostgresWorkDispatcherReclaimsExpiredLeasesUnderOrdinarySaturation(bool checkpointRecovery, CancellationToken ct)
     {
         string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
         if (string.IsNullOrWhiteSpace(baseConn))
@@ -328,14 +330,19 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     Guid invId = Guid.CreateVersion7();
                     Guid workId = Guid.CreateVersion7();
                     Guid leaseId = Guid.CreateVersion7();
-                    expiredWorkIds.Add(workId);
+                    string scope = k == 0 ? "wf:chain@1:checkpoint" : $"disp-rec-scope-{k}";
+                    if (!checkpointRecovery || k != 0)
+                    {
+                        expiredWorkIds.Add(workId);
+                    }
+
                     await using (var gen = new NpgsqlCommand(
                         "INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ($1, $2, 1) ON CONFLICT (tenant, scope) DO NOTHING",
                         conn,
                         tx))
                     {
                         gen.Parameters.AddWithValue($"disp-rec-t-{k}");
-                        gen.Parameters.AddWithValue($"disp-rec-scope-{k}");
+                        gen.Parameters.AddWithValue(scope);
                         await gen.ExecuteNonQueryAsync(ct);
                     }
 
@@ -355,7 +362,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                         tx);
                     ins.Parameters.AddWithValue($"disp-rec-t-{k}");
                     ins.Parameters.AddWithValue(invId);
-                    ins.Parameters.AddWithValue($"disp-rec-scope-{k}");
+                    ins.Parameters.AddWithValue(scope);
                     ins.Parameters.AddWithValue(pool);
                     ins.Parameters.AddWithValue($"disp-rec-op-{k}");
                     ins.Parameters.AddWithValue(new byte[32]);
@@ -446,6 +453,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     WorkerCount = 4,
                     MaxGrantBatchSize = 8,
                     EnableListenNotifyWake = false,
+                    ExcludedRecoveryScopePrefix = checkpointRecovery ? "wf:" : null,
                 });
 
             await dispatcher.DrainAsync(ct);

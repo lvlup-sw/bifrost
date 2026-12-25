@@ -60,15 +60,18 @@ internal abstract partial class WorkflowKernel
     internal static async Task<bool> HasExpiredLeaseCoreAsync(
         NpgsqlConnection connection,
         string pool,
+        string? excludedRecoveryScopePrefix,
         CancellationToken cancellationToken = default)
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT EXISTS (" +
             "SELECT 1 FROM bifrost_allocation.intent " +
             "WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL " +
+            "AND ($2::text IS NULL OR NOT starts_with(scope, $2)) " +
             "AND lease_expires_at IS NOT NULL AND lease_expires_at <= clock_timestamp())",
             connection);
         cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)excludedRecoveryScopePrefix ?? DBNull.Value });
         return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
@@ -81,11 +84,12 @@ internal abstract partial class WorkflowKernel
         int perTenantLimit,
         TimeSpan leaseDuration,
         List<AllocatedWorkGrant> destination,
+        string? excludedRecoveryScopePrefix,
         CancellationToken cancellationToken = default)
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT o_class, o_tenant, o_invocation_id, o_work_id, o_lease_id, o_lease_expires_at, o_admitted_at, o_payload " +
-            "FROM bifrost_allocation.claim_mixed_floor_batch($1, $2, $3, $4, $5, $6)",
+            "FROM bifrost_allocation.claim_mixed_floor_batch($1, $2, $3, $4, $5, $6, $7)",
             connection);
         cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
         cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = batchCapacity });
@@ -93,6 +97,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.Add(new NpgsqlParameter<TimeSpan> { NpgsqlDbType = NpgsqlDbType.Interval, TypedValue = leaseDuration });
         cmd.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = poolLimit });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = perTenantLimit >= poolLimit ? DBNull.Value : perTenantLimit });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)excludedRecoveryScopePrefix ?? DBNull.Value });
 
         int total = 0;
         int recovery = 0;

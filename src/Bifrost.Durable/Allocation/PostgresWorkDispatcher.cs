@@ -68,6 +68,9 @@ public sealed record PostgresWorkDispatcherOptions
     internal Hosting.DurableWorkerDrain? Drain { get; set; }
 
     internal bool RequireCommittedLease { get; set; }
+
+    /// <summary>Leaves expired leases in this scope namespace to the host's checkpoint recovery loop.</summary>
+    internal string? ExcludedRecoveryScopePrefix { get; set; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
@@ -1263,7 +1266,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 this.options.AsynchronousGrantCommit,
                 cancellationToken,
                 warmPlpgsqlPlans,
-                recoverySelectionFloor: this.options.RecoverySelectionFloor);
+                recoverySelectionFloor: this.options.RecoverySelectionFloor,
+                excludedRecoveryScopePrefix: this.options.ExcludedRecoveryScopePrefix);
             return new WarmSessions([connection], session, shardSessions: null);
         }
         catch
@@ -4052,6 +4056,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
         private (string Pool, AllocationLimits Limits)? Capacity { get; init; }
         private int PoolLimit { get; init; }
         private int PerTenantLimit { get; init; }
+        private string? ExcludedRecoveryScopePrefix { get; init; }
         private readonly PlannerPinnedCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
         private readonly PlannerPinnedCommand? fastWakeLockCommand;
@@ -4129,7 +4134,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
             bool asynchronousGrantCommit,
             CancellationToken cancellationToken = default,
             bool warmPlpgsqlPlans = false,
-            int recoverySelectionFloor = 8)
+            int recoverySelectionFloor = 8,
+            string? excludedRecoveryScopePrefix = null)
         {
             var grant = new PlannerPinnedCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
@@ -4235,7 +4241,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 topology is null;
             int effectiveRecoveryFloor = supportsMixedRecoveryFloor ? Math.Max(0, recoverySelectionFloor) : 0;
             bool initialRecoveryActive = effectiveRecoveryFloor > 0 &&
-                await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(connection, pool, cancellationToken);
+                await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(connection, pool, excludedRecoveryScopePrefix, cancellationToken);
 
             return new PreparedBatchSession(
                 connection,
@@ -4262,6 +4268,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 Capacity = limits.Capacity is null ? null : (pool, limits),
                 PoolLimit = limits.Pool,
                 PerTenantLimit = limits.PerTenant,
+                ExcludedRecoveryScopePrefix = excludedRecoveryScopePrefix,
             };
         }
 
@@ -4284,7 +4291,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
             }
 
             this.nextRecoveryFloorProbeTicks = now + this.recoveryFloorProbeTicks;
-            if (await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(this.connection, this.pool, cancellationToken))
+            if (await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(this.connection, this.pool, this.ExcludedRecoveryScopePrefix, cancellationToken))
             {
                 this.recoveryFloorActive = true;
                 return true;
@@ -4585,6 +4592,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                     this.PerTenantLimit,
                     this.leaseDuration,
                     destination,
+                    this.ExcludedRecoveryScopePrefix,
                     cancellationToken);
                 this.recoveryFloorActive = recoveryClaimed > 0;
                 if (recoveryClaimed == 0)

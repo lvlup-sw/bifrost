@@ -33,7 +33,8 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                 p_recovery_floor integer,
                 p_lease_duration interval,
                 p_pool_limit integer DEFAULT NULL,
-                p_per_tenant_limit integer DEFAULT NULL)
+                p_per_tenant_limit integer DEFAULT NULL,
+                p_excluded_recovery_scope_prefix text DEFAULT NULL)
             RETURNS TABLE(
                 o_class smallint,
                 o_tenant text,
@@ -107,6 +108,7 @@ internal sealed class RecoveryFloorSelection : Microsoft.EntityFrameworkCore.Mig
                         WHERE i0.pool = p_pool
                           AND i0.work_id IS NOT NULL
                           AND i0.outcome_kind IS NULL
+                          AND (p_excluded_recovery_scope_prefix IS NULL OR NOT starts_with(i0.scope, p_excluded_recovery_scope_prefix))
                           AND i0.lease_expires_at IS NOT NULL
                           AND i0.lease_expires_at <= v_now
                         ORDER BY i0.lease_expires_at ASC, i0.admitted_at ASC, i0.work_id ASC
