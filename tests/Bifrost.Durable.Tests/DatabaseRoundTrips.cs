@@ -12,10 +12,12 @@ internal sealed class DatabaseRoundTrips : IAsyncDisposable
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource stopping = new();
     private readonly Task relay;
+    private readonly TimeSpan delay;
     private int count;
 
-    internal DatabaseRoundTrips(NpgsqlConnectionStringBuilder settings)
+    internal DatabaseRoundTrips(NpgsqlConnectionStringBuilder settings, TimeSpan delay = default)
     {
+        this.delay = delay;
         var host = settings.Host!;
         int port = settings.Port;
         this.listener.Start();
@@ -75,6 +77,8 @@ internal sealed class DatabaseRoundTrips : IAsyncDisposable
                 {
                     if (Interlocked.Exchange(ref sending, direction) == 0 && direction == 1)
                         Interlocked.Increment(ref this.count);
+                    if (this.delay > TimeSpan.Zero)
+                        await Task.Delay(this.delay, stop.Token);
                     await to.WriteAsync(buffer.AsMemory(0, bytes), stop.Token);
                 }
             }
