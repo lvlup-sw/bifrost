@@ -55,7 +55,7 @@ public sealed class ServerAspireWaterfallTests
         using var testRootSource = new ActivitySource("Bifrost.Server.Tests.Waterfall");
 
         await using var server = await StartServerHostAsync(db.ConnectionString);
-        await using var worker = await StartSdkWorkerWithServerUrlAsync(server.BaseUri, BuildPortableServiceJson());
+        var worker = server.OwnWorker(await StartSdkWorkerWithServerUrlAsync(server.BaseUri, BuildPortableServiceJson()));
 
         using var http = CreateHttp2Client(server.BaseUri, "tenant-waterfall");
         var reg = await http.PostAsync(
@@ -281,8 +281,16 @@ public sealed class ServerAspireWaterfallTests
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
+        private RunningApp? worker;
+
+        /// <summary>The server must close its pooled HTTP/2 sessions before the worker can stop accepting streams.</summary>
+        /// <param name="instance">The worker that serves this server's requests.</param>
+        /// <returns>The worker for this test.</returns>
+        public RunningApp OwnWorker(RunningApp instance) => this.worker = instance;
+
         public async ValueTask DisposeAsync()
         {
+            await using var worker = this.worker;
             await this.App.StopAsync();
             await this.App.DisposeAsync();
         }
