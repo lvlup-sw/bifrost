@@ -140,6 +140,20 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
 
     private readonly bool hasDispatcherRole = registrations.Any(role => role.Role == ServiceRole.Dispatcher);
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the sweep leaves the lapsed carriers of kernel runs alone, as before the fix
+    /// of the review of PR 4. Only a test sets it: it is the broken control of the recovery path of a carried step whose
+    /// admission window passed before a grant (U-12), so the pending row stays and the run stays carried, and the case sees it.
+    /// </summary>
+    internal bool KernelCarriersLeftAlone { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the sweep leaves unstamped settlements alone, as before the fix of the review
+    /// of PR 4. Only a test sets it: it is the broken control of the owner of a child or arm settlement that found its parent
+    /// held and that no later wake of the parent stamps, so the settlement stays hidden and the case sees it.
+    /// </summary>
+    internal bool SettlementsLeftUnstamped { get; set; }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!this.hasDispatcherRole)
@@ -207,6 +221,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         DateTimeOffset cursorDeadline = default;
         long cursorPosition = 0;
         var overdue = new List<DispatchAddress>(64);
+        var withoutVisit = new List<DispatchAddress>();
         while (true)
         {
             overdue.Clear();
@@ -250,6 +265,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             {
                 if (!byId.TryGetValue(address.InvocationId, out var visit))
                 {
+                    withoutVisit.Add(address);
                     continue;
                 }
 
@@ -281,6 +297,142 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                 scope.ServiceProvider.GetService<WorkflowTransactions>(),
                 cancellationToken,
                 logger);
+            if (!this.SettlementsLeftUnstamped)
+            {
+                _ = await EmbeddedWorkflowKernelStore.StampHeldSettlementsAsync(dataSource, documents.Options.DatabaseSchemaName, cancellationToken);
+            }
+
+            if (withoutVisit.Count > 0 && !this.KernelCarriersLeftAlone)
+            {
+                settled += await SweepLapsedKernelCarriersAsync(
+                    dataSource,
+                    documents.Options.DatabaseSchemaName,
+                    withoutVisit,
+                    cutoff,
+                    scope.ServiceProvider.GetService<WorkflowActivationCatalog>(),
+                    scope.ServiceProvider.GetService<WorkflowProgramResolver>(),
+                    scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
+                    scope.ServiceProvider.GetService<WorkflowTransactions>(),
+                    cancellationToken,
+                    logger);
+            }
+        }
+
+        return settled;
+    }
+
+    /// <summary>
+    /// Settles the lapsed carriers of kernel runs among the overdue pending rows that have no visit document (U-12, DR-8).
+    /// A lapsed carrier is the allocator intent of a carried step whose admission window passed before any grant. When its
+    /// run is still carried, the sweep plans the <c>DeadlineElapsed</c> continuation of the step with no transaction open,
+    /// as for an overdue queue row, and one <c>commit_transition_v1</c> call commits it and frees the pending row under the
+    /// U-10 protocol: the run, then the intent and its pending row, then one sample. When the run is no longer carried
+    /// (cancelled, ended or moved on), only the pending row is freed. A run of another service schema, a run whose pinned
+    /// program the host does not resolve, and a continuation that would need a carrier again are left alone.
+    /// </summary>
+    /// <returns>The number of lapsed carriers that were settled or freed.</returns>
+    internal static async Task<int> SweepLapsedKernelCarriersAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        IReadOnlyList<DispatchAddress> overdue,
+        DateTimeOffset cutoff,
+        WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        CancellationToken cancellationToken,
+        ILogger? logger = null)
+    {
+        int settled = 0;
+        var lapsed = await EmbeddedWorkflowKernelStore.ReadLapsedCarriersAsync(dataSource, serviceSchema, overdue, cancellationToken);
+        foreach (var carrier in lapsed)
+        {
+            try
+            {
+                if (carrier.Row is { } row && !string.Equals(row.ServiceSchema, serviceSchema, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (carrier.Row is not { Carried: true } carried)
+                {
+                    if (await EmbeddedWorkflowKernelStore.RetireLapsedCarrierAsync(dataSource, serviceSchema, carrier, cancellationToken))
+                    {
+                        settled++;
+                    }
+
+                    continue;
+                }
+
+                var candidate = new OverdueKernelQueueCandidate(
+                    carrier.Pool,
+                    0,
+                    carrier.Address.InvocationId,
+                    carrier.Run.Tenant,
+                    carrier.Run.WorkflowName,
+                    carrier.Run.WorkflowVersion,
+                    carrier.Run.Scope,
+                    carried.DeploymentId,
+                    carried.GraphDigest,
+                    carried.CurrentNode,
+                    carried.EffectScope,
+                    carried.StagedJson,
+                    carried.RunOriginJson,
+                    carried.StartedAt,
+                    carried.StateJson,
+                    carried.LoopsJson,
+                    carried.Generation,
+                    carried.Revision);
+                var planned = PlanOverdueQueuedStartFailure(candidate, cutoff, activations, programs, routes);
+                if (planned.LeaveAlone || planned.Transition is not { } transition || activations is null ||
+                    (transition.NextIntent is { } next && routes?.Find(carried.GraphDigest, next.Job) is { } nextRoute &&
+                        EmbeddedWorkflowKernelService.NeedsCarrier(nextRoute.Limits) &&
+                        (transactions?.EmbeddedKernel is not { } embedded ||
+                            !embedded.TryGetPoolKernel(transition.TargetPool ?? carrier.Pool, out _))))
+                {
+                    continue;
+                }
+
+                var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
+                    dataSource,
+                    serviceSchema,
+                    carrier.Pool,
+                    carrier.Run.Tenant,
+                    new Kernel.WorkflowKernel.Run(
+                        carrier.Run.WorkflowName,
+                        carrier.Run.WorkflowVersion,
+                        carrier.Run.Scope,
+                        carried.DeploymentId,
+                        carried.GraphDigest,
+                        carried.Generation),
+                    carried.Revision,
+                    carried.RunOriginJson,
+                    transition,
+                    activations,
+                    routes,
+                    transactions,
+                    cutoff,
+                    cancellationToken,
+                    Kernel.WorkflowKernel.InvocationId.From(carrier.Address.InvocationId));
+                if (!applied.Applied)
+                {
+                    continue;
+                }
+
+                if (transactions is not null)
+                {
+                    EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+                }
+
+                settled++;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                if (logger is not null)
+                {
+                    LogSweepFailure(logger, error);
+                }
+            }
         }
 
         return settled;
@@ -420,6 +572,9 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                         }
 
                         settleConn ??= await dataSource.OpenConnectionAsync(cancellationToken);
+                        await using var fence = await Kernel.WorkflowKernel.EnterFenceAsync(
+                            Recovery.KernelRecoveryFence.Of(dataSource),
+                            cancellationToken);
                         await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, settleConn);
                         settleCmd.Parameters.AddWithValue(candidate.Pool);
                         settleCmd.Parameters.AddWithValue(candidate.QueuedSeq);
@@ -431,7 +586,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                         settleCmd.Parameters.AddWithValue(serviceSchema);
                         settleCmd.Parameters.AddWithValue(planned.StateJson);
                         settleCmd.Parameters.AddWithValue(planned.LoopsJson);
-                        if (await settleCmd.ExecuteScalarAsync(cancellationToken) is true)
+                        if (await fence.ScalarStatementAsync(settleCmd, cancellationToken) is true)
                         {
                             settled++;
                         }
@@ -590,9 +745,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             transition.SideRecords is { Count: > 0 } ||
             transition.Failure is not null ||
             EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(candidate.Scope);
-        return needsFullTransition
-            ? new(false, false, transition.Status, transition.StateJson, transition.LoopsJson, transition)
-            : new(true, false, transition.Status, transition.StateJson, transition.LoopsJson, null);
+        return new(!needsFullTransition, false, transition.Status, transition.StateJson, transition.LoopsJson, transition);
     }
 
     /// <summary>The plan for one overdue queue row: settle it, apply a full transition, or leave the run alone.</summary>

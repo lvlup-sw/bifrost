@@ -1080,6 +1080,7 @@ public static class BifrostServerRegistration
             dispatcherOptions =>
             {
                 dispatcherOptions.RequireCommittedLease = true;
+                dispatcherOptions.ExcludedRecoveryScopePrefix = ServerWorkflowRuntime.WorkflowScopePrefix;
                 dispatcherOptions.WorkerCount = workerCount;
                 dispatcherOptions.PrefetchPerWorker = Math.Max(1, (cap / workerCount) - 1);
                 dispatcherOptions.LeaseDuration = options.StepLeaseDuration;

@@ -31,6 +31,9 @@ public enum RecoveryReferenceKind
 
     /// <summary>A worker handler implementation pinned inside an executable.</summary>
     WorkerHandler,
+
+    /// <summary>The exact bytes of a published portable program that a pointer selects or a run pins.</summary>
+    PublishedProgram,
 }
 
 /// <summary>An immutable, scoped reference to the exact recoverable artifact and its decryption key.</summary>

@@ -15,11 +15,469 @@ namespace Bifrost.Durable.Workflow.Kernel;
 /// The pool that takes the successor of a cross-pool step: its name, its limits, and whether the host holds a
 /// reserved place there. Only with a reserved place can the store grant the lease of the successor in the same commit.
 /// </summary>
+/// <remarks>
+/// A target with a <see cref="Carrier"/> is a pool that needs a carrier (DR-8): supervised, isolated, quota, fairness,
+/// FIFO, share, batch or external work, or a step with retry. Its successor gets the allocator intent row of
+/// <see cref="Carrier"/> in the commit of the step, never a queue row or a kernel lease, and the allocator grants the
+/// carrier lease after the commit. The same holds when the target is the source pool.
+/// </remarks>
 internal readonly record struct CrossPoolTarget(
     string Pool,
     WorkflowPendingLimits PendingLimits,
     AllocationLimits AllocationLimits,
-    bool Reserved);
+    bool Reserved,
+    CarrierIntent? Carrier = null);
+
+/// <summary>
+/// The allocator intent of a successor whose pool needs a carrier: the request that the allocator would record, bound
+/// to the dispatch policy and the pending limits of its pool. The kernel writes it in the commit of the step (DR-8).
+/// </summary>
+/// <remarks>
+/// <para>
+/// The fields follow the pending reservation of the allocator: the first stripe of a FIFO, pool-wide virtual or
+/// striped pool, the virtual-time offset of the work class, the capacity mark of a quota pool, and the fairness key.
+/// The descriptor also carries what the allocator checks at its reservation: the pool configuration and the pending
+/// ceilings of the pool, the tenant and the fairness key for the work class. The function refuses an item that fails
+/// them and writes nothing (16 PoolMismatch, 17 PendingOverloaded).
+/// </para>
+/// <para>
+/// No instant of the host is sent (U-16, DR-4). The admission window and the delay of the first grant are durations,
+/// and the function adds them to its own clock sample, so the stored deadline is always after that sample. The absolute
+/// <see cref="AllocationRequest.Deadline"/> and <see cref="AllocationRequest.FirstGrantAfter"/> of <see cref="Request"/>
+/// are not stored. Construction is through <see cref="For"/> only.
+/// </para>
+/// </remarks>
+internal sealed class CarrierIntent
+{
+    private CarrierIntent(AllocationRequest request, WorkflowPendingLimits pending, AllocationLimits limits, string json)
+    {
+        this.Request = request;
+        this.Pending = pending;
+        this.Limits = limits;
+        this.Json = json;
+    }
+
+    /// <summary>Gets the request that the intent row records.</summary>
+    internal AllocationRequest Request { get; }
+
+    /// <summary>Gets the pending limits of the target pool that the descriptor was bound to.</summary>
+    internal WorkflowPendingLimits Pending { get; }
+
+    /// <summary>Gets the dispatch policy of the target pool that the descriptor was bound to.</summary>
+    internal AllocationLimits Limits { get; }
+
+    /// <summary>Gets the descriptor that <c>hand_off_cross_pool_v1</c> reads as one element of <c>p_carrier</c>.</summary>
+    internal string Json { get; }
+
+    /// <summary>
+    /// Binds <paramref name="request"/> to the pending limits <paramref name="pending"/> and the dispatch policy
+    /// <paramref name="limits"/> of its pool. It refuses a request and a pool that disagree on fairness keying, as the
+    /// allocator does, an admission window that is not positive and a first-grant delay that is negative.
+    /// </summary>
+    /// <param name="request">The allocation request of the successor.</param>
+    /// <param name="pending">The pending limits of the target pool.</param>
+    /// <param name="limits">The limits and dispatch policy of the target pool.</param>
+    /// <param name="admissionWindow">The time from the clock sample of the commit to the admission deadline.</param>
+    /// <param name="firstGrantDelay">The time from the clock sample of the commit to the first grant, or null for none.</param>
+    /// <param name="priority">The priority within a turn when the pool has no virtual rank.</param>
+    /// <returns>The intent.</returns>
+    internal static CarrierIntent For(
+        AllocationRequest request,
+        WorkflowPendingLimits pending,
+        AllocationLimits limits,
+        TimeSpan admissionWindow,
+        TimeSpan? firstGrantDelay = null,
+        int priority = 0)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if ((request.FairnessKey is null) != (limits.FairnessKey is null))
+        {
+            throw new ArgumentException("The request and its pool must agree on fairness keying.", nameof(request));
+        }
+
+        long windowMicroseconds = admissionWindow.Ticks / TimeSpan.TicksPerMicrosecond;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowMicroseconds, nameof(admissionWindow));
+        if (firstGrantDelay is { } delay)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero, nameof(firstGrantDelay));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool, nameof(pending));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant, nameof(pending));
+
+        Span<byte> fingerprint = stackalloc byte[32];
+        PostgresAllocator.WriteFingerprint(request, fingerprint);
+        var topology = limits.RelaxedPriority?.Bind();
+        int stripeCount = topology?.StripeCount ?? 0;
+        int firstStripe = limits.FirstInFirstOut ? -10002
+            : limits.VirtualPriority?.PoolWide == true ? -10001
+            : stripeCount > 1 ? -stripeCount : 0;
+
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(320 + (request.Payload?.Length ?? 0));
+        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("s", request.Scope);
+            writer.WriteString("o", request.OperationKey);
+            writer.WriteString("f", Convert.ToHexStringLower(fingerprint));
+            writer.WriteString("p", request.Payload ?? string.Empty);
+            writer.WriteNumber("d", windowMicroseconds);
+            writer.WriteNumber("r", priority);
+            writer.WriteString("k", request.FairnessKey ?? string.Empty);
+            writer.WriteNumber("t", firstStripe);
+            if (limits.VirtualPriority is { } rank)
+            {
+                writer.WriteNumber("v", rank.Offset(request.WorkClass));
+            }
+
+            writer.WriteBoolean("c", limits.Capacity is not null);
+            if (request.FairnessKey is { } fairnessKey)
+            {
+                writer.WriteString("q", fairnessKey);
+            }
+
+            if (firstGrantDelay is { } grantDelay)
+            {
+                writer.WriteNumber("a", grantDelay.Ticks / TimeSpan.TicksPerMicrosecond);
+            }
+
+            writer.WriteBoolean("n", request.IsContinuation && limits.ContinuationBurst > 0);
+            writer.WriteNumber("cp", pending.PoolCeiling(request.WorkClass));
+            writer.WriteNumber("ct", pending.TenantCeiling(request.WorkClass));
+            writer.WriteNumber("fp", limits.FairnessKey?.Pending ?? 0);
+            writer.WriteNumber("fc", limits.FairnessKey?.Concurrency ?? 0);
+            writer.WriteString("vp", limits.OrderingIdentity);
+            writer.WriteNumber("rv", topology is null ? 0 : Bifrost.Execution.RelaxedDispatchTopology.AlgorithmVersion);
+            writer.WriteNumber("rs", topology?.SizingInput ?? 0);
+            writer.WriteBoolean("re", topology?.ExplicitSizing ?? false);
+            writer.WriteNumber("rn", stripeCount);
+            writer.WriteNumber("wc", pending.Pool);
+            writer.WriteNumber("tc", pending.PerTenant);
+            writer.WriteNumber("lp", limits.Pool);
+            writer.WriteNumber("lt", limits.PerTenant);
+            writer.WriteEndObject();
+        }
+
+        return new CarrierIntent(request, pending, limits, System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan));
+    }
+
+    /// <summary>
+    /// The first characters of the payload of an intent that carries a step of a kernel run. A document run never stores
+    /// this form, so a pool kernel takes only these intents and the document path leaves them alone.
+    /// </summary>
+    internal const string KernelPayloadPrefix = "{\"bifrost.kernel.run\":";
+
+    /// <summary>
+    /// Writes the payload of an intent that carries a step of the kernel run <paramref name="run"/>. It names the run
+    /// key only. The step itself is rebuilt from the run row when the pool kernel takes the grant, so the intent holds no
+    /// copy of the state.
+    /// </summary>
+    /// <param name="run">The run whose step the intent carries.</param>
+    /// <returns>The payload.</returns>
+    internal static string KernelPayload(WorkflowKernel.Run run) => KernelPayload(run, PinnedSelection.None);
+
+    /// <summary>
+    /// Writes the payload of an intent that carries a step of the kernel run <paramref name="run"/>, with the choices that
+    /// the step pinned at its admission (task 4.1 step (v-b)). The run key comes first, so the payload still starts with
+    /// <see cref="KernelPayloadPrefix"/>. The choices follow in their own member, and only when there is one, so an intent
+    /// with no pinned choice has the same payload as before.
+    /// </summary>
+    /// <param name="run">The run whose step the intent carries.</param>
+    /// <param name="selection">The choices that the step pinned at its admission.</param>
+    /// <returns>The payload.</returns>
+    internal static string KernelPayload(WorkflowKernel.Run run, PinnedSelection selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(64 + run.WorkflowName.Length + run.Scope.Length);
+        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("bifrost.kernel.run");
+            writer.WriteString("w", run.WorkflowName);
+            writer.WriteNumber("v", run.WorkflowVersion);
+            writer.WriteString("s", run.Scope);
+            writer.WriteEndObject();
+            if (!selection.IsEmpty)
+            {
+                writer.WritePropertyName(PinnedSelection.PropertyName);
+                selection.Write(writer);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    /// <summary>
+    /// Reads the choices that a carried step pinned at its admission from the payload of its intent. It is false for a
+    /// payload that is not a kernel payload. A kernel payload with no pinned choice gives <see cref="PinnedSelection.None"/>.
+    /// </summary>
+    /// <param name="payload">The payload of the intent row.</param>
+    /// <param name="selection">The pinned choices.</param>
+    /// <returns>True when the intent carries a step of a kernel run and its choices are well formed.</returns>
+    internal static bool TryReadKernelSelection(string? payload, out PinnedSelection selection)
+    {
+        selection = PinnedSelection.None;
+        if (!TryReadKernelPayload(payload, out _, out _, out _))
+        {
+            return false;
+        }
+
+        using var document = System.Text.Json.JsonDocument.Parse(payload!);
+        if (!document.RootElement.TryGetProperty(PinnedSelection.PropertyName, out var pinned))
+        {
+            return true;
+        }
+
+        if (PinnedSelection.TryRead(pinned) is not { } read)
+        {
+            return false;
+        }
+
+        selection = read;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the run key from the payload of an intent. It is false for a payload that is not in the form of
+    /// <see cref="KernelPayload"/>, such as the request of a document run.
+    /// </summary>
+    /// <param name="payload">The payload of the intent row.</param>
+    /// <param name="workflowName">The workflow name of the run.</param>
+    /// <param name="workflowVersion">The workflow version of the run.</param>
+    /// <param name="scope">The scope of the run.</param>
+    /// <returns>True when the intent carries a step of a kernel run.</returns>
+    internal static bool TryReadKernelPayload(string? payload, out string workflowName, out int workflowVersion, out string scope)
+    {
+        workflowName = string.Empty;
+        workflowVersion = 0;
+        scope = string.Empty;
+        if (payload is null || !payload.StartsWith(KernelPayloadPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(payload);
+            if (!document.RootElement.TryGetProperty("bifrost.kernel.run", out var key) ||
+                key.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                !key.TryGetProperty("w", out var name) || name.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !key.TryGetProperty("v", out var version) || version.ValueKind != System.Text.Json.JsonValueKind.Number || !version.TryGetInt32(out workflowVersion) ||
+                !key.TryGetProperty("s", out var runScope) || runScope.ValueKind != System.Text.Json.JsonValueKind.String)
+            {
+                workflowVersion = 0;
+                return false;
+            }
+
+            workflowName = name.GetString()!;
+            scope = runScope.GetString()!;
+            return workflowName.Length > 0 && scope.Length > 0;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            workflowVersion = 0;
+            return false;
+        }
+    }
+}
+
+/// <summary>
+/// The choices that the visit of a step pins at its admission, kept with a carried step of a kernel run (task 4.1 step
+/// (v-b), DR-8). The document path keeps them on the visit document. A kernel run has no visit, so the kernel payload of
+/// the carrier intent holds them, and each later reader takes them from the intent and never selects again: the selected
+/// dependency resource, the resource of each named operation, the external-work choice, the submission policy, the
+/// fairness key and the inherited effect id.
+/// </summary>
+/// <remarks>
+/// <see cref="Bifrost.Durable.Workflow.DurableDispatchRoutes.PinKernelSelection"/> selects them as
+/// <see cref="Bifrost.Durable.Workflow.DurableDispatchRoutes.CreateVisit"/> does for a new visit. The allocation request
+/// of the step takes <see cref="LatestExternalAdmission"/> and <see cref="FirstGrantAfter"/> from them, as
+/// <see cref="Bifrost.Durable.Workflow.DurableDispatchRoutes.Request"/> does from a visit.
+/// </remarks>
+internal sealed record PinnedSelection
+{
+    /// <summary>The name of the payload member that holds the choices.</summary>
+    internal const string PropertyName = "bifrost.kernel.pin";
+
+    /// <summary>Gets the selection with no pinned choice.</summary>
+    internal static PinnedSelection None { get; } = new();
+
+    /// <summary>Gets the dependency resource that the trusted resource selector chose, or null for none.</summary>
+    internal string? DependencyKey { get; init; }
+
+    /// <summary>Gets the resource that each named operation chose, in ordinal order of the operation name.</summary>
+    internal IReadOnlyList<KeyValuePair<string, string>> Operations { get; init; } = [];
+
+    /// <summary>Gets the trusted external-work policy that the step chose, or null for none.</summary>
+    internal Bifrost.Core.DispatchExternalWorkOptions? ExternalWork { get; init; }
+
+    /// <summary>Gets the immutable submission policy of the step, or null for none.</summary>
+    internal StandaloneSubmissionPolicy? Submission { get; init; }
+
+    /// <summary>Gets the fairness key that the route projected from the original input, or null for none.</summary>
+    internal string? FairnessKey { get; init; }
+
+    /// <summary>Gets the worker effect identity that the step inherits, or null for none.</summary>
+    internal Guid? InheritedEffectId { get; init; }
+
+    /// <summary>Gets a value indicating whether no choice is pinned.</summary>
+    internal bool IsEmpty =>
+        this.DependencyKey is null && this.Operations.Count == 0 && this.ExternalWork is null && this.Submission is null &&
+        this.FairnessKey is null && this.InheritedEffectId is null;
+
+    /// <summary>
+    /// Gets the latest instant at which the allocator may still admit the step: the largest instant from which the
+    /// external lifetime does not overflow, as the document path computes it from a visit.
+    /// </summary>
+    internal DateTimeOffset LatestExternalAdmission => this.ExternalWork is { } external
+        ? new DateTimeOffset(Math.Max(0, DateTimeOffset.MaxValue.UtcTicks - external.Lifetime.Ticks), TimeSpan.Zero)
+        : DateTimeOffset.MaxValue;
+
+    /// <summary>Gets the first instant at which the allocator may grant the step, rounded up to a microsecond, or null.</summary>
+    internal DateTimeOffset? FirstGrantAfter => this.Submission?.NotBefore is { } due
+        ? Bifrost.Durable.Workflow.DurableDispatchRoutes.CeilingMicrosecond(due)
+        : null;
+
+    /// <summary>Compares two selections by their canonical JSON, so two equal lists of operations compare equal.</summary>
+    /// <param name="other">The other selection.</param>
+    /// <returns>True when both pin the same choices.</returns>
+    public bool Equals(PinnedSelection? other) =>
+        other is not null && string.Equals(this.Describe(), other.Describe(), StringComparison.Ordinal);
+
+    /// <summary>Gets the hash code of the canonical JSON.</summary>
+    /// <returns>The hash code.</returns>
+    public override int GetHashCode() => this.Describe().GetHashCode(StringComparison.Ordinal);
+
+    /// <summary>Gets the canonical JSON of the choices, the form that the payload stores.</summary>
+    /// <returns>The JSON text.</returns>
+    internal string Describe()
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(128);
+        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer))
+        {
+            this.Write(writer);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    /// <summary>Writes the choices as one JSON object, with a member only for each choice that is pinned.</summary>
+    /// <param name="writer">The writer.</param>
+    internal void Write(System.Text.Json.Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        if (this.DependencyKey is { } dependency)
+        {
+            writer.WriteString("dk", dependency);
+        }
+
+        if (this.Operations.Count > 0)
+        {
+            writer.WriteStartObject("op");
+            foreach (var (name, resource) in this.Operations)
+            {
+                writer.WriteString(name, resource);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        if (this.ExternalWork is { } external)
+        {
+            writer.WriteNumber("xt", external.Lifetime.Ticks);
+            writer.WriteBoolean("xr", external.RetainDependencyPermit);
+        }
+
+        if (this.Submission is { } submission)
+        {
+            writer.WriteStartObject("sb");
+            if (submission.Deadline is { } cutoff)
+            {
+                writer.WriteNumber("d", cutoff.UtcTicks);
+            }
+
+            if (submission.NotBefore is { } notBefore)
+            {
+                writer.WriteNumber("n", notBefore.UtcTicks);
+            }
+
+            writer.WriteNumber("c", (int)submission.WorkClass);
+            if (submission.MaximumFailures is { } failures)
+            {
+                writer.WriteNumber("m", failures);
+            }
+
+            writer.WriteBoolean("x", submission.ReplayExpiredClaims);
+            writer.WriteEndObject();
+        }
+
+        if (this.FairnessKey is { } key)
+        {
+            writer.WriteString("fk", key);
+        }
+
+        if (this.InheritedEffectId is { } effect)
+        {
+            writer.WriteString("ie", effect);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    /// <summary>Reads the choices that <see cref="Write"/> wrote, or null when the element is not in that form.</summary>
+    /// <param name="element">The element.</param>
+    /// <returns>The choices, or null.</returns>
+    internal static PinnedSelection? TryRead(System.Text.Json.JsonElement element)
+    {
+        if (element.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        try
+        {
+            var operations = new List<KeyValuePair<string, string>>();
+            if (element.TryGetProperty("op", out var named))
+            {
+                foreach (var operation in named.EnumerateObject())
+                {
+                    operations.Add(new(operation.Name, operation.Value.GetString()!));
+                }
+
+                operations.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+            }
+
+            StandaloneSubmissionPolicy? submission = null;
+            if (element.TryGetProperty("sb", out var sb))
+            {
+                submission = new StandaloneSubmissionPolicy(
+                    sb.TryGetProperty("d", out var d) ? new DateTimeOffset(d.GetInt64(), TimeSpan.Zero) : null,
+                    sb.TryGetProperty("n", out var n) ? new DateTimeOffset(n.GetInt64(), TimeSpan.Zero) : null,
+                    (Bifrost.Durable.Workflow.WorkflowWorkClass)sb.GetProperty("c").GetInt32(),
+                    sb.TryGetProperty("m", out var m) ? m.GetInt32() : null,
+                    sb.GetProperty("x").GetBoolean());
+            }
+
+            return new PinnedSelection
+            {
+                DependencyKey = element.TryGetProperty("dk", out var dk) ? dk.GetString() : null,
+                Operations = operations,
+                ExternalWork = element.TryGetProperty("xt", out var xt)
+                    ? new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromTicks(xt.GetInt64()), element.GetProperty("xr").GetBoolean())
+                    : null,
+                Submission = submission,
+                FairnessKey = element.TryGetProperty("fk", out var fk) ? fk.GetString() : null,
+                InheritedEffectId = element.TryGetProperty("ie", out var ie) ? ie.GetGuid() : null,
+            };
+        }
+        catch (Exception error) when (error is InvalidOperationException or FormatException or KeyNotFoundException or ArgumentException)
+        {
+            return null;
+        }
+    }
+}
 
 internal interface IKernelWorkerPool
 {
@@ -194,6 +652,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// allocator and the run holds a carrier lease (#533 DR-10). Tests set it to run the carrier form of a scenario.
     /// </summary>
     internal bool AdmitThroughAllocatorOnly { get; set; }
+
+    /// <summary>
+    /// Gets or sets the clock of the broken control of the carrier deadline. When a carrier hand-off has no deadline of
+    /// its plan, the product sends none and <c>hand_off_v2</c> stores its own clock sample plus one hour (U-16). Only a
+    /// test sets this clock: the kernel then sends the host time plus one hour, as before task 4.1, so a host clock that
+    /// is wrong moves the stored deadline and the case sees it.
+    /// </summary>
+    internal TimeProvider? CarrierDeadlineFromHostClock { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether kernel starts that find no free pool or tenant place become queued kernel
@@ -426,12 +892,29 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         /// <summary>The step is committed and the successor has a queue row in the target pool.</summary>
         internal static CrossPoolHandoffOutcome Queued { get; } = new QueuedOutcome();
 
-        /// <summary>The claim of the caller is not the current one. Nothing is written.</summary>
+        /// <summary>
+        /// The step is committed and the successor has an allocator intent row in a pool that needs a carrier. The
+        /// allocator grants its carrier lease after the commit (DR-8).
+        /// </summary>
+        internal static CrossPoolHandoffOutcome Carried(InvocationId successor) => new CarriedOutcome(successor);
+
+        /// <summary>
+        /// The claim of the caller is not the current one, or an intent of the successor already holds its operation key.
+        /// Nothing is written.
+        /// </summary>
         internal static CrossPoolHandoffOutcome NotApplied { get; } = new NotAppliedOutcome();
+
+        /// <summary>
+        /// The carrier intent of the successor failed the admission of the allocator: the target pool is configured in
+        /// another way, or a pending ceiling is reached. Nothing is written, and the claim of the caller is still valid.
+        /// </summary>
+        internal static CrossPoolHandoffOutcome Refused(CarrierRefusal reason) => new RefusedOutcome(reason);
 
         internal abstract TResult Match<TResult>(
             Func<FusedNextStepGrant, TResult> admitted,
             Func<TResult> queued,
+            Func<InvocationId, TResult> carried,
+            Func<CarrierRefusal, TResult> refused,
             Func<TResult> notApplied);
 
         private sealed class AdmittedOutcome(FusedNextStepGrant next) : CrossPoolHandoffOutcome
@@ -439,6 +922,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             internal override TResult Match<TResult>(
                 Func<FusedNextStepGrant, TResult> admitted,
                 Func<TResult> queued,
+                Func<InvocationId, TResult> carried,
+                Func<CarrierRefusal, TResult> refused,
                 Func<TResult> notApplied) => admitted(next);
         }
 
@@ -447,7 +932,29 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             internal override TResult Match<TResult>(
                 Func<FusedNextStepGrant, TResult> admitted,
                 Func<TResult> queued,
+                Func<InvocationId, TResult> carried,
+                Func<CarrierRefusal, TResult> refused,
                 Func<TResult> notApplied) => queued();
+        }
+
+        private sealed class CarriedOutcome(InvocationId successor) : CrossPoolHandoffOutcome
+        {
+            internal override TResult Match<TResult>(
+                Func<FusedNextStepGrant, TResult> admitted,
+                Func<TResult> queued,
+                Func<InvocationId, TResult> carried,
+                Func<CarrierRefusal, TResult> refused,
+                Func<TResult> notApplied) => carried(successor);
+        }
+
+        private sealed class RefusedOutcome(CarrierRefusal reason) : CrossPoolHandoffOutcome
+        {
+            internal override TResult Match<TResult>(
+                Func<FusedNextStepGrant, TResult> admitted,
+                Func<TResult> queued,
+                Func<InvocationId, TResult> carried,
+                Func<CarrierRefusal, TResult> refused,
+                Func<TResult> notApplied) => refused(reason);
         }
 
         private sealed class NotAppliedOutcome : CrossPoolHandoffOutcome
@@ -455,13 +962,15 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             internal override TResult Match<TResult>(
                 Func<FusedNextStepGrant, TResult> admitted,
                 Func<TResult> queued,
+                Func<InvocationId, TResult> carried,
+                Func<CarrierRefusal, TResult> refused,
                 Func<TResult> notApplied) => notApplied();
         }
     }
 
     private sealed record PendingCrossPoolHandoff(
         AllocatedWorkGrant CurrentGrant,
-        AllocationLease CurrentLease,
+        HandOffSource Source,
         Run Run,
         Transition Continuation,
         CrossPoolTarget Target,

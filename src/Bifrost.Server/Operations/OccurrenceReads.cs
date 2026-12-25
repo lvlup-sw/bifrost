@@ -10,10 +10,11 @@ public sealed partial class OperationsStore
         await using var command = this.source.CreateCommand("""
             SELECT statement_timestamp(),o.nominal_at,o.observed_at,o.scheduler,o.delivered_at,o.publisher,
                 o.work_id,o.disposition,o.reason,coalesce(i.last_claim_at,a.recorded_at),
-                CASE WHEN i.last_claim_at IS NULL THEN a.replica ELSE i.last_claim_replica END
+                CASE WHEN i.last_claim_at IS NULL THEN a.replica ELSE cr.replica_name END
             FROM (VALUES (1)) seed(n)
             LEFT JOIN bifrost_schedule.occurrence o ON o.tenant=$1 AND o.service=$2 AND o.id=$3
             LEFT JOIN bifrost_allocation.intent i ON i.tenant=o.tenant AND i.work_id=o.work_id
+            LEFT JOIN bifrost_allocation.claim_replica cr ON cr.replica_id=i.last_claim_replica_id
             LEFT JOIN LATERAL (
                 SELECT recorded_at,replica FROM bifrost_allocation.attempt_event
                 WHERE tenant=o.tenant AND work_id=o.work_id AND kind=1 ORDER BY sequence DESC LIMIT 1

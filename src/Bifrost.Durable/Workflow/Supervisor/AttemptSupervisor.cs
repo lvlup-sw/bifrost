@@ -15,6 +15,7 @@ public sealed class AttemptSupervisor
 {
     private readonly Hosting.DurableWorkerDrain? drain;
     private readonly SupervisorStore store;
+    private readonly WorkflowTransactions transactions;
 
     internal SupervisorStore Operations => this.store;
     private readonly IWorkerHandlerReentryPlan? reentry;
@@ -53,6 +54,7 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validated();
         this.drain = transactions.Drain;
+        this.transactions = transactions;
         this.launcherTimeout = limits.EffectiveLauncherCallTimeout;
         this.verificationTimeout = limits.EffectiveVerificationTimeout;
         if (limits.TenantProviderPermits is { } tenantPermits)
@@ -205,6 +207,11 @@ public sealed class AttemptSupervisor
         var (disposition, launch, beforeLaunchOutcome) = begun;
         if (beforeLaunchOutcome is not null)
         {
+            if (begun.KernelRun)
+            {
+                return await this.SettleKernelAsync(claim, beforeLaunchOutcome, null, null, cancellationToken);
+            }
+
             var result = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
                 beforeLaunchOutcome, cancellationToken: cancellationToken);
             return new(result.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
@@ -489,6 +496,11 @@ public sealed class AttemptSupervisor
         }
 
         var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "External wait deadline elapsed without confirmed settlement.");
+        if (launch.KernelRun)
+        {
+            return await this.SettleKernelAsync(claim, review, null, launch.Id, cancellationToken);
+        }
+
         var recorded = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, review,
             cancellationToken: cancellationToken);
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
@@ -573,6 +585,11 @@ public sealed class AttemptSupervisor
                 launch.Request.ResultSchema,
                 JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.JsonElement))
             : null;
+        if (launch.KernelRun)
+        {
+            return await this.FinishKernelAsync(claim, launch, outcome, result, cancellationToken);
+        }
+
         var fence = this.recovery is null ? null : launch.Request.RecoveryEpoch;
         OutcomeResult recorded;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && this.RequiresInference(launch))
@@ -595,6 +612,47 @@ public sealed class AttemptSupervisor
     }
 
     internal const string ExternalDeadlineElapsed = "ExternalDeadlineElapsed";
+
+    /// <summary>
+    /// Gives the outcome of a closed launch that carried a step of a kernel run to the outcome sink (task 4.1 step (v-d)).
+    /// A launch whose completion needs inference evidence or records a compensable effect has no carrier form yet, so it
+    /// settles as review and the eligibility of the kernel keeps such steps on the document path.
+    /// </summary>
+    private Task<SupervisorResult> FinishKernelAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch, AllocationOutcome outcome,
+        DurableTypedResult? result, CancellationToken cancellationToken)
+    {
+        if (outcome.Kind == AllocationOutcomeKind.Succeeded && (this.RequiresInference(launch) || launch.CompensableEffect is not null))
+        {
+            outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The kernel has no carrier form for the evidence or the compensable effect of this launch.");
+            result = null;
+        }
+
+        return this.SettleKernelAsync(claim, outcome, result, launch.Id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Commits the outcome of a step of a kernel run through the outcome sink of the kernel as a detached caller (task 4.1
+    /// step (v-d)), and maps what the sink committed. A terminal transition, or a successor with its own intent or queue
+    /// row, commits the claim. A stale claim writes nothing and loses it. A transition with no carrier form writes nothing
+    /// and keeps the claim.
+    /// </summary>
+    private async Task<SupervisorResult> SettleKernelAsync(SupervisedClaim claim, AllocationOutcome outcome, DurableTypedResult? result,
+        Guid? launchId, CancellationToken cancellationToken)
+    {
+        if (this.transactions.EmbeddedKernel is not { } kernel)
+        {
+            return new(SupervisorDisposition.LeaseLost, launchId);
+        }
+
+        var settlement = await kernel.SettleSupervisedOutcomeAsync(claim, outcome, result, cancellationToken);
+        var disposition = settlement.Match(
+            ended: static () => SupervisorDisposition.Committed,
+            continued: static (_, _) => SupervisorDisposition.Committed,
+            handedOff: static (_, _) => SupervisorDisposition.Committed,
+            notApplied: static () => SupervisorDisposition.LeaseLost,
+            unsettled: static _ => SupervisorDisposition.Waiting);
+        return new(disposition, launchId);
+    }
 
     private IIsolatedWorkerLauncher LauncherFor(WorkflowSupervisorLaunch launch) =>
         this.launchers?.Find(launch.Request.Executable.Job.Name) ?? this.launcher;

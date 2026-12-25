@@ -221,6 +221,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("text")
                         .HasColumnName("last_claim_replica");
 
+                    b.Property<long?>("LastClaimReplicaId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_claim_replica_id");
+
                     b.Property<DateTime?>("LeaseExpiresAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lease_expires_at");

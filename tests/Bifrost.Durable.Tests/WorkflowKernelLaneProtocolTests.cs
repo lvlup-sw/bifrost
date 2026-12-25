@@ -10,6 +10,7 @@ using System.Reflection;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Execution;
 using Bifrost.Schema;
 using Npgsql;
 
@@ -58,6 +59,85 @@ public sealed class WorkflowKernelLaneProtocolTests
 
     private static readonly WorkflowPendingLimits Pending = new() { Pool = 100, PerTenant = 100 };
     private static readonly AllocationLimits Wide = new() { Pool = 64, PerTenant = 64, FirstInFirstOut = true };
+
+    /// <summary>
+    /// A signal that is ready to run is replaced by an immediate sleep while a claim is open. PostgreSQL can follow
+    /// the update when it locks the queue row while still reading the earlier revision of the run. That claim must
+    /// leave the new visit to the next statement so it cannot lease a sleep that its snapshot cannot serve.
+    /// </summary>
+    /// <param name="brokenStore">Reuse the old queue sequence to reproduce the stale claim.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AClaimThatStartedBeforeAWaitWasReplacedLeavesTheNewWakeDue(bool brokenStore)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        if (brokenStore)
+        {
+            await db.ReplaceInFunctionAsync("sync_wait_queue_v1", "queued_seq = EXCLUDED.queued_seq,", string.Empty);
+        }
+
+        await db.ExecuteAsync("""
+            SELECT kt.start('a', 100);
+            UPDATE bifrost_server.workflow_run
+            SET status = 'Waiting', active_work_id = NULL, lease_id = NULL, lease_expires_at = NULL, current_node = 'await-go'
+            WHERE scope = 'a';
+            INSERT INTO bifrost_server.workflow_queue
+                (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
+            VALUES ('p1', 't', 'flow', 1, 'a', kt.u(110), now(), now(), 6);
+            """);
+        await db.ReplaceInFunctionAsync(
+            "claim_due_waits_v1", "SELECT clock_timestamp() AS now", "SELECT clock_timestamp() AS now FROM pg_advisory_xact_lock(1201)");
+
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        var ct = timeout.Token;
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        await using var writer = await db.Direct.OpenConnectionAsync(ct);
+        await using var tx = await writer.BeginTransactionAsync(ct);
+        await using (var hold = new NpgsqlCommand("SELECT pg_advisory_xact_lock(1201)", writer, tx))
+        {
+            await hold.ExecuteNonQueryAsync(ct);
+        }
+
+        var claim = kernel.ClaimDueWaitsAsync("p1", 1, ct);
+        while (!claim.IsCompleted && !await db.IsBlockingAsync(writer.ProcessID, ct))
+        {
+            await Task.Delay(10, ct);
+        }
+
+        await Assert.That(claim.IsCompleted).IsFalse().Because("the claim must have its statement snapshot before the visit changes");
+        await using (var replace = new NpgsqlCommand(
+            """
+            UPDATE bifrost_server.workflow_run SET revision = 2, current_node = 'nap' WHERE scope = 'a';
+            SELECT bifrost_server.open_visit_v1(
+                '', 't', 'flow', 1, 'a', 1, 2, 'nap', 'p1', 2::smallint, kt.u(111), now(), NULL, NULL, NULL, NULL, NULL, now());
+            SELECT bifrost_server.sync_wait_queue_v1(kt.u(100), 't', 'flow', 1, 'a', 1, 2, now());
+            """,
+            writer,
+            tx))
+        {
+            await replace.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+        var earlier = await claim;
+        var next = await kernel.ClaimDueWaitsAsync("p1", 1, ct);
+        if (brokenStore)
+        {
+            await Assert.That(earlier.Count).IsEqualTo(1);
+            await Assert.That(earlier[0].CursorId).IsEqualTo(U(111));
+            await Assert.That(earlier[0].Revision).IsEqualTo(1);
+            await Assert.That(earlier[0].CurrentNode).IsEqualTo("await-go");
+            await Assert.That(next.Count).IsEqualTo(0).Because("the stale claim leased the new visit");
+            return;
+        }
+
+        await Assert.That(earlier.Count).IsEqualTo(0).Because("the old snapshot cannot evaluate the replacement timer");
+        await Assert.That(next.Count).IsEqualTo(1).Because("the new timer is due without waiting for the old claim to expire");
+        await Assert.That(next[0].CursorId).IsEqualTo(U(111));
+        await Assert.That(next[0].Revision).IsEqualTo(2);
+        await Assert.That(next[0].CurrentNode).IsEqualTo("nap");
+    }
 
     /// <summary>
     /// The depth test of lane pacing returns while another thread holds the lock of each of the four lanes. The earlier
@@ -393,7 +473,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await held.CommitAsync(timeout.Token);
             var crossed = await heldCrossPool.WaitAsync(timeout.Token);
             await Assert.That(Describe(crossed)).IsEqualTo("admitted");
-            inSecondPool = crossed.Match<AllocatedWorkGrant?>(static next => next.NextGrant, static () => null, static () => null)!;
+            inSecondPool = crossed.Match<AllocatedWorkGrant?>(static next => next.NextGrant, static () => null, static _ => null, static _ => null, static () => null)!;
         }
 
         var second = new LaneKernel(db.Lanes, "p2", Wide, new LanePool(8, releaseTwice: false));
@@ -591,7 +671,9 @@ public sealed class WorkflowKernelLaneProtocolTests
     /// loser, a cross-pool step to a full pool, a place that passes from a finished run to the queued one, and the last
     /// finish. After each step the active count of the pool, its slot rows, its leased runs and the local place count of
     /// the host are equal, are never above the capacity, and are zero at the end. The broken control releases the local
-    /// place twice: the census then fails. Detects: a place that leaks, and a place that two runs spend.
+    /// place twice: the census then fails. Detects: a place that leaks, and a place that two runs spend. The park for a
+    /// delayed retry sends its delay as a duration, and the stored due time is exactly the delay after the clock sample
+    /// of the function (DR-4); a due time that the host computed from its own clock is not exact, and the check sees it.
     /// </summary>
     [Test]
     public async Task TwoProducersForOnePlaceNeverLeakItOrSpendItTwice()
@@ -662,9 +744,17 @@ public sealed class WorkflowKernelLaneProtocolTests
             winnerRun,
             expectedRevision: 1,
             "p1",
-            DateTimeOffset.UtcNow.AddHours(1),
+            TimeSpan.FromHours(1),
             timeout.Token);
         await Assert.That(parked).IsTrue();
+        await Assert.That(await db.TextAsync($"""
+            SELECT (q.not_before - r.updated_at)::text
+            FROM bifrost_server.workflow_queue AS q
+            JOIN bifrost_server.workflow_run AS r
+              ON r.tenant = q.tenant AND r.workflow_name = q.workflow_name
+             AND r.workflow_version = q.workflow_version AND r.scope = q.scope
+            WHERE q.scope = '{winner}'
+            """)).IsEqualTo("01:00:00").Because("the function adds the retry delay to its own clock sample, so the due time carries no host clock");
         firstPlaces.ReleaseHeldPlace();
         await CensusAsync("park for a delayed retry", 0, 0);
 
@@ -713,10 +803,856 @@ public sealed class WorkflowKernelLaneProtocolTests
         await Assert.That(second.QueuedLaneDepth).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// The carrier route of DR-8 at the kernel level. Run <c>a</c> goes from the plain pool <c>p1</c> to the fairness pool
+    /// <c>p3</c>, which needs a carrier: the cross-pool call writes the allocator intent row and its pending row in the
+    /// commit of the step, and no queue row, no slot and no kernel lease. The allocator grants the carrier lease. A
+    /// same-pool successor in <c>p3</c> rotates that carrier (<c>hand_off_v2</c>). The carried step then goes back to
+    /// <c>p1</c> with a reserved place: the call completes the intent and grants the kernel lease of <c>p1</c> in the same
+    /// commit, and the run finishes there. Run <c>b</c> is a step with retry in the plain pool <c>p1</c>: its same-pool
+    /// successor takes the same call, gets an intent in <c>p1</c>, is granted by the allocator, and finishes through
+    /// <c>finish_carriers_v2</c>. The broken control is a copy of <c>hand_off_cross_pool_v1</c> that also writes the queue
+    /// row of a carrier target, as the function did before task 4.1. Detects: a carrier successor that a queued claim can
+    /// take, a carrier that leaks a pool place or an open intent, and a carrier source that is not completed.
+    /// </summary>
+    /// <param name="brokenStore">True to run the broken control.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ARunCrossesAPlainPoolAndACarrierPoolInBothDirections(bool brokenStore)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync(CarrierPools);
+        if (brokenStore)
+        {
+            await db.ReplaceInFunctionAsync("hand_off_cross_pool_v1", "ELSIF v_carrier IS NULL THEN", "ELSE");
+        }
+
+        var violations = await RunCarrierRouteAsync(db);
+        if (brokenStore)
+        {
+            await Assert.That(violations).Contains("a carrier target has a queue row: a@p3/3")
+                .Because("the broken copy writes the queue row of the carrier target, and the case sees it");
+            return;
+        }
+
+        await Assert.That(violations).IsEmpty();
+    }
+
+    /// <summary>
+    /// The carrier route reserves what the allocator reserves. For each kind of pool that needs a carrier (FIFO,
+    /// fairness, pool-wide virtual rank, relaxed stripes and a quota pool), the allocator records one request through its
+    /// own admission path, and the kernel moves one run to the same pool through <c>hand_off_cross_pool_v1</c>. Both
+    /// intent rows and both pending rows must agree on the pool, the dispatch policy columns, the fairness key, the
+    /// deadline, the generation and the lease marks (<c>supervisor_waiting</c>, the fast claim and the foreign lease) that
+    /// the supervisor and the carrier rotation and park statements of task 0.3 read. The pool row is configured by the
+    /// reservation of the allocator, so the kernel item also passes the configuration check of that pool. The deadline of
+    /// the carrier row is the clock sample of its commit plus the admission window, never a host instant (U-16). Detects:
+    /// a carrier intent that the allocator of that pool would order or count in another way, a row form that those
+    /// statements refuse (B-17), and a stored deadline that does not come from the sample.
+    /// </summary>
+    /// <param name="kind">The kind of pool.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("fifo")]
+    [Arguments("fairness")]
+    [Arguments("virtual")]
+    [Arguments("striped")]
+    [Arguments("quota")]
+    public async Task TheCarrierRouteReservesWhatTheAllocatorReserves(string kind)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        string pool = "k_" + kind;
+        AllocationLimits limits = kind switch
+        {
+            "fifo" => new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true },
+            "fairness" => new AllocationLimits { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = 4, Concurrency = 1 } },
+            "virtual" => new AllocationLimits { Pool = 4, PerTenant = 4, VirtualPriority = new(TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50), PoolWide: true) },
+            "quota" => new AllocationLimits { Pool = 4, PerTenant = 4, Capacity = new TenantCapacityPolicy(1, CapacityMode.Protected, 4, [new(Tenant, 1, 4)]) },
+            _ => new AllocationLimits { Pool = 4, PerTenant = 4, RelaxedPriority = new(4, 1) },
+        };
+        string? fairnessKey = kind == "fairness" ? "k" : null;
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.ExecuteAsync($"INSERT INTO bifrost_allocation.pool (pool) VALUES ('{pool}'); SELECT kt.start('a', 100);");
+        var allocator = new PostgresAllocator();
+        var control = new AllocationRequest(Tenant, "control", 1, U(900), pool, "control-op", "{}", deadline) { FairnessKey = fairnessKey };
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await allocator.SetGenerationAsync(tx, Tenant, "control", 1);
+            await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, control, Pending, 0, limits)).IsEqualTo(IntentStatus.Recorded);
+            await tx.CommitAsync();
+        }
+
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        var carried = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(901), pool, "carried-op", "{}", deadline) { FairnessKey = fairnessKey };
+        var outcome = await kernel.CrossPoolAsync(
+            new LeasedRun("a", 1, 1, U(102), U(103)),
+            new CrossPoolTarget(pool, Pending, limits, Reserved: false, CarrierIntent.For(carried, Pending, limits, TimeSpan.FromHours(1))));
+        await Assert.That(Describe(outcome)).IsEqualTo("carried");
+
+        const string Policy = """
+            SELECT string_agg(concat_ws('/', i.pool, i.generation, i.deadline = p.dispatch_deadline, COALESCE(i.fairness_key, '-'), i.is_continuation,
+                       i.work_id IS NULL, p.priority, p.dispatch_key, p.dispatch_stripe, p.virtual_time IS NULL,
+                       p.dispatch_rank = COALESCE(p.virtual_time, -p.priority), p.dispatch_generation,
+                       p.dispatch_scope = i.scope, COALESCE(i.supervisor_waiting::text, 'null'), i.fast_claim, i.ever_leased,
+                       i.foreign_leased, i.revision, i.first_grant_after IS NULL), ' ; ' ORDER BY i.invocation_id)
+            FROM bifrost_allocation.intent AS i
+            JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+            """;
+        string rows = await db.TextAsync(Policy);
+        string[] both = rows.Split(" ; ");
+        await Assert.That(both.Length).IsEqualTo(2).Because(rows);
+        await Assert.That(both[1]).IsEqualTo(both[0]).Because("the carrier route and the allocator reserve the same row for a pool of kind " + kind);
+        string window = await db.TextAsync("""
+            SELECT (i.deadline - wr.updated_at)::text
+            FROM bifrost_allocation.intent AS i, bifrost_server.workflow_run AS wr
+            WHERE i.invocation_id = kt.u(901) AND wr.scope = 'a'
+            """);
+        await Assert.That(window).IsEqualTo("01:00:00").Because("the function adds the admission window to the sample of its commit");
+    }
+
+    /// <summary>
+    /// The carrier route refuses what the allocator refuses, and writes nothing. The pool <c>r</c> is configured and
+    /// filled by one reservation of the allocator. Then the kernel moves run <c>a</c> to that pool with a carrier intent
+    /// that the allocator would refuse: <c>config</c> names other fairness limits than the pool row, <c>pool</c> reaches
+    /// the pending ceiling of the pool, <c>tenant</c> the ceiling of the tenant, <c>key</c> the ceiling of the fairness
+    /// key, and <c>class</c> the ceiling of a lower work class (a watermark). The outcome must be the closed refusal, the
+    /// run must keep its revision, its lease and its slot, and no intent or pending row may be added. The allocator, given
+    /// the same request, must also refuse it. The broken control is a copy of <c>hand_off_cross_pool_v1</c> that skips the
+    /// admission check: it carries the run, and the case sees it. Detects: a kernel carrier intent that loses the pool
+    /// policy or the pending ceilings of the allocator, and a refusal that writes.
+    /// </summary>
+    /// <param name="kind">The refusal.</param>
+    /// <param name="brokenStore">True to run the broken control.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("config", false)]
+    [Arguments("pool", false)]
+    [Arguments("tenant", false)]
+    [Arguments("key", false)]
+    [Arguments("class", false)]
+    [Arguments("config", true)]
+    [Arguments("pool", true)]
+    [Arguments("key", true)]
+    public async Task TheCarrierRouteRefusesWhatTheAllocatorRefusesAndWritesNothing(string kind, bool brokenStore)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        if (brokenStore)
+        {
+            await db.ReplaceInFunctionAsync("hand_off_cross_pool_v1", "IF v_refusal IS NOT NULL THEN", "IF false THEN");
+        }
+
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var fair = new AllocationLimits { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = 1, Concurrency = 1 } };
+        var plain = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
+        WorkflowPendingLimits configured = kind switch
+        {
+            "pool" => new() { Pool = 1, PerTenant = 10 },
+            "tenant" => new() { Pool = 10, PerTenant = 1 },
+            "class" => new() { Pool = 2, PerTenant = 10, ClassWatermarks = new DurableClassWatermarks { Batch = 0.5, Default = 0.5 } },
+            _ => new() { Pool = 10, PerTenant = 10 },
+        };
+        AllocationLimits configuredLimits = kind is "config" or "key" ? fair : plain;
+        AllocationLimits kernelLimits = kind == "config"
+            ? new AllocationLimits { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = 2, Concurrency = 1 } }
+            : configuredLimits;
+        string? key = configuredLimits.FairnessKey is null ? null : "k";
+        PoolWorkClass workClass = kind == "class" ? PoolWorkClass.Batch : PoolWorkClass.Default;
+
+        await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('r'); SELECT kt.start('a', 100);");
+        var allocator = new PostgresAllocator();
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await allocator.SetGenerationAsync(tx, Tenant, "control", 1);
+            var control = new AllocationRequest(Tenant, "control", 1, U(900), "r", "control-op", "{}", deadline) { FairnessKey = key };
+            await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, control, configured, 0, configuredLimits)).IsEqualTo(IntentStatus.Recorded);
+            await tx.CommitAsync();
+        }
+
+        var request = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(901), "r", "carried-op", "{}", deadline) { FairnessKey = key, WorkClass = workClass };
+        string allocatorDecision;
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            try
+            {
+                allocatorDecision = (await allocator.RecordWorkflowIntentAsync(tx, request, configured, 0, kernelLimits)).ToString();
+            }
+            catch (InvalidOperationException)
+            {
+                allocatorDecision = "refused";
+            }
+
+            await tx.RollbackAsync();
+        }
+
+        await Assert.That(allocatorDecision).IsNotEqualTo(nameof(IntentStatus.Recorded)).Because("the allocator refuses this request");
+        string before = await db.TextAsync(Census);
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        string outcome = Describe(await kernel.CrossPoolAsync(
+            new LeasedRun("a", 1, 1, U(102), U(103)),
+            new CrossPoolTarget("r", configured, kernelLimits, Reserved: false, CarrierIntent.For(request, configured, kernelLimits, TimeSpan.FromHours(1)))));
+        if (brokenStore)
+        {
+            await Assert.That(outcome).IsEqualTo("carried").Because("the broken copy skips the admission check, and the case sees it");
+            await Assert.That(await db.TextAsync(Census)).IsNotEqualTo(before);
+            return;
+        }
+
+        await Assert.That(outcome).IsEqualTo(kind == "config" ? "refused: PoolMismatch" : "refused: PendingOverloaded");
+        await Assert.That(await db.TextAsync(Census)).IsEqualTo(before).Because("a refused carrier intent writes nothing");
+    }
+
+    /// <summary>
+    /// A carrier intent whose invocation is not the prepared invocation of the transition is refused before anything is
+    /// sent: the staged dispatch of the successor names the prepared invocation, so an intent with another id would carry
+    /// a step that no dispatch refers to. Detects: a carrier route that prefers the id of the intent over the prepared id.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ACarrierIntentOfAnotherInvocationThanThePreparedOneSendsNothing()
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync(CarrierPools + "SELECT kt.start('a', 100);");
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var request = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(110), "p3", "a-second", "{}", deadline) { FairnessKey = "k" };
+        var target = new CrossPoolTarget("p3", Pending, Fair, Reserved: false, CarrierIntent.For(request, Pending, Fair, TimeSpan.FromHours(1)));
+        string before = await db.TextAsync(Census);
+        long exchanges = db.Exchanges;
+        foreach (Guid? prepared in new Guid?[] { U(111), null })
+        {
+            await Assert.That(() => kernel.CrossPoolPreparedAsync(new LeasedRun("a", 1, 1, U(102), U(103)), target, prepared))
+                .Throws<ArgumentException>();
+        }
+
+        await Assert.That(db.Exchanges - exchanges).IsEqualTo(0);
+        await Assert.That(await db.TextAsync(Census)).IsEqualTo(before);
+        await Assert.That(CarrierIntent.TryReadKernelPayload(
+            "{\"bifrost.kernel.run\":{\"w\":\"flow\",\"v\":\"bad\",\"s\":\"a\"}}",
+            out _,
+            out _,
+            out _)).IsFalse();
+        await Assert.That(Describe(await kernel.CrossPoolPreparedAsync(new LeasedRun("a", 1, 1, U(102), U(103)), target, U(110))))
+            .IsEqualTo("carried").Because("the same intent with the prepared invocation is carried");
+    }
+
+    /// <summary>What a refused or unsent carrier hand-off must leave as it was: the run, its slot, the intents and the pending rows.</summary>
+    private const string Census = """
+        SELECT concat_ws(' ',
+            (SELECT string_agg(scope || '=' || revision || '/' || COALESCE(lease_id::text, '-'), ',' ORDER BY scope) FROM bifrost_server.workflow_run),
+            (SELECT count(*) FROM bifrost_server.workflow_slot),
+            (SELECT count(*) FROM bifrost_allocation.intent),
+            (SELECT count(*) FROM bifrost_allocation.workflow_pending),
+            (SELECT count(*) FROM bifrost_server.workflow_queue))
+        """;
+
+    /// <summary>
+    /// A carrier hand-off whose plan has no deadline: the kernel sends none, and <c>hand_off_v2</c> stores its own clock
+    /// sample plus one hour, so the stored deadline is exactly one hour after the sample that also starts the new lease
+    /// (U-16, DR-4). The host clock of the kernel is ten minutes ahead. The broken control sends the host time plus one
+    /// hour, as the kernel did before task 4.1: the stored deadline is then ten minutes late, and the case sees it.
+    /// Detects: a carrier deadline that follows the clock of the host.
+    /// </summary>
+    /// <param name="brokenControl">True to send the host time, the broken control.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AHostClockTenMinutesWrongMovesNoDeadlineThatACarrierHandOffStores(bool brokenControl)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        await db.ExecuteAsync("""
+            SELECT kt.start('a', 100);
+            SELECT bifrost_server.materialize_carrier_v2('t', kt.u(101), 1, kt.u(102), kt.u(103));
+            """);
+        var kernel = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false))
+        {
+            CarrierDeadlineFromHostClock = brokenControl ? new SkewedClock(TimeSpan.FromMinutes(10)) : null,
+        };
+
+        AllocatedWorkGrant? next = await kernel.CarrierHandOffAsync(new LeasedRun("a", 1, 1, U(102), U(103)), U(101));
+        await Assert.That(next).IsNotNull();
+        await Assert.That(next!.KernelLease).IsFalse();
+        string stored = await db.TextAsync(
+            "SELECT (deadline - (lease_expires_at - interval '1 minute'))::text FROM bifrost_allocation.intent WHERE work_id = kt.u(102)");
+        if (brokenControl)
+        {
+            await Assert.That(stored).IsNotEqualTo("01:00:00").Because("the host time plus one hour is not the sample plus one hour");
+            await Assert.That(TimeSpan.Parse(stored, System.Globalization.CultureInfo.InvariantCulture)).IsGreaterThan(TimeSpan.FromMinutes(69));
+            return;
+        }
+
+        await Assert.That(stored).IsEqualTo("01:00:00").Because("the function adds one hour to the sample that starts the new lease");
+    }
+
+    /// <summary>
+    /// The intake of a pool that needs a carrier takes only the intents of kernel runs, in the order of the pool, and a
+    /// fresh kernel takes back a carrier whose lease ended (U-12). FIFO pool <c>q</c> holds the intent of a document run
+    /// first, then the carried step of kernel run <c>a</c> that the carrier route wrote. The intake takes nothing while the
+    /// document intent is at the head. When the document path has taken its intent, the intake grants the carried step:
+    /// the typed claim names the carrier work and lease, the grant is a carrier grant, and the state comes from the run
+    /// row. The host that took it stops. Its lease ends, and a fresh kernel with empty queues takes it back with a new
+    /// lease and a recovered attempt. The finish of the old lease (a stale callback) writes nothing, and the finish of the
+    /// new lease ends the run.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: an intake that takes the head of the pool whatever its payload grants the document intent, and the
+    /// case sees it.
+    /// </remarks>
+    /// <param name="broken">True to run the broken control.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier(bool broken)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        var fifo = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('q'); SELECT kt.start('a', 100);");
+        var allocator = new PostgresAllocator();
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await allocator.SetGenerationAsync(tx, Tenant, "document", 1);
+            var document = new AllocationRequest(Tenant, "document", 1, U(900), "q", "document-op", "{\"visit\":\"document\"}", deadline);
+            await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, document, Pending, 0, fifo)).IsEqualTo(IntentStatus.Recorded);
+            await tx.CommitAsync();
+        }
+
+        var run = new WorkflowKernel.Run(Workflow, 1, "a", "dep", "digest", 1);
+        var carried = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(110), "q", "a-carried", CarrierIntent.KernelPayload(run), deadline);
+        var p1 = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        await Assert.That(Describe(await p1.CrossPoolAsync(
+            new LeasedRun("a", 1, 1, U(102), U(103)),
+            new CrossPoolTarget("q", Pending, fifo, Reserved: false, CarrierIntent.For(carried, Pending, fifo, TimeSpan.FromHours(1)))))).IsEqualTo("carried");
+
+        var first = new LaneKernel(db.Lanes, "q", fifo, new LanePool(8, releaseTwice: false)) { CarrierIntakeTakesAnyIntent = broken };
+        var none = (await first.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        string granted = await db.TextAsync(
+            "SELECT string_agg(invocation_id::text || '=' || (work_id IS NOT NULL), ',' ORDER BY invocation_id) FROM bifrost_allocation.intent WHERE pool = 'q'");
+        if (broken)
+        {
+            await Assert.That(granted).Contains(U(900) + "=true")
+                .Because("the broken intake takes the document intent at the head of the pool, and the case sees it");
+            return;
+        }
+
+        await Assert.That(none.Count).IsEqualTo(0);
+        await Assert.That(granted).IsEqualTo($"{U(110)}=false,{U(900)}=false").Because("the head of the pool is a document intent");
+
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var (_, result) = await allocator.GrantNextWorkflowAsync(
+                tx, "q", fifo, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
+            await Assert.That(result.Receipt?.InvocationId).IsEqualTo(U(900));
+            await tx.CommitAsync();
+        }
+
+        var taken = (await first.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(taken.Count).IsEqualTo(1);
+        var step = taken[0];
+        await Assert.That(step.Step.Grant.KernelLease).IsFalse();
+        await Assert.That(step.Step.Grant.InvocationId).IsEqualTo(U(110));
+        await Assert.That(step.Claim.Work.Value).IsEqualTo(step.Step.Grant.WorkId);
+        await Assert.That(step.Claim.Lease.Value).IsEqualTo(step.Step.Grant.Lease!.LeaseId);
+        await Assert.That(step.Step.Grant.RecoveredAttempt).IsNull();
+        await Assert.That($"{step.Step.Run.Scope}/{step.Step.Revision}/{step.Step.CurrentNode}/{step.Address.Scope}").IsEqualTo("a/2/second/wf:flow@1:a");
+        var again = await first.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None);
+        await Assert.That(again.Steps.Count).IsEqualTo(0).Because("a live carrier is not taken again");
+        await Assert.That(again.EarliestLiveExpiry).IsNotNull();
+        var leaseLag = (again.EarliestLiveExpiry!.Value - step.Step.Grant.Lease!.ExpiresAt).TotalMilliseconds;
+        await Assert.That(leaseLag).IsGreaterThanOrEqualTo(0.0).And.IsLessThan(1.0)
+            .Because("the pool timer must wake at the first whole millisecond at or after lease expiry");
+
+        await db.ExecuteAsync($"UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE work_id = '{step.Step.Grant.WorkId}'");
+        var fresh = new LaneKernel(db.Lanes, "q", fifo, new LanePool(8, releaseTwice: false));
+        var back = (await fresh.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(back.Count).IsEqualTo(1);
+        await Assert.That(back[0].Step.Grant.WorkId).IsEqualTo(step.Step.Grant.WorkId);
+        await Assert.That(back[0].Claim.Lease.Value).IsNotEqualTo(step.Claim.Lease.Value);
+        await Assert.That(back[0].Step.Grant.RecoveredAttempt).IsNotNull();
+
+        await Assert.That(await fresh.CarrierFinishAsync(new LeasedRun("a", 1, 2, step.Step.Grant.WorkId, step.Claim.Lease.Value), U(110))).IsFalse()
+            .Because("the finish of the lost lease is a stale callback and writes nothing");
+        await Assert.That(await fresh.CarrierFinishAsync(new LeasedRun("a", 1, 2, back[0].Step.Grant.WorkId, back[0].Claim.Lease.Value), U(110))).IsTrue();
+        await Assert.That(await db.TextAsync("""
+            SELECT concat_ws(' ',
+                (SELECT status || '/' || revision FROM bifrost_server.workflow_run WHERE scope = 'a'),
+                (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = 'q' AND outcome_kind IS NULL),
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = 'q'),
+                (SELECT count(*) FROM bifrost_server.workflow_queue))
+            """)).IsEqualTo("Completed/3 1 0 0").Because("the run ends, and only the document intent stays open");
+    }
+
+    /// <summary>
+    /// The carried start (task 4.1 step (iv), DR-8): a run whose first step is in a pool that needs a carrier starts in one
+    /// call of <c>start_carried_v1</c>. The commit writes the run at revision 1 with no lease and no active work, its
+    /// checkpoint, the intent of the first step with the kernel payload and its pending row, and no slot or queue row. The
+    /// intake of the pool then takes the step with a carrier grant, and the finish under that carrier ends the run with
+    /// nothing open. A pool whose configuration differs from the descriptor refuses the start (16), and nothing is written.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: a copy of the function that skips its refusal starts the run in the pool that differs, and the
+    /// case sees the rows.
+    /// </remarks>
+    /// <param name="mode">The case: <c>started</c>, <c>refused</c>, or <c>broken</c> for the refusal with the broken copy.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("started")]
+    [Arguments("refused")]
+    [Arguments("broken")]
+    public async Task ACarriedStartWritesTheRunAndTheIntentOfItsFirstStepInOneCall(string mode)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        if (mode == "broken")
+        {
+            await db.ReplaceInFunctionAsync("start_carried_v1", "IF v_refusal IS NOT NULL THEN", "IF false THEN");
+        }
+
+        var fifo = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await new PostgresAllocator().ConfigureWorkflowPoolAsync(
+                tx, "q", Pending, mode == "started" ? fifo : new AllocationLimits { Pool = 4, PerTenant = 4 }, CancellationToken.None);
+            await tx.CommitAsync();
+        }
+
+        const string StartCensus = """
+            SELECT concat_ws(' ',
+                (SELECT COALESCE(string_agg(status || '/' || revision || '/' || (lease_id IS NULL) || '/' || (active_work_id IS NULL), ','), '-') FROM bifrost_server.workflow_run WHERE scope = 's'),
+                (SELECT count(*) FROM bifrost_server.workflow_checkpoint AS c JOIN bifrost_server.workflow_run AS r ON r.run_id = c.run_id WHERE r.scope = 's'),
+                (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = 'q' AND starts_with(payload, '{"bifrost.kernel.run":') AND outcome_kind IS NULL),
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = 'q'),
+                (SELECT count(*) FROM bifrost_server.workflow_slot),
+                (SELECT count(*) FROM bifrost_server.workflow_queue),
+                (SELECT count(*) FROM bifrost_allocation.generation WHERE scope = 'wf:flow@1:s'))
+            """;
+        var run = new WorkflowKernel.Run(Workflow, 1, "s", "dep", "digest", 1);
+        var request = new AllocationRequest(Tenant, "wf:flow@1:s", 1, U(120), "q", "s-first", CarrierIntent.KernelPayload(run), deadline);
+        var q = new LaneKernel(db.Lanes, "q", fifo, new LanePool(8, releaseTwice: false));
+        var carrier = CarrierIntent.For(request, Pending, fifo, TimeSpan.FromHours(1));
+        if (mode == "refused")
+        {
+            await Assert.ThrowsAsync<WorkflowKernel.QueueFullException>(() => q.StartCarriedAsync("s", carrier));
+            await Assert.That(await db.TextAsync(StartCensus)).IsEqualTo("- 0 0 0 0 0 0").Because("a refused carried start writes nothing");
+            return;
+        }
+
+        var started = await q.StartCarriedAsync("s", carrier);
+        if (mode == "broken")
+        {
+            await Assert.That(await db.TextAsync(StartCensus)).IsNotEqualTo("- 0 0 0 0 0 0")
+                .Because("the broken copy skips the refusal and starts the run in a pool that differs, and the case sees it");
+            return;
+        }
+
+        await Assert.That(started.Scope).IsEqualTo("s");
+        await Assert.That(await db.TextAsync(StartCensus)).IsEqualTo("Running/1/true/true 1 1 1 0 0 1")
+            .Because("one call writes the run with no lease, its checkpoint, the intent and its pending row, and no slot or queue row");
+        var taken = (await q.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(taken.Count).IsEqualTo(1);
+        await Assert.That($"{taken[0].Step.Grant.InvocationId}/{taken[0].Step.Revision}/{taken[0].Step.CurrentNode}/{taken[0].Step.Grant.KernelLease}")
+            .IsEqualTo($"{U(120)}/1/first/False");
+        await Assert.That(await q.CarrierFinishAsync(new LeasedRun("s", 1, 1, taken[0].Step.Grant.WorkId, taken[0].Claim.Lease.Value), U(120))).IsTrue();
+        await Assert.That(await db.TextAsync(StartCensus)).IsEqualTo("Completed/2/true/true 2 0 0 0 0 1")
+            .Because("the finish under the carrier ends the run and leaves nothing open");
+    }
+
+    /// <summary>
+    /// Each lease operation of a carried step has a carrier form that settles on its intent row under the expected claim
+    /// (task 4.1 step (ii), U-10, DR-8). Kernel run <c>a</c> is carried into FIFO pool <c>q</c> and the intake grants it.
+    /// The retry rotation gives the carrier a new lease and adds one to the attempt of the run; the old lease is then stale
+    /// for every form. The park for a delayed retry (the worked example of U-10, defect B-17) clears the lease, writes the
+    /// due time as the sample of the function plus the delay, and writes <c>supervisor_waiting = false</c>; the intake does
+    /// not take it before it is due and reports its due time, and takes it when it is due with the attempt of the run and
+    /// no retry mark. The yield gives the carrier back until its recheck in the same way. The release and the drain expiry
+    /// let a live carrier lapse, and a fresh intake takes it back. The finish of the last lease ends the run.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: the forms of a kernel lease, which a carried step used before this step, address the run row. A
+    /// carried step holds no kernel lease, so the park and the rotation change nothing, the carrier keeps its lease, and
+    /// the case sees that no retry was parked.
+    /// </remarks>
+    /// <param name="broken">True to run the broken control.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EachLeaseOperationOfACarriedStepSettlesOnItsCarrierUnderTheExpectedClaim(bool broken)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        var fifo = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('q'); SELECT kt.start('a', 100);");
+        var allocator = new PostgresAllocator();
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await allocator.SetGenerationAsync(tx, Tenant, "document", 1);
+            var document = new AllocationRequest(Tenant, "document", 1, U(900), "q", "document-op", "{\"visit\":\"document\"}", deadline);
+            await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, document, Pending, 0, fifo)).IsEqualTo(IntentStatus.Recorded);
+            var (_, granted) = await allocator.GrantNextWorkflowAsync(
+                tx, "q", fifo, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
+            await Assert.That(granted.Receipt?.InvocationId).IsEqualTo(U(900)).Because("the allocator reservation configures pool q");
+            await tx.CommitAsync();
+        }
+
+        var run = new WorkflowKernel.Run(Workflow, 1, "a", "dep", "digest", 1);
+        var carriedRequest = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(110), "q", "a-carried", CarrierIntent.KernelPayload(run), deadline);
+        var p1 = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        await Assert.That(Describe(await p1.CrossPoolAsync(
+            new LeasedRun("a", 1, 1, U(102), U(103)),
+            new CrossPoolTarget("q", Pending, fifo, Reserved: false, CarrierIntent.For(carriedRequest, Pending, fifo, TimeSpan.FromHours(1)))))).IsEqualTo("carried");
+
+        var kernel = new LaneKernel(db.Lanes, "q", fifo, new LanePool(8, releaseTwice: false));
+        var taken = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(taken.Count).IsEqualTo(1);
+        var step = taken[0];
+        Guid work = step.Step.Grant.WorkId;
+        string carrier = $"(SELECT COALESCE(lease_id::text, '-') || '/' || COALESCE(supervisor_retry_at::text, '-') || '/' || COALESCE(external_recheck_at::text, '-') FROM bifrost_allocation.intent WHERE work_id = '{work}')";
+        WorkflowKernel.CarrierStepClaim ClaimOf(WorkflowKernel.CarriedStep held) =>
+            new(held.Step.Run, held.Step.Revision, held.Address, held.Claim);
+
+        if (broken)
+        {
+            bool parkedOnRun = await kernel.TryParkRetryBackoffAsync(step.Step.Grant, step.Step.Grant.Lease!, step.Step.Run, step.Step.Revision, "q", TimeSpan.FromHours(1), CancellationToken.None);
+            var rotatedOnRun = await kernel.TryRotateKernelLeaseForRetryAsync(step.Step.Grant, step.Step.Grant.Lease!, step.Step.Run, CancellationToken.None);
+            await Assert.That(parkedOnRun || rotatedOnRun is not null).IsFalse()
+                .Because("the forms of a kernel lease find no kernel lease on a carried run, so nothing settles");
+            await Assert.That(await db.TextAsync("SELECT " + carrier)).IsEqualTo($"{step.Claim.Lease.Value}/-/-")
+                .Because("the carrier keeps its lease and no retry is parked, and the case sees it");
+            return;
+        }
+
+        var held = ClaimOf(step);
+        var rotated = await kernel.TryRotateCarrierForRetryAsync(held with { ExpectedRevision = held.ExpectedRevision + 1 }, CancellationToken.None);
+        await Assert.That(rotated).IsNull().Because("a claim of another revision is stale");
+        rotated = await kernel.TryRotateCarrierForRetryAsync(held, CancellationToken.None);
+        await Assert.That(rotated).IsNotNull();
+        await Assert.That(rotated!.WorkId).IsEqualTo(work);
+        await Assert.That(await db.TextAsync("SELECT " + carrier + " || ' ' || (SELECT attempt FROM bifrost_server.workflow_run WHERE scope = 'a')"))
+            .IsEqualTo($"{rotated.LeaseId}/-/- 1").Because("the carrier holds the new lease and the run counts the attempt");
+        var current = held with { Claim = new WorkflowKernel.CarrierLeaseClaim(held.Claim.Work, WorkflowKernel.LeaseId.From(rotated.LeaseId)) };
+
+        await Assert.That(await kernel.TryParkCarrierForRetryAsync(held, TimeSpan.FromHours(1), CancellationToken.None)).IsNull()
+            .Because("the lease that the rotation replaced is stale");
+        await Assert.That(await kernel.TryYieldCarrierAsync(held, TimeSpan.FromHours(1), CancellationToken.None)).IsNull();
+        await Assert.That(await kernel.ReleaseCarriersAsync([(held.Address, held.Claim)])).IsEqualTo(0);
+
+        var due = await kernel.TryParkCarrierForRetryAsync(current, TimeSpan.FromHours(1), CancellationToken.None);
+        await Assert.That(due).IsNotNull();
+        await Assert.That(await db.TextAsync($"""
+            SELECT concat_ws(' ', i.lease_id IS NULL, i.lease_expires_at IS NULL, (i.supervisor_retry_at - r.updated_at)::text,
+                   i.supervisor_retry_at = i.external_recheck_at, i.supervisor_waiting::text, r.attempt)
+            FROM bifrost_allocation.intent AS i
+            CROSS JOIN bifrost_server.workflow_run AS r
+            WHERE i.work_id = '{work}' AND r.scope = 'a'
+            """)).IsEqualTo("t t 01:00:00 t false 2")
+            .Because("the park clears the lease, adds the delay to its own sample, writes supervisor_waiting false and counts the attempt");
+        var before = await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None);
+        await Assert.That(before.Steps.Count).IsEqualTo(0).Because("a parked retry is not taken before it is due");
+        var retryLag = (before.EarliestLiveExpiry!.Value - due!.Value).TotalMilliseconds;
+        await Assert.That(retryLag).IsGreaterThanOrEqualTo(0.0).And.IsLessThan(1.0)
+            .Because("the pool timer must wake at the first whole millisecond at or after the retry is due");
+
+        await db.ExecuteAsync($"UPDATE bifrost_allocation.intent SET supervisor_retry_at = clock_timestamp() - interval '1 second', external_recheck_at = clock_timestamp() - interval '1 second' WHERE work_id = '{work}'");
+        var retried = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(retried.Count).IsEqualTo(1).Because("the due retry is taken");
+        await Assert.That(retried[0].Step.Grant.RecoveredAttempt).IsEqualTo(2);
+        await Assert.That(retried[0].Step.Grant.WorkId).IsEqualTo(work);
+        await Assert.That(await db.TextAsync("SELECT " + carrier)).IsEqualTo($"{retried[0].Claim.Lease.Value}/-/-")
+            .Because("the claim of the due retry clears its marks");
+
+        var yielded = await kernel.TryYieldCarrierAsync(ClaimOf(retried[0]), TimeSpan.FromHours(1), CancellationToken.None);
+        await Assert.That(yielded).IsNotNull();
+        await Assert.That(await db.TextAsync($"SELECT concat_ws(' ', lease_id IS NULL, supervisor_retry_at IS NULL, external_recheck_at = '{yielded!.Value:O}'::timestamptz) FROM bifrost_allocation.intent WHERE work_id = '{work}'"))
+            .IsEqualTo("t t t");
+        await Assert.That((await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps.Count).IsEqualTo(0)
+            .Because("a yielded carrier is not taken before its recheck");
+        await db.ExecuteAsync($"UPDATE bifrost_allocation.intent SET external_recheck_at = clock_timestamp() - interval '1 second' WHERE work_id = '{work}'");
+        var rechecked = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(rechecked.Count).IsEqualTo(1);
+
+        await Assert.That(await kernel.ReleaseCarriersAsync([(rechecked[0].Address, rechecked[0].Claim)])).IsEqualTo(1)
+            .Because("the release lets the live carrier lapse");
+        var released = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(released.Count).IsEqualTo(1).Because("the next intake takes a released carrier back");
+
+        await Assert.That(await kernel.ReleaseCarriersAsync([(rechecked[0].Address, rechecked[0].Claim), (released[0].Address, released[0].Claim)])).IsEqualTo(1)
+            .Because("the drain expiry lapses only the carrier whose claim is live");
+        var drained = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        await Assert.That(drained.Count).IsEqualTo(1);
+
+        await Assert.That(await kernel.CarrierFinishAsync(new LeasedRun("a", 1, 2, work, released[0].Claim.Lease.Value), U(110))).IsFalse();
+        await Assert.That(await kernel.CarrierFinishAsync(new LeasedRun("a", 1, 2, work, drained[0].Claim.Lease.Value), U(110))).IsTrue();
+        await Assert.That(await db.TextAsync("""
+            SELECT concat_ws(' ',
+                (SELECT status || '/' || revision FROM bifrost_server.workflow_run WHERE scope = 'a'),
+                (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = 'q' AND outcome_kind IS NULL),
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = 'q'),
+                (SELECT count(*) FROM bifrost_server.workflow_queue))
+            """)).IsEqualTo("Completed/3 1 0 0").Because("the run ends through finish_carriers_v2, and only the document intent stays open");
+    }
+
+    /// <summary>
+    /// The choices that a carried step pinned at its admission ride on its intent (task 4.1 step (v-b)). Kernel run
+    /// <c>a</c> is carried into FIFO pool <c>q</c> by the cross-pool call, and run <c>s</c> starts there through
+    /// <c>start_carried_v1</c>; both intents carry a pinned dependency, operation, external-work choice, submission policy,
+    /// fairness key and inherited effect id. Each function stores the payload as the descriptor gives it, and the intake
+    /// returns the same choices with each carried step, so a later reader never selects again. The grant maps the pinned
+    /// external lifetime into the latest admission, as the document path does for a visit: with a lifetime so long that
+    /// admission plus lifetime passes the last instant that the store can hold, the allocator does not grant the intent.
+    /// </summary>
+    /// <remarks>
+    /// Broken control (<see cref="WorkflowKernel.CarrierIntakeIgnoresPinnedSelection"/>): the intake grants with no latest
+    /// admission, as before this step, so the allocator grants the step that it must refuse, and the case sees it.
+    /// </remarks>
+    /// <param name="mode">The case: <c>bounded</c>, <c>overflow</c>, or <c>broken</c> for the overflow with the broken intake.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("bounded")]
+    [Arguments("overflow")]
+    [Arguments("broken")]
+    public async Task APinnedSelectionRidesOnTheIntentOfBothCarrierRoutesAndBoundsItsGrant(string mode)
+    {
+        await using var db = await LaneDatabase.CreateAsync();
+        var fifo = new AllocationLimits { Pool = 4, PerTenant = 4, FirstInFirstOut = true };
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.ExecuteAsync("INSERT INTO bifrost_allocation.pool (pool) VALUES ('q'); SELECT kt.start('a', 100);");
+        var allocator = new PostgresAllocator();
+        await using (var connection = await db.Direct.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await allocator.SetGenerationAsync(tx, Tenant, "document", 1);
+            var document = new AllocationRequest(Tenant, "document", 1, U(900), "q", "document-op", "{\"visit\":\"document\"}", deadline);
+            await Assert.That(await allocator.RecordWorkflowIntentAsync(tx, document, Pending, 0, fifo)).IsEqualTo(IntentStatus.Recorded);
+            var (_, granted) = await allocator.GrantNextWorkflowAsync(
+                tx, "q", fifo, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
+            await Assert.That(granted.Receipt?.InvocationId).IsEqualTo(U(900)).Because("the allocator reservation configures pool q");
+            await tx.CommitAsync();
+        }
+
+        TimeSpan lifetime = mode == "bounded" ? TimeSpan.FromMinutes(5) : TimeSpan.FromDays(365.0 * 9000);
+        var pin = new PinnedSelection
+        {
+            DependencyKey = "provider",
+            Operations = [new("supplier", "other")],
+            ExternalWork = new Bifrost.Core.DispatchExternalWorkOptions(lifetime, retainDependencyPermit: true),
+            Submission = new StandaloneSubmissionPolicy(deadline, null, WorkflowWorkClass.Default, MaximumFailures: 2),
+            FairnessKey = "conversation/7",
+            InheritedEffectId = U(77),
+        };
+        var crossRun = new WorkflowKernel.Run(Workflow, 1, "a", "dep", "digest", 1);
+        var crossRequest = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(110), "q", "a-carried", CarrierIntent.KernelPayload(crossRun, pin), deadline);
+        var p1 = new LaneKernel(db.Lanes, "p1", Wide, new LanePool(8, releaseTwice: false));
+        await Assert.That(Describe(await p1.CrossPoolAsync(
+            new LeasedRun("a", 1, 1, U(102), U(103)),
+            new CrossPoolTarget("q", Pending, fifo, Reserved: false, CarrierIntent.For(crossRequest, Pending, fifo, TimeSpan.FromHours(1)))))).IsEqualTo("carried");
+        var kernel = new LaneKernel(db.Lanes, "q", fifo, new LanePool(8, releaseTwice: false))
+        {
+            CarrierIntakeIgnoresPinnedSelection = mode == "broken",
+        };
+        if (mode == "bounded")
+        {
+            var startRun = new WorkflowKernel.Run(Workflow, 1, "s", "dep", "digest", 1);
+            var startRequest = new AllocationRequest(Tenant, "wf:flow@1:s", 1, U(120), "q", "s-first", CarrierIntent.KernelPayload(startRun, pin), deadline);
+            await kernel.StartCarriedAsync("s", CarrierIntent.For(startRequest, Pending, fifo, TimeSpan.FromHours(1)));
+            await Assert.That(await db.TextAsync($"""
+                SELECT string_agg((payload = CASE invocation_id WHEN '{U(110)}' THEN $${crossRequest.Payload}$$ ELSE $${startRequest.Payload}$$ END)::text, ',' ORDER BY invocation_id)
+                FROM bifrost_allocation.intent WHERE pool = 'q' AND invocation_id IN ('{U(110)}', '{U(120)}')
+                """)).IsEqualTo("true,true").Because("the cross-pool call and start_carried_v1 store the payload with its pinned choices");
+        }
+
+        var taken = (await kernel.ClaimCarriedStepsAsync("q", fifo, 4, TimeSpan.FromMinutes(1), 4, CancellationToken.None)).Steps;
+        if (mode == "overflow")
+        {
+            await Assert.That(taken.Count).IsEqualTo(0)
+                .Because("the pinned external lifetime gives a latest admission in the past, so the allocator does not grant the step");
+            await Assert.That(await db.TextAsync($"SELECT (work_id IS NULL)::text || '/' || COALESCE(outcome_kind::text, '-') || '/' || (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE invocation_id = '{U(110)}') FROM bifrost_allocation.intent WHERE invocation_id = '{U(110)}'")).IsEqualTo("true/-/1")
+                .Because("the refused grant writes nothing: the intent stays ungranted with its pending row, and nothing is expired");
+            return;
+        }
+
+        if (mode == "broken")
+        {
+            await Assert.That(taken.Count).IsEqualTo(1)
+                .Because("the broken intake grants with no latest admission, and the case sees the grant that the allocator must refuse");
+            return;
+        }
+
+        await Assert.That(taken.Count).IsEqualTo(2);
+        await Assert.That(taken.All(step => step.Selection.Equals(pin))).IsTrue()
+            .Because("the intake returns the pinned choices with each carried step");
+        await Assert.That(taken[0].Selection.Describe()).IsEqualTo(pin.Describe());
+    }
+
+    /// <summary>The carrier pool of the route cases: <c>p3</c>, a fairness pool with one active run for each key.</summary>
+    private const string CarrierPools = """
+        INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, fairness_pending, fairness_concurrency)
+        VALUES ('p3', 100, 100, 4, 1);
+        """;
+
+    private static readonly AllocationLimits Fair = new() { Pool = 4, PerTenant = 4, FairnessKey = new() { Pending = 4, Concurrency = 1 } };
+
+    /// <summary>
+    /// Runs the route of <see cref="ARunCrossesAPlainPoolAndACarrierPoolInBothDirections"/> and returns what is wrong:
+    /// an outcome other than the expected one, a queue row of a carrier target, a pool place or an intent that is left
+    /// open, and a run that does not finish.
+    /// </summary>
+    private static async Task<List<string>> RunCarrierRouteAsync(LaneDatabase db)
+    {
+        var violations = new List<string>();
+        var allocator = new PostgresAllocator();
+        var places1 = new LanePool(8, releaseTwice: false);
+        var p1 = new LaneKernel(db.Lanes, "p1", Wide, places1);
+        var p3 = new LaneKernel(db.Lanes, "p3", Fair, new LanePool(8, releaseTwice: false));
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.ExecuteAsync("SELECT kt.start('a', 100); SELECT kt.start('b', 200);");
+
+        async Task CheckAsync(string step, string sql, string expected)
+        {
+            string actual = await db.TextAsync(sql);
+            if (actual != expected)
+            {
+                violations.Add($"{step}: expected '{expected}', found '{actual}'");
+            }
+        }
+
+        async Task QueueRowsAsync()
+        {
+            string queued = await db.TextAsync(
+                "SELECT COALESCE(string_agg(scope || '@' || pool || '/' || queue_kind, ',' ORDER BY scope), '') FROM bifrost_server.workflow_queue");
+            if (queued.Length > 0)
+            {
+                violations.Add("a carrier target has a queue row: " + queued);
+            }
+        }
+
+        async Task<(Guid Work, Guid Lease)> GrantAsync(string pool, AllocationLimits limits, Guid invocation)
+        {
+            await using var connection = await db.Direct.OpenConnectionAsync();
+            await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            var (_, result) = await allocator.GrantNextWorkflowAsync(
+                tx, pool, limits, static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), CancellationToken.None);
+            if (result.Receipt is not { } receipt || receipt.InvocationId != invocation)
+            {
+                violations.Add($"the allocator did not grant the intent {invocation} of pool {pool}: {result.Status}");
+                return default;
+            }
+
+            AllocationLease? lease = await allocator.ClaimAsync(tx, Tenant, receipt.WorkId, TimeSpan.FromMinutes(1));
+            await tx.CommitAsync();
+            return (receipt.WorkId, lease!.LeaseId);
+        }
+
+        var toCarrier = new AllocationRequest(Tenant, "wf:flow@1:a", 1, U(110), "p3", "a-second", "{}", deadline) { FairnessKey = "k" };
+        string first = Describe(await p1.CrossPoolAsync(
+            new LeasedRun("a", 1, 1, U(102), U(103)),
+            new CrossPoolTarget("p3", Pending, Fair, Reserved: true, CarrierIntent.For(toCarrier, Pending, Fair, TimeSpan.FromHours(1)))));
+        if (first != "carried")
+        {
+            violations.Add("plain to carrier: " + first);
+        }
+
+        await QueueRowsAsync();
+        await CheckAsync(
+            "plain to carrier",
+            """
+            SELECT concat_ws(' ',
+                (SELECT status || '/' || revision || '/' || (lease_id IS NULL) || '/' || (active_work_id IS NULL) FROM bifrost_server.workflow_run WHERE scope = 'a'),
+                (SELECT count(*) FROM bifrost_server.workflow_slot WHERE scope = 'a'),
+                (SELECT pool || '/' || (work_id IS NULL) || '/' || fairness_key FROM bifrost_allocation.intent WHERE invocation_id = kt.u(110)),
+                (SELECT pool FROM bifrost_allocation.workflow_pending WHERE invocation_id = kt.u(110)),
+                (SELECT string_agg(pool || '=' || active_count, ',' ORDER BY pool) FROM bifrost_allocation.pool))
+            """,
+            "Running/2/true/true 0 p3/true/k p3 p1=1,p2=0,p3=0");
+
+        var (carrierWork, carrierLease) = await GrantAsync("p3", Fair, U(110));
+        if (carrierWork == Guid.Empty)
+        {
+            return violations;
+        }
+
+        AllocatedWorkGrant? rotated = await p3.CarrierHandOffAsync(new LeasedRun("a", 1, 2, carrierWork, carrierLease), U(110));
+        if (rotated is null || rotated.KernelLease)
+        {
+            violations.Add("the same-pool hand-off in the carrier pool did not rotate the carrier");
+            return violations;
+        }
+
+        string back = Describe(await p3.CrossPoolAsync(
+            new LeasedRun("a", 1, 3, carrierWork, rotated.Lease!.LeaseId),
+            new CrossPoolTarget("p1", Pending, Wide, Reserved: true),
+            carrierInvocation: U(110)));
+        if (back != "admitted")
+        {
+            violations.Add("carrier to plain: " + back);
+        }
+
+        await CheckAsync(
+            "carrier to plain",
+            $"""
+            SELECT concat_ws(' ',
+                (SELECT outcome_kind || '/' || (lease_id IS NULL) FROM bifrost_allocation.intent WHERE work_id = '{carrierWork}'),
+                (SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = 'p3'),
+                (SELECT status || '/' || revision || '/' || (lease_id IS NOT NULL) FROM bifrost_server.workflow_run WHERE scope = 'a'),
+                (SELECT string_agg(scope || '@' || pool, ',' ORDER BY scope) FROM bifrost_server.workflow_slot))
+            """,
+            "1/true 0 Running/4/true a@p1,b@p1");
+
+        LeasedRun aInP1 = (await db.ReadLeasedRunsAsync("a")).Single();
+        if (!await p1.FinishAsync(aInP1, sideRecords: null))
+        {
+            violations.Add("run a did not finish in p1");
+        }
+
+        var retry = new AllocationRequest(Tenant, "wf:flow@1:b", 1, U(210), "p1", "b-retry", "{}", deadline);
+        string same = Describe(await p1.CrossPoolAsync(
+            new LeasedRun("b", 1, 1, U(202), U(203)),
+            new CrossPoolTarget("p1", Pending, Wide, Reserved: false, CarrierIntent.For(retry, Pending, Wide, TimeSpan.FromHours(1)))));
+        if (same != "carried")
+        {
+            violations.Add("same pool to a carrier: " + same);
+        }
+
+        await QueueRowsAsync();
+        var (retryWork, retryLease) = await GrantAsync("p1", Wide, U(210));
+        if (retryWork == Guid.Empty)
+        {
+            return violations;
+        }
+
+        if (!await p1.CarrierFinishAsync(new LeasedRun("b", 1, 2, retryWork, retryLease), U(210)))
+        {
+            violations.Add("run b did not finish through finish_carriers_v2");
+        }
+
+        await CheckAsync(
+            "the end",
+            """
+            SELECT concat_ws(' ',
+                (SELECT string_agg(scope || '=' || status || '/' || revision, ',' ORDER BY scope) FROM bifrost_server.workflow_run),
+                (SELECT count(*) FROM bifrost_server.workflow_slot),
+                (SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NULL),
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending),
+                (SELECT string_agg(pool || '=' || active_count, ',' ORDER BY pool) FROM bifrost_allocation.pool))
+            """,
+            "a=Completed/5,b=Completed/3 0 0 0 p1=0,p2=0,p3=0");
+        return violations;
+    }
+
     private static Guid U(int n) => Guid.Parse($"00000000-0000-0000-0000-{n:D12}");
 
     private static string Describe(WorkflowKernel<LanePayload, LaneSnapshot>.CrossPoolHandoffOutcome outcome) =>
-        outcome.Match(static _ => "admitted", static () => "queued", static () => "not applied");
+        outcome.Match(static _ => "admitted", static () => "queued", static _ => "carried", static reason => "refused: " + reason, static () => "not applied");
 
     /// <summary>A run with a kernel lease: what a lane call names as its expected claim.</summary>
     private sealed record LeasedRun(string Scope, long Generation, int Revision, Guid WorkId, Guid LeaseId);
@@ -727,10 +1663,23 @@ public sealed class WorkflowKernelLaneProtocolTests
 
     private sealed class PlaceCensusException(string message) : Exception(message);
 
-    private sealed class LaneTransition(int expectedRevision, string? nextNode, string status, IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords)
+    /// <summary>A host clock that is <paramref name="skew"/> ahead of the real time.</summary>
+    private sealed class SkewedClock(TimeSpan skew) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + skew;
+    }
+
+    private sealed class LaneTransition(
+        int expectedRevision,
+        string? nextNode,
+        string status,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords,
+        Guid? preparedInvocation = null)
         : WorkflowKernel<LanePayload, LaneSnapshot>.Transition
     {
         internal override int ExpectedRunRevision => expectedRevision;
+
+        internal override Guid? PreparedInvocationId => preparedInvocation;
 
         internal override string? NextNode => nextNode;
 
@@ -920,6 +1869,16 @@ public sealed class WorkflowKernelLaneProtocolTests
                 new LaneTransition(0, "first", "Running", sideRecords: null),
                 cancellationToken);
 
+        /// <summary>Starts run <paramref name="scope"/> with its first step on the carrier <paramref name="carrier"/> (<c>start_carried_v1</c>).</summary>
+        internal Task<LaneSnapshot> StartCarriedAsync(string scope, CarrierIntent carrier) =>
+            this.StartCarriedRunAsync(
+                Tenant,
+                new Run(Workflow, 1, scope, "dep", "digest", 1),
+                operationKey: null,
+                new LaneTransition(0, "first", "Running", sideRecords: null, carrier.Request.InvocationId),
+                carrier,
+                CancellationToken.None);
+
         internal async Task<AllocatedWorkGrant?> HandOffAsync(LeasedRun run, IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords)
         {
             var (grant, lease) = Claim(run, token: null);
@@ -999,6 +1958,30 @@ public sealed class WorkflowKernelLaneProtocolTests
                 run.LeaseId,
                 CancellationToken.None);
 
+        /// <summary>
+        /// Commits a step of <paramref name="run"/> toward <paramref name="target"/>. With <paramref name="carrierInvocation"/>
+        /// the step holds a carrier lease on that intent; without it, a kernel lease.
+        /// </summary>
+        internal Task<CrossPoolHandoffOutcome> CrossPoolAsync(LeasedRun run, CrossPoolTarget target, Guid? carrierInvocation = null) =>
+            this.CrossPoolPreparedAsync(run, target, target.Carrier?.Request.InvocationId, carrierInvocation);
+
+        /// <summary>
+        /// Commits a step of <paramref name="run"/> toward <paramref name="target"/> with a transition whose prepared
+        /// invocation is <paramref name="prepared"/>: the invocation that the staged dispatch of the successor names.
+        /// </summary>
+        internal Task<CrossPoolHandoffOutcome> CrossPoolPreparedAsync(LeasedRun run, CrossPoolTarget target, Guid? prepared, Guid? carrierInvocation = null)
+        {
+            var (grant, lease) = Claim(run, token: null, carrierInvocation);
+            return this.EnqueueCrossPoolHandoffAsync(
+                grant,
+                lease,
+                new Run(Workflow, 1, run.Scope, "dep", "digest", run.Generation),
+                new LaneTransition(run.Revision, "second", "Running", sideRecords: null, prepared),
+                target,
+                directRunToken: null,
+                CancellationToken.None);
+        }
+
         internal Task<CrossPoolHandoffOutcome> CrossPoolAsync(LeasedRun run, string targetPool, bool reserved, AllocationLimits? targetLimits = null)
         {
             var (grant, lease) = Claim(run, token: null);
@@ -1074,7 +2057,8 @@ public sealed class WorkflowKernelLaneProtocolTests
 
     /// <summary>
     /// A private database with the stores and the fixture. <see cref="Lanes"/> goes through a relay that counts the
-    /// exchanges of the lanes. <see cref="Direct"/> is for the statements of the test.
+    /// exchanges of the lanes. It uses the host's pool defaults because a reply to a connection reset can arrive
+    /// between fragments of one large batch and count as an extra exchange. <see cref="Direct"/> is for test setup.
     /// </summary>
     private sealed class LaneDatabase : IAsyncDisposable
     {
@@ -1122,6 +2106,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             {
                 direct = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
                 var relayed = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name, MaxPoolSize = 8, Pooling = true };
+                DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(relayed);
                 relay = new DatabaseRoundTrips(relayed);
                 lanes = NpgsqlDataSource.Create(relayed.ConnectionString);
                 database = new LaneDatabase(baseConnection, name, direct, lanes, relay);

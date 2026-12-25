@@ -199,12 +199,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await docs.Query<WorkflowChildConsumption>().CountAsync()).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// Runs on the document path. The kernel arm of this case asserted document rows, and the observer of the fixture kept
+    /// the kernel off, so it never ran the kernel. The kernel first-child cases are in the composition suite.
+    /// </summary>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task FirstChildInboxDrainsEarlierSynchronousWinners(bool kernel)
+    public async Task FirstChildInboxDrainsEarlierSynchronousWinners()
     {
-        await using var fixture = await StartGraphAsync(immediate: true, subset: true, listen: true, kernel: kernel);
+        await using var fixture = await StartGraphAsync(immediate: true, subset: true, listen: true);
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
         await fixture.WaitForAsync("three first-child wakes", async () =>

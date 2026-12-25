@@ -58,10 +58,19 @@ public sealed record PostgresWorkDispatcherOptions
     /// </remarks>
     public bool AsynchronousGrantCommit { get; set; }
 
+    /// <summary>
+    /// Guaranteed per-batch recovery selection floor (<c>0 &lt; F &lt; B</c>) used when reclaiming expired leases
+    /// alongside ordinary work under saturation. Set to <c>0</c> to disable mixed recovery-floor claiming.
+    /// </summary>
+    public int RecoverySelectionFloor { get; set; } = 8;
+
     // A remote continuation reads the active lease from a separate PostgreSQL connection.
     internal Hosting.DurableWorkerDrain? Drain { get; set; }
 
     internal bool RequireCommittedLease { get; set; }
+
+    /// <summary>Leaves expired leases in this scope namespace to the host's checkpoint recovery loop.</summary>
+    internal string? ExcludedRecoveryScopePrefix { get; set; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
@@ -1256,7 +1265,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 this.options.CompletionBatchSize,
                 this.options.AsynchronousGrantCommit,
                 cancellationToken,
-                warmPlpgsqlPlans);
+                warmPlpgsqlPlans,
+                recoverySelectionFloor: this.options.RecoverySelectionFloor,
+                excludedRecoveryScopePrefix: this.options.ExcludedRecoveryScopePrefix);
             return new WarmSessions([connection], session, shardSessions: null);
         }
         catch
@@ -1714,7 +1725,23 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                         if (wanted > 0)
                         {
                             grantBuffer.Clear();
+                            bool useMixedRecoveryFloor;
+                            try
+                            {
+                                useMixedRecoveryFloor = this.limits.Capacity is null &&
+                                    wanted >= 2 &&
+                                    this.options.RecoverySelectionFloor > 0 &&
+                                    await session.HasPendingRecoveryWorkAsync(cancellationToken);
+                            }
+                            catch (Exception)
+                            {
+                                RefundCompletionBudget(state, wanted);
+                                Interlocked.Add(ref state.OutstandingLeases, -wanted);
+                                throw;
+                            }
+
                             if (!stopWhenDrained && this.limits.Capacity is null &&
+                                !useMixedRecoveryFloor &&
                                 inFlight == 0 &&
                                 !this.options.RequireCommittedLease &&
                                 !this.options.AsynchronousGrantCommit &&
@@ -4021,7 +4048,15 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
     internal sealed class PreparedBatchSession : IAsyncDisposable
     {
         private readonly NpgsqlConnection connection;
+        private readonly string pool;
+        private readonly int recoverySelectionFloor;
+        private readonly long recoveryFloorProbeTicks;
+        private bool recoveryFloorActive;
+        private long nextRecoveryFloorProbeTicks;
         private (string Pool, AllocationLimits Limits)? Capacity { get; init; }
+        private int PoolLimit { get; init; }
+        private int PerTenantLimit { get; init; }
+        private string? ExcludedRecoveryScopePrefix { get; init; }
         private readonly PlannerPinnedCommand grantCommand;
         private readonly NpgsqlParameter<int> grantWantedParam;
         private readonly PlannerPinnedCommand? fastWakeLockCommand;
@@ -4042,6 +4077,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
 
         private PreparedBatchSession(
             NpgsqlConnection connection,
+            string pool,
+            int recoverySelectionFloor,
+            bool initialRecoveryActive,
             PlannerPinnedCommand grantCommand,
             NpgsqlParameter<int> grantWantedParam,
             PlannerPinnedCommand? fastWakeLockCommand,
@@ -4060,6 +4098,13 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
             TimeSpan leaseDuration)
         {
             this.connection = connection;
+            this.pool = pool;
+            this.recoverySelectionFloor = Math.Max(0, recoverySelectionFloor);
+            this.recoveryFloorProbeTicks = (long)(Math.Clamp(leaseDuration.TotalSeconds * 0.5, 0.05, 5.0) * Stopwatch.Frequency);
+            this.recoveryFloorActive = initialRecoveryActive;
+            this.nextRecoveryFloorProbeTicks = this.recoverySelectionFloor > 0
+                ? Stopwatch.GetTimestamp() + this.recoveryFloorProbeTicks
+                : long.MaxValue;
             this.leaseDuration = leaseDuration;
             this.grantCommand = grantCommand;
             this.grantWantedParam = grantWantedParam;
@@ -4088,7 +4133,9 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
             int initialCompletionCapacity,
             bool asynchronousGrantCommit,
             CancellationToken cancellationToken = default,
-            bool warmPlpgsqlPlans = false)
+            bool warmPlpgsqlPlans = false,
+            int recoverySelectionFloor = 8,
+            string? excludedRecoveryScopePrefix = null)
         {
             var grant = new PlannerPinnedCommand(
                 asynchronousGrantCommit ? PostgresAllocator.WithAsynchronousCommit(PostgresAllocator.GrantBatchSql) : PostgresAllocator.GrantBatchSql,
@@ -4185,8 +4232,22 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 await PostgresAllocator.WarmBatchPlpgsqlPlansAsync(connection, cancellationToken);
             }
 
+            bool supportsMixedRecoveryFloor =
+                limits.FirstInFirstOut &&
+                limits.FairnessKey is null &&
+                limits.RelaxedPriority is null &&
+                limits.MaximumAdmissionWindow is null &&
+                limits.Capacity is null &&
+                topology is null;
+            int effectiveRecoveryFloor = supportsMixedRecoveryFloor ? Math.Max(0, recoverySelectionFloor) : 0;
+            bool initialRecoveryActive = effectiveRecoveryFloor > 0 &&
+                await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(connection, pool, excludedRecoveryScopePrefix, cancellationToken);
+
             return new PreparedBatchSession(
                 connection,
+                pool,
+                effectiveRecoveryFloor,
+                initialRecoveryActive,
                 grant,
                 grantWanted,
                 fastWakeLock,
@@ -4205,7 +4266,38 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 leaseDuration)
             {
                 Capacity = limits.Capacity is null ? null : (pool, limits),
+                PoolLimit = limits.Pool,
+                PerTenantLimit = limits.PerTenant,
+                ExcludedRecoveryScopePrefix = excludedRecoveryScopePrefix,
             };
+        }
+
+        public async ValueTask<bool> HasPendingRecoveryWorkAsync(CancellationToken cancellationToken)
+        {
+            if (this.recoverySelectionFloor <= 0 || this.Capacity is not null)
+            {
+                return false;
+            }
+
+            if (this.recoveryFloorActive)
+            {
+                return true;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            if (now < this.nextRecoveryFloorProbeTicks)
+            {
+                return false;
+            }
+
+            this.nextRecoveryFloorProbeTicks = now + this.recoveryFloorProbeTicks;
+            if (await Workflow.Kernel.WorkflowKernel.HasExpiredLeaseCoreAsync(this.connection, this.pool, this.ExcludedRecoveryScopePrefix, cancellationToken))
+            {
+                this.recoveryFloorActive = true;
+                return true;
+            }
+
+            return false;
         }
 
         public async Task SweepIdleTurnsAsync(string pool, CancellationToken cancellationToken)
@@ -4488,6 +4580,32 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 return;
             }
 
+            if (wanted >= 2 && await this.HasPendingRecoveryWorkAsync(cancellationToken))
+            {
+                int floor = Math.Clamp(this.recoverySelectionFloor, 1, wanted - 1);
+                var (totalClaimed, recoveryClaimed) = await Workflow.Kernel.WorkflowKernel.ClaimMixedFloorGrantsCoreAsync(
+                    this.connection,
+                    this.pool,
+                    wanted,
+                    floor,
+                    this.PoolLimit,
+                    this.PerTenantLimit,
+                    this.leaseDuration,
+                    destination,
+                    this.ExcludedRecoveryScopePrefix,
+                    cancellationToken);
+                this.recoveryFloorActive = recoveryClaimed > 0;
+                if (recoveryClaimed == 0)
+                {
+                    this.nextRecoveryFloorProbeTicks = Stopwatch.GetTimestamp() + this.recoveryFloorProbeTicks;
+                }
+
+                if (totalClaimed > 0)
+                {
+                    return;
+                }
+            }
+
             this.grantWantedParam.TypedValue = wanted;
             try
             {
@@ -4577,6 +4695,39 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                     maxGrants, capacity.Limits, this.leaseDuration, replaceAcceptedOnly, cancellationToken);
                 grantedDestination.AddRange(result.Granted);
                 return result.Completed.Count;
+            }
+
+            if (this.fastWakeLockCommand is not null &&
+                maxGrants > 0 &&
+                await this.HasPendingRecoveryWorkAsync(cancellationToken))
+            {
+                int completed = await this.ExecuteFastOrCompleteAsync(completions, CancellationToken.None);
+                int grantBudget = replaceAcceptedOnly ? Math.Min(maxGrants, completed) : maxGrants;
+                if (grantBudget > 0)
+                {
+                    int beforeCount = grantedDestination.Count;
+                    await this.ExecuteGrantAsync(grantBudget, grantedDestination, cancellationToken);
+                    if (grantBudget == 1)
+                    {
+                        bool claimedRecovery = false;
+                        for (int i = beforeCount; i < grantedDestination.Count; i++)
+                        {
+                            if (grantedDestination[i].RecoveredAttempt > 0)
+                            {
+                                claimedRecovery = true;
+                                break;
+                            }
+                        }
+
+                        this.recoveryFloorActive = claimedRecovery;
+                        if (!claimedRecovery)
+                        {
+                            this.nextRecoveryFloorProbeTicks = Stopwatch.GetTimestamp() + this.recoveryFloorProbeTicks;
+                        }
+                    }
+                }
+
+                return completed;
             }
 
             this.completionBuffers.Bind(completions, in this.handoffCompletionParams);

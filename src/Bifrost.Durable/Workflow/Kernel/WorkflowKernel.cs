@@ -70,6 +70,15 @@ internal abstract partial class WorkflowKernel
 
     protected abstract string SerializeCarrierStubPayload(string workflowName, int workflowVersion);
 
+    /// <summary>
+    /// Takes a clock sample that a kernel function returned. A host that plans with the database clock (U-16) keeps the
+    /// newest sample and the monotonic time since then, so its recorded instant of a plan does not follow the host clock.
+    /// </summary>
+    /// <param name="at">The <c>clock_timestamp()</c> sample of the function.</param>
+    protected virtual void ObserveDatabaseTime(DateTimeOffset at)
+    {
+    }
+
     internal sealed class QueueFullException(string pool, string tenant)
         : InvalidOperationException($"Workflow queue capacity reached for pool '{pool}' and tenant '{tenant}'.")
     {

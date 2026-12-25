@@ -54,62 +54,8 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
             }
         }
 
-        var kernelRun = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
-            conn,
-            tx,
-            documents.Options.DatabaseSchemaName,
-            tenant,
-            scope,
-            runId,
-            cancellationToken);
-        if (kernelRun is null)
-        {
-            return null;
-        }
-
-        var runIdentity = new WorkflowRunIdentity(
-            kernelRun.Tenant,
-            kernelRun.Scope,
-            kernelRun.Generation,
-            new Services.VersionedKey(kernelRun.WorkflowName, kernelRun.WorkflowVersion),
-            kernelRun.GraphDigest)
-        {
-            ActivationId = kernelRun.ActivationId,
-        };
-        if (await EmbeddedWorkflowKernelStore.HasKernelHistoryEntriesAsync(conn, tx, runId, cancellationToken))
-        {
-            var explicitHistory = await EmbeddedWorkflowKernelStore.ReadKernelHistoryEntriesAsync(
-                conn,
-                tx,
-                runId,
-                after,
-                limit + 1,
-                cancellationToken);
-            return new(runIdentity, kernelRun.CurrentNode, explicitHistory.Take(limit).ToArray(), explicitHistory.Count > limit);
-        }
-
-        var checkpoints = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointsAsync(
-            conn,
-            tx,
-            kernelRun.Tenant,
-            kernelRun.WorkflowName,
-            kernelRun.WorkflowVersion,
-            kernelRun.Scope,
-            after,
-            limit + 1,
-            cancellationToken);
-        var entries = checkpoints
-            .Take(limit)
-            .Select(static cp => new WorkflowHistoryEntry(
-                Sequence: cp.Revision,
-                Kind: "StepDispatched",
-                Node: cp.NodeKey,
-                OccurredAt: cp.RecordedAt,
-                OccurrenceId: Guid.TryParseExact(cp.EffectScope, "N", out var eid) ? eid : Guid.Empty,
-                Attempt: 1,
-                Detail: cp.EffectScope))
-            .ToArray();
-        return new(runIdentity, kernelRun.CurrentNode, entries, checkpoints.Count > limit);
+        return await EmbeddedWorkflowKernelStore.ReadDerivedKernelHistoryAsync(
+            conn, tx, documents.Options.DatabaseSchemaName, tenant, scope, runId, after, limit, cancellationToken);
     }
 
     internal async Task<(IReadOnlyList<WorkflowUpdate> Updates, bool Terminal, bool HasMore)> ReadUpdatesAsync(
@@ -204,7 +150,7 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
         int limit,
         CancellationToken cancellationToken)
     {
-        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunByRunIdAsync(
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunHeaderByRunIdAsync(
             connection,
             transaction,
             documents.Options.DatabaseSchemaName,
@@ -234,17 +180,27 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
         bool terminal = classified is WorkflowRunStatus.Terminal;
 
         int anchor = after == 0 ? 0 : 1;
-        long fromRevision = after == 0 ? 1 : after;
-        var rows = await EmbeddedWorkflowKernelStore.ReadKernelCheckpointUpdatesAsync(
+        var rows = await EmbeddedWorkflowKernelStore.ReadDerivedKernelEntriesAsync(
             connection,
             transaction,
-            runId,
-            fromRevision,
+            kernelRow,
+            classified,
+            after == 0 ? 0 : after - 1,
             anchor + limit + 1,
             cancellationToken);
         if (anchor == 0)
         {
-            if (rows.Count == 0 || rows[0].Revision != 1)
+            if (rows is [{ Sequence: > 1 }, ..])
+            {
+                throw new WorkflowHistoryGapException();
+            }
+
+            if (!kernelRow.DerivedHistory && rows is not [{ Sequence: 1, Kind: "WorkflowStarted" }, ..])
+            {
+                throw new NotSupportedException("History from admission cannot be verified. Enable AddWorkflowHistory on all roles before starting the run.");
+            }
+
+            if (rows.Count == 0 || rows[0].Sequence != 1)
             {
                 throw new WorkflowHistoryGapException();
             }
@@ -256,7 +212,7 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
                 throw new ArgumentOutOfRangeException(nameof(after), "The cursor is beyond the last committed entry.");
             }
 
-            if (rows[0].Revision != after)
+            if (rows[0].Sequence != after)
             {
                 throw new WorkflowHistoryGapException();
             }
@@ -266,26 +222,18 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
         for (int i = 0; i < updates.Length; i++)
         {
             var row = rows[anchor + i];
-            if (row.Revision != ++after)
+            if (row.Sequence != ++after)
             {
                 throw new WorkflowHistoryGapException();
             }
 
-            string kind = row.NodeKey is not null
-                ? "StepDispatched"
-                : row.TerminalStatus is { Length: > 0 } recordedTerminal
-                    ? KernelTerminalUpdateKind(null, recordedTerminal)
-                    : row.Revision < kernelRow.Revision
-                        ? "WorkflowSucceeded"
-                        : KernelTerminalUpdateKind(classified, kernelRow.Status);
-            string node = row.NodeKey ?? kernelRow.WorkflowName;
-            updates[i] = new(new(id, row.Revision), kind, node, row.RecordedAt);
+            updates[i] = new(new(id, row.Sequence), row.Kind, row.Node, row.OccurredAt);
         }
 
         return (updates, terminal, rows.Count > anchor + limit);
     }
 
-    private static string KernelTerminalUpdateKind(WorkflowRunStatus? classified, string rawStatus)
+    internal static string KernelTerminalUpdateKind(WorkflowRunStatus? classified, string rawStatus)
     {
         if (classified is WorkflowRunStatus.Terminal terminal)
         {

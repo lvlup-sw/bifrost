@@ -258,6 +258,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
+            await using var call = await this.EnterFenceAsync(CancellationToken.None);
             await using var tx = hasLeaseFence
                 ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
                 : null;
@@ -275,7 +276,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 await lockCmd.ExecuteNonQueryAsync(CancellationToken.None);
             }
 
-            await using (var cmd = new PlannerPinnedCommand(this.LanesSkipHeldRuns ? BatchUpdateContinuationsUnnestSql : WaitingContinuationsSql, connection, tx))
+            await using (var cmd = new NpgsqlCommand(this.LanesSkipHeldRuns ? BatchUpdateContinuationsUnnestSql : WaitingContinuationsSql, connection, tx))
             {
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = ords });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = tenants });
@@ -294,7 +295,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredWorkIds);
                 cmd.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Uuid, requiredLeaseIds);
 
-                await using var reader = await cmd.ExecuteReaderAsync(CancellationToken.None);
+                await using var fenced = await call.ReadPinnedStatementAsync(cmd, CancellationToken.None);
+                var reader = fenced.Reader;
                 while (await reader.ReadAsync(CancellationToken.None))
                 {
                     int ord = reader.GetInt32(0);
@@ -312,6 +314,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             if (tx is not null)
             {
                 await tx.CommitAsync();
+                await call.CommittedAsync();
             }
 
             await this.ReturnWorkflowBatchConnectionAsync(connection, rented, faulted: false);

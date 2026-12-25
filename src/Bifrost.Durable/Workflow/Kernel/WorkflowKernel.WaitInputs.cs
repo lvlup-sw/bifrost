@@ -95,8 +95,8 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Text, registration.Run.Scope);
         AddScalar(cmd, NpgsqlDbType.Bigint, registration.Generation.Value);
         AddScalar(cmd, NpgsqlDbType.Integer, registration.Revision.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Work.Value);
-        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Lease.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Work.Value ?? registration.CarrierClaim?.Work.Value);
+        AddScalar(cmd, NpgsqlDbType.Uuid, registration.Claim?.Lease.Value ?? registration.CarrierClaim?.Lease.Value);
         AddScalar(cmd, NpgsqlDbType.Smallint, wait.Kind);
         AddScalar(cmd, NpgsqlDbType.Uuid, wait.Visit.Value);
         AddScalar(cmd, NpgsqlDbType.Text, registration.Node);
@@ -114,8 +114,8 @@ internal abstract partial class WorkflowKernel
         AddScalar(cmd, NpgsqlDbType.Boolean, true);
         AddScalar(cmd, NpgsqlDbType.Boolean, registration.WaitForLock);
         sides.AddTo(cmd);
-        AddScalar(cmd, NpgsqlDbType.Text, registration.RecoveryEpoch?.Installation);
-        AddScalar(cmd, NpgsqlDbType.Bigint, registration.RecoveryEpoch?.Epoch);
+        AddRecoveryEpoch(cmd, registration.RecoveryEpoch);
+        AddScalar(cmd, NpgsqlDbType.Uuid, registration.LapsedCarrier?.Value);
 
         try
         {
@@ -150,13 +150,16 @@ internal abstract partial class WorkflowKernel
         Func<NpgsqlDataReader, CancellationToken, ValueTask<T>> read,
         CancellationToken cancellationToken)
     {
+        await using var fence = await this.EnterCallFenceAsync(callerTransaction, cancellationToken);
         if (callerTransaction is null)
         {
             await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
             call.Connection = conn;
-            await using var owned = await call.ExecuteReaderAsync(cancellationToken);
-            return await read(owned, cancellationToken);
+            await using var owned = await fence.ReadEpochArgumentFunctionAsync(call, cancellationToken);
+            return await read(owned.Reader, cancellationToken);
         }
+
+        RecoveryEpochClaim? carried = fence.BindEpochArguments(call);
 
         NpgsqlConnection connection = callerTransaction.Connection
             ?? throw new InvalidOperationException("The caller transaction has ended.");
@@ -183,12 +186,29 @@ internal abstract partial class WorkflowKernel
 
             return result;
         }
-        catch (Exception) when (callerTransaction.Connection is not null)
+        catch (Exception error) when (callerTransaction.Connection is not null)
         {
             await UndoCallerCallAsync(callerTransaction);
+            if (error is PostgresException { SqlState: RecoveryEpochMovedSqlState } && carried is { } moved && this.RecoveryFence is { } enrolled)
+            {
+                throw await enrolled.Match(
+                    managed => managed.RefuseAsync(moved, cancellationToken),
+                    _ => Task.FromResult(new Recovery.RecoveryGateException("The recovery epoch moved before the kernel call committed.")));
+            }
+
             throw;
         }
     }
+
+    /// <summary>
+    /// Opens the fence of a call of <see cref="CallAsync{T}"/>. A call in the transaction of a caller takes no permit of
+    /// the independent gate, because the transaction of the caller holds its own permit and receipt; the managed epoch
+    /// still goes into the call, which costs nothing.
+    /// </summary>
+    private ValueTask<FencedCall> EnterCallFenceAsync(NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken) =>
+        callerTransaction is null || this.RecoveryFence?.Match(static _ => true, static _ => false) == true
+            ? this.EnterFenceAsync(cancellationToken)
+            : ValueTask.FromResult(FencedCall.None);
 
     /// <summary>
     /// Goes back to the savepoint of a caller-owned call that failed, so that the caller does not commit a part of it.
@@ -533,6 +553,20 @@ internal abstract partial class WorkflowKernel
     private static WaitInputResult InvalidInput(string reason) =>
         new StoredWaitInputResult(WaitInputCode.Invalid, default, null, null, null, new WaitInvalid(reason));
 
+    /// <summary>
+    /// The SQLSTATE that <c>kernel_advance_waiting_v1</c> and <c>start_children_v1</c> raise when the pool of a carried
+    /// successor refuses its intent, as the allocator refuses a reservation (task 4.1, DR-8). Nothing commits.
+    /// </summary>
+    internal const string CarrierRefusedSqlState = "BFK05";
+
+    /// <summary>
+    /// The result of an item whose carried successor the pool refused (another configuration, a pending ceiling or the same
+    /// operation key). Nothing is written, as for a run that another session holds, so the result is <c>Busy</c>: the input
+    /// stays, its wake row stays, and the host sends the item again later.
+    /// </summary>
+    private static WaitInputResult CarrierRefusedInput() =>
+        new StoredWaitInputResult(WaitInputCode.Busy, default, null, null, null, null);
+
     private static bool IsItemFault(PostgresException exception) =>
         exception.SqlState.StartsWith("22", StringComparison.Ordinal) || exception.SqlState == "BFK02";
 
@@ -540,6 +574,22 @@ internal abstract partial class WorkflowKernel
         Enum.IsDefined((WaitInputCode)code)
             ? (WaitInputCode)code
             : throw new InvalidOperationException($"The kernel function returned the unknown result code {code}.");
+
+    /// <summary>
+    /// Adds the two recovery epoch arguments of a kernel function call, and marks the first of them so that
+    /// <see cref="FencedCall.BindEpochArguments"/> finds the pair wherever it stands in the call. Some functions take more
+    /// arguments after the epoch, so the pair is not always last.
+    /// </summary>
+    private static void AddRecoveryEpoch(NpgsqlCommand cmd, RecoveryEpochClaim? epoch)
+    {
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Text,
+            Value = (object?)epoch?.Installation ?? DBNull.Value,
+            SourceColumn = RecoveryEpochArgumentTag,
+        });
+        AddScalar(cmd, NpgsqlDbType.Bigint, epoch?.Epoch);
+    }
 
     private static void AddScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
@@ -676,14 +726,16 @@ internal abstract partial class WorkflowKernel
             await this.CallApplyAsync(inputs, chunk, options, results, cancellationToken);
             return;
         }
-        catch (PostgresException exception) when (IsItemFault(exception))
+        catch (PostgresException exception) when (IsItemFault(exception) || exception.SqlState == CarrierRefusedSqlState)
         {
             fault = exception;
         }
 
         if (chunk.Count == 1)
         {
-            results[chunk[0]] = InvalidInput($"The database refused the item with SQLSTATE {fault.SqlState}.");
+            results[chunk[0]] = fault.SqlState == CarrierRefusedSqlState
+                ? CarrierRefusedInput()
+                : InvalidInput($"The database refused the item with SQLSTATE {fault.SqlState}.");
             return;
         }
 
@@ -692,6 +744,10 @@ internal abstract partial class WorkflowKernel
             try
             {
                 await this.CallApplyAsync(inputs, [index], options, results, cancellationToken);
+            }
+            catch (PostgresException exception) when (exception.SqlState == CarrierRefusedSqlState)
+            {
+                results[index] = CarrierRefusedInput();
             }
             catch (PostgresException exception) when (IsItemFault(exception))
             {
@@ -748,6 +804,8 @@ internal abstract partial class WorkflowKernel
         Guid?[] nextLease = new Guid?[count];
         bool[] reserved = new bool[count];
         string?[] nextPool = new string?[count];
+        string?[] nextCarrier = new string?[count];
+        bool anyCarrier = false;
         var sides = new KernelSideArrays();
         for (int position = 0; position < count; position++)
         {
@@ -798,6 +856,8 @@ internal abstract partial class WorkflowKernel
             nextLease[position] = successor.ReservedSlot?.Lease.Value;
             reserved[position] = successor.ReservedSlot is not null;
             nextPool[position] = successor.Pool;
+            nextCarrier[position] = successor.Carrier?.Json;
+            anyCarrier |= successor.Carrier is not null;
             if (successor.Wait is { } wait)
             {
                 waitKind[position] = wait.Kind;
@@ -888,8 +948,12 @@ internal abstract partial class WorkflowKernel
         }
 
         sides.AddTo(cmd);
-        AddScalar(cmd, NpgsqlDbType.Text, options.RecoveryEpoch?.Installation);
-        AddScalar(cmd, NpgsqlDbType.Bigint, options.RecoveryEpoch?.Epoch);
+        AddRecoveryEpoch(cmd, options.RecoveryEpoch);
+        cmd.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Jsonb,
+            Value = anyCarrier ? nextCarrier : DBNull.Value,
+        });
         AddArray(cmd, NpgsqlDbType.Text, expectedDeployment);
         AddArray(cmd, NpgsqlDbType.Text, expectedGraphDigest);
 
@@ -1005,7 +1069,7 @@ internal abstract partial class WorkflowKernel
                     code, facts, new WaitApplied(appliedGeneration, appliedRevision, now, lease, next?.Visit, nextDeadline, ready), null, null, null)
                 {
                     WakeAt = ready is not null ? now : nextDeadline,
-                    QueuedDispatch = successor?.Invocation is not null && lease is null,
+                    QueuedDispatch = successor?.Invocation is not null && successor.Carrier is null && lease is null,
                 };
             case WaitInputCode.DecidedNotAdvanced:
                 if (snapshot is null || resultInputName is null)
@@ -1085,6 +1149,22 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>The payload or the proposal cannot be read.</summary>
         Invalid = 15,
+    }
+
+    /// <summary>
+    /// Why the store refused the carrier intent of a successor. Each case writes nothing, as the admission of the allocator
+    /// writes nothing when it refuses.
+    /// </summary>
+    internal enum CarrierRefusal
+    {
+        /// <summary>The target pool row is absent or configured with other limits, ordering or fairness than the intent.</summary>
+        PoolMismatch,
+
+        /// <summary>The pool, the tenant or the fairness key of the target has its pending ceiling.</summary>
+        PendingOverloaded,
+
+        /// <summary>An intent with the operation key of the successor exists already in the target pool.</summary>
+        Conflict,
     }
 
     /// <summary>The outcome of an approval decision.</summary>
@@ -1341,6 +1421,59 @@ internal abstract partial class WorkflowKernel
     /// <param name="Work">The work id of the dispatch.</param>
     /// <param name="Lease">The lease id.</param>
     internal readonly record struct StepLeaseClaim(WorkId Work, LeaseId Lease);
+
+    /// <summary>
+    /// The work id of an allocator intent row that carries a step: the physical carrier. It is a different type from
+    /// <see cref="WorkId"/>, the dispatch of a run, so a step id in place of a carrier id does not compile.
+    /// </summary>
+    internal readonly record struct CarrierWorkId
+    {
+        private CarrierWorkId(Guid value) => this.Value = value;
+
+        /// <summary>Gets the id.</summary>
+        internal Guid Value { get; }
+
+        /// <summary>Makes a carrier work id. It refuses the empty id.</summary>
+        internal static CarrierWorkId From(Guid value) => new(RequireId(value, nameof(value)));
+    }
+
+    /// <summary>The carrier lease that the caller holds: the intent work and its lease (U-10).</summary>
+    /// <param name="Work">The work id of the intent row.</param>
+    /// <param name="Lease">The lease id of the intent row.</param>
+    internal readonly record struct CarrierLeaseClaim(CarrierWorkId Work, LeaseId Lease);
+
+    /// <summary>
+    /// The expected claim of the source of a hand-off: a kernel lease on the run, or a carrier lease on an open allocator
+    /// intent row. The set is closed: a caller handles each case through <see cref="Match{TResult}"/>.
+    /// </summary>
+    [ClosedOutcome]
+    internal abstract class HandOffSource
+    {
+        private HandOffSource()
+        {
+        }
+
+        /// <summary>Makes the claim of a step that holds a kernel lease.</summary>
+        internal static HandOffSource Kernel(StepLeaseClaim claim) => new KernelSource(claim);
+
+        /// <summary>Makes the claim of a step that holds a carrier lease.</summary>
+        internal static HandOffSource Carrier(CarrierLeaseClaim claim) => new CarrierSource(claim);
+
+        /// <summary>Calls the function of the case.</summary>
+        internal abstract TResult Match<TResult>(Func<StepLeaseClaim, TResult> kernel, Func<CarrierLeaseClaim, TResult> carrier);
+
+        private sealed class KernelSource(StepLeaseClaim claim) : HandOffSource
+        {
+            internal override TResult Match<TResult>(Func<StepLeaseClaim, TResult> kernel, Func<CarrierLeaseClaim, TResult> carrier) =>
+                kernel(claim);
+        }
+
+        private sealed class CarrierSource(CarrierLeaseClaim claim) : HandOffSource
+        {
+            internal override TResult Match<TResult>(Func<StepLeaseClaim, TResult> kernel, Func<CarrierLeaseClaim, TResult> carrier) =>
+                carrier(claim);
+        }
+    }
 
     /// <summary>The recovery epoch that the caller saw. A call commits nothing when the epoch moved.</summary>
     /// <param name="Installation">The installation that owns the epoch.</param>
@@ -1604,6 +1737,12 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the slot that the host reserved. With it and with room, the dispatch gets its lease in the same commit.</summary>
         internal StepLeaseClaim? ReservedSlot { get; private init; }
 
+        /// <summary>
+        /// Gets the allocator intent of the dispatch when its pool needs a carrier, or null (task 4.1, DR-8). The successor
+        /// then gets the intent and its pending row in the commit, and never a queue row or a lease.
+        /// </summary>
+        internal CarrierIntent? Carrier { get; private init; }
+
         /// <summary>Gets the next wait.</summary>
         internal WaitTarget? Wait { get; private init; }
 
@@ -1642,6 +1781,26 @@ internal abstract partial class WorkflowKernel
             }
 
             return new("Running", node) { Invocation = invocation, EffectScope = effectScope, StagedJson = stagedJson, Pool = pool, ReservedSlot = reservedSlot, QueueInKernel = queueInKernel };
+        }
+
+        /// <summary>
+        /// The run dispatches <paramref name="node"/> in <paramref name="pool"/>, a pool that needs a carrier (task 4.1,
+        /// DR-8). The commit writes the allocator intent <paramref name="carrier"/> of the dispatch and its pending row, and
+        /// the allocator grants the carrier after the commit. No slot is reserved, so no lease is granted in the commit.
+        /// </summary>
+        internal static WaitSuccessor CarriedDispatch(
+            string node, InvocationId invocation, string pool, CarrierIntent carrier, string? effectScope = null, string? stagedJson = null)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(node);
+            ArgumentException.ThrowIfNullOrEmpty(pool);
+            ArgumentNullException.ThrowIfNull(carrier);
+            RequireId(invocation.Value, nameof(invocation));
+            if (carrier.Request.InvocationId != invocation.Value || carrier.Request.Pool != pool)
+            {
+                throw new ArgumentException("The carrier of a dispatch is the intent of its invocation in its pool.", nameof(carrier));
+            }
+
+            return new("Running", node) { Invocation = invocation, EffectScope = effectScope, StagedJson = stagedJson, Pool = pool, Carrier = carrier };
         }
 
         /// <summary>
@@ -1933,6 +2092,16 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets the step lease that the caller holds, or null for a run that holds no lease.</summary>
         internal StepLeaseClaim? Claim { get; init; }
 
+        /// <summary>
+        /// Gets the carrier lease that the caller holds for a carried step, or null (task 4.1, DR-8). With it, the claim is
+        /// the open allocator intent of the generation scope with that work and lease, and the run holds no kernel lease;
+        /// the commit completes that intent. It excludes <see cref="Claim"/>.
+        /// </summary>
+        internal CarrierLeaseClaim? CarrierClaim { get; init; }
+
+        /// <summary>Gets the lapsed carrier invocation settled atomically with this wait registration, or null.</summary>
+        internal InvocationId? LapsedCarrier { get; init; }
+
         /// <summary>Gets the wait.</summary>
         internal required WaitTarget Wait { get; init; }
 
@@ -1977,9 +2146,30 @@ internal abstract partial class WorkflowKernel
                 throw new ArgumentException("A registration needs a run key, a generation and a revision.");
             }
 
-            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null))
+            if (this.Revision.Value == 0 && (this.CallerTransaction is null || this.Claim is not null || this.CarrierClaim is not null || this.LapsedCarrier is not null))
             {
                 throw new ArgumentException("Only the transaction that seeded a run registers its first wait, and it holds no lease.");
+            }
+
+            if (this.LapsedCarrier is { } lapsed)
+            {
+                if (this.Claim is not null || this.CarrierClaim is not null)
+                {
+                    throw new ArgumentException("A lapsed carrier holds no active lease claim.");
+                }
+
+                RequireId(lapsed.Value, nameof(this.LapsedCarrier));
+            }
+
+            if (this.CarrierClaim is { } carrier)
+            {
+                if (this.Claim is not null)
+                {
+                    throw new ArgumentException("A step holds a kernel lease or a carrier lease, not both.");
+                }
+
+                RequireId(carrier.Work.Value, nameof(this.CarrierClaim));
+                RequireId(carrier.Lease.Value, nameof(this.CarrierClaim));
             }
 
             if (this.Claim is { } claim)

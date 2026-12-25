@@ -38,6 +38,12 @@ public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    /// <summary>
+    /// The recovery sweeper owns expired workflow carriers. A handoff can advance the checkpoint while
+    /// the allocator payload still names the first step. The sweeper rehydrates the current step and memos.
+    /// </summary>
+    internal const string WorkflowScopePrefix = "wf:";
+
     private const string ZeroEffectScope = "00000000000000000000000000000000";
 
     private const int ResidentPayloadRingMask = 0xFFFF;
@@ -263,6 +269,7 @@ public sealed partial class ServerWorkflowRuntime
         PostgresWorkDispatcherOptions options)
     {
         options.RequireCommittedLease = true;
+        options.ExcludedRecoveryScopePrefix = WorkflowScopePrefix;
         return new PostgresWorkDispatcher(dataSource, pool, limits, handler, options);
     }
 
@@ -1845,7 +1852,7 @@ public sealed partial class ServerWorkflowRuntime
         IsTerminal(status) || status == ServerWorkflowRunStatus.ReviewRequired;
 
     internal static string FormatWorkflowAllocatorScope(string workflowName, int workflowVersion, string scope) =>
-        string.Create(CultureInfo.InvariantCulture, $"wf:{workflowName}@{workflowVersion}:{scope}");
+        string.Create(CultureInfo.InvariantCulture, $"{WorkflowScopePrefix}{workflowName}@{workflowVersion}:{scope}");
 
     private static Guid DeriveDeterministicJobGuid(string domain, params ReadOnlySpan<string> parts)
     {

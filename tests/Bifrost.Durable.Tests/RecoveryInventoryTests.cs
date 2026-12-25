@@ -62,6 +62,126 @@ public sealed class RecoveryInventoryTests
         await Assert.That(await verifier.VerifyAsync(proposed, Restored(proposed))).IsEmpty();
     }
 
+    /// <summary>
+    /// The inventory lists the published programs that a service needs, and a changed byte fails it (task 4.2). The
+    /// snapshot of a database lists the program that a pointer of the service selects and the program that a run of the
+    /// service pins, each with the SHA-256 of its stored bytes, and no program of another service. The retained copy of a
+    /// program verifies when its bytes are the same, and a copy with one changed byte fails. A restored database whose
+    /// program bytes no longer match their key fails the snapshot.
+    /// </summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task TheInventoryListsPublishedProgramsAndAChangedByteFailsIt()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        await using var source = Npgsql.NpgsqlDataSource.Create(database.ConnectionString);
+        await using (var connection = await source.OpenConnectionAsync(token))
+        {
+            await using (var allocator = await connection.BeginTransactionAsync(token))
+            {
+                await new Bifrost.Durable.Allocation.PostgresAllocator().InitializeAsync(allocator, token);
+                await allocator.CommitAsync(token);
+            }
+
+            await using var workflow = await connection.BeginTransactionAsync(token);
+            await Bifrost.Schema.SchemaMigrator.ApplyAsync("workflow", Bifrost.Schema.SchemaMigrator.CurrentTarget("workflow"), workflow, token);
+            await workflow.CommitAsync(token);
+        }
+
+        byte[] selected = "program selected by the pointer"u8.ToArray();
+        byte[] pinned = "program pinned by a run"u8.ToArray();
+        byte[] other = "program of another service"u8.ToArray();
+        byte[] foreignOnly = "program referenced only by another service"u8.ToArray();
+        string selectedKey = Convert.ToHexStringLower(SHA256.HashData(selected));
+        string pinnedKey = Convert.ToHexStringLower(SHA256.HashData(pinned));
+        foreach (var bytes in new[] { selected, pinned, other, foreignOnly })
+        {
+            await using var publish = source.CreateCommand("""
+                INSERT INTO bifrost_server.portable_program (tenant, graph_digest, program, format, semantics_version, publisher)
+                VALUES ('t', encode(sha256($1), 'hex'), $1, 4, 1, 'amy')
+                """);
+            publish.Parameters.AddWithValue(bytes);
+            await publish.ExecuteNonQueryAsync(token);
+        }
+
+        await using (var pointer = source.CreateCommand("""
+            INSERT INTO bifrost_server.portable_program_pointer (tenant, service_schema, service_key, graph_digest, activation_id, activated_by)
+            VALUES ('t', 'svc', 'orders', $1, 'a1', 'amy'),
+                   ('t', 'elsewhere', 'other', encode(sha256($2), 'hex'), 'a2', 'amy'),
+                   ('t', 'elsewhere', 'foreign-only', encode(sha256($3), 'hex'), 'a3', 'amy')
+            """))
+        {
+            pointer.Parameters.AddWithValue(selectedKey);
+            pointer.Parameters.AddWithValue(other);
+            pointer.Parameters.AddWithValue(foreignOnly);
+            await pointer.ExecuteNonQueryAsync(token);
+        }
+
+        await using (var run = source.CreateCommand("""
+            INSERT INTO bifrost_server.workflow_run
+                (run_id, service_schema, tenant, workflow_name, workflow_version, scope, generation, deployment_id, graph_digest, status, revision, format)
+            VALUES (gen_random_uuid(), 'svc', 't', 'flow', 1, 'pinned', 1, 'a0', $1, 'Waiting', 1, 4),
+                   (gen_random_uuid(), 'svc', 't', 'flow', 1, 'kernel-pinned', 1, 'a0', encode(sha256($2), 'hex'), 'Running', 1, 0),
+                   (gen_random_uuid(), 'svc', 't', 'compiled', 1, 'compiled-only', 1, 'a-compiled', repeat('f', 64), 'Running', 1, 0),
+                   (gen_random_uuid(), 'elsewhere', 't', 'foreign-flow', 1, 'foreign-pinned', 1, 'a3', encode(sha256($3), 'hex'), 'Running', 1, 4)
+            """))
+        {
+            run.Parameters.AddWithValue(pinnedKey);
+            run.Parameters.AddWithValue(other);
+            run.Parameters.AddWithValue(foreignOnly);
+            await run.ExecuteNonQueryAsync(token);
+        }
+
+        string otherKey = Convert.ToHexStringLower(SHA256.HashData(other));
+        var listed = await ReadProgramsAsync(source, token);
+        await Assert.That(listed.Select(program => (program.Scope, program.Kind, program.Component, program.Sha256))).IsEquivalentTo(
+            new[]
+            {
+                ("t", RecoveryReferenceKind.PublishedProgram, "program:" + selectedKey, selectedKey),
+                ("t", RecoveryReferenceKind.PublishedProgram, "program:" + pinnedKey, pinnedKey),
+                ("t", RecoveryReferenceKind.PublishedProgram, "program:" + otherKey, otherKey),
+            });
+
+        var reader = new FixtureReader();
+        var reference = new RecoveryReference("t", RecoveryReferenceKind.PublishedProgram, "programs/" + selectedKey, "v1", selected.LongLength, selectedKey);
+        reader.Versions[(reference.Location, reference.Version, null)] = selected;
+        var verifier = new RecoveryInventoryVerifier(reader);
+        var proposed = new RecoveryInventory("backup-v7", new string('a', 64), Target, "point-v1", RecordedAt, [reference]);
+        await Assert.That(await verifier.VerifyAsync(proposed, Restored(proposed))).IsEmpty();
+        byte[] changed = [.. selected];
+        changed[7] ^= 0x01;
+        reader.Versions[(reference.Location, reference.Version, null)] = changed;
+        var failures = await verifier.VerifyAsync(proposed, Restored(proposed));
+        await Assert.That(failures.Select(failure => (failure.Scope, failure.Kind, failure.Code))).IsEquivalentTo(
+            new (string?, RecoveryReferenceKind?, string)[] { ("t", RecoveryReferenceKind.PublishedProgram, "artifact-integrity-mismatch") });
+
+        await using (var dropCheck = source.CreateCommand("ALTER TABLE bifrost_server.portable_program DROP CONSTRAINT portable_program_digest_check"))
+        {
+            await dropCheck.ExecuteNonQueryAsync(token);
+        }
+
+        await using (var damage = source.CreateCommand(
+            "UPDATE bifrost_server.portable_program SET program = set_byte(program, 7, get_byte(program, 7) # 1) WHERE graph_digest = $1"))
+        {
+            damage.Parameters.AddWithValue(pinnedKey);
+            await damage.ExecuteNonQueryAsync(token);
+        }
+
+        var refused = await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => ReadProgramsAsync(source, token));
+        await Assert.That(refused!.Failure.Code).IsEqualTo("snapshot-program-invalid");
+        await Assert.That(refused.Failure.Kind).IsEqualTo(RecoveryReferenceKind.PublishedProgram);
+    }
+
+    private static async Task<System.Collections.Immutable.ImmutableArray<RecoveryComponentRequirement>> ReadProgramsAsync(
+        Npgsql.NpgsqlDataSource source, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var snapshot = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
+        return await RecoveryPostgresSnapshot.ReadPublishedProgramsAsync(snapshot, "svc", cancellationToken);
+    }
+
     private static RecoveryReference Artifact(string scope, string location, string version, string key, byte[] bytes) =>
         new(scope, RecoveryReferenceKind.Object, location, version, bytes.LongLength,
             Convert.ToHexStringLower(SHA256.HashData(bytes)), key);

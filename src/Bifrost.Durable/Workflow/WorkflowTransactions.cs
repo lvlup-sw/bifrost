@@ -86,13 +86,50 @@ public sealed partial class WorkflowTransactions
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
 
-    internal bool ExplicitKernelEnabled =>
-        this.services.GetService<DurableWorkflowOptions>()?.ExplicitUseWorkflowKernel == true;
+    /// <summary>
+    /// Gets whether the kernel can fence its calls on this host: the host has no recovery session, or the fence of its
+    /// session is enrolled for the data source of these transactions (DR-10). Inputs to kernel runs, such as signals and
+    /// approval decisions, go to the kernel then.
+    /// </summary>
+    /// <remarks>
+    /// The kernel finds its fence by the data source that it writes through. When these transactions carry a recovery
+    /// session that the kernel can fence, and the embedded kernel of the host runs, but no fence of that session is
+    /// enrolled for their data source, the kernel would write with no fence. That is refused with a
+    /// <see cref="RecoveryGateException"/> before any write (U-15). A host whose kernel does not run sends no kernel call,
+    /// as before task 4.2.
+    /// </remarks>
+    internal bool KernelFenceSupported
+    {
+        get
+        {
+            if (this.recovery is null)
+            {
+                return true;
+            }
 
+            if (!KernelRecoveryFence.Supports(this.recovery))
+            {
+                return false;
+            }
+
+            if (KernelRecoveryFence.Of(this.dataSource) is { } fence && ReferenceEquals(fence.Session.Gate, this.recovery.Gate))
+            {
+                return true;
+            }
+
+            return this.EmbeddedKernel is { IsReady: true }
+                ? throw new RecoveryGateException("The workflow kernel has no recovery fence of this session for the data source of these transactions, so it refuses to write.")
+                : false;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether workflow runs go to the embedded kernel. A host with a recovery session runs the kernel too when the
+    /// kernel can fence its calls under the gate of the session (DR-10): the managed gate and the independent gate.
+    /// </summary>
     internal bool KernelPathEnabled =>
-        this.recovery is null &&
-        this.EmbeddedKernel is { IsReady: true } &&
-        (this.observer is null || this.ExplicitKernelEnabled);
+        this.KernelFenceSupported &&
+        this.EmbeddedKernel is { IsReady: true };
 
     // Batched grants enlist no per-scope recovery permit, so a host with a recovery session keeps the per-visit path. Unset,
     // the option follows supervisor polling: outcomes on a batch pool no longer refill, so only a polling host may batch.
@@ -250,6 +287,7 @@ public sealed partial class WorkflowTransactions
         IDurableOutboxSession outbox;
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
+        HashSet<string>? stagedQueuedCarrierWakes;
         List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
         List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
@@ -309,6 +347,7 @@ public sealed partial class WorkflowTransactions
             context.ConfirmRefills();
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
+            stagedQueuedCarrierWakes = context.TakeStagedQueuedCarrierWakes();
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
             stagedActivations = context.TakeStagedActivations();
@@ -322,6 +361,14 @@ public sealed partial class WorkflowTransactions
         }
 
         await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles);
+        if (stagedQueuedCarrierWakes is not null)
+        {
+            foreach (string pool in stagedQueuedCarrierWakes)
+            {
+                EmbeddedWorkflowKernelService.WakeQueuedCarrierPool(this.EmbeddedKernel, this.dataSource, pool);
+            }
+        }
+
         return result;
     }
 

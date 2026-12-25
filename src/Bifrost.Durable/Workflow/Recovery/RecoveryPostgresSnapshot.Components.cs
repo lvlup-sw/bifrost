@@ -78,11 +78,82 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        var programs = await ReadPublishedProgramsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
+        if (programs.Length > 0 && !witness.Enrollment.InventorySchemas.Contains("bifrost_server", StringComparer.Ordinal))
+        {
+            throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+        }
+
+        output.UnionWith(programs);
+
         var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, cancellationToken);
         output.Add(new($"database:{witness.Target.Position.SystemIdentifier}", RecoveryReferenceKind.MigrationManifest,
             "migration-state-v1", Digest(migrationState), migrationState));
         return [.. output.OrderBy(value => value.Scope, StringComparer.Ordinal).ThenBy(value => value.Kind)
             .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// Lists the published programs that the service needs at the recovery point (task 4.2): each program that a pointer of
+    /// the service selects, and each program that a run of the service pins. A requirement names the tenant as its scope
+    /// and the SHA-256 of the stored bytes as its digest, so the retained copy must have the same bytes.
+    /// </summary>
+    /// <remarks>
+    /// The key of a program is the SHA-256 of its bytes, and the store refuses other bytes. A snapshot whose program bytes
+    /// no longer match their key, for example after a damaged restore, fails with <c>snapshot-program-invalid</c>, and so
+    /// does a pinned run whose program is missing. A database with no program table lists nothing.
+    /// </remarks>
+    internal static async Task<ImmutableArray<RecoveryComponentRequirement>> ReadPublishedProgramsAsync(
+        NpgsqlTransaction snapshot, string serviceSchema, CancellationToken cancellationToken)
+    {
+        const string diagnostic = "snapshot-program-invalid";
+        await using (var exists = Command(snapshot, "SELECT to_regclass('bifrost_server.portable_program') IS NOT NULL"))
+        {
+            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
+            {
+                return [];
+            }
+        }
+
+        await using var command = Command(snapshot, """
+            WITH needed AS (
+                SELECT p.tenant, p.graph_digest FROM bifrost_server.portable_program_pointer AS p WHERE p.service_schema = $1
+                UNION
+                SELECT r.tenant, r.graph_digest FROM bifrost_server.workflow_run AS r WHERE r.service_schema = $1 AND r.format = 4
+                UNION
+                SELECT r.tenant, r.graph_digest
+                FROM bifrost_server.workflow_run AS r
+                JOIN bifrost_server.portable_program AS pp0 ON pp0.tenant = r.tenant AND pp0.graph_digest = r.graph_digest
+                WHERE r.service_schema = $1
+                  AND r.status NOT IN ('Completed', 'Succeeded', 'Failed', 'Cancelled')
+            )
+            SELECT n.tenant, n.graph_digest, pp.program
+            FROM needed AS n
+            LEFT JOIN bifrost_server.portable_program AS pp ON pp.tenant = n.tenant AND pp.graph_digest = n.graph_digest
+            ORDER BY n.tenant, n.graph_digest
+            """);
+        command.Parameters.AddWithValue(serviceSchema);
+        var programs = ImmutableArray.CreateBuilder<RecoveryComponentRequirement>();
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            string tenant = rows.GetString(0);
+            string key = rows.GetString(1);
+            if (await rows.IsDBNullAsync(2, cancellationToken))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic, tenant, RecoveryReferenceKind.PublishedProgram);
+            }
+
+            string digest = Convert.ToHexStringLower(SHA256.HashData(await rows.GetFieldValueAsync<byte[]>(2, cancellationToken)));
+            if (!string.Equals(digest, key, StringComparison.Ordinal))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic, tenant, RecoveryReferenceKind.PublishedProgram);
+            }
+
+            programs.Add(new(tenant, RecoveryReferenceKind.PublishedProgram, "program:" + key, digest));
+        }
+
+        return programs.ToImmutable();
     }
 
     private static async Task<Dictionary<string, string>> ReadActivationDocumentsAsync(

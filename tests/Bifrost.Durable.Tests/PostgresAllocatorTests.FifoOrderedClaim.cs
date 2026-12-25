@@ -257,8 +257,11 @@ public sealed partial class PostgresAllocatorTests
         string body = source[start..end];
         if (function == "handoff_fast_fifo")
         {
-            types = [.. types, "timestamptz"];
-            body = body.Replace("batch_now", $"${types.Length}", StringComparison.Ordinal);
+            int count = types.Length;
+            types = [.. types, "timestamptz", "boolean", "bigint"];
+            body = body.Replace("batch_now", $"${count + 1}", StringComparison.Ordinal)
+                .Replace("v_supervised", $"${count + 2}", StringComparison.Ordinal)
+                .Replace("v_replica_id", $"${count + 3}", StringComparison.Ordinal);
         }
 
         string name = $"fifo_body_{Guid.NewGuid():N}";

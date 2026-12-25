@@ -242,6 +242,7 @@ public sealed partial class ServerWorkflowRuntime
         new WorkflowKernel.KernelSideArrays().AddTo(cmd);
         AddWaitScalar(cmd, NpgsqlDbType.Text, null);
         AddWaitScalar(cmd, NpgsqlDbType.Bigint, null);
+        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken) || reader.GetInt16(0) != (short)WorkflowKernel.WaitInputCode.Applied)

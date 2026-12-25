@@ -19,6 +19,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Durable.Allocation;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -84,7 +85,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         await bench.RunToEndAsync("three");
-        await bench.WaitForKernelQuietAsync();
 
         long before = bench.LaneCalls;
         long snapshots = bench.Exchanges.Count("read_workflow_snapshots_v1");
@@ -101,17 +101,18 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// A pure node adds no exchange. A run with a job and six pure nodes after it sends the same kernel calls as a run
-    /// with the job alone: two lane calls and nothing else.
+    /// A job takes two lane calls whether it ends the run or six pure nodes follow it. Neither run has timers.
+    /// Keep the deadline sweep and the idle worker poll outside the comparison so both runs count the same work.
     /// </summary>
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
     [CountGate("pure-nodes", CountHost.Embedded)]
     public async Task SixPureNodesAddNoExchange()
     {
-        await using var bench = await CountBench.StartAsync();
+        await using var bench = await CountBench.StartAsync(
+            pollInterval: TimeSpan.FromSeconds(10),
+            clock: new FakeTimeProvider(DateTimeOffset.UtcNow));
         await bench.RunToEndAsync("bare");
-        await bench.WaitForKernelQuietAsync();
         long calls = bench.KernelCalls;
         long lanes = bench.LaneCalls;
         await bench.RunToEndAsync("bare");
@@ -137,7 +138,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync(evidence: evidence);
         await bench.RunToEndAsync("comp");
-        await bench.WaitForKernelQuietAsync();
         long lanes = bench.LaneCalls;
         long reads = bench.Exchanges.Count("/*evidence*/");
         long mark = bench.Exchanges.Exchanges;
@@ -181,13 +181,13 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         var first = await bench.StartAsync("signal");
-        await bench.WaitForStatusAsync(first.Receipt.Scope, "Waiting");
+        await bench.WaitForCountedStatusAsync(first.Receipt.Scope, "Waiting");
         long registrations = bench.Exchanges.Count("register_wait_v1(");
         long handOffs = bench.FinishCalls - bench.Exchanges.Count("advance_leases_v2(");
         long starts = bench.Exchanges.Count("advance_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
         var second = await bench.StartAsync("signal");
-        await bench.WaitForStatusAsync(second.Receipt.Scope, "Waiting");
+        await bench.WaitForCountedStatusAsync(second.Receipt.Scope, "Waiting");
 
         await Assert.That(bench.Exchanges.Count("register_wait_v1(") - registrations).IsEqualTo(1L);
         await Assert.That(bench.Exchanges.Count("advance_leases_v2(") - starts).IsEqualTo(1L);
@@ -300,7 +300,7 @@ public sealed partial class WorkflowCoordinatorTests
         long wakes = bench.Exchanges.Count("read_workflow_snapshots_v1(") + bench.Exchanges.Count("apply_wait_inputs_v1(");
         long mark = bench.Exchanges.Exchanges;
         bench.ReleaseHeld();
-        await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
+        await bench.WaitForCountedStatusAsync(run.Receipt.Scope, "Succeeded");
 
         await Assert.That(bench.FinishCalls - finishes).IsEqualTo(1L).Because(shape + ": " + string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
         await Assert.That(bench.Exchanges.Count("read_workflow_snapshots_v1(") + bench.Exchanges.Count("apply_wait_inputs_v1(") - wakes).IsEqualTo(2L);
@@ -321,7 +321,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync(otherPoolCapacity: 1);
         await bench.RunToEndAsync("cross");
-        await bench.Services.GetRequiredService<EmbeddedWorkflowKernelService>().WaitForIdleAsync(bench.Token);
         if (!room)
         {
             await bench.StartAsync("solo-other", CountBench.HeldOtherInput);
@@ -332,17 +331,13 @@ public sealed partial class WorkflowCoordinatorTests
         long claims = bench.Exchanges.Count("claim_queued_leases_v2(");
         long mark = bench.Exchanges.Exchanges;
         var run = await bench.StartAsync("cross");
-        if (room)
-        {
-            await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
-        }
-        else
+        if (!room)
         {
             await bench.WaitForHandOffAsync(handOffs + 1);
             bench.ReleaseHeldOther();
-            await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
         }
 
+        await bench.WaitForCountedStatusAsync(run.Receipt.Scope, "Succeeded");
         await Assert.That(bench.Exchanges.Count("hand_off_cross_pool_v1(") - handOffs).IsEqualTo(1L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
         await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L)
             .Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
@@ -611,6 +606,9 @@ public sealed partial class WorkflowCoordinatorTests
             .Dispatch("s1", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "gate"))
             .Signal("gate", "saga.resume", number, "kcp.sig", KcpSignal, signaled: "done")
             .End("done");
+        definition.Workflow("signal-first", 1, number)
+            .Signal("gate", "saga.resume", number, "kcp.sig", KcpSignal, signaled: "done")
+            .End("done");
         definition.Workflow("signal2", 1, number)
             .Dispatch("s1", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "gate"))
             .Signal("gate", "saga.resume", number, "kcp.sig", KcpSignal, signaled: "gate2")
@@ -628,6 +626,17 @@ public sealed partial class WorkflowCoordinatorTests
             .Subworkflow("call", leaf, "kcp.child.in", KcpChildIn, "kcp.child.out", KcpChildOut, next: "done")
             .End("done");
         definition.Workflow("fork-mixed", 1, number)
+            .Fork("split", "z-arm", "a-arm")
+            .Step("z-arm", "kcp.z", ForkZ, "join")
+            .Dispatch("a-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"))
+            .JoinAll("join", "done", "kcp.merge.mixed", Merge, "z-arm", "a-arm")
+            .End("done");
+        definition.Workflow("comp-fork", 1, number)
+            .Dispatch(
+                "s1",
+                work,
+                d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "split"),
+                p => p.Compensate("undo", "kcp.undo", KcpUndo))
             .Fork("split", "z-arm", "a-arm")
             .Step("z-arm", "kcp.z", ForkZ, "join")
             .Dispatch("a-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"))
@@ -800,7 +809,11 @@ public sealed partial class WorkflowCoordinatorTests
             bool evidence = false,
             int maxInFlight = 8,
             int otherPoolCapacity = 8,
-            TimeSpan? pollInterval = null)
+            TimeSpan? pollInterval = null,
+            TimeProvider? clock = null,
+            Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? bindings = null,
+            Action<IServiceCollection>? services = null,
+            Action<IServiceCollection>? lateServices = null)
         {
             CountBench? self = null;
             work ??= async (_, input, _, token) =>
@@ -832,7 +845,7 @@ public sealed partial class WorkflowCoordinatorTests
                     tenant,
                     "kcg-pool-" + prefix,
                     useWorkflowKernel: true,
-                    InvokeCompositionProtocolBindings,
+                    bindings ?? InvokeCompositionProtocolBindings,
                     [
                         ("work", work),
                         ("other", async (_, input, _, token) =>
@@ -850,7 +863,10 @@ public sealed partial class WorkflowCoordinatorTests
                     evidence: evidence ? new ReadingEvidence() : null,
                     history: false,
                     jobPool: name => name == "other" ? ("kcg-other-" + prefix, otherPoolCapacity) : null,
-                    pollInterval: pollInterval);
+                    pollInterval: pollInterval,
+                    clock: clock,
+                    services: services,
+                    lateServices: lateServices);
                 bench = new CountBench(database, prefix, counted, observer, host) { Tenant = tenant };
                 self = bench;
                 bench.Operations = ExchangeCounter.Open(database.ConnectionString);
@@ -865,6 +881,7 @@ public sealed partial class WorkflowCoordinatorTests
                     host.Services.GetRequiredService<DurableDispatchRoutes>());
                 await host.Services.MigrateBifrostWorkflowStorageAsync(bench.Token);
                 await host.StartAsync(bench.Token);
+                await WaitForKernelQuietAsync(bench);
                 return bench;
             }
             catch
@@ -909,7 +926,14 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task RunToEndAsync(string workflow)
         {
             var started = await this.StartAsync(workflow);
-            await this.WaitForStatusAsync(started.Receipt.Scope, "Succeeded");
+            await this.WaitForCountedStatusAsync(started.Receipt.Scope, "Succeeded");
+        }
+
+        /// <summary>The observer may see a commit before Npgsql logs the command on the host connection.</summary>
+        public async Task WaitForCountedStatusAsync(string runScope, string status)
+        {
+            await this.WaitForStatusAsync(runScope, status);
+            await WaitForKernelQuietAsync(this);
         }
 
         public async Task<Guid> PendingApprovalAsync(string runScope) =>
@@ -1035,20 +1059,6 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             return writes;
-        }
-
-        /// <summary>
-        /// The startup sweep of the other pools can outlast a warm-up run. Wait for its kernel calls
-        /// to settle before measuring. The unrelated message queues keep polling throughout the test.
-        /// </summary>
-        public async Task WaitForKernelQuietAsync()
-        {
-            long previous = -1;
-            while (this.KernelCalls != previous)
-            {
-                previous = this.KernelCalls;
-                await Task.Delay(300, this.Token);
-            }
         }
 
         public async Task<long> CountAsync(string sql)

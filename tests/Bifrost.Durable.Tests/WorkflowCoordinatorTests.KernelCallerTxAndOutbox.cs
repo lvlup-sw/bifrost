@@ -388,9 +388,9 @@ public sealed partial class WorkflowCoordinatorTests
             var parked = (await fixture.ReadRunOrKernelAsync(approvalRun))!;
             var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, PatchGrants);
 
-            foreach (string cut in new[] { "approval-decision", "terminal-receipt", "documents" })
+            foreach (string cut in new[] { "BeforeCommit" })
             {
-                fixture.Fault.Cut(ExecutionTransaction.Resume, cut);
+                fixture.Fault.Cut(ExecutionTransaction.Resume);
                 await Assert.ThrowsAsync<FixtureFault>(() =>
                     fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision));
                 var afterFault = (await fixture.ReadRunOrKernelAsync(approvalRun))!;

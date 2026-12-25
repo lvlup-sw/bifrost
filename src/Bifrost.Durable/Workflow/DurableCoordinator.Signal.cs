@@ -329,7 +329,7 @@ public sealed partial class DurableCoordinator
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(signalName);
-        if (!transactions.RecoveryEnabled &&
+        if (transactions.KernelFenceSupported &&
             await EmbeddedWorkflowKernelStore.TryFindKernelCallbackCursorAsync(transactions, run, signalName, cancellationToken) is { } kernel)
         {
             return kernel.Cursor;
@@ -378,7 +378,7 @@ public sealed partial class DurableCoordinator
             throw new ArgumentException("Signal payload must be a defined JSON value.", nameof(payload));
         }
 
-        if (!transactions.RecoveryEnabled)
+        if (transactions.KernelFenceSupported)
         {
             var kernelDelivered = await EmbeddedWorkflowKernelStore.TryDeliverKernelSignalAsync(
                 transactions,

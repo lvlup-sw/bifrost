@@ -16,8 +16,6 @@ public sealed record DurableWorkflowOptions
 
     private bool useWorkflowKernel = true;
 
-    internal bool ExplicitUseWorkflowKernel { get; private set; }
-
     /// <summary>
     /// Runs qualifying sequential dispatch workflows on the shared PostgreSQL workflow kernel instead of writing Marten
     /// run, visit, result, and delivery documents. Defaults to <see langword="true"/>.
@@ -28,7 +26,6 @@ public sealed record DurableWorkflowOptions
         set
         {
             this.useWorkflowKernel = value;
-            this.ExplicitUseWorkflowKernel = value;
         }
     }
 

@@ -88,6 +88,25 @@ public sealed partial class WorkflowKernelProtocolSqlTests
 
     private const string StartRun = "SELECT kt.start('x', 100, interval '{lease}')";
 
+    /// <summary>
+    /// The allocator intent of a successor in the FIFO pool <c>p2</c> when that pool needs a carrier (DR-8): the
+    /// descriptor that <c>CarrierIntent</c> sends as one element of <c>p_carrier</c>.
+    /// </summary>
+    private const string CarrierTargetIntent =
+        "'{\"s\":\"wf:flow@1:x\",\"o\":\"next-op\",\"f\":\"0000000000000000000000000000000000000000000000000000000000000000\"," +
+        "\"p\":\"{}\",\"d\":3600000000,\"r\":0,\"k\":\"\",\"t\":-10002,\"c\":false,\"n\":false," +
+        "\"cp\":10,\"ct\":10,\"fp\":0,\"fc\":0,\"vp\":\"fifo:1\",\"rv\":0,\"rs\":0,\"re\":false,\"rn\":0}'";
+
+    /// <summary>
+    /// The allocator intent of a successor in the FIFO pool <c>p2</c> in the form that the resting and composing transitions
+    /// take (task 4.1): the descriptor of <see cref="CarrierTargetIntent"/> with the workflow and tenant capacities of the
+    /// pool. <c>{scope}</c> is the generation scope of the run that the intent carries.
+    /// </summary>
+    private const string CarrierSuccessorIntent =
+        "'{\"s\":\"{scope}\",\"o\":\"next-op\",\"f\":\"0000000000000000000000000000000000000000000000000000000000000000\"," +
+        "\"p\":\"{}\",\"d\":3600000000,\"r\":0,\"k\":\"\",\"t\":-10002,\"c\":false,\"n\":false," +
+        "\"cp\":10,\"ct\":10,\"fp\":0,\"fc\":0,\"vp\":\"fifo:1\",\"rv\":0,\"rs\":0,\"re\":false,\"rn\":0,\"wc\":10,\"tc\":10}'";
+
     private const string StartCarrier = """
         SELECT kt.start('x', 100, interval '{lease}');
         SELECT bifrost_server.materialize_carrier_v2('t', kt.u(101), 1, kt.u(102), kt.u(103));
@@ -289,6 +308,249 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         },
         new()
         {
+            Name = "kernel cross-pool carrier hand-off",
+            Deciding = "hand_off_cross_pool_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+                FROM bifrost_server.hand_off_cross_pool_v1(
+                    ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[{gen}]::bigint[], ARRAY[1], ARRAY[kt.u(102)],
+                    ARRAY[kt.u(103)], ARRAY['second'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY['eff'], ARRAY[''], ARRAY['p1'], ARRAY['p2'],
+                    ARRAY[true], ARRAY[kt.u(112)], ARRAY[kt.u(113)], ARRAY[kt.u(111)], ARRAY[10], ARRAY[10], ARRAY[8], ARRAY[8],
+                    interval '1 minute', true, true, p_source_carrier => ARRAY[true])
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "0:6",
+            Applied = "0:1",
+            Replaced = "0:6",
+            Wrong = "0:11",
+        },
+        new()
+        {
+            Name = "kernel cross-pool hand-off to a carrier pool",
+            Deciding = "hand_off_cross_pool_v1",
+            Setup = StartRun,
+            Holder = RunHolder,
+            Expiry = RunExpiry,
+            Replacement = RunReplacement,
+            Write = """
+                SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+                FROM bifrost_server.hand_off_cross_pool_v1(
+                    ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'], ARRAY[{gen}]::bigint[], ARRAY[1], ARRAY[kt.u(102)],
+                    ARRAY[kt.u(103)], ARRAY['second'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY['eff'], ARRAY[''], ARRAY['p1'], ARRAY['p2'],
+                    ARRAY[false], ARRAY[kt.u(112)], ARRAY[kt.u(113)], ARRAY[kt.u(111)], ARRAY[10], ARRAY[10], ARRAY[8], ARRAY[8],
+                    interval '1 minute', true, true, p_carrier => ARRAY[CarrierIntent]::jsonb[])
+                """.Replace("CarrierIntent", CarrierTargetIntent, StringComparison.Ordinal),
+            Refused = "0:6",
+            Applied = "0:1",
+            Replaced = "0:6",
+            Wrong = "0:11",
+        },
+        new()
+        {
+            Name = "kernel carrier retry rotation",
+            Deciding = "rotate_carrier_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.rotate_carrier_v1('t', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103), kt.u(104),
+                    interval '1 minute')
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "6",
+        },
+        new()
+        {
+            Name = "kernel carrier park",
+            Deciding = "park_carrier_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.park_carrier_v1('t', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103), interval '1 hour')
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "6",
+        },
+        new()
+        {
+            Name = "kernel carrier yield",
+            Deciding = "yield_carrier_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.yield_carrier_v1('t', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103), interval '1 hour')
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "6",
+        },
+        new()
+        {
+            Name = "kernel carrier release",
+            Deciding = "release_carriers_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT bifrost_server.release_carriers_v1(ARRAY['t'], ARRAY[kt.u(102)], ARRAY[{gen}]::bigint[], ARRAY[kt.u(103)])::text
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "0",
+            Applied = "1",
+            Replaced = "0",
+            Wrong = "0",
+        },
+        new()
+        {
+            Name = "kernel carrier drain expiry",
+            Deciding = "release_carriers_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT bifrost_server.release_carriers_v1(ARRAY['t', 't'], ARRAY[kt.u(198), kt.u(102)], ARRAY[{gen}, {gen}]::bigint[],
+                    ARRAY[kt.u(199), kt.u(103)])::text
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "0",
+            Applied = "1",
+            Replaced = "0",
+            Wrong = "0",
+        },
+        new()
+        {
+            Name = "kernel carrier wait registration",
+            Deciding = "kernel_leave_step_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.register_wait_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
+                    2::smallint, kt.u(105), 'nap', '{}', '{}', '', 'p1', p_delay => interval '1 hour')
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "11",
+        },
+        new()
+        {
+            Name = "kernel carrier children start",
+            Deciding = "kernel_leave_step_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
+                    7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
+                    ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+                    ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
+                    ARRAY[kt.u(131)], ARRAY['p2'], ARRAY[''], p_child_carrier => ARRAY[CarrierIntent]::jsonb[])
+                """.Replace("CarrierIntent", CarrierSuccessorIntent.Replace("{scope}", "wf:child@1:x/child", StringComparison.Ordinal), StringComparison.Ordinal),
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "11",
+        },
+        new()
+        {
+            Name = "kernel carrier transition commit",
+            Deciding = "commit_transition_v1",
+            Setup = StartCarrier,
+            Holder = CarrierHolder,
+            Expiry = CarrierExpiry,
+            Replacement = CarrierReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.commit_transition_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
+                    false, 0::smallint, NULL, 'Completed', '', '', '{"s":2}', '{}', '', '', NULL, NULL,
+                    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, p_source_carrier => true)
+                """,
+            WrongScopeHolder = CarrierScopeHolder,
+            WrongScopeRelease = CarrierScopeMove,
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "11",
+        },
+        new()
+        {
+            Name = "kernel transition commit to a carrier pool",
+            Deciding = "commit_transition_v1",
+            Setup = StartRun,
+            Holder = RunHolder,
+            Expiry = RunExpiry,
+            Replacement = RunReplacement,
+            Write = """
+                SELECT o_code::text FROM bifrost_server.commit_transition_v1('', 't', 'flow', 1, 'x', {gen}, 1, kt.u(102), kt.u(103),
+                    false, 0::smallint, NULL, 'Running', 'second', 'eff', '{"s":2}', '{}', '', 'p2', kt.u(111), NULL,
+                    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, p_carrier => CarrierIntent::jsonb)
+                """.Replace("CarrierIntent", CarrierSuccessorIntent.Replace("{scope}", "wf:flow@1:x", StringComparison.Ordinal), StringComparison.Ordinal),
+            Refused = "6",
+            Applied = "1",
+            Replaced = "6",
+            Wrong = "11",
+        },
+        new()
+        {
+            Name = "kernel wait input to a carrier pool",
+            Deciding = "apply_wait_inputs_v1",
+            Setup = """
+                SELECT kt.start('x', 100, interval '5 minutes');
+                SELECT kt.approval('x', 100, 1, interval '{lease}');
+                """,
+            Holder = RunHolder,
+            Expiry = "SELECT timeout_at FROM bifrost_server.workflow_approval WHERE approval_id = kt.u(105)",
+            Replacement = """
+                UPDATE bifrost_server.workflow_approval SET status = 'Approved', decision_id = kt.u(998), actor = 'bob',
+                    decided_at = '2099-01-01T00:00:00Z'
+                WHERE approval_id = kt.u(105)
+                """,
+            Write = """
+                SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+                FROM bifrost_server.apply_wait_inputs_v1('', 'p1', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'],
+                    ARRAY[{gen}]::bigint[], ARRAY[2], ARRAY[1::smallint], ARRAY[kt.u(105)], ARRAY[kt.u(500)::text], ARRAY['Approved'],
+                    p_actor => ARRAY['amy'], p_next_status => ARRAY['Running'], p_next_node => ARRAY['second'],
+                    p_next_effect_scope => ARRAY['eff'], p_state => ARRAY['{"s":3}'], p_next_invocation => ARRAY[kt.u(111)],
+                    p_next_pool => ARRAY['p2'], p_wait => true, p_next_carrier => ARRAY[CarrierIntent]::jsonb[])
+                """.Replace("CarrierIntent", CarrierSuccessorIntent.Replace("{scope}", "wf:flow@1:x", StringComparison.Ordinal), StringComparison.Ordinal),
+            Refused = "0:13",
+            Applied = "0:1",
+            Replaced = "0:3",
+            Wrong = "0:11",
+        },
+        new()
+        {
             Name = "kernel lease renewal",
             Deciding = "renew_leases_v1",
             Setup = StartRun,
@@ -416,6 +678,87 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         {
             await Assert.That(after).IsEqualTo(expectedUnchanged).Because($"{caseName}: a refused call writes nothing");
         }
+    }
+
+    /// <summary>
+    /// The admission of a carried successor of a transition that rests or composes (task 4.1, DR-8): the pool that needs a
+    /// carrier refuses an intent at its pending ceiling, as the allocator refuses a reservation, and the transition writes
+    /// nothing. <c>commit_transition_v1</c> returns 17. <c>apply_wait_inputs_v1</c> and <c>start_children_v1</c> raise
+    /// <c>BFK05</c>, so the input, the run and the parent stay as they were. The pool <c>p2</c> holds one pending row of
+    /// another run before the call.
+    /// </summary>
+    /// <remarks>
+    /// Control: the same call with a ceiling of ten has room and applies, so the ceiling, and nothing else, refuses the
+    /// carried successor.
+    /// </remarks>
+    /// <param name="form">The transition: <c>commit</c>, <c>wait input</c> or <c>children</c>.</param>
+    /// <param name="room">True for the control with room in the pool.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("commit", false)]
+    [Arguments("commit", true)]
+    [Arguments("wait input", false)]
+    [Arguments("wait input", true)]
+    [Arguments("children", false)]
+    [Arguments("children", true)]
+    public async Task ACarriedSuccessorThatItsPoolRefusesWritesNothing(string form, bool room)
+    {
+        await using var db = await KernelDatabase.CreateAsync();
+        await db.ExecuteAsync(form == "wait input"
+            ? "SELECT kt.start('x', 100, interval '5 minutes'); SELECT kt.approval('x', 100, 1, interval '1 hour');"
+            : "SELECT kt.start('x', 100, interval '1 hour')");
+        await db.ExecuteAsync(
+            "INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('t', 'wf:flow@1:other', 1); " +
+            "SELECT bifrost_server.kernel_carrier_write_v1('t', 'wf:flow@1:other', 1, 'p2', kt.u(300), " +
+            CarrierSuccessorIntent.Replace("{scope}", "wf:flow@1:other", StringComparison.Ordinal).Replace("next-op", "other-op", StringComparison.Ordinal) +
+            "::jsonb, clock_timestamp())");
+        string ceiling = room ? "\"cp\":10" : "\"cp\":1";
+        string Intent(string scope) =>
+            CarrierSuccessorIntent.Replace("{scope}", scope, StringComparison.Ordinal).Replace("\"cp\":10", ceiling, StringComparison.Ordinal);
+        string call = form switch
+        {
+            "commit" => $$"""
+                SELECT o_code::text FROM bifrost_server.commit_transition_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
+                    false, 0::smallint, NULL, 'Running', 'second', 'eff', '{"s":2}', '{}', '', 'p2', kt.u(111), NULL,
+                    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, p_carrier => {{Intent("wf:flow@1:x")}}::jsonb)
+                """,
+            "wait input" => $$"""
+                SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+                FROM bifrost_server.apply_wait_inputs_v1('', 'p1', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x'],
+                    ARRAY[1]::bigint[], ARRAY[2], ARRAY[1::smallint], ARRAY[kt.u(105)], ARRAY[kt.u(500)::text], ARRAY['Approved'],
+                    p_actor => ARRAY['amy'], p_next_status => ARRAY['Running'], p_next_node => ARRAY['second'],
+                    p_next_effect_scope => ARRAY['eff'], p_state => ARRAY['{"s":3}'], p_next_invocation => ARRAY[kt.u(111)],
+                    p_next_pool => ARRAY['p2'], p_wait => true, p_next_carrier => ARRAY[{{Intent("wf:flow@1:x")}}]::jsonb[])
+                """,
+            _ => $$"""
+                SELECT o_code::text FROM bifrost_server.start_children_v1('', 't', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103),
+                    7::smallint, kt.u(120), 'call', '{"s":2}', '{}', '', 'p1', NULL, NULL,
+                    ARRAY[kt.u(120)], ARRAY[0], ARRAY[NULL::text], ARRAY['child'], ARRAY[1], ARRAY['x/child'], ARRAY[kt.u(130)],
+                    ARRAY['dep'], ARRAY['digest'], ARRAY[0::smallint], ARRAY['first'], ARRAY['e'], ARRAY['{}'], ARRAY[''], ARRAY[''],
+                    ARRAY[kt.u(131)], ARRAY['p2'], ARRAY[''], p_child_carrier => ARRAY[{{Intent("wf:child@1:x/child")}}]::jsonb[])
+                """,
+        };
+        string before = await db.TextAsync(LeaseFacts);
+        string result;
+        try
+        {
+            result = await db.TextAsync(call);
+        }
+        catch (PostgresException exception)
+        {
+            result = exception.SqlState;
+        }
+
+        string after = await db.TextAsync(LeaseFacts);
+        if (room)
+        {
+            await Assert.That(result).IsEqualTo(form == "wait input" ? "0:1" : "1").Because($"{form}: the pool has room for the carried successor");
+            await Assert.That(await db.TextAsync("SELECT count(*)::text FROM bifrost_allocation.workflow_pending WHERE pool = 'p2'")).IsEqualTo("2");
+            return;
+        }
+
+        await Assert.That(result).IsEqualTo(form == "commit" ? "17" : "BFK05").Because($"{form}: the pool is at its pending ceiling");
+        await Assert.That(after).IsEqualTo(before).Because($"{form}: a refused carried successor writes nothing");
     }
 
     /// <summary>
