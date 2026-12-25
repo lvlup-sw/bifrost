@@ -39,11 +39,11 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var server = await StartServerHostAsync(db.ConnectionString);
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "fused-worker",
             server.BaseUri,
             enableFusedSession: true,
-            registerStartDescriptor: true);
+            registerStartDescriptor: true));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-fused");
         await RegisterDeploymentAsync(client, "dep-fused", worker.BaseUri);
@@ -70,12 +70,12 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var server = await StartServerHostAsync(db.ConnectionString);
         int evaluatorCalls = 0;
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "batch-worker",
             server.BaseUri,
             enableFusedSession: true,
             registerStartDescriptor: true,
-            onWorkflowEvaluatorStart: () => Interlocked.Increment(ref evaluatorCalls));
+            onWorkflowEvaluatorStart: () => Interlocked.Increment(ref evaluatorCalls)));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-batch");
         await RegisterDeploymentAsync(client, "dep-batch", worker.BaseUri);
@@ -126,11 +126,11 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
 
         await using var db = await PrivateDatabase.CreateAsync(baseConn);
         await using var server = await StartServerHostAsync(db.ConnectionString);
-        await using var legacyWorker = await StartThreeStepWorkerAsync(
+        var legacyWorker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "legacy-worker",
             server.BaseUri,
             enableFusedSession: false,
-            registerStartDescriptor: false);
+            registerStartDescriptor: false));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-legacy");
         await RegisterDeploymentAsync(client, "dep-legacy", legacyWorker.BaseUri);
@@ -155,7 +155,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         int step3Calls = 0;
 
         using var callbackClient = CreateHttp2Client(server.BaseUri, "tenant-fence");
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "fence-worker",
             server.BaseUri,
             enableFusedSession: true,
@@ -186,7 +186,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                 {
                     Interlocked.Increment(ref step3Calls);
                 }
-            });
+            }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-fence");
         await RegisterDeploymentAsync(client, "dep-fence", worker.BaseUri);
@@ -209,7 +209,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         int memoExecutions = 0;
         int step2Attempts = 0;
 
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "retry-worker",
             server.BaseUri,
             enableFusedSession: true,
@@ -237,7 +237,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                         throw new InvalidOperationException("Simulated transient step-2 failure.");
                     }
                 }
-            });
+            }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-retry");
         await RegisterDeploymentAsync(client, "dep-retry", worker.BaseUri);
@@ -262,7 +262,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         var step2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var step2Cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "cancel-worker",
             server.BaseUri,
             enableFusedSession: true,
@@ -282,7 +282,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                         throw;
                     }
                 }
-            });
+            }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-cancel");
         await RegisterDeploymentAsync(client, "dep-cancel", worker.BaseUri);
@@ -332,7 +332,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         int faultAttempts = 0;
         var pauseCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pauseEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "reusable-pool-worker",
             server.BaseUri,
             enableFusedSession: true,
@@ -355,7 +355,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                     pauseEntered.TrySetResult();
                     await Task.Delay(TimeSpan.FromSeconds(30), ct);
                 }
-            });
+            }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-reusable");
         await RegisterDeploymentAsync(client, "dep-reusable", worker.BaseUri);
@@ -500,7 +500,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
         int maxObservedPerKey = 0;
 
         await using var server = await StartKeyedRelaxedServerHostAsync(db.ConnectionString, keyConcurrency: 4);
-        await using var worker = await StartThreeStepWorkerAsync(
+        var worker = server.OwnWorker(await StartThreeStepWorkerAsync(
             "keyed-relaxed-worker",
             server.BaseUri,
             enableFusedSession: true,
@@ -524,7 +524,7 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
                 {
                     activePerKey.AddOrUpdate(keyOrdinal, 0, static (_, c) => c - 1);
                 }
-            });
+            }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-keyed");
         await RegisterDeploymentAsync(client, "dep-keyed", worker.BaseUri);
@@ -960,8 +960,16 @@ public sealed class ServerFusedStepSessionAndZeroHopStartTests
 
     private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
+        private RunningApp? worker;
+
+        /// <summary>The server must close its pooled HTTP/2 sessions before the worker can stop accepting streams.</summary>
+        /// <param name="instance">The worker that serves this server's requests.</param>
+        /// <returns>The worker for this test.</returns>
+        public RunningApp OwnWorker(RunningApp instance) => this.worker = instance;
+
         public async ValueTask DisposeAsync()
         {
+            await using var worker = this.worker;
             await this.App.StopAsync();
             await this.App.DisposeAsync();
         }
