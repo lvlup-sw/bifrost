@@ -55,7 +55,7 @@ internal static class Program
                 foreach (var item in profile.Value.EnumerateArray())
                 {
                     var id = item.GetProperty("id").GetString()!;
-                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id is "@lvlup-sw/bifrost-contracts" or "@lvlup-sw/bifrost",
+                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == Release.Program.ContractsPackage,
                         "The release roster contains a package outside the Bifrost family.");
                     var kind = item.GetProperty("kind").GetString()!;
                     var path = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
@@ -76,6 +76,11 @@ internal static class Program
                 string[] options = ["--profile", profile.Name, "--tag", tag, "--directory", temp.FullName, "--commit", Revision];
                 Require(Release.Program.Main(["record", .. options]) == 0, "Record failed.");
                 Require(Release.Program.Main(["verify", .. options]) == 0, "Certified archives failed verification.");
+                if (profile.Name == "product")
+                {
+                    VerifySdkArchiveGate(temp, options);
+                }
+
                 SurvivorChecks.Verify(profile.Name, tag, temp);
                 Require(Release.Program.Main(["record", .. options]) == 1, "Record overwrote a certified manifest.");
                 using (var archive = ZipFile.Open(first!, ZipArchiveMode.Update))
@@ -96,7 +101,6 @@ internal static class Program
         }
 
         VerifyInspectorLicenseGate();
-        VerifySdkArchiveGate();
         VerifySdkProbe();
         Require(Release.Program.Main(["version", "product", "contracts-v1.2.3"]) == 1, "Accepted foreign tag.");
         Require(Release.Program.Main(["version", "bifrost-contracts", "bifrost-contracts-v1.2.3-01"]) == 1, "Accepted leading-zero prerelease.");
@@ -295,50 +299,39 @@ internal static class Program
     }
 
     /// <summary>
-    /// The SDK archive must be public and must depend on one exact version of the contracts package. A private
-    /// manifest, a range, a tag and a link to a folder of the source tree each fail the record and the verify of a release.
+    /// The SDK is verified in staging at the product version with the exact contracts dependency. The certified
+    /// product contains only NuGet archives, so adding the SDK to its handoff must still fail.
     /// </summary>
-    private static void VerifySdkArchiveGate()
+    private static void VerifySdkArchiveGate(DirectoryInfo staging, string[] options)
     {
-        var temp = Directory.CreateTempSubdirectory();
+        string[] verify = ["verify-sdk", "v" + Version, "0.32.0", staging.FullName];
+        Require(Release.Program.Main(verify) == 1, "A missing SDK passed the offline check.");
+        var path = WriteNpm(staging, Release.Program.SdkPackage, "0.32.0");
         try
         {
-            string[] options = ["--profile", "product", "--tag", "v" + Version, "--directory", temp.FullName, "--commit", Revision];
-            var manifest = Path.Combine(temp.FullName, "bifrost-packages.json");
-            using var rosterStream = typeof(Release.Program).Assembly.GetManifestResourceStream("release-roster.json")
-                ?? throw new InvalidDataException("Embedded release-roster.json resource is missing.");
-            using var roster = JsonDocument.Parse(rosterStream);
-            foreach (var item in roster.RootElement.GetProperty("product").EnumerateArray())
+            Require(Release.Program.Main(verify) == 0, "The staged SDK failed offline verification.");
+            Require(Release.Program.Main(["verify", .. options]) == 1, "A product handoff with an extra SDK passed verification.");
+            foreach (var (dependency, isPrivate) in new (string, bool)[]
             {
-                var id = item.GetProperty("id").GetString()
-                    ?? throw new InvalidDataException("Product roster entry is missing a non-null 'id'.");
-                var kind = item.GetProperty("kind").GetString()
-                    ?? throw new InvalidDataException($"Product roster entry '{id}' is missing a non-null 'kind'.");
-                _ = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
-            }
-
-            Require(Release.Program.Main(["record", .. options]) == 0, "A product with a public SDK and an exact contracts dependency failed record.");
-            Require(File.ReadAllText(manifest).Contains("\"id\":\"@lvlup-sw/bifrost\"", StringComparison.Ordinal), "The product record lacks the SDK archive.");
-            foreach (var (dependency, isPrivate) in new (string, bool)[] { ("0.31.0", true), ("^0.31.0", false), ("latest", false), ("file:..", false), ("0.31", false) })
+                ("0.32.0", true), ("0.31.0", false), ("^0.32.0", false), ("latest", false), ("file:..", false), ("0.32", false),
+            })
             {
-                File.Delete(manifest);
-                WriteNpm(temp, Release.Program.SdkPackage, dependency, isPrivate);
-                Require(Release.Program.Main(["record", .. options]) == 1, $"An SDK archive with dependency {dependency} and private {isPrivate} passed record.");
+                WriteNpm(staging, Release.Program.SdkPackage, dependency, isPrivate);
+                Require(Release.Program.Main(verify) == 1, $"An SDK archive with dependency {dependency} and private {isPrivate} passed verification.");
             }
-
-            File.Delete(Path.Combine(temp.FullName, "lvlup-sw-bifrost-" + Version + ".tgz"));
-            Require(Release.Program.Main(["record", .. options]) == 1, "A product pack without the SDK archive passed record.");
         }
         finally
         {
-            temp.Delete(recursive: true);
+            File.Delete(path);
         }
+
+        Require(Release.Program.Main(["verify", .. options]) == 0, "The original product handoff failed verification.");
     }
 
-    /// <summary>The publisher probe asks the registry to trust the product workflow for the SDK, and for the contracts package on its own profile.</summary>
+    /// <summary>The registry probe requests tokens only for certified packages. Check the SDK exchange address offline.</summary>
     private static void VerifySdkProbe()
     {
-        Require(Release.Program.NpmPackages("product").SequenceEqual([Release.Program.SdkPackage]), "The product probe does not cover the SDK.");
+        Require(Release.Program.NpmPackages("product").Count == 0, "The product probe must leave the staged SDK private.");
         Require(Release.Program.NpmPackages("bifrost-contracts").SequenceEqual([Release.Program.ContractsPackage]), "The contracts probe lost its package.");
         Require(Release.Program.NpmExchange(Release.Program.SdkPackage).AbsoluteUri
             == "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@lvlup-sw%2fbifrost", "The SDK exchange address differs.");

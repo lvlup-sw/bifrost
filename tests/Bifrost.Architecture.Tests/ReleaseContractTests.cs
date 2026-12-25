@@ -212,13 +212,12 @@ public sealed class ReleaseContractTests
     }
 
     /// <summary>
-    /// Verifies the product release publishes the SDK: the roster names it as an npm archive of the product profile, the
-    /// pack script packs it from a staging manifest, and the publish path has the identity token, the Node runtime and the
-    /// npm version that trusted publishing needs. This is a static check: nothing is published and the registry is not asked.
+    /// The product pack must build and check the SDK offline while certification admits only NuGet archives.
+    /// The publish path must retain the environment, identity and npm version needed for trusted publishing.
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    public async Task ProductReleasePublishesTheSdkWithTrustedPublishing()
+    public async Task ProductPackChecksTheSdkOfflineAndPublishesOnlyCertifiedArchives()
     {
         using var roster = Read(RosterFile);
         var product = roster.RootElement.GetProperty("product").EnumerateArray()
@@ -228,8 +227,10 @@ public sealed class ReleaseContractTests
         var pack = File.ReadAllText(RepoTree.RequireFile("eng/release/pack.sh"));
         var publishJob = workflow[workflow.IndexOf("\n  publish:", StringComparison.Ordinal)..workflow.IndexOf("\n  release:", StringComparison.Ordinal)];
 
-        await Assert.That(product).Contains(("@lvlup-sw/bifrost", "npm")).Because("the product profile ships the SDK archive");
+        await Assert.That(product.Where(p => p.Kind is not ("nuget" or "symbols")).ToArray()).IsEmpty()
+            .Because("the release controller admits only NuGet packages and symbols for the product");
         await Assert.That(pack).Contains("pack-sdk.mjs \"$version\" \"$scratch\"").Because("pack.sh packs the SDK at the product version");
+        await Assert.That(pack).Contains("verify-sdk \"$tag\"").Because("the staged SDK must match the product tag and the contracts of this tree");
         await Assert.That(publishJob).Contains("id-token: write").Because("npm trusted publishing exchanges the workflow identity token");
         await Assert.That(publishJob).Contains("environment: bifrost-unified-publish").Because("the publisher is bound to the protected environment");
         await Assert.That(publishAction).Contains("node-version: '24'").Because("the publish step needs the npm of Node 24");

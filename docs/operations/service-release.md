@@ -15,13 +15,13 @@ A retry resumes matching registry objects and draft release assets. Conflicting 
 The repository cutover controller dispatches `operation=probe` on protected main for each publisher. That job exchanges credentials and returns without publishing. Real releases require a certified tag and repository variable `BIFROST_UNIFIED_PUBLISH_ENABLED=true`. The controller supplies the pinned pipeline ID in `BIFROST_RELEASE_PIPELINE_ID` and a read-only Buildkite credential in `BUILDKITE_RELEASE_READ_TOKEN`. Registry enrollment and post-merge qualification are tracked in [Bifrost legacy #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).
 
 
-### The TypeScript SDK in the product release
+### TypeScript SDK packaging
 
-`eng/release/pack.sh` packs `@lvlup-sw/bifrost` for a product tag, after the NuGet packages. It builds the contracts package of the tree, runs the SDK tests, and then runs `eng/release/pack-sdk.mjs`. The source `package.json` of `contracts/sdk` stays private and links the contracts of the tree. The script writes a manifest into a staging folder and packs that folder. In the archive the version is the product version, `private`, `scripts` and `devDependencies` are gone, and `@lvlup-sw/bifrost-contracts` is the exact version in `contracts/package.json`. The archive carries `LICENSE` (a copy of `LICENSE-APACHE`) and `NOTICE`.
+The SDK stays private until the release controller accepts `@lvlup-sw/bifrost` and npm trusts the product workflow. The product handoff contains only NuGet packages and symbols. The separate `bifrost-contracts` profile still publishes its NuGet and npm pair.
 
-The release tool refuses an SDK archive that is private or that depends on a range, a tag or a link. Release the contracts pair (`bifrost-contracts-v` tag) before the product tag, because the SDK depends on that exact version.
+For every product tag, `eng/release/pack.sh` builds the contracts and SDK, runs the SDK tests and packs the SDK into a temporary directory. The `verify-sdk` command checks the archive against the product tag and the exact contracts version in `contracts/package.json`. The license check covers the staged SDK too. The product pack copies only the files named by `eng/release/roster.json` into the handoff and discards the staged SDK.
 
-The publisher probe of the product profile now exchanges a token for `@lvlup-sw/bifrost`, as the contracts probe does for `@lvlup-sw/bifrost-contracts`. Before the first release, add a trusted publisher for `@lvlup-sw/bifrost` on npmjs.com (repository `lvlup-sw/bifrost`, workflow `publish.yml`, environment `bifrost-unified-publish`). Until then the probe fails for the product profile. The publish step needs npm 11.5.1 or later, and `release-publish` checks it. The npm publisher is not set up yet, so the publish path is checked only by static tests and an offline pack.
+Before enabling SDK publication, update the Bifrost release controller in `lvlup-sw/.github` and its pinned rehearsal image to admit the SDK. Configure the npm trusted publisher for `@lvlup-sw/bifrost` with repository `lvlup-sw/bifrost`, workflow `publish.yml` and environment `bifrost-unified-publish`. Then enroll the SDK in the product roster and verify the release rehearsal and publisher probe. The probe requests an npm token for each npm package in the selected roster. Publish the contracts pair before the product because the SDK depends on that exact version.
 
 ### Release with one command
 

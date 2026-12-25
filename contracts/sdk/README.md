@@ -1,6 +1,6 @@
 # @lvlup-sw/bifrost
 
-The TypeScript SDK of Bifrost: authoring, canonical bytes, a client and a worker. The source manifest is private. A product release packs it with `eng/release/pack-sdk.mjs` at the product version, with an exact dependency on `@lvlup-sw/bifrost-contracts`.
+The TypeScript SDK provides workflow authoring, canonical bytes, a client and a worker. The SDK stays private. Each product build packs and verifies it offline at the product version, with an exact dependency on `@lvlup-sw/bifrost-contracts`. See [SDK packaging](../../docs/operations/service-release.md#typescript-sdk-packaging) for release requirements.
 
 - `defineService` and `defineWorkflow` write a format 4 service document. The step functions (`step`, `dispatch`, `branch`, `fork`, `join`, `loop`, `approval`, `subworkflow`, `end`, `sleep`, `signal`) use the domain words of the C# catalog.
 - The expression functions (`state`, `read`, `equal`, `update`, and others) write portable expressions. The position of an expression sets its inputs and its result type.

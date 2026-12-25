@@ -37,13 +37,14 @@ case "$profile" in
     bash scripts/check-public-api-rolled.sh
     dotnet restore bifrost.slnx
     dotnet pack bifrost.slnx -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$scratch"
-    # The SDK is built over the contracts of this tree and packed with an exact dependency on that contracts version.
+    # Verify the SDK offline. Only the certified roster below can select archives for the handoff.
     npm --prefix contracts ci
     npm --prefix src/Bifrost.Platform.Contracts ci
     npm --prefix contracts run build
     npm --prefix contracts/sdk ci
     npm --prefix contracts/sdk test
     node eng/release/pack-sdk.mjs "$version" "$scratch"
+    "${verifier[@]}" verify-sdk "$tag" "$(node -p "require('./contracts/package.json').version")" "$scratch"
     ;;
   bifrost-contracts)
     [[ "$version" == "$(node -p "require('./contracts/package.json').version")" ]]

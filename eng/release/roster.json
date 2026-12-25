@@ -1,10 +1,6 @@
 {
   "product": [
     {
-      "id": "@lvlup-sw/bifrost",
-      "kind": "npm"
-    },
-    {
       "id": "LevelUp.Bifrost",
       "kind": "nuget"
     },

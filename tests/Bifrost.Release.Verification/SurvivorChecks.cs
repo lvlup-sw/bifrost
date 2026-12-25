@@ -16,15 +16,23 @@ internal static class SurvivorChecks
         var fixture = new Services(profile, tag, source);
         Release.Program.Probe(fixture, profile);
         var calls = fixture.Requests;
-        if (calls != 2) throw new InvalidDataException("Probe exchanged an unexpected credential.");
+        if (calls != (profile == "product" ? 0 : 2)) throw new InvalidDataException("Probe exchanged an unexpected credential.");
         fixture.Legacy = true;
         Reject(() => Release.Program.Probe(fixture, profile));
         Reject(() => Release.Program.Handoff(fixture, profile, "unused"));
         fixture.Legacy = false;
         fixture.ForeignIssuer = true;
         int requestsBeforeForeign = fixture.Requests;
-        Reject(() => Release.Program.Probe(fixture, profile));
-        if (fixture.Requests != requestsBeforeForeign) throw new InvalidDataException("Foreign-issuer probe sent a request before rejecting the issuer.");
+        if (profile == "product")
+        {
+            Release.Program.Probe(fixture, profile);
+        }
+        else
+        {
+            Reject(() => Release.Program.Probe(fixture, profile));
+        }
+
+        if (fixture.Requests != requestsBeforeForeign) throw new InvalidDataException("Foreign-issuer probe sent a request.");
         fixture.ForeignIssuer = false;
 
         fixture.TagMode = true;
