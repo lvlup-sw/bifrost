@@ -19,6 +19,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Durable.Allocation;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -100,15 +101,17 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// A pure node adds no exchange. A run with a job and six pure nodes after it sends the same kernel calls as a run
-    /// with the job alone: two lane calls and nothing else.
+    /// A job takes two lane calls whether it ends the run or six pure nodes follow it. Neither run has timers.
+    /// Keep the deadline sweep and the idle worker poll outside the comparison so both runs count the same work.
     /// </summary>
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
     [CountGate("pure-nodes", CountHost.Embedded)]
     public async Task SixPureNodesAddNoExchange()
     {
-        await using var bench = await CountBench.StartAsync();
+        await using var bench = await CountBench.StartAsync(
+            pollInterval: TimeSpan.FromSeconds(10),
+            clock: new FakeTimeProvider(DateTimeOffset.UtcNow));
         await bench.RunToEndAsync("bare");
         long calls = bench.KernelCalls;
         long lanes = bench.LaneCalls;
