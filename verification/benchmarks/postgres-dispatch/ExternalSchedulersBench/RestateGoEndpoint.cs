@@ -118,6 +118,25 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         return await resp.Content.ReadAsStringAsync(ct);
     }
 
+    public async Task ResetSuiteBAsync(CancellationToken ct = default)
+    {
+        using var resp = await this.control.PostAsync("suite-b-reset", null, ct);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task<string> ReadSuiteBStatsJsonAsync(CancellationToken ct = default)
+    {
+        using var resp = await this.control.GetAsync("suite-b-stats", ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadAsStringAsync(ct);
+    }
+
+    public async Task MarkSuiteBSentAsync(string awakeableId, CancellationToken ct = default)
+    {
+        using var resp = await this.control.PostAsync($"suite-b-mark-sent?id={Uri.EscapeDataString(awakeableId)}", null, ct);
+        resp.EnsureSuccessStatusCode();
+    }
+
     private void CountLogLine(string? line)
     {
         if (line is not null && Volatile.Read(ref this.trackingLogs) == 1)
