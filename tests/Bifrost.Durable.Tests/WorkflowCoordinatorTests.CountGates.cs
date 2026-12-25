@@ -39,7 +39,6 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static readonly string[] FinishFunctions =
     [
-        "hand_off_lease_compact_v1(",
         "hand_off_lease_v2(",
         "hand_off_lease_compact_v1(",
         "hand_off_v2(",
@@ -51,7 +50,6 @@ public sealed partial class WorkflowCoordinatorTests
     private static readonly string[] LaneFunctions =
     [
         "claim_queued_leases_v2(",
-        "hand_off_lease_compact_v1(",
         "hand_off_lease_v2(",
         "hand_off_lease_compact_v1(",
         "hand_off_v2(",
