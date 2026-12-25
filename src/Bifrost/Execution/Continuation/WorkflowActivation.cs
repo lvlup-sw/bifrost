@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Bifrost.Execution.Portable;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -76,8 +77,33 @@ public sealed class WorkflowActivation
             workflow => RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
     }
 
+    /// <summary>
+    /// Binds the registered implementation digests to the coordinator role of a compiled service. When the service is
+    /// a format 4 program, the activation keeps it, and a durable host evaluates the expressions of the program in
+    /// place of the bindings.
+    /// </summary>
+    /// <param name="manifest">The activation manifest.</param>
+    /// <param name="service">The compiled service. Its coordinator role must match the manifest.</param>
+    /// <param name="bindings">The activated bindings of the coordinator.</param>
+    public WorkflowActivation(ActivationManifest manifest, CompiledService service, IActivatedContinuationBindings bindings)
+        : this(manifest, (service ?? throw new ArgumentNullException(nameof(service))).Coordinator, bindings)
+    {
+        if (PortableFunctions.IsPortable(service))
+        {
+            PortableService = string.Equals(service.Digest, manifest.GraphDigest, StringComparison.Ordinal)
+                ? service
+                : throw new ArgumentException("The format 4 program does not have the digest of the activation manifest.", nameof(service));
+        }
+    }
+
     /// <summary>The immutable activation that this loaded coordinator implements.</summary>
     public ActivationManifest Manifest { get; }
+
+    /// <summary>
+    /// Gets the compiled format 4 program of the activation, or null for a legacy catalog. A durable host compiles its
+    /// expressions once and uses them in place of the captured bindings.
+    /// </summary>
+    internal CompiledService? PortableService { get; }
 
     /// <summary>The graph role artifact required by this coordinator.</summary>
     public CoordinatorManifest Coordinator { get; }
@@ -152,4 +178,18 @@ public sealed class WorkflowActivationCatalog
 
     /// <summary>Finds a retained executable by exact immutable activation identity.</summary>
     public WorkflowActivation? Find(string activationId) => entries.GetValueOrDefault(activationId);
+
+    /// <summary>
+    /// Finds the executable that a run pinned: the activation with this identity and this graph digest. It never
+    /// returns <see cref="Current"/> or another activation in place of the pinned one, so a run whose activation the
+    /// host does not hold stays unresolved.
+    /// </summary>
+    /// <param name="activationId">The activation identity that the run recorded.</param>
+    /// <param name="graphDigest">The graph digest that the run recorded.</param>
+    /// <returns>The pinned activation, or null.</returns>
+    public WorkflowActivation? FindPinned(string? activationId, string graphDigest) =>
+        activationId is not null && entries.GetValueOrDefault(activationId) is { } activation &&
+        string.Equals(activation.Manifest.GraphDigest, graphDigest, StringComparison.Ordinal)
+            ? activation
+            : null;
 }

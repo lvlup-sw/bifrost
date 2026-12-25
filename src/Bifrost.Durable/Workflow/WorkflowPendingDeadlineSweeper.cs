@@ -7,6 +7,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -275,33 +276,43 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                 documents.Options.DatabaseSchemaName,
                 cutoff,
                 scope.ServiceProvider.GetService<WorkflowActivationCatalog>(),
+                scope.ServiceProvider.GetService<WorkflowProgramResolver>(),
                 scope.ServiceProvider.GetService<DurableDispatchRoutes>(),
                 scope.ServiceProvider.GetService<WorkflowTransactions>(),
-                cancellationToken);
+                cancellationToken,
+                logger);
         }
 
         return settled;
     }
 
-    private static async Task<int> SweepOverdueKernelQueueAsync(
+    /// <summary>
+    /// Settles the overdue start and continuation rows of the kernel queue of one service schema. A run whose pinned
+    /// program the host does not resolve is left alone: the host never writes a business outcome for a run that it
+    /// cannot plan (defect B-3, DR-10). The pinned program is never replaced by the current activation.
+    /// </summary>
+    /// <returns>The number of rows that were settled or advanced.</returns>
+    internal static async Task<int> SweepOverdueKernelQueueAsync(
         NpgsqlDataSource dataSource,
         string serviceSchema,
         DateTimeOffset cutoff,
         WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
         DurableDispatchRoutes? routes,
         WorkflowTransactions? transactions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ILogger? logger = null)
     {
         int settled = 0;
         string? cursorPool = null;
         long cursorSeq = 0;
         var batch = new List<OverdueKernelQueueCandidate>(64);
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
 
         while (true)
         {
             batch.Clear();
-            await using (var cmd = new NpgsqlCommand(SelectOverdueKernelQueueSql, conn))
+            await using (var readConn = await dataSource.OpenConnectionAsync(cancellationToken))
+            await using (var cmd = new NpgsqlCommand(SelectOverdueKernelQueueSql, readConn))
             {
                 cmd.Parameters.AddWithValue(serviceSchema);
                 cmd.Parameters.AddWithValue(cutoff);
@@ -342,109 +353,109 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
                 break;
             }
 
-            for (int i = 0; i < batch.Count; i++)
+            NpgsqlConnection? settleConn = null;
+            try
             {
-                var candidate = batch[i];
-                var planned = PlanOverdueQueuedStartFailure(
-                    candidate,
-                    cutoff,
-                    activations,
-                    routes);
-                if (!planned.ShouldSettle)
+                for (int i = 0; i < batch.Count; i++)
                 {
-                    if (planned.Transition is { } contTransition && activations is not null)
+                    var candidate = batch[i];
+                    try
                     {
-                        var kernelRun = new Kernel.WorkflowKernel.Run(
-                            candidate.WorkflowName,
-                            candidate.WorkflowVersion,
-                            candidate.Scope,
-                            candidate.DeploymentId,
-                            candidate.GraphDigest,
-                            candidate.Generation);
-                        var emissionCtx = transactions is not null
-                            ? EmbeddedWorkflowKernelStore.KernelEmissionContext.Create(transactions)
-                            : null;
-                        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
-                        await using var delCmd = new NpgsqlCommand(
-                            """
-                            DELETE FROM bifrost_server.workflow_queue AS wq
-                            WHERE wq.pool = $1
-                              AND wq.queued_seq = $2
-                              AND wq.tenant = $3
-                              AND wq.workflow_name = $4
-                              AND wq.workflow_version = $5
-                              AND wq.scope = $6
-                              AND wq.queue_kind IN (0, 3)
-                            RETURNING 1
-                            """,
-                            conn,
-                            tx);
-                        delCmd.Parameters.AddWithValue(candidate.Pool);
-                        delCmd.Parameters.AddWithValue(candidate.QueuedSeq);
-                        delCmd.Parameters.AddWithValue(candidate.Tenant);
-                        delCmd.Parameters.AddWithValue(candidate.WorkflowName);
-                        delCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
-                        delCmd.Parameters.AddWithValue(candidate.Scope);
-                        if (await delCmd.ExecuteScalarAsync(cancellationToken) is null)
-                        {
-                            await tx.RollbackAsync(cancellationToken);
-                            continue;
-                        }
-
-                        var applied = await EmbeddedWorkflowKernelStore.ApplyResolvedKernelTransitionInTxAsync(
-                            conn,
-                            tx,
-                            serviceSchema,
-                            candidate.Pool,
-                            candidate.Tenant,
-                            kernelRun,
-                            candidate.Revision,
-                            Guid.Empty,
-                            Guid.Empty,
-                            candidate.RunOriginJson,
-                            contTransition,
-                            activations,
-                            routes,
+                        var planned = PlanOverdueQueuedStartFailure(
+                            candidate,
                             cutoff,
-                            cancellationToken,
-                            emissionCtx);
-                        if (!applied.Applied)
+                            activations,
+                            programs,
+                            routes);
+                        if (planned.LeaveAlone)
                         {
-                            await tx.RollbackAsync(cancellationToken);
                             continue;
                         }
 
-                        await tx.CommitAsync(cancellationToken);
-                        if (emissionCtx is not null)
+                        if (!planned.ShouldSettle)
                         {
-                            await emissionCtx.FlushAllAsync();
+                            if (planned.Transition is { } contTransition && activations is not null)
+                            {
+                                if (settleConn is not null)
+                                {
+                                    await settleConn.DisposeAsync();
+                                    settleConn = null;
+                                }
+
+                                var kernelRun = new Kernel.WorkflowKernel.Run(
+                                    candidate.WorkflowName,
+                                    candidate.WorkflowVersion,
+                                    candidate.Scope,
+                                    candidate.DeploymentId,
+                                    candidate.GraphDigest,
+                                    candidate.Generation);
+                                var applied = await EmbeddedWorkflowKernelStore.CommitOverdueKernelContinuationAsync(
+                                    dataSource,
+                                    serviceSchema,
+                                    candidate.Pool,
+                                    candidate.Tenant,
+                                    kernelRun,
+                                    candidate.Revision,
+                                    candidate.RunOriginJson,
+                                    contTransition,
+                                    activations,
+                                    routes,
+                                    transactions,
+                                    cutoff,
+                                    cancellationToken);
+                                if (!applied.Applied)
+                                {
+                                    continue;
+                                }
+
+                                if (transactions is not null)
+                                {
+                                    EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+                                }
+
+                                settled++;
+                            }
+
+                            continue;
                         }
 
-                        if (transactions is not null)
+                        settleConn ??= await dataSource.OpenConnectionAsync(cancellationToken);
+                        await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, settleConn);
+                        settleCmd.Parameters.AddWithValue(candidate.Pool);
+                        settleCmd.Parameters.AddWithValue(candidate.QueuedSeq);
+                        settleCmd.Parameters.AddWithValue(candidate.Tenant);
+                        settleCmd.Parameters.AddWithValue(candidate.WorkflowName);
+                        settleCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
+                        settleCmd.Parameters.AddWithValue(candidate.Scope);
+                        settleCmd.Parameters.AddWithValue(planned.Status);
+                        settleCmd.Parameters.AddWithValue(serviceSchema);
+                        settleCmd.Parameters.AddWithValue(planned.StateJson);
+                        settleCmd.Parameters.AddWithValue(planned.LoopsJson);
+                        if (await settleCmd.ExecuteScalarAsync(cancellationToken) is true)
                         {
-                            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+                            settled++;
                         }
-
-                        settled++;
                     }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        if (logger is not null)
+                        {
+                            LogSweepFailure(logger, error);
+                        }
 
-                    continue;
+                        if (settleConn is not null && settleConn.FullState != System.Data.ConnectionState.Open)
+                        {
+                            await settleConn.DisposeAsync();
+                            settleConn = null;
+                        }
+                    }
                 }
-
-                await using var settleCmd = new NpgsqlCommand(SettleOverdueKernelQueueRowSql, conn);
-                settleCmd.Parameters.AddWithValue(candidate.Pool);
-                settleCmd.Parameters.AddWithValue(candidate.QueuedSeq);
-                settleCmd.Parameters.AddWithValue(candidate.Tenant);
-                settleCmd.Parameters.AddWithValue(candidate.WorkflowName);
-                settleCmd.Parameters.AddWithValue(candidate.WorkflowVersion);
-                settleCmd.Parameters.AddWithValue(candidate.Scope);
-                settleCmd.Parameters.AddWithValue(planned.Status);
-                settleCmd.Parameters.AddWithValue(serviceSchema);
-                settleCmd.Parameters.AddWithValue(planned.StateJson);
-                settleCmd.Parameters.AddWithValue(planned.LoopsJson);
-                if (await settleCmd.ExecuteScalarAsync(cancellationToken) is true)
+            }
+            finally
+            {
+                if (settleConn is not null)
                 {
-                    settled++;
+                    await settleConn.DisposeAsync();
                 }
             }
 
@@ -457,18 +468,23 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         return settled;
     }
 
-    private static (bool ShouldSettle, string Status, string StateJson, string LoopsJson, DurableCoordinator.EmbeddedKernelTransition? Transition) PlanOverdueQueuedStartFailure(
+    private static OverduePlan PlanOverdueQueuedStartFailure(
         OverdueKernelQueueCandidate candidate,
         DateTimeOffset now,
         WorkflowActivationCatalog? activations,
+        WorkflowProgramResolver? programs,
         DurableDispatchRoutes? routes)
     {
-        if (activations is null ||
-            routes is null ||
-            string.IsNullOrWhiteSpace(candidate.CurrentNode) ||
-            activations.Find(candidate.DeploymentId) is not { } activation)
+        if (activations is null || programs is null || routes is null ||
+            !programs.TryResolvePinned(candidate.Tenant, candidate.DeploymentId, candidate.GraphDigest, out var program) ||
+            program.Match<WorkflowActivation?>(static compiled => compiled, static _ => null) is not { } activation)
         {
-            return (true, "Failed", candidate.StateJson, candidate.LoopsJson, null);
+            return OverduePlan.LeftAlone;
+        }
+
+        if (string.IsNullOrWhiteSpace(candidate.CurrentNode))
+        {
+            return new(true, false, "Failed", candidate.StateJson, candidate.LoopsJson, null);
         }
 
         var runIdentity = new WorkflowRunIdentity(
@@ -508,51 +524,88 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             ingressActor: origin?.IngressActor);
         if (plan.Table.Nodes.GetValueOrDefault(candidate.CurrentNode) is not { Kind: NodeKind.Dispatch })
         {
-            return (true, "Failed", candidate.StateJson, candidate.LoopsJson, null);
+            return new(true, false, "Failed", candidate.StateJson, candidate.LoopsJson, null);
         }
 
-        var prepared = plan.Planner.Prepare(runIdentity, candidate.CurrentNode, cursorId, state);
         Guid invocationId = staged?.InvocationId ?? candidate.InvocationId;
-        var intent = prepared with
-        {
-            InvocationId = invocationId,
-            OperationKey = staged?.OperationKey ?? prepared.OperationKey,
-        };
         string effectScope = string.IsNullOrWhiteSpace(candidate.EffectScope) ? invocationId.ToString("N") : candidate.EffectScope;
         Guid effectId = Guid.TryParseExact(effectScope, "N", out var parsedEffect) ? parsedEffect : invocationId;
-        var payload = new EmbeddedKernelStepPayload(
-            runIdentity,
-            inputs,
-            origin?.IngressActor,
-            workClass,
-            ExpectedRunRevision: candidate.Revision,
-            state,
-            loops,
-            intent,
-            effectId,
-            effectScope,
-            Attempt: 1);
+        DurableCoordinator.EmbeddedKernelTransition? transition;
+        try
+        {
+            using var prepareBudget = DurableCoordinator.BeginTransitionBudget(plan.Bindings);
+            var prepared = plan.Planner.Prepare(runIdentity, candidate.CurrentNode, cursorId, state);
+            var intent = prepared with
+            {
+                InvocationId = invocationId,
+                OperationKey = staged?.OperationKey ?? prepared.OperationKey,
+            };
+            var payload = new EmbeddedKernelStepPayload(
+                runIdentity,
+                inputs,
+                origin?.IngressActor,
+                workClass,
+                ExpectedRunRevision: candidate.Revision,
+                state,
+                loops,
+                intent,
+                effectId,
+                effectScope,
+                Attempt: 1);
 
-        var transition = DurableCoordinator.PlanEmbeddedKernelContinuation(
-            activations,
-            routes,
-            payload,
-            invocationId,
-            new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
-            result: null,
-            now,
-            resultAlreadyCloned: true);
+            (transition, _) = DurableCoordinator.PlanEmbeddedKernelContinuationOrReview(
+                activations,
+                routes,
+                payload,
+                invocationId,
+                new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"),
+                result: null,
+                now,
+                resultAlreadyCloned: true);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var failure = Kernel.WorkflowKernel.DecisionFailure.Of(
+                error,
+                Kernel.WorkflowKernel.DecisionInputKind.Position,
+                candidate.CurrentNode,
+                invocationId.ToString("D"));
+            transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                candidate.Revision,
+                runIdentity,
+                candidate.RunOriginJson,
+                state,
+                loops,
+                failure,
+                now);
+        }
+
         if (transition is null)
         {
-            return (true, "Failed", candidate.StateJson, candidate.LoopsJson, null);
+            return new(true, false, "Failed", candidate.StateJson, candidate.LoopsJson, null);
         }
 
         bool needsFullTransition = !transition.IsSettled ||
             transition.TerminalEndNode is not null ||
+            transition.SideRecords is { Count: > 0 } ||
+            transition.Failure is not null ||
             EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(candidate.Scope);
         return needsFullTransition
-            ? (false, transition.Status, transition.StateJson, transition.LoopsJson, transition)
-            : (true, transition.Status, transition.StateJson, transition.LoopsJson, null);
+            ? new(false, false, transition.Status, transition.StateJson, transition.LoopsJson, transition)
+            : new(true, false, transition.Status, transition.StateJson, transition.LoopsJson, null);
+    }
+
+    /// <summary>The plan for one overdue queue row: settle it, apply a full transition, or leave the run alone.</summary>
+    private sealed record OverduePlan(
+        bool ShouldSettle,
+        bool LeaveAlone,
+        string Status,
+        string StateJson,
+        string LoopsJson,
+        DurableCoordinator.EmbeddedKernelTransition? Transition)
+    {
+        /// <summary>Gets the plan for a run whose pinned program the host does not resolve: no write at all.</summary>
+        internal static OverduePlan LeftAlone { get; } = new(false, true, string.Empty, string.Empty, string.Empty, null);
     }
 
     private sealed record OverdueKernelQueueCandidate(

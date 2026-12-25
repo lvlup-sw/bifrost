@@ -16,6 +16,52 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <summary>Only the installed binding with a live claim may project a new job input or reject it on failure.</summary>
+    /// <returns>A task that completes after checking the stored occurrence and the absence of a visit.</returns>
+    [Test]
+    public async Task OnlyTheInstalledScheduleBindingCanRejectAFailedJobInput()
+    {
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+        var ct = timeout.Token;
+        string service = "projection-" + Guid.NewGuid().ToString("N");
+        var compiled = CompileRebindService(service, attempts: 2);
+        var job = compiled.Worker.Jobs.Single().Key;
+        var key = new JobKeyV1(service, job.Name, job.Version);
+        var limits = new AllocationLimits { Pool = 2, PerTenant = 2 };
+        int calls = 0;
+        int Fail(ScheduleOccurrence occurrence)
+        {
+            calls++;
+            throw new InvalidOperationException(occurrence.Schedule);
+        }
+
+        var installed = RebindBindings(compiled, service, limits, Fail);
+        var foreign = RebindBindings(compiled, service, limits, Fail);
+        var schedule = new ScheduleScope(service, service, "invoice");
+        await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: service,
+            allocationLimits: limits, configureProducer: RebindProducer(compiled, installed, key));
+        await using var scope = fixture.OpenEffectScope();
+        var journal = scope.ServiceProvider.GetRequiredService<PostgresWorkflowScheduleJournal>();
+        await journal.InitializeAsync(ct);
+        var registration = new WorkflowSchedule(schedule, compiled.Dispatcher.Schedules.Single(), compiled.Digest, DateTimeOffset.UtcNow,
+            TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+        await Assert.That(await journal.RegisterAsync(registration, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        var trigger = await journal.TriggerAsync(schedule, new(1, 0), "manual", DateTimeOffset.UtcNow, ct);
+        var claim = (await journal.ClaimCompatibleAsync(service, [compiled.Digest], DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1), ct))!;
+        await Assert.That(claim.Occurrence.Id).IsEqualTo(trigger.OccurrenceId);
+        var delay = TimeSpan.FromSeconds(1);
+        await Assert.That(await foreign.DeliverAsync(journal, claim, DateTimeOffset.UtcNow, delay, ct)).IsNull();
+        await Assert.That(await installed.DeliverAsync(journal, claim with { Token = Guid.NewGuid() }, DateTimeOffset.UtcNow, delay, ct)).IsNull();
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(await installed.DeliverAsync(journal, claim, DateTimeOffset.UtcNow, delay, ct)).IsNull();
+        await Assert.That(calls).IsEqualTo(1);
+        var rejected = (await journal.ReadOccurrenceAsync(schedule, claim.Occurrence.Id, ct))!;
+        await Assert.That(rejected.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+        await Assert.That(rejected.Reason).IsNotNull();
+        await Assert.That(rejected.WorkId).IsNull();
+        await Assert.That(await fixture.ReadVisitAsync(OccurrenceInvocation(claim.Occurrence.Id))).IsNull();
+    }
+
     // A digest-only rebind never turns a deliverable occurrence into review. Delivery into a full pool saved a
     // never-issued visit under the old digest and left the occurrence pending; after the rebind and once capacity
     // exists, the next delivery issues the same occurrence under the new digest with its pinned payload.
@@ -35,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
         var full = new AllocationLimits { Pool = 1, PerTenant = 1 };
         var wider = new AllocationLimits { Pool = 2, PerTenant = 2 };
         var beforeBindings = RebindBindings(before, pool, full);
-        var afterBindings = RebindBindings(after, pool, wider);
+        var afterBindings = RebindBindings(after, pool, wider, static _ => throw new InvalidOperationException("The saved visit already has its input."));
         var schedule = new ScheduleScope(serviceKey, "rebind-" + Guid.NewGuid().ToString("N"), "invoice");
         var retryDelay = TimeSpan.FromMilliseconds(1);
         var registration = new WorkflowSchedule(schedule, before.Dispatcher.Schedules.Single(), before.Digest, DateTimeOffset.UtcNow,
@@ -105,9 +151,9 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     // The scheduled route must equal the fixture's dispatch route for the same physical pool and limits.
-    private static PostgresScheduleBindings RebindBindings(CompiledService compiled, string pool, AllocationLimits limits) =>
+    private static PostgresScheduleBindings RebindBindings(CompiledService compiled, string pool, AllocationLimits limits, Func<ScheduleOccurrence, int>? project = null) =>
         new(compiled.Dispatcher, compiled.Digest,
-            [ScheduleProjection.Create("daily.input", new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, ProjectInvoice)],
+            [ScheduleProjection.Create("daily.input", new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, project ?? ProjectInvoice)],
             [new DurableJobRoute(compiled.Digest, compiled.Worker.Jobs.Single().Key, pool, limits) { Pending = new() { Pool = 64, PerTenant = 16 } }]);
 
     // Registers the installed bindings without the polling host, so the test owns every claim.

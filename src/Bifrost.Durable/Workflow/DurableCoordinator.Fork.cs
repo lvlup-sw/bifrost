@@ -61,7 +61,7 @@ public sealed partial class DurableCoordinator
         WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
         DispatchIntent? projected, DateTimeOffset recordedAt, SignalEntryScope signals, CancellationToken cancellationToken)
     {
-        var armTerminals = ImmutableArray.CreateBuilder<Cursor>();
+        var armTerminals = ImmutableArray.CreateBuilder<(string Label, Cursor Cursor)>();
         while (cursor.Node is { } node)
         {
             if (execution.Table.Nodes[node].Kind == NodeKind.Subworkflow)
@@ -139,7 +139,7 @@ public sealed partial class DurableCoordinator
                 arms.Add(prepared.Arm);
                 if (prepared.Arm.End is { } armEnd && execution.Table.Nodes[armEnd].Emit is not null)
                 {
-                    armTerminals.Add(arm);
+                    armTerminals.Add((branch.Label, arm));
                 }
 
                 if (prepared.Intent is { } armIntent)
@@ -318,7 +318,7 @@ public sealed partial class DurableCoordinator
         if (prepared.Arm.End is { } armEnd)
         {
             await this.StageEndAsync(context, execution, run with { Revision = checked(run.Revision + 1), State = prepared.Arm.State },
-                armEnd, cancellationToken, dispatch: outcome.Notification);
+                armEnd, cancellationToken, dispatch: outcome.Notification, arm: arm.Label);
         }
 
         frame = frame with { Arms = frame.Arms.SetItem(address.Index, prepared.Arm) };
@@ -446,7 +446,11 @@ public sealed partial class DurableCoordinator
             {
                 writer.WriteStartObject();
                 writer.WriteString("arm"u8, arm.Label);
-                writer.WriteString("outcome"u8, arm.Terminal);
+                writer.WriteString(
+                    "outcome"u8,
+                    arm.Terminal is not null && bindings is Execution.Portable.PortableFunctions
+                        ? Execution.Portable.PortableInputs.ArmOutcome(arm.Terminal)
+                        : arm.Terminal);
                 writer.WritePropertyName("state"u8);
                 writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
                 writer.WriteEndObject();
@@ -482,5 +486,5 @@ public sealed partial class DurableCoordinator
 
     private sealed record CursorEntry(
         Cursor Cursor, Guid? CursorId, DispatchIntent? SingleIntent = null, DispatchIntent? FirstIntent = null,
-        ImmutableArray<Cursor> ArmTerminals = default);
+        ImmutableArray<(string Label, Cursor Cursor)> ArmTerminals = default);
 }

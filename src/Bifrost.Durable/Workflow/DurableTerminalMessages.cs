@@ -9,6 +9,8 @@ using Bifrost.Services;
 using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
@@ -17,14 +19,23 @@ namespace Bifrost.Durable.Workflow;
 public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completion, string Schema, int MessageVersion,
     string CodecDigest, string PayloadDigest, string Payload)
 {
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? Arm { get; init; }
+
     /// <summary>Computes the stable receipt key for a committed terminal run revision.</summary>
-    public static Guid Key(WorkflowRunIdentity run, long revision, string end)
+    public static Guid Key(WorkflowRunIdentity run, long revision, string end) =>
+        Key(run, revision, end, arm: null);
+
+    internal static Guid Key(WorkflowRunIdentity run, long revision, string end, string? arm)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.ActivationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(end);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
-        var identity = FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}");
+        var identity = string.IsNullOrEmpty(arm)
+            ? FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}")
+            : FormattableString.Invariant($"bifrost:end:v1:{WorkflowRunDocument.Key(run):N}:{run.ActivationId}:{revision}:{end}:{arm}");
         using var utf8 = SpanOwner<byte>.Allocate(Encoding.UTF8.GetByteCount(identity));
         Encoding.UTF8.GetBytes(identity, utf8.Span);
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
@@ -88,10 +99,46 @@ public static class TerminalMessageRegistration
 
 internal sealed record TerminalMessageCodec(string Schema, int Version, string Digest, JsonTypeInfo Json);
 
-internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, ITerminalOutboxEmitter outboxEmitter)
+/// <summary>Projects terminal messages into receipts and relays the committed receipts to the configured emitter.</summary>
+/// <remarks>
+/// A transition that ends with a message commits only its receipt, with <c>relay_state = 0</c>. No envelope is staged in
+/// that transaction. After the commit, <see cref="TerminalMessageRelay"/> sends the message with the emission id as its
+/// identity and marks the receipt as sent.
+/// </remarks>
+internal sealed class DurableTerminalMessages : IAsyncDisposable
 {
-    private readonly FrozenDictionary<(string, int, string), TerminalMessageCodec> catalog =
-        codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
+    private readonly FrozenDictionary<(string, int, string), TerminalMessageCodec> catalog;
+    private readonly ITerminalOutboxEmitter outboxEmitter;
+    private readonly Lazy<TerminalMessageRelay> relay;
+
+    /// <summary>Initializes the catalog and a relay that starts at the first wake or at coordinator startup.</summary>
+    public DurableTerminalMessages(IEnumerable<TerminalMessageCodec> codecs, ITerminalOutboxEmitter outboxEmitter, IServiceProvider services)
+    {
+        ArgumentNullException.ThrowIfNull(codecs);
+        ArgumentNullException.ThrowIfNull(outboxEmitter);
+        ArgumentNullException.ThrowIfNull(services);
+        this.catalog = codecs.ToFrozenDictionary(codec => (codec.Schema, codec.Version, codec.Digest));
+        this.outboxEmitter = outboxEmitter;
+        this.relay = new Lazy<TerminalMessageRelay>(() => new TerminalMessageRelay(
+            this,
+            outboxEmitter,
+            DurableWorkflowRegistration.DataSource(services),
+            SqlDeliveryAndEmissionStore.SchemaOf(services.GetRequiredService<DurableRecordStore>()),
+            services.GetService<TimeProvider>() ?? TimeProvider.System,
+            (services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>()));
+    }
+
+    /// <summary>Gets the relay of this host.</summary>
+    internal TerminalMessageRelay Relay => this.relay.Value;
+
+    /// <inheritdoc />
+    public async ValueTask DisposeAsync()
+    {
+        if (this.relay.IsValueCreated)
+        {
+            await this.relay.Value.DisposeAsync();
+        }
+    }
 
     internal void Validate(WorkflowActivation activation)
     {
@@ -104,7 +151,7 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
     internal async Task StageAsync(WorkflowTransactionContext context, WorkflowActivation activation, IContinuationBindings bindings, TerminalEmission emission,
         WorkflowTerminalArrival arrival, CancellationToken cancellationToken)
     {
-        var (codec, destination, receipt, message, payloadBytes) = this.ProjectEmission(activation, bindings, emission, arrival);
+        var (codec, receipt) = this.ProjectEmission(activation, bindings, emission, arrival);
         await SqlDeliveryAndEmissionStore.InsertEmissionAsync(context, receipt, cancellationToken);
         if (context.RecordHistory)
         {
@@ -113,81 +160,85 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         }
 
         await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
-        var handle = await outboxEmitter.StageInTransactionAsync(
-            context.Transaction,
-            message,
-            destination,
-            payloadBytes,
-            () => context.ObserveWriteAsync("terminal-envelope", cancellationToken),
-            cancellationToken);
-        WorkflowTransactions.RegisterPostCommitFlushHandle(context, handle);
+        WorkflowTransactions.RegisterPostCommitFlushHandle(context, this.Relay.WakeHandle);
     }
 
-    internal async Task<IOutboxFlushHandle> StageKernelAsync(
-        NpgsqlTransaction transaction,
-        string serviceSchema,
-        bool recordHistory,
-        WorkflowActivation activation,
-        IContinuationBindings bindings,
-        TerminalEmission emission,
-        WorkflowTerminalArrival arrival,
-        Func<string, ValueTask>? observeWrite,
-        CancellationToken cancellationToken)
-    {
-        var (codec, destination, receipt, message, payloadBytes) = this.ProjectEmission(activation, bindings, emission, arrival);
-        await SqlDeliveryAndEmissionStore.InsertEmissionAsync(transaction.Connection!, transaction, serviceSchema, receipt, cancellationToken);
-        if (recordHistory)
-        {
-            await using var clockCmd = new NpgsqlCommand("SELECT clock_timestamp()", transaction.Connection, transaction);
-            var at = new DateTimeOffset((DateTime)(await clockCmd.ExecuteScalarAsync(cancellationToken))!);
-            await EmbeddedWorkflowKernelStore.AppendKernelHistoryInTxAsync(
-                transaction.Connection!,
-                transaction,
-                serviceSchema,
-                arrival.Run.Id,
-                arrival.Run.Run.Tenant,
-                arrival.Run.Run.Scope,
-                arrival.Run.Run.Generation,
-                "TerminalEmitted",
-                arrival.End,
-                at,
-                receipt.Id,
-                attempt: null,
-                detail: codec.Schema,
-                cancellationToken);
-        }
-
-        if (observeWrite is not null)
-        {
-            await observeWrite("terminal-receipt");
-        }
-
-        return await outboxEmitter.StageInTransactionAsync(
-            transaction,
-            message,
-            destination,
-            payloadBytes,
-            observeWrite is null ? null : () => observeWrite("terminal-envelope"),
-            cancellationToken);
-    }
-
-    private (TerminalMessageCodec Codec, Uri Destination, WorkflowEmissionReceipt Receipt, IWorkflowTerminalMessage Message, byte[] PayloadUtf8) ProjectEmission(
+    /// <summary>
+    /// Projects the terminal message of a kernel run before its transition is sent, and gives it as the side record that
+    /// commits with the terminal state. No transaction is open while the projection runs (DR-8).
+    /// </summary>
+    /// <returns>The side record, the emission id, the message schema, and the handle that wakes the relay after the commit.</returns>
+    internal (Kernel.WorkflowKernel.KernelSideRecord Record, Guid EmissionId, string Schema, IOutboxFlushHandle Wake) ProjectKernelMessage(
         WorkflowActivation activation,
         IContinuationBindings bindings,
         TerminalEmission emission,
         WorkflowTerminalArrival arrival)
     {
-        var (codec, destination) = this.Resolve(activation, emission);
+        var (codec, receipt) = this.ProjectEmission(activation, bindings, emission, arrival);
+        var record = Kernel.WorkflowKernel.KernelSideRecord.TerminalMessage(
+            receipt.Id,
+            receipt.MessageVersion,
+            arrival.End,
+            receipt.Schema,
+            receipt.CodecDigest,
+            receipt.PayloadDigest,
+            JsonSerializer.Serialize(receipt, DurableWebJsonContext.Default.WorkflowEmissionReceipt));
+        return (record, receipt.Id, codec.Schema, this.Relay.WakeHandle);
+    }
+
+    /// <summary>Turns a committed receipt back into its message, its route and its exact bytes for the relay.</summary>
+    /// <remarks>
+    /// The bytes are the committed payload. The payload digest, the message type, the codec of the receipt and the emission
+    /// id are checked again, so the relay sends only the bytes that the transition committed.
+    /// </remarks>
+    internal (IWorkflowTerminalMessage Message, Uri Destination, byte[] Body) PrepareRelay(WorkflowEmissionReceipt receipt)
+    {
+        ArgumentNullException.ThrowIfNull(receipt);
+        if (!this.catalog.TryGetValue((receipt.Schema, receipt.MessageVersion, receipt.CodecDigest), out var codec))
+        {
+            throw new InvalidOperationException(
+                $"Missing terminal codec for {receipt.Schema} version {receipt.MessageVersion} and reader {receipt.CodecDigest}.");
+        }
+
+        var body = Encoding.UTF8.GetBytes(receipt.Payload);
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(body, digest);
+        if (!string.Equals(Convert.ToHexStringLower(digest), receipt.PayloadDigest, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("A relayed terminal payload must match its committed digest.");
+        }
+
+        if (JsonSerializer.Deserialize(body, codec.Json) is not IWorkflowTerminalMessage message ||
+            message.GetType() != codec.Json.Type || message.EmissionId != receipt.Id)
+        {
+            throw new InvalidDataException("A relayed terminal message must keep its emission identity.");
+        }
+
+        return (message, this.outboxEmitter.ValidateRoute(codec.Json.Type, codec.Schema), body);
+    }
+
+    private (TerminalMessageCodec Codec, WorkflowEmissionReceipt Receipt) ProjectEmission(
+        WorkflowActivation activation,
+        IContinuationBindings bindings,
+        TerminalEmission emission,
+        WorkflowTerminalArrival arrival)
+    {
+        var (codec, _) = this.Resolve(activation, emission);
         var run = arrival.Run;
-        var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End);
+        var id = WorkflowEmissionReceipt.Key(run.Run, run.Revision, arrival.End, arrival.Arm);
         var ticket = arrival.Approval;
+        var decidedAt = ticket?.DecidedAt is { } rawDecidedAt && bindings is Execution.Portable.PortableFunctions
+            ? new DateTimeOffset(rawDecidedAt.UtcTicks - (rawDecidedAt.UtcTicks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero)
+            : ticket?.DecidedAt;
         var approval = ticket is null ? null : new TerminalApproval(ticket.Id, ticket.Node, arrival.Grant!, ticket.DecisionId!.Value,
-            ticket.Outcome!.Value.ToString(), ticket.Actor, ticket.DecidedAt!.Value);
+            ticket.Outcome!.Value.ToString(), ticket.Actor, decidedAt!.Value);
         var completion = new CompletionReceipt(id, run.Id, run.Run.Tenant, run.Run.Scope, run.Run.Generation, run.Run.Workflow,
             run.Run.GraphDigest, activation.Manifest.Identity, arrival.End, run.Revision, approval, arrival.Dispatch?.Address.InvocationId,
             arrival.Dispatch?.WorkId, arrival.Dispatch?.Revision, arrival.ChildCall);
-        var projected = bindings.Invoke(emission.Projection,
-            [run.State, JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt)]);
+        var receiptArgument = bindings is Execution.Portable.PortableFunctions
+            ? Execution.Portable.PortableInputs.Receipt(completion)
+            : JsonSerializer.SerializeToElement(completion, DurableWebJsonContext.Default.CompletionReceipt);
+        var projected = bindings.Invoke(emission.Projection, [run.State, receiptArgument]);
         if (projected.Deserialize(codec.Json) is not IWorkflowTerminalMessage message || message.GetType() != codec.Json.Type || message.EmissionId != id)
         {
             throw new InvalidDataException("A terminal projection must preserve its emission identity.");
@@ -211,8 +262,11 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         Span<byte> payloadDigest = stackalloc byte[SHA256.HashSizeInBytes];
         SHA256.HashData(writtenBytes, payloadDigest);
         var receipt = new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
-            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes));
-        return (codec, destination, receipt, message, writtenBytes);
+            Convert.ToHexStringLower(payloadDigest), Encoding.UTF8.GetString(writtenBytes))
+        {
+            Arm = arrival.Arm,
+        };
+        return (codec, receipt);
     }
 
     private (TerminalMessageCodec Codec, Uri Destination) Resolve(WorkflowActivation activation, TerminalEmission emission)
@@ -224,15 +278,22 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             throw new InvalidOperationException($"Missing terminal codec for {schema} version {emission.MessageVersion} and reader {digest}.");
         }
 
-        var destination = outboxEmitter.ValidateRoute(codec.Json.Type, schema);
+        var destination = this.outboxEmitter.ValidateRoute(codec.Json.Type, schema);
         return (codec, destination);
     }
 }
 
 internal sealed record TerminalCoordinatorRole(string GraphDigest, int SchemaVersion);
 
+/// <summary>Checks the terminal codecs of an emitting coordinator, then starts its relay with one recovery pass.</summary>
+/// <remarks>
+/// The recovery pass at startup finds the receipts that an earlier process committed and did not relay. It runs only on a
+/// coordinator with an emitting activation, so other hosts send no relay statement.
+/// </remarks>
 internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnumerable<TerminalCoordinatorRole> roles) : IHostedLifecycleService
 {
+    private DurableTerminalMessages? relaying;
+
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         var catalog = services.GetService<WorkflowActivationCatalog>();
@@ -256,11 +317,21 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
         {
             messages.Validate(activation);
         }
+
+        this.relaying = messages;
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-    public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StartedAsync(CancellationToken cancellationToken)
+    {
+        this.relaying?.Relay.StartRecovery();
+        return Task.CompletedTask;
+    }
+
+    public Task StoppingAsync(CancellationToken cancellationToken) =>
+        this.relaying is { } active ? active.Relay.StopAsync().WaitAsync(cancellationToken) : Task.CompletedTask;
+
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

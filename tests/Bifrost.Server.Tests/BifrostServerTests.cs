@@ -227,7 +227,7 @@ public sealed partial class BifrostServerTests
             WireOptions);
         await Assert.That(settled).IsNotNull();
         await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
-        await Assert.That(settled.Revision).IsEqualTo(3);
+        await Assert.That(settled.Revision).IsEqualTo(4);
         await Assert.That(stepCalls).IsEqualTo(1);
         await Assert.That(bindingBatchRequests).IsEqualTo(2);
 
@@ -1929,6 +1929,9 @@ public sealed partial class BifrostServerTests
 
     [Test]
     [NotInParallel]
+    [CountGate("wal-bytes-per-run", CountHost.Server)]
+    [CountGate("hot-ratio", CountHost.Server)]
+    [CountGate("seq-scans", CountHost.Server)]
     public async Task FusedWorkflowExecutionWithPeriodicRecoverySweepsRecordsZeroWorkflowRunSeqScansMaintainsHotRatioAndCachesDeployments()
     {
         await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());

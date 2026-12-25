@@ -15,8 +15,10 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     /// <remarks>
     /// Open work is superseded in <c>intent</c>. A step with a kernel lease has no intent row: the last statement clears
-    /// its lease and gives its pool place back in the same transaction (#533 DR-10). The verb has locked the run row,
-    /// and the new generation refuses the late hand-off of the step.
+    /// its lease and gives its pool place back in the same transaction (#533 DR-10). The verb has locked the generation
+    /// row and then the run row before this call, in the one lock order of the kernel, and the new generation refuses
+    /// the late hand-off of the step. The intent, queue and slot rows that this call changes belong to that run, so a
+    /// kernel write that needs them waits for the run row first and cannot hold one of them here.
     /// </remarks>
     internal static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
         NpgsqlTransaction tx,
@@ -118,7 +120,7 @@ internal abstract partial class WorkflowKernel
 
         await using (var releaseCmd = new NpgsqlCommand(
             """
-            SELECT bifrost_server.release_slot_v1(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
+            SELECT bifrost_server.release_slot_v2(array_agg(s.tenant), array_agg(s.work_id), array_agg(NULL::uuid), true)
             FROM bifrost_server.workflow_slot AS s
             WHERE s.tenant = $1
               AND s.scope = $2 AND s.workflow_name = $3 AND s.workflow_version = $4
@@ -140,7 +142,8 @@ internal abstract partial class WorkflowKernel
         string EffectScope,
         string? StateJson,
         string? LoopsJson,
-        string? StagedJson);
+        string? StagedJson,
+        int? SleepDurationMs = null);
 
     internal async Task<Checkpoint?> LoadLatestCheckpointForNodeAsync(
         string tenant,
@@ -162,10 +165,23 @@ internal abstract partial class WorkflowKernel
                    COALESCE(cp.effect_scope, ''),
                    cp.state_envelope::text,
                    cp.loop_iterations::text,
-                   cp.staged_dispatch::text
+                   cp.staged_dispatch::text,
+                   tm.sleep_ms
             FROM bifrost_server.workflow_run AS wr
             JOIN bifrost_server.workflow_checkpoint AS cp
               ON cp.run_id = wr.run_id
+            LEFT JOIN LATERAL (
+                SELECT EXTRACT(EPOCH FROM (wt.due_at - wt.opened_at)) * 1000.0 AS sleep_ms
+                FROM bifrost_server.workflow_timer AS wt
+                WHERE wt.tenant = wr.tenant
+                  AND wt.workflow_name = wr.workflow_name
+                  AND wt.workflow_version = wr.workflow_version
+                  AND wt.scope = wr.scope
+                  AND wt.revision = cp.revision
+                  AND wt.node_key = cp.node_key
+                ORDER BY wt.opened_at DESC
+                LIMIT 1
+            ) AS tm ON TRUE
             WHERE wr.tenant = $1
               AND wr.workflow_name = $2
               AND wr.workflow_version = $3
@@ -187,12 +203,20 @@ internal abstract partial class WorkflowKernel
             return null;
         }
 
+        int? sleepDurationMs = null;
+        if (!await reader.IsDBNullAsync(5, cancellationToken))
+        {
+            double rawMs = Math.Max(0, Convert.ToDouble(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture));
+            sleepDurationMs = rawMs >= int.MaxValue ? int.MaxValue : (int)Math.Round(rawMs);
+        }
+
         return new Checkpoint(
             reader.GetInt32(0),
             reader.GetString(1),
             reader.GetString(2),
             reader.GetString(3),
-            await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4));
+            await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4),
+            sleepDurationMs);
     }
 
     /// <summary>

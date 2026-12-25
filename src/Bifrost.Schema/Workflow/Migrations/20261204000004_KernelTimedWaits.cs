@@ -11,9 +11,36 @@ namespace Bifrost.Schema.Workflow.Migrations;
 
 /// <summary>
 /// Adds slot-releasing timed waits (<c>Retry.Delay &gt; 0</c> and <c>NodeKind.Sleep</c>) to <c>bifrost_server.workflow_queue</c>
-/// with partial due/immediate indexes, <c>park_timed_wait_v1</c>, <c>claim_queued_leases_v2</c>,
-/// <c>claim_due_sleeps_v1</c>, and <c>advance_waiting_run_v1</c> (#575/#593).
+/// with partial due/immediate indexes, <c>park_timed_wait_v1</c> and <c>claim_queued_leases_v2</c>, and replaces
+/// <c>advance_leases_v1</c> by <c>advance_leases_v2</c> (#575/#593).
 /// </summary>
+/// <remarks>
+/// <para>
+/// The due rows have two partial indexes. <c>workflow_queue_due_start_idx</c> holds the kinds that start admission and
+/// the queued claim read (0 start, 1 retry delay, 3 continuation). <c>workflow_queue_due_wait_idx</c> holds the kinds
+/// that the due-wait claim reads (2 sleep, 4 signal timeout, 5 approval timeout, 6 run ready). Start admission therefore
+/// reads no timer row and no run-ready row.
+/// </para>
+/// <para>
+/// <c>advance_leases_v2</c> is one slot-lane flush, one exchange: the finishes of kernel leases, then the starts. Its
+/// arguments are those of the first version without the unread 25th array (the visited nodes), so the start arrays are
+/// arguments 13 to 31 and the pool scalars are 32 to 43. Then follow <c>p_wait</c>, <c>p_formats</c> (the format of each
+/// started run, 0 when null), the twelve side arrays and the recovery epoch, as migration <c>PortableWorkflows</c>
+/// states them. A finish locks its runs in key order with <c>SKIP LOCKED</c>, samples <c>clock_timestamp()</c> one time
+/// after the locks, and applies only when the lease ends after that sample. The side records of the finished runs
+/// (settlement of a child or an arm, ledger entries, a terminal message, a decision failure) are written before the
+/// pool lock of the starts. Result rows: kind 1 a finished run, 2 a started run, 4 a start that the full queue
+/// refused, 7 a finish whose run another session holds (Busy; only when <c>p_wait</c> is false). A finish with no row
+/// was not applied: its lease is stale or it is a carrier lease.
+/// </para>
+/// <para>
+/// <c>park_timed_wait_v1</c> and <c>claim_queued_leases_v2</c> lock first and then sample the clock one time, and both
+/// take the recovery epoch as their last two arguments. <c>park_timed_wait_v1</c> also locks the intent row of a
+/// carrier lease before the sample. A park whose lease ends at or before the sample writes nothing and returns no row.
+/// Its argument <c>p_delays</c> gives each wake time as a duration: the wake time is then the clock sample plus the
+/// duration, and the instant in argument 13 is ignored for that item, so the host clock moves no due time.
+/// </para>
+/// </remarks>
 [DbContext(typeof(WorkflowContext))]
 [Migration("20261204000004_KernelTimedWaits")]
 internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migrations.Migration
@@ -28,9 +55,13 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
             ON bifrost_server.workflow_queue (pool, queued_seq)
             WHERE not_before IS NULL;
 
-        CREATE INDEX workflow_queue_due_idx
+        CREATE INDEX workflow_queue_due_start_idx
             ON bifrost_server.workflow_queue (pool, not_before, queued_seq)
-            WHERE not_before IS NOT NULL;
+            WHERE not_before IS NOT NULL AND queue_kind IN (0, 1, 3);
+
+        CREATE INDEX workflow_queue_due_wait_idx
+            ON bifrost_server.workflow_queue (pool, not_before, queued_seq)
+            WHERE not_before IS NOT NULL AND queue_kind IN (2, 4, 5, 6);
 
         CREATE TABLE bifrost_server.workflow_attempt_event (
             tenant      text        NOT NULL,
@@ -44,7 +75,9 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
         """;
 
     private const string AdvanceLeases = """
-        CREATE OR REPLACE FUNCTION bifrost_server.advance_leases_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], integer[], text[], text[], integer[], text[], uuid[], text[], text[], text[], text[], text[], text[], text[], text[], text[], text[], boolean[], uuid[], uuid[], uuid[], text, integer, integer, integer, integer, interval, integer, boolean DEFAULT false, text DEFAULT '', text[] DEFAULT NULL, text DEFAULT 'fifo:1', boolean DEFAULT true)
+        DROP FUNCTION bifrost_server.advance_leases_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], integer[], text[], text[], integer[], text[], uuid[], text[], text[], text[], text[], text[], text[], text[], text[], text[], text[], boolean[], uuid[], uuid[], uuid[], text, integer, integer, integer, integer, interval, integer, boolean, text, text[], text, boolean);
+
+        CREATE FUNCTION bifrost_server.advance_leases_v2(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], integer[], text[], text[], integer[], text[], uuid[], text[], text[], text[], text[], text[], text[], text[], text[], text[], boolean[], uuid[], uuid[], uuid[], text, integer, integer, integer, integer, interval, integer, boolean DEFAULT false, text DEFAULT '', text[] DEFAULT NULL, text DEFAULT 'fifo:1', boolean DEFAULT true, p_wait boolean DEFAULT false, p_formats smallint[] DEFAULT NULL, p_side_ord integer[] DEFAULT NULL, p_side_kind smallint[] DEFAULT NULL, p_side_uuid1 uuid[] DEFAULT NULL, p_side_uuid2 uuid[] DEFAULT NULL, p_side_uuid3 uuid[] DEFAULT NULL, p_side_int integer[] DEFAULT NULL, p_side_big bigint[] DEFAULT NULL, p_side_text1 text[] DEFAULT NULL, p_side_text2 text[] DEFAULT NULL, p_side_text3 text[] DEFAULT NULL, p_side_text4 text[] DEFAULT NULL, p_side_text5 text[] DEFAULT NULL, p_recovery_installation text DEFAULT NULL, p_recovery_epoch bigint DEFAULT NULL)
         RETURNS TABLE (o_kind smallint, o_ord integer, o_started_at timestamptz, o_admitted_at timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -66,13 +99,39 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
             v_net_pools text[];
             v_net_tenants text[];
             v_net_deltas integer[];
+            v_fin_run_ids uuid[];
+            v_fin_at timestamptz;
+            v_busy_ords integer[];
         BEGIN
+            IF p_recovery_installation IS NOT NULL THEN
+                PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
+            IF p_wait AND cardinality($1) > 0 THEN
+                PERFORM 1
+                FROM (
+                    SELECT u.tenant COLLATE "C" AS tenant, u.wf_name COLLATE "C" AS wf_name, u.wf_ver, u.scope COLLATE "C" AS scope
+                    FROM unnest($2::text[], $3::text[], $4::int[], $5::text[]) AS u(tenant, wf_name, wf_ver, scope)
+                    ORDER BY 1, 2, 3, 4
+                    OFFSET 0
+                ) AS k
+                CROSS JOIN LATERAL (
+                    SELECT 1
+                    FROM bifrost_server.workflow_run AS wr0
+                    WHERE wr0.tenant = k.tenant
+                      AND wr0.workflow_name = k.wf_name
+                      AND wr0.workflow_version = k.wf_ver
+                      AND wr0.scope >= k.scope
+                      AND wr0.scope <= k.scope
+                    ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
+                    LIMIT 1
+                    FOR NO KEY UPDATE
+                ) AS held;
+            END IF;
+
             IF cardinality($1) > 0 THEN
-                IF $44 THEN
-                    WITH timing AS MATERIALIZED (
-                        SELECT clock_timestamp() AS now
-                    ),
-                    input AS MATERIALIZED (
+                IF $43 THEN
+                    WITH input AS MATERIALIZED (
                         SELECT ord,
                                tenant COLLATE "C" AS tenant,
                                wf_name COLLATE "C" AS wf_name,
@@ -107,11 +166,14 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                               AND wr0.status = 'Running'
                               AND wr0.active_work_id = inp.work_id
                               AND wr0.lease_id = inp.prev_lease_id
-                              AND wr0.lease_expires_at > clock_timestamp()
                             ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
                             LIMIT 1
-                            FOR NO KEY UPDATE
+                            FOR NO KEY UPDATE SKIP LOCKED
                         ) AS t
+                    ),
+                    timing AS MATERIALIZED (
+                        SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
+                        FROM (SELECT count(*) AS held FROM locked_runs) AS locks
                     ),
                     updated_runs AS MATERIALIZED (
                         UPDATE bifrost_server.workflow_run AS wr
@@ -133,7 +195,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                           AND wr.status = 'Running'
                           AND wr.active_work_id = inp.work_id
                           AND wr.lease_id = inp.prev_lease_id
-                          AND wr.lease_expires_at > clock_timestamp()
+                          AND wr.lease_expires_at > t.now
                         RETURNING inp.ord, wr.tenant, inp.work_id, wr.run_id, t.now AS finished_at
                     ),
                     finish_checkpoints AS (
@@ -166,17 +228,16 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         RETURNING st.ord, st.pool, st.tenant
                     )
                     SELECT array_agg(ur.ord),
+                           array_agg(ur.run_id),
+                           min(ur.finished_at),
                            array_agg(f.pool) FILTER (WHERE f.pool IS NOT NULL),
                            array_agg(f.tenant) FILTER (WHERE f.pool IS NOT NULL),
-                           COALESCE(count(*) FILTER (WHERE f.pool = $33), 0)::integer
-                    INTO v_fin_ords, v_fin_pools, v_fin_tenants, v_freed
+                           COALESCE(count(*) FILTER (WHERE f.pool = $32), 0)::integer
+                    INTO v_fin_ords, v_fin_run_ids, v_fin_at, v_fin_pools, v_fin_tenants, v_freed
                     FROM updated_runs AS ur
                     LEFT JOIN freed AS f ON f.ord = ur.ord;
                 ELSE
-                    WITH timing AS MATERIALIZED (
-                        SELECT clock_timestamp() AS now
-                    ),
-                    input AS MATERIALIZED (
+                    WITH input AS MATERIALIZED (
                         SELECT ord,
                                tenant COLLATE "C" AS tenant,
                                wf_name COLLATE "C" AS wf_name,
@@ -211,7 +272,6 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                               AND wr0.status = 'Running'
                               AND wr0.active_work_id = inp.work_id
                               AND wr0.lease_id = inp.prev_lease_id
-                              AND wr0.lease_expires_at > clock_timestamp()
                               AND (
                                   SELECT g.generation
                                   FROM bifrost_allocation.generation AS g
@@ -219,8 +279,12 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                     AND g.scope = wr0.scope) = inp.expected_gen
                             ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
                             LIMIT 1
-                            FOR NO KEY UPDATE
+                            FOR NO KEY UPDATE SKIP LOCKED
                         ) AS t
+                    ),
+                    timing AS MATERIALIZED (
+                        SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
+                        FROM (SELECT count(*) AS held FROM locked_runs) AS locks
                     ),
                     updated_runs AS MATERIALIZED (
                         UPDATE bifrost_server.workflow_run AS wr
@@ -242,7 +306,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                           AND wr.status = 'Running'
                           AND wr.active_work_id = inp.work_id
                           AND wr.lease_id = inp.prev_lease_id
-                          AND wr.lease_expires_at > clock_timestamp()
+                          AND wr.lease_expires_at > t.now
                         RETURNING inp.ord, wr.tenant, inp.work_id, wr.run_id, t.now AS finished_at
                     ),
                     finish_checkpoints AS (
@@ -275,49 +339,85 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         RETURNING st.ord, st.pool, st.tenant
                     )
                     SELECT array_agg(ur.ord),
+                           array_agg(ur.run_id),
+                           min(ur.finished_at),
                            array_agg(f.pool) FILTER (WHERE f.pool IS NOT NULL),
                            array_agg(f.tenant) FILTER (WHERE f.pool IS NOT NULL),
-                           COALESCE(count(*) FILTER (WHERE f.pool = $33), 0)::integer
-                    INTO v_fin_ords, v_fin_pools, v_fin_tenants, v_freed
+                           COALESCE(count(*) FILTER (WHERE f.pool = $32), 0)::integer
+                    INTO v_fin_ords, v_fin_run_ids, v_fin_at, v_fin_pools, v_fin_tenants, v_freed
                     FROM updated_runs AS ur
                     LEFT JOIN freed AS f ON f.ord = ur.ord;
+                END IF;
+
+                IF NOT p_wait AND COALESCE(cardinality(v_fin_ords), 0) < cardinality($1) THEN
+                    SELECT array_agg(u.ord)
+                    INTO v_busy_ords
+                    FROM unnest($1::int[], $2::text[], $3::text[], $4::int[], $5::text[], $6::bigint[], $7::int[], $8::uuid[], $9::uuid[])
+                        AS u(ord, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev, work_id, prev_lease_id)
+                    WHERE NOT (u.ord = ANY(COALESCE(v_fin_ords, ARRAY[]::integer[])))
+                      AND EXISTS (
+                          SELECT 1
+                          FROM bifrost_server.workflow_run AS wr0
+                          WHERE wr0.tenant = u.tenant COLLATE "C"
+                            AND wr0.workflow_name = u.wf_name COLLATE "C"
+                            AND wr0.workflow_version = u.wf_ver
+                            AND wr0.scope = u.scope COLLATE "C"
+                            AND wr0.generation = u.expected_gen
+                            AND wr0.revision = u.expected_rev
+                            AND wr0.status = 'Running'
+                            AND wr0.active_work_id = u.work_id
+                            AND wr0.lease_id = u.prev_lease_id
+                            AND wr0.lease_expires_at > clock_timestamp()
+                            AND ($43 OR (
+                                SELECT g.generation
+                                FROM bifrost_allocation.generation AS g
+                                WHERE g.tenant = wr0.tenant
+                                  AND g.scope = wr0.scope) = u.expected_gen));
+                END IF;
+
+                IF p_side_ord IS NOT NULL AND v_fin_ords IS NOT NULL THEN
+                    PERFORM bifrost_server.kernel_side_records_v1(
+                        v_fin_at, v_fin_ords, v_fin_run_ids, $1, $2, $3, $4, $5, $6, $7,
+                        p_side_ord, p_side_kind, p_side_uuid1, p_side_uuid2, p_side_uuid3, p_side_int, p_side_big, p_side_text1, p_side_text2, p_side_text3, p_side_text4, p_side_text5);
                 END IF;
             END IF;
 
             IF cardinality($13) > 0 THEN
-                IF $39 > 0 OR $40 THEN
+                IF $38 > 0 OR $39 THEN
                     PERFORM 1
                     FROM bifrost_allocation.pool AS p
-                    WHERE p.pool = $33
+                    WHERE p.pool = $32
                     FOR NO KEY UPDATE;
                 END IF;
 
-                IF $39 > 0 THEN
-                    SELECT least($39::integer, greatest(0, $36::integer - (p.active_count - v_freed + (
+                IF $38 > 0 THEN
+                    SELECT least($38::integer, greatest(0, $35::integer - (p.active_count - v_freed + (
                         SELECT count(*)::int FROM (
                             SELECT 1 FROM bifrost_allocation.open_work AS oi
-                            WHERE oi.pool = $33::text
-                            LIMIT $36::integer
+                            WHERE oi.pool = $32::text
+                            LIMIT $35::integer
                         ) AS po
                     ))))
                     INTO v_pool_room
                     FROM bifrost_allocation.pool AS p
-                    WHERE p.pool = $33::text
-                      AND p.workflow_capacity = $34::integer
-                      AND p.workflow_tenant_capacity = $35::integer
-                      AND COALESCE(p.virtual_policy, '') = COALESCE($43::text, '')
+                    WHERE p.pool = $32::text
+                      AND p.workflow_capacity = $33::integer
+                      AND p.workflow_tenant_capacity = $34::integer
+                      AND COALESCE(p.virtual_policy, '') = COALESCE($42::text, '')
                       AND p.relaxed_version = 0
                       AND coalesce(p.fairness_pending, 0) = 0
                       AND coalesce(p.fairness_concurrency, 0) = 0
-                      AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $33::text)
-                      AND (NOT $40
-                           OR (NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $33::text AND wq.not_before IS NULL AND wq.queue_kind IN (0, 1, 3))
-                               AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $33::text AND wq.not_before IS NOT NULL AND wq.not_before <= clock_timestamp() AND wq.queue_kind IN (0, 1, 3))));
+                      AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.dispatch_stripe = -2)
+                      AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.dispatch_stripe = -1)
+                      AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.dispatch_stripe >= 0)
+                      AND (NOT $39
+                           OR (NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $32::text AND wq.not_before IS NULL AND wq.queue_kind IN (0, 1, 3))
+                               AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $32::text AND wq.not_before IS NOT NULL AND wq.not_before <= clock_timestamp() AND wq.queue_kind IN (0, 1, 3))));
                     v_pool_room := COALESCE(v_pool_room, 0);
                 END IF;
 
-                IF v_pool_room >= cardinality($13) AND $37 >= $36 THEN
-                    IF $44 THEN
+                IF v_pool_room >= cardinality($13) AND $36 >= $35 THEN
+                    IF $43 THEN
                         WITH timing AS MATERIALIZED (
                             SELECT clock_timestamp() AS now
                         ),
@@ -331,16 +431,18 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                    next_node, state_json, loops_json, op_key, effect_scope,
                                    NULLIF(staged_json, '')::jsonb AS staged,
                                    can_direct, step1_inv_id, step1_work_id, step1_lease_id,
-                                   NULLIF(origin_json, '')::jsonb AS origin_envelope
+                                   NULLIF(origin_json, '')::jsonb AS origin_envelope,
+                                   COALESCE(fmt, 0::smallint) AS format
                             FROM unnest(
                                 $13::int[], $14::text[], $15::text[], $16::int[], $17::text[], $18::uuid[],
                                 $19::text[], $20::text[], $21::text[], $22::text[], $23::text[], $24::text[],
-                                $26::text[], $27::text[], $28::text[],
-                                $29::bool[], $30::uuid[], $31::uuid[], $32::uuid[],
-                                COALESCE($42, array_fill(NULL::text, ARRAY[cardinality($13)])))
+                                $25::text[], $26::text[], $27::text[],
+                                $28::bool[], $29::uuid[], $30::uuid[], $31::uuid[],
+                                COALESCE($41, array_fill(NULL::text, ARRAY[cardinality($13)])),
+                                COALESCE(p_formats, array_fill(NULL::smallint, ARRAY[cardinality($13)])))
                                 AS u(ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
                                      next_node, state_json, loops_json, op_key, effect_scope, staged_json,
-                                     can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json)
+                                     can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json, fmt)
                         ),
                         gen AS (
                             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -359,7 +461,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                 deployment_id, graph_digest, generation, revision, status, current_node,
                                 operation_key, current_effect_scope, staged_dispatch, active_work_id,
                                 started_at, updated_at, lease_id, lease_expires_at,
-                                service_schema, run_origin
+                                service_schema, run_origin, format
                             )
                             SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.run_id,
                                    inp.dep_id, inp.digest, 1, 1, inp.status, NULLIF(inp.next_node, ''),
@@ -369,9 +471,10 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                    CASE WHEN inp.can_direct THEN inp.step1_work_id END,
                                    t.now, t.now,
                                    CASE WHEN inp.can_direct THEN inp.step1_lease_id END,
-                                   CASE WHEN inp.can_direct THEN t.now + $38::interval END,
-                                   COALESCE($41, ''),
-                                   inp.origin_envelope
+                                   CASE WHEN inp.can_direct THEN t.now + $37::interval END,
+                                   COALESCE($40, ''),
+                                   inp.origin_envelope,
+                                   inp.format
                             FROM input AS inp
                             CROSS JOIN timing AS t
                             ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C", inp.ord
@@ -393,7 +496,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         slots AS (
                             INSERT INTO bifrost_server.workflow_slot
                                 (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
-                            SELECT ins.tenant, ins.active_work_id, inp.step1_inv_id, $33::text, ins.workflow_name, ins.workflow_version,
+                            SELECT ins.tenant, ins.active_work_id, inp.step1_inv_id, $32::text, ins.workflow_name, ins.workflow_version,
                                    ins.scope, ins.started_at
                             FROM inserted AS ins
                             JOIN input AS inp ON inp.run_id = ins.run_id
@@ -402,7 +505,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         sleep_queued AS (
                             INSERT INTO bifrost_server.workflow_queue
                                 (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                            SELECT $33::text, ins.tenant, ins.workflow_name, ins.workflow_version, ins.scope, inp.step1_inv_id, ins.started_at,
+                            SELECT $32::text, ins.tenant, ins.workflow_name, ins.workflow_version, ins.scope, inp.step1_inv_id, ins.started_at,
                                    (inp.staged->>'w')::timestamptz, 2::smallint
                             FROM inserted AS ins
                             JOIN input AS inp ON inp.run_id = ins.run_id
@@ -435,16 +538,18 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                    next_node, state_json, loops_json, op_key, effect_scope,
                                    NULLIF(staged_json, '')::jsonb AS staged,
                                    can_direct, step1_inv_id, step1_work_id, step1_lease_id,
-                                   NULLIF(origin_json, '')::jsonb AS origin_envelope
+                                   NULLIF(origin_json, '')::jsonb AS origin_envelope,
+                                   COALESCE(fmt, 0::smallint) AS format
                             FROM unnest(
                                 $13::int[], $14::text[], $15::text[], $16::int[], $17::text[], $18::uuid[],
                                 $19::text[], $20::text[], $21::text[], $22::text[], $23::text[], $24::text[],
-                                $26::text[], $27::text[], $28::text[],
-                                $29::bool[], $30::uuid[], $31::uuid[], $32::uuid[],
-                                COALESCE($42, array_fill(NULL::text, ARRAY[cardinality($13)])))
+                                $25::text[], $26::text[], $27::text[],
+                                $28::bool[], $29::uuid[], $30::uuid[], $31::uuid[],
+                                COALESCE($41, array_fill(NULL::text, ARRAY[cardinality($13)])),
+                                COALESCE(p_formats, array_fill(NULL::smallint, ARRAY[cardinality($13)])))
                                 AS u(ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
                                      next_node, state_json, loops_json, op_key, effect_scope, staged_json,
-                                     can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json)
+                                     can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json, fmt)
                         ),
                         gen AS MATERIALIZED (
                             INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
@@ -463,7 +568,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                 deployment_id, graph_digest, generation, revision, status, current_node,
                                 operation_key, current_effect_scope, staged_dispatch, active_work_id,
                                 started_at, updated_at, lease_id, lease_expires_at,
-                                service_schema, run_origin
+                                service_schema, run_origin, format
                             )
                             SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.run_id,
                                    inp.dep_id, inp.digest, 1, 1, inp.status, NULLIF(inp.next_node, ''),
@@ -473,9 +578,10 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                    CASE WHEN inp.can_direct THEN inp.step1_work_id END,
                                    t.now, t.now,
                                    CASE WHEN inp.can_direct THEN inp.step1_lease_id END,
-                                   CASE WHEN inp.can_direct THEN t.now + $38::interval END,
-                                   COALESCE($41, ''),
-                                   inp.origin_envelope
+                                   CASE WHEN inp.can_direct THEN t.now + $37::interval END,
+                                   COALESCE($40, ''),
+                                   inp.origin_envelope,
+                                   inp.format
                             FROM input AS inp
                             JOIN gen ON gen.tenant = inp.tenant AND gen.scope = inp.scope
                             CROSS JOIN timing AS t
@@ -498,7 +604,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         slots AS (
                             INSERT INTO bifrost_server.workflow_slot
                                 (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
-                            SELECT ins.tenant, ins.active_work_id, inp.step1_inv_id, $33::text, ins.workflow_name, ins.workflow_version,
+                            SELECT ins.tenant, ins.active_work_id, inp.step1_inv_id, $32::text, ins.workflow_name, ins.workflow_version,
                                    ins.scope, ins.started_at
                             FROM inserted AS ins
                             JOIN input AS inp ON inp.run_id = ins.run_id
@@ -507,7 +613,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         sleep_queued AS (
                             INSERT INTO bifrost_server.workflow_queue
                                 (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                            SELECT $33::text, ins.tenant, ins.workflow_name, ins.workflow_version, ins.scope, inp.step1_inv_id, ins.started_at,
+                            SELECT $32::text, ins.tenant, ins.workflow_name, ins.workflow_version, ins.scope, inp.step1_inv_id, ins.started_at,
                                    (inp.staged->>'w')::timestamptz, 2::smallint
                             FROM inserted AS ins
                             JOIN input AS inp ON inp.run_id = ins.run_id
@@ -541,16 +647,18 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                next_node, state_json, loops_json, op_key, effect_scope,
                                NULLIF(staged_json, '')::jsonb AS staged,
                                can_direct, step1_inv_id, step1_work_id, step1_lease_id,
-                               NULLIF(origin_json, '')::jsonb AS origin_envelope
+                               NULLIF(origin_json, '')::jsonb AS origin_envelope,
+                                   COALESCE(fmt, 0::smallint) AS format
                         FROM unnest(
                             $13::int[], $14::text[], $15::text[], $16::int[], $17::text[], $18::uuid[],
                             $19::text[], $20::text[], $21::text[], $22::text[], $23::text[], $24::text[],
-                            $26::text[], $27::text[], $28::text[],
-                            $29::bool[], $30::uuid[], $31::uuid[], $32::uuid[],
-                            COALESCE($42, array_fill(NULL::text, ARRAY[cardinality($13)])))
+                            $25::text[], $26::text[], $27::text[],
+                            $28::bool[], $29::uuid[], $30::uuid[], $31::uuid[],
+                            COALESCE($41, array_fill(NULL::text, ARRAY[cardinality($13)])),
+                                COALESCE(p_formats, array_fill(NULL::smallint, ARRAY[cardinality($13)])))
                             AS u(ord, tenant, wf_name, wf_ver, scope, run_id, dep_id, digest, status,
                                  next_node, state_json, loops_json, op_key, effect_scope, staged_json,
-                                 can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json)
+                                 can_direct, step1_inv_id, step1_work_id, step1_lease_id, origin_json, fmt)
                     ),
                     direct_candidates AS (
                         SELECT inp.ord, inp.tenant,
@@ -560,19 +668,19 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     ),
                     tenant_open AS MATERIALIZED (
                         SELECT dt.tenant,
-                               CASE WHEN $37::integer >= $36::integer THEN 0 ELSE (
-                                   coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = $33::text AND pta.tenant = dt.tenant), 0) - (SELECT count(*)::integer FROM unnest(v_fin_pools, v_fin_tenants) AS freed(pool, tenant) WHERE freed.pool = $33::text AND freed.tenant = dt.tenant)
+                               CASE WHEN $36::integer >= $35::integer THEN 0 ELSE (
+                                   coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = $32::text AND pta.tenant = dt.tenant), 0) - (SELECT count(*)::integer FROM unnest(v_fin_pools, v_fin_tenants) AS freed(pool, tenant) WHERE freed.pool = $32::text AND freed.tenant = dt.tenant)
                                    + (SELECT count(*)::int FROM (
                                        SELECT 1 FROM bifrost_allocation.open_work AS ti
-                                       WHERE ti.pool = $33::text AND ti.tenant = dt.tenant
+                                       WHERE ti.pool = $32::text AND ti.tenant = dt.tenant
                                          AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= clock_timestamp())
-                                       LIMIT $37::integer) AS trows)
+                                       LIMIT $36::integer) AS trows)
                                    + (SELECT count(*)::int FROM (
                                        SELECT 1 FROM bifrost_server.workflow_queue AS tq
-                                       WHERE tq.pool = $33::text AND tq.tenant = dt.tenant
+                                       WHERE tq.pool = $32::text AND tq.tenant = dt.tenant
                                          AND tq.not_before IS NOT NULL AND tq.not_before <= clock_timestamp()
                                          AND tq.queue_kind = 1
-                                       LIMIT $37::integer) AS tdrows)
+                                       LIMIT $36::integer) AS tdrows)
                                ) END AS open_cnt
                         FROM (SELECT DISTINCT tenant FROM direct_candidates) AS dt
                     ),
@@ -582,7 +690,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         FROM direct_candidates AS dc
                         JOIN tenant_open AS to_cnt ON to_cnt.tenant = dc.tenant
                         WHERE v_pool_room > 0
-                          AND (to_cnt.open_cnt + dc.tenant_rank) <= $37::integer
+                          AND (to_cnt.open_cnt + dc.tenant_rank) <= $36::integer
                     ),
                     admitted AS MATERIALIZED (
                         SELECT da.ord
@@ -595,7 +703,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                row_number() OVER (PARTITION BY inp.tenant ORDER BY inp.ord) AS q_tenant_rank
                         FROM input AS inp
                         LEFT JOIN admitted AS adm ON adm.ord = inp.ord
-                        WHERE $40
+                        WHERE $39
                           AND inp.can_direct
                           AND adm.ord IS NULL
                           AND NOT EXISTS (
@@ -614,21 +722,25 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                           AND NOT EXISTS (
                               SELECT 1
                               FROM bifrost_allocation.generation AS g
-                              WHERE NOT $44
+                              WHERE NOT $43
                                 AND g.tenant = inp.tenant
                                 AND g.scope = inp.scope)
                     ),
                     rejected_full AS MATERIALIZED (
                         SELECT qc.ord
                         FROM queue_candidates AS qc
-                        WHERE $40
+                        WHERE $39
                           AND (
-                              ($34::integer > 0 AND qc.q_pool_rank > greatest(0, $34::integer - (
-                                  (SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $33::text)
-                                  + (SELECT count(*)::int FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $33::text AND wq.not_before IS NULL AND wq.queue_kind = 0))))
-                              OR ($35::integer > 0 AND qc.q_tenant_rank > greatest(0, $35::integer - (
-                                  (SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $33::text AND wp.tenant = qc.tenant)
-                                  + (SELECT count(*)::int FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $33::text AND wq.tenant = qc.tenant AND wq.not_before IS NULL AND wq.queue_kind = 0))))
+                              ($33::integer > 0 AND qc.q_pool_rank > greatest(0, $33::integer - (
+                                  ((SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.dispatch_stripe = -2)
+                                   + (SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.dispatch_stripe = -1)
+                                   + (SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.dispatch_stripe >= 0))
+                                  + (SELECT count(*)::int FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $32::text AND wq.not_before IS NULL AND wq.queue_kind = 0))))
+                              OR ($34::integer > 0 AND qc.q_tenant_rank > greatest(0, $34::integer - (
+                                  ((SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.tenant = qc.tenant AND wp.dispatch_stripe = -2)
+                                   + (SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.tenant = qc.tenant AND wp.dispatch_stripe = -1)
+                                   + (SELECT count(*)::int FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $32::text AND wp.tenant = qc.tenant AND wp.dispatch_stripe >= 0))
+                                  + (SELECT count(*)::int FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $32::text AND wq.tenant = qc.tenant AND wq.not_before IS NULL AND wq.queue_kind = 0))))
                           )
                     ),
                     gen AS MATERIALIZED (
@@ -636,7 +748,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                         SELECT d.tenant, d.scope, 1
                         FROM (
                             SELECT DISTINCT inp.tenant,
-                                   CASE WHEN $44 THEN ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" ELSE inp.scope END AS scope
+                                   CASE WHEN $43 THEN ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" ELSE inp.scope END AS scope
                             FROM input AS inp
                             LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
                             WHERE rf.ord IS NULL
@@ -651,7 +763,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                             deployment_id, graph_digest, generation, revision, status, current_node,
                             operation_key, current_effect_scope, staged_dispatch, active_work_id,
                             started_at, updated_at, lease_id, lease_expires_at,
-                            service_schema, run_origin
+                            service_schema, run_origin, format
                         )
                         SELECT inp.tenant, inp.wf_name, inp.wf_ver, inp.scope, inp.run_id,
                                inp.dep_id, inp.digest, 1, 1, inp.status, NULLIF(inp.next_node, ''),
@@ -661,18 +773,19 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                CASE WHEN adm.ord IS NOT NULL THEN inp.step1_work_id END,
                                t.now, t.now,
                                CASE WHEN adm.ord IS NOT NULL THEN inp.step1_lease_id END,
-                               CASE WHEN adm.ord IS NOT NULL THEN t.now + $38::interval END,
-                               COALESCE($41, ''),
-                               inp.origin_envelope
+                               CASE WHEN adm.ord IS NOT NULL THEN t.now + $37::interval END,
+                               COALESCE($40, ''),
+                               inp.origin_envelope,
+                                   inp.format
                         FROM input AS inp
                         LEFT JOIN admitted AS adm ON adm.ord = inp.ord
                         LEFT JOIN rejected_full AS rf ON rf.ord = inp.ord
                         LEFT JOIN gen
                           ON gen.tenant = inp.tenant
-                         AND gen.scope = CASE WHEN $44 THEN ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" ELSE inp.scope END
+                         AND gen.scope = CASE WHEN $43 THEN ('wf:' || inp.wf_name || '@' || inp.wf_ver::text || ':' || inp.scope) COLLATE "C" ELSE inp.scope END
                         CROSS JOIN timing AS t
                         WHERE rf.ord IS NULL
-                          AND ($44 OR gen.tenant IS NOT NULL)
+                          AND ($43 OR gen.tenant IS NOT NULL)
                         ORDER BY inp.tenant COLLATE "C", inp.wf_name COLLATE "C", inp.wf_ver, inp.scope COLLATE "C", inp.ord
                         ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
                         RETURNING run_id, tenant, workflow_name, workflow_version, scope, started_at, active_work_id, lease_id
@@ -692,7 +805,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     slots AS (
                         INSERT INTO bifrost_server.workflow_slot
                             (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
-                        SELECT ins.tenant, ins.active_work_id, inp.step1_inv_id, $33::text, ins.workflow_name, ins.workflow_version,
+                        SELECT ins.tenant, ins.active_work_id, inp.step1_inv_id, $32::text, ins.workflow_name, ins.workflow_version,
                                ins.scope, ins.started_at
                         FROM inserted AS ins
                         JOIN input AS inp ON inp.run_id = ins.run_id
@@ -701,7 +814,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     queued AS (
                         INSERT INTO bifrost_server.workflow_queue
                             (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                        SELECT $33::text,
+                        SELECT $32::text,
                                ins.tenant,
                                ins.workflow_name,
                                ins.workflow_version,
@@ -716,7 +829,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                     ELSE 0::smallint END
                         FROM inserted AS ins
                         JOIN input AS inp ON inp.run_id = ins.run_id
-                        WHERE ($40 AND ins.lease_id IS NULL AND inp.can_direct)
+                        WHERE ($39 AND ins.lease_id IS NULL AND inp.can_direct)
                            OR (NOT inp.can_direct AND inp.status = 'Waiting' AND inp.staged IS NOT NULL AND inp.staged ? 'w')
                         ORDER BY inp.ord
                         ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
@@ -743,7 +856,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     SELECT f.pool, f.tenant, -1 AS change
                     FROM unnest(v_fin_pools, v_fin_tenants) AS f(pool, tenant)
                     UNION ALL
-                    SELECT $33, a.tenant, 1
+                    SELECT $32, a.tenant, 1
                     FROM unnest(v_st_tenants, v_st_admitted) AS a(tenant, admitted_at)
                     WHERE a.admitted_at IS NOT NULL
                 ) AS s
@@ -780,6 +893,10 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
             FROM unnest(v_fin_ords) AS f(ord);
 
             RETURN QUERY
+            SELECT 7::smallint, b.ord, NULL::timestamptz, NULL::timestamptz
+            FROM unnest(v_busy_ords) AS b(ord);
+
+            RETURN QUERY
             SELECT CASE WHEN s.rejected THEN 4::smallint ELSE 2::smallint END,
                    s.ord, s.started_at, s.admitted_at
             FROM unnest(v_st_ords, v_st_started, v_st_admitted, v_st_rejected) AS s(ord, started_at, admitted_at, rejected);
@@ -807,7 +924,10 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
             text[],
             text[],
             text[],
-            boolean DEFAULT false)
+            boolean DEFAULT false,
+            p_delays interval[] DEFAULT NULL,
+            p_recovery_installation text DEFAULT NULL,
+            p_recovery_epoch bigint DEFAULT NULL)
         RETURNS TABLE (o_ord integer, o_parked_at timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -826,10 +946,11 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                 RETURN;
             END IF;
 
-            WITH timing AS MATERIALIZED (
-                SELECT clock_timestamp() AS now
-            ),
-            input AS MATERIALIZED (
+            IF p_recovery_installation IS NOT NULL THEN
+                PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
+            WITH input AS MATERIALIZED (
                 SELECT ord,
                        pool COLLATE "C" AS pool,
                        q_kind,
@@ -847,7 +968,8 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                        next_effect_scope,
                        state_json,
                        loops_json,
-                       staged_json
+                       staged_json,
+                       delay
                 FROM unnest(
                     $1::int[],
                     $2::text[],
@@ -866,13 +988,14 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     $15::text[],
                     $16::text[],
                     $17::text[],
-                    $18::text[])
+                    $18::text[],
+                    COALESCE(p_delays, array_fill(NULL::interval, ARRAY[cardinality($1)])))
                     AS u(ord, pool, q_kind, tenant, wf_name, wf_ver, scope, expected_gen, expected_rev,
                          work_id, prev_lease_id, invocation_id, wake_at, next_node, next_effect_scope,
-                         state_json, loops_json, staged_json)
+                         state_json, loops_json, staged_json, delay)
             ),
             locked_runs AS MATERIALIZED (
-                SELECT inp.ord, t.tid, t.has_kernel_lease
+                SELECT inp.ord, t.tid, t.has_kernel_lease, t.kernel_lease_expires_at
                 FROM (
                     SELECT *
                     FROM input
@@ -881,7 +1004,8 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                 ) AS inp
                 CROSS JOIN LATERAL (
                     SELECT wr0.ctid AS tid,
-                           (wr0.lease_id IS NOT NULL) AS has_kernel_lease
+                           (wr0.lease_id IS NOT NULL) AS has_kernel_lease,
+                           wr0.lease_expires_at AS kernel_lease_expires_at
                     FROM bifrost_server.workflow_run AS wr0
                     WHERE wr0.tenant = inp.tenant
                       AND wr0.workflow_name = inp.wf_name
@@ -894,8 +1018,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                           (inp.q_kind = 1
                            AND wr0.status = 'Running'
                            AND wr0.active_work_id = inp.work_id
-                           AND wr0.lease_id = inp.prev_lease_id
-                           AND wr0.lease_expires_at > clock_timestamp())
+                           AND wr0.lease_id = inp.prev_lease_id)
                           OR
                           (inp.q_kind = 2
                            AND (
@@ -903,8 +1026,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                 AND wr0.status = 'Running'
                                 AND (
                                     (wr0.active_work_id = inp.work_id
-                                     AND wr0.lease_id = inp.prev_lease_id
-                                     AND wr0.lease_expires_at > clock_timestamp())
+                                     AND wr0.lease_id = inp.prev_lease_id)
                                     OR
                                     (wr0.lease_id IS NULL
                                      AND EXISTS (
@@ -913,8 +1035,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                                          WHERE ai.tenant = inp.tenant
                                            AND ai.work_id = inp.work_id
                                            AND ai.lease_id = inp.prev_lease_id
-                                           AND ai.outcome_kind IS NULL
-                                           AND ai.lease_expires_at > clock_timestamp()))))
+                                           AND ai.outcome_kind IS NULL))))
                                OR
                                (inp.prev_lease_id IS NULL
                                 AND wr0.status IN ('Running', 'Waiting')
@@ -930,6 +1051,32 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     FOR NO KEY UPDATE
                 ) AS t
             ),
+            locked_carriers AS MATERIALIZED (
+                SELECT inp.ord, c.lease_expires_at
+                FROM (
+                    SELECT i0.ord, i0.tenant, i0.work_id, i0.prev_lease_id
+                    FROM input AS i0
+                    JOIN locked_runs AS lr0 ON lr0.ord = i0.ord
+                    WHERE i0.q_kind = 2
+                      AND i0.prev_lease_id IS NOT NULL
+                      AND NOT lr0.has_kernel_lease
+                    ORDER BY i0.tenant COLLATE "C", i0.work_id
+                    OFFSET 0
+                ) AS inp
+                CROSS JOIN LATERAL (
+                    SELECT ai.lease_expires_at
+                    FROM bifrost_allocation.intent AS ai
+                    WHERE ai.tenant = inp.tenant
+                      AND ai.work_id = inp.work_id
+                      AND ai.lease_id = inp.prev_lease_id
+                      AND ai.outcome_kind IS NULL
+                    FOR NO KEY UPDATE
+                ) AS c
+            ),
+            timing AS MATERIALIZED (
+                SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
+                FROM (SELECT (SELECT count(*) FROM locked_runs) + (SELECT count(*) FROM locked_carriers) AS held) AS locks
+            ),
             completed_carriers AS MATERIALIZED (
                 UPDATE bifrost_allocation.intent AS i
                 SET external_recheck_at = NULL,
@@ -941,10 +1088,12 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     outcome_reason = NULL
                 FROM input AS inp
                 JOIN locked_runs AS lr ON lr.ord = inp.ord
+                JOIN locked_carriers AS lc ON lc.ord = inp.ord
                 CROSS JOIN timing AS t
                 WHERE inp.q_kind = 2
                   AND inp.prev_lease_id IS NOT NULL
                   AND NOT lr.has_kernel_lease
+                  AND lc.lease_expires_at > t.now
                   AND i.tenant = inp.tenant
                   AND i.work_id = inp.work_id
                   AND i.outcome_kind IS NULL
@@ -979,7 +1128,9 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                 LEFT JOIN completed_carriers AS cc ON cc.ord = inp.ord
                 CROSS JOIN timing AS t
                 WHERE wr.ctid = lr.tid
-                  AND (lr.has_kernel_lease OR inp.prev_lease_id IS NULL OR cc.ord IS NOT NULL)
+                  AND ((lr.has_kernel_lease AND lr.kernel_lease_expires_at > t.now)
+                       OR inp.prev_lease_id IS NULL
+                       OR cc.ord IS NOT NULL)
                 RETURNING inp.ord, inp.q_kind, wr.tenant, inp.work_id, wr.run_id, t.now AS parked_at
             ),
             sleep_checkpoints AS (
@@ -1028,7 +1179,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                        inp.scope,
                        inp.invocation_id,
                        CASE WHEN inp.q_kind = 1 THEN COALESCE(st.taken_at, ur.parked_at) ELSE ur.parked_at END,
-                       inp.wake_at,
+                       COALESCE(ur.parked_at + inp.delay, inp.wake_at),
                        inp.q_kind
                 FROM input AS inp
                 JOIN updated_runs AS ur ON ur.ord = inp.ord
@@ -1067,7 +1218,7 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
         """;
 
     private const string ClaimQueuedLeasesV2 = """
-        CREATE FUNCTION bifrost_server.claim_queued_leases_v2(text, integer, integer, integer, integer, interval, integer, text DEFAULT 'fifo:1', boolean DEFAULT false, p_service_schema text DEFAULT NULL)
+        CREATE FUNCTION bifrost_server.claim_queued_leases_v2(text, integer, integer, integer, integer, interval, integer, text DEFAULT 'fifo:1', boolean DEFAULT false, p_service_schema text DEFAULT NULL, p_recovery_installation text DEFAULT NULL, p_recovery_epoch bigint DEFAULT NULL)
         RETURNS TABLE (
             o_tenant text, o_workflow_name text, o_workflow_version integer, o_scope text,
             o_work_id uuid, o_invocation_id uuid, o_taken_at timestamptz,
@@ -1077,12 +1228,17 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
         LANGUAGE plpgsql
         SET enable_seqscan = off
         SET jit = off
+        SET plan_cache_mode = force_custom_plan
         AS $kernel$
         #variable_conflict use_column
         DECLARE
             v_room integer;
             v_scan_limit integer;
         BEGIN
+            IF p_recovery_installation IS NOT NULL THEN
+                PERFORM bifrost_server.require_recovery_epoch_v1(p_recovery_installation, p_recovery_epoch);
+            END IF;
+
             IF $7 <= 0
                OR (NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $1 AND wq.not_before IS NULL AND wq.queue_kind IN (0, 1, 3))
                    AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $1 AND wq.not_before IS NOT NULL AND wq.not_before <= clock_timestamp() AND wq.queue_kind IN (0, 1, 3))) THEN
@@ -1107,7 +1263,9 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
               AND p.relaxed_version = 0
               AND coalesce(p.fairness_pending, 0) = 0
               AND coalesce(p.fairness_concurrency, 0) = 0
-              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text);
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text AND wp.dispatch_stripe = -2)
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text AND wp.dispatch_stripe = -1)
+              AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $1::text AND wp.dispatch_stripe >= 0);
 
             IF v_room IS NULL OR v_room <= 0 THEN
                 RETURN;
@@ -1325,6 +1483,10 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                     FOR NO KEY UPDATE OF wr SKIP LOCKED
                 ) AS t
             ),
+            decided AS MATERIALIZED (
+                SELECT CASE WHEN locks.held >= 0 THEN clock_timestamp() END AS now
+                FROM (SELECT count(*) AS held FROM locked_runs) AS locks
+            ),
             deleted_queue AS (
                 DELETE FROM bifrost_server.workflow_queue AS dq
                 USING locked_runs AS lr
@@ -1339,11 +1501,11 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
                          WHERE q.queued_seq = lr.queued_seq AND q.invocation_id = lr.invocation_id),
                         lr.work_id),
                     lease_id = lr.lease_id,
-                    lease_expires_at = clock_timestamp() + $6::interval,
+                    lease_expires_at = t.now + $6::interval,
                     attempt = CASE WHEN lr.queue_kind = 1 THEN wr.attempt ELSE 0 END,
                     updated_at = t.now
                 FROM locked_runs AS lr
-                CROSS JOIN timing AS t
+                CROSS JOIN decided AS t
                 WHERE wr.ctid = lr.tid
                   AND wr.lease_id IS NULL
                 RETURNING lr.claim_ord, lr.tenant, lr.workflow_name, lr.workflow_version, lr.scope, lr.queue_kind,
@@ -1409,385 +1571,12 @@ internal sealed class KernelTimedWaits : Microsoft.EntityFrameworkCore.Migration
         $kernel$;
         """;
 
-    private const string ClaimDueSleeps = """
-        CREATE FUNCTION bifrost_server.claim_due_sleeps_v1(text, interval, integer, boolean DEFAULT false, p_service_schema text DEFAULT NULL)
-        RETURNS TABLE (
-            o_tenant text,
-            o_workflow_name text,
-            o_workflow_version integer,
-            o_scope text,
-            o_cursor_id uuid,
-            o_deployment_id text,
-            o_graph_digest text,
-            o_generation bigint,
-            o_revision integer,
-            o_current_node text,
-            o_effect_scope text,
-            o_state text,
-            o_loops text,
-            o_staged text,
-            o_run_origin text)
-        LANGUAGE plpgsql
-        SET enable_seqscan = off
-        SET jit = off
-        AS $kernel$
-        #variable_conflict use_column
-        BEGIN
-            IF $3 <= 0 OR NOT EXISTS (
-                SELECT 1
-                FROM bifrost_server.workflow_queue AS wq
-                WHERE wq.pool = $1::text
-                  AND wq.not_before IS NOT NULL
-                  AND wq.not_before <= clock_timestamp()
-                  AND wq.queue_kind = 2
-            ) THEN
-                RETURN;
-            END IF;
-
-            RETURN QUERY
-            WITH timing AS MATERIALIZED (
-                SELECT clock_timestamp() AS now
-            ),
-            locked_queue AS MATERIALIZED (
-                SELECT q.queued_seq, q.tenant, q.workflow_name, q.workflow_version, q.scope, q.invocation_id
-                FROM bifrost_server.workflow_queue AS q
-                CROSS JOIN timing AS t
-                WHERE q.pool = $1::text
-                  AND q.not_before IS NOT NULL
-                  AND q.not_before <= t.now
-                  AND q.queue_kind = 2
-                  AND ($5 IS NULL OR EXISTS (
-                      SELECT 1
-                      FROM (
-                          SELECT 1
-                          FROM bifrost_server.workflow_run AS wr0
-                          WHERE wr0.tenant = q.tenant
-                            AND wr0.workflow_name = q.workflow_name
-                            AND wr0.workflow_version = q.workflow_version
-                            AND wr0.scope >= q.scope
-                            AND wr0.scope <= q.scope
-                            AND wr0.service_schema = $5
-                          ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
-                          LIMIT 1
-                      ) AS matching_sleep_schema))
-                ORDER BY q.not_before ASC, q.queued_seq ASC
-                LIMIT $3
-                FOR UPDATE OF q SKIP LOCKED
-            ),
-            valid_sleeps AS MATERIALIZED (
-                SELECT lq.queued_seq,
-                       lq.tenant,
-                       lq.workflow_name,
-                       lq.workflow_version,
-                       lq.scope,
-                       lq.invocation_id,
-                       r.run_id,
-                       r.deployment_id,
-                       r.graph_digest,
-                       r.generation,
-                       r.revision,
-                       r.current_node,
-                       r.current_effect_scope,
-                       r.staged_text,
-                       r.origin_text
-                FROM locked_queue AS lq
-                CROSS JOIN LATERAL (
-                    SELECT wr.run_id,
-                           wr.deployment_id,
-                           wr.graph_digest,
-                           wr.generation,
-                           wr.revision,
-                           wr.current_node,
-                           wr.current_effect_scope,
-                           wr.staged_dispatch::text AS staged_text,
-                           wr.run_origin::text AS origin_text
-                    FROM bifrost_server.workflow_run AS wr
-                    WHERE wr.tenant = lq.tenant
-                      AND wr.workflow_name = lq.workflow_name
-                      AND wr.workflow_version = lq.workflow_version
-                      AND wr.scope >= lq.scope
-                      AND wr.scope <= lq.scope
-                      AND ($5 IS NULL OR wr.service_schema = $5)
-                      AND wr.status = 'Waiting'
-                      AND wr.lease_id IS NULL
-                      AND wr.current_node IS NOT NULL
-                      AND (NOT $4 OR EXISTS (
-                          SELECT 1
-                          FROM bifrost_allocation.generation AS g
-                          WHERE g.tenant = wr.tenant
-                            AND g.scope = CASE WHEN wr.service_schema = '' THEN ('wf:' || wr.workflow_name || '@' || wr.workflow_version::text || ':' || wr.scope) COLLATE "C" ELSE wr.scope END
-                            AND g.generation = wr.generation))
-                    ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
-                    LIMIT 1
-                ) AS r
-            ),
-            stale_deleted AS (
-                DELETE FROM bifrost_server.workflow_queue AS sq
-                USING locked_queue AS lq
-                WHERE sq.pool = $1::text
-                  AND sq.queued_seq = lq.queued_seq
-                  AND ($5 IS NULL OR EXISTS (
-                      SELECT 1
-                      FROM (
-                          SELECT 1
-                          FROM bifrost_server.workflow_run AS wr0
-                          WHERE wr0.tenant = lq.tenant
-                            AND wr0.workflow_name = lq.workflow_name
-                            AND wr0.workflow_version = lq.workflow_version
-                            AND wr0.scope >= lq.scope
-                            AND wr0.scope <= lq.scope
-                            AND wr0.service_schema = $5
-                          ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
-                          LIMIT 1
-                      ) AS owned))
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM valid_sleeps AS vs
-                      WHERE vs.queued_seq = lq.queued_seq)
-            ),
-            leased_queue AS MATERIALIZED (
-                UPDATE bifrost_server.workflow_queue AS uq
-                SET not_before = t.now + $2::interval
-                FROM valid_sleeps AS vs
-                CROSS JOIN timing AS t
-                WHERE uq.pool = $1::text
-                  AND uq.queued_seq = vs.queued_seq
-                RETURNING vs.queued_seq
-            )
-            SELECT vs.tenant,
-                   vs.workflow_name,
-                   vs.workflow_version,
-                   vs.scope,
-                   vs.invocation_id,
-                   vs.deployment_id,
-                   vs.graph_digest,
-                   vs.generation,
-                   vs.revision,
-                   vs.current_node,
-                   vs.current_effect_scope,
-                   COALESCE(cp.state_envelope::text, '{}'),
-                   COALESCE(cp.loop_iterations::text, '{}'),
-                   vs.staged_text,
-                   vs.origin_text
-            FROM valid_sleeps AS vs
-            JOIN leased_queue AS lsq ON lsq.queued_seq = vs.queued_seq
-            LEFT JOIN LATERAL (
-                SELECT wc.state_envelope, wc.loop_iterations
-                FROM bifrost_server.workflow_checkpoint AS wc
-                WHERE wc.run_id = vs.run_id
-                ORDER BY wc.revision DESC
-                LIMIT 1
-            ) AS cp ON TRUE
-            ORDER BY vs.queued_seq ASC;
-        END
-        $kernel$;
-        """;
-
-    private const string AdvanceWaitingRun = """
-        CREATE FUNCTION bifrost_server.advance_waiting_run_v1(
-            text,
-            text,
-            integer,
-            text,
-            bigint,
-            integer,
-            text,
-            text,
-            text,
-            text,
-            text,
-            text,
-            text,
-            uuid,
-            timestamptz,
-            boolean,
-            boolean,
-            uuid,
-            uuid,
-            integer,
-            integer,
-            integer,
-            integer,
-            interval,
-            text DEFAULT 'fifo:1',
-            boolean DEFAULT false)
-        RETURNS TABLE (o_applied boolean, o_admitted boolean, o_taken_at timestamptz, o_expires_at timestamptz)
-        LANGUAGE plpgsql
-        SET enable_seqscan = off
-        SET jit = off
-        AS $kernel$
-        #variable_conflict use_column
-        DECLARE
-            v_tid tid;
-            v_run_id uuid;
-            v_now timestamptz := clock_timestamp();
-            v_admit boolean := false;
-            v_pool_room integer := 0;
-            v_tenant_open integer := 0;
-            v_expires timestamptz := NULL;
-        BEGIN
-            IF $7 = 'Running' AND $8 <> '' AND $16 AND $17 THEN
-                PERFORM 1
-                FROM bifrost_allocation.pool AS p
-                WHERE p.pool = $13
-                FOR NO KEY UPDATE;
-            END IF;
-
-            SELECT wr0.ctid, wr0.run_id
-            INTO v_tid, v_run_id
-            FROM bifrost_server.workflow_run AS wr0
-            WHERE wr0.tenant = $1
-              AND wr0.workflow_name = $2
-              AND wr0.workflow_version = $3
-              AND wr0.scope >= $4
-              AND wr0.scope <= $4
-              AND wr0.generation = $5
-              AND wr0.revision = $6
-              AND wr0.status = 'Waiting'
-              AND wr0.lease_id IS NULL
-              AND (NOT $26 OR EXISTS (
-                  SELECT 1
-                  FROM bifrost_allocation.generation AS g
-                  WHERE g.tenant = wr0.tenant
-                    AND g.scope = CASE WHEN wr0.service_schema = '' THEN ('wf:' || wr0.workflow_name || '@' || wr0.workflow_version::text || ':' || wr0.scope) COLLATE "C" ELSE wr0.scope END
-                    AND g.generation = $5))
-            ORDER BY wr0.tenant COLLATE "C", wr0.workflow_name COLLATE "C", wr0.workflow_version, wr0.scope COLLATE "C"
-            LIMIT 1
-            FOR NO KEY UPDATE;
-
-            IF v_tid IS NULL THEN
-                RETURN QUERY SELECT false, false, NULL::timestamptz, NULL::timestamptz;
-                RETURN;
-            END IF;
-
-            v_now := clock_timestamp();
-
-            IF $7 = 'Running' AND $8 <> '' AND $16 AND $17 THEN
-                SELECT greatest(0, $22::integer - (p.active_count + (
-                    SELECT count(*)::int FROM (
-                        SELECT 1 FROM bifrost_allocation.open_work AS oi
-                        WHERE oi.pool = $13::text
-                        LIMIT $22::integer
-                    ) AS po
-                )))
-                INTO v_pool_room
-                FROM bifrost_allocation.pool AS p
-                WHERE p.pool = $13::text
-                  AND p.workflow_capacity = $20::integer
-                  AND p.workflow_tenant_capacity = $21::integer
-                  AND COALESCE(p.virtual_policy, '') = COALESCE($25::text, '')
-                  AND p.relaxed_version = 0
-                  AND coalesce(p.fairness_pending, 0) = 0
-                  AND coalesce(p.fairness_concurrency, 0) = 0
-                  AND NOT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending AS wp WHERE wp.pool = $13::text)
-                  AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $13::text AND wq.not_before IS NULL AND wq.queue_kind IN (0, 1, 3))
-                  AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_queue AS wq WHERE wq.pool = $13::text AND wq.not_before IS NOT NULL AND wq.not_before <= v_now AND wq.queue_kind IN (0, 1, 3));
-
-                v_pool_room := COALESCE(v_pool_room, 0);
-                IF v_pool_room > 0 THEN
-                    IF $23 < $22 THEN
-                        SELECT coalesce((SELECT pta.active_count FROM bifrost_allocation.pool_tenant_active AS pta WHERE pta.pool = $13::text AND pta.tenant = $1), 0)
-                               + (SELECT count(*)::int FROM (
-                                   SELECT 1 FROM bifrost_allocation.open_work AS ti
-                                   WHERE ti.pool = $13::text AND ti.tenant = $1
-                                     AND (ti.supervisor_retry_at IS NULL OR ti.supervisor_retry_at <= v_now)
-                                   LIMIT $23::integer) AS trows)
-                        INTO v_tenant_open;
-                    END IF;
-
-                    IF v_tenant_open < $23 THEN
-                        v_admit := true;
-                        v_expires := v_now + $24;
-                    END IF;
-                END IF;
-            END IF;
-
-            UPDATE bifrost_server.workflow_run AS wr
-            SET revision = $6 + 1,
-                status = $7,
-                current_node = NULLIF($8, ''),
-                current_effect_scope = CASE WHEN $8 <> '' THEN NULLIF($9, '') END,
-                staged_dispatch = NULLIF($12, '')::jsonb,
-                active_work_id = CASE WHEN v_admit THEN $18 END,
-                lease_id = CASE WHEN v_admit THEN $19 END,
-                lease_expires_at = v_expires,
-                attempt = 0,
-                updated_at = v_now
-            WHERE wr.ctid = v_tid;
-
-            INSERT INTO bifrost_server.workflow_checkpoint
-                (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
-            VALUES (
-                v_run_id,
-                $6 + 1,
-                $5,
-                NULLIF($8, ''),
-                CASE WHEN $8 <> '' THEN NULLIF($9, '') END,
-                $10::jsonb,
-                CASE WHEN $11 = '{}' THEN '{}'::jsonb ELSE $11::jsonb END,
-                NULLIF($12, '')::jsonb,
-                v_now);
-
-            IF v_admit THEN
-                DELETE FROM bifrost_server.workflow_queue AS wq
-                WHERE wq.tenant = $1
-                  AND wq.workflow_name = $2
-                  AND wq.workflow_version = $3
-                  AND wq.scope = $4;
-
-                INSERT INTO bifrost_server.workflow_slot
-                    (tenant, work_id, invocation_id, pool, workflow_name, workflow_version, scope, taken_at)
-                VALUES ($1, $18, $14, $13, $2, $3, $4, v_now);
-
-                UPDATE bifrost_allocation.pool AS p
-                SET active_count = p.active_count + 1
-                WHERE p.pool = $13;
-
-                INSERT INTO bifrost_allocation.pool_tenant_active (pool, tenant, active_count)
-                VALUES ($13, $1, 1)
-                ON CONFLICT (pool, tenant) DO UPDATE
-                SET active_count = bifrost_allocation.pool_tenant_active.active_count + 1;
-            ELSIF $7 = 'Running' AND $8 <> '' AND $16 THEN
-                INSERT INTO bifrost_server.workflow_queue
-                    (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                VALUES ($13, $1, $2, $3, $4, $14, v_now, NULL, 3)
-                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
-                SET pool = EXCLUDED.pool,
-                    invocation_id = EXCLUDED.invocation_id,
-                    queued_at = EXCLUDED.queued_at,
-                    not_before = NULL,
-                    queue_kind = 3;
-            ELSIF $7 = 'Waiting' AND $15 IS NOT NULL THEN
-                INSERT INTO bifrost_server.workflow_queue
-                    (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                VALUES ($13, $1, $2, $3, $4, $14, v_now, $15, 2)
-                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
-                SET pool = EXCLUDED.pool,
-                    invocation_id = EXCLUDED.invocation_id,
-                    queued_at = EXCLUDED.queued_at,
-                    not_before = EXCLUDED.not_before,
-                    queue_kind = 2;
-            ELSE
-                DELETE FROM bifrost_server.workflow_queue AS wq
-                WHERE wq.tenant = $1
-                  AND wq.workflow_name = $2
-                  AND wq.workflow_version = $3
-                  AND wq.scope = $4;
-            END IF;
-
-            RETURN QUERY SELECT true, v_admit, CASE WHEN v_admit THEN v_now END, v_expires;
-        END
-        $kernel$;
-        """;
-
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql(TimedQueueTables);
         migrationBuilder.Sql(AdvanceLeases);
         migrationBuilder.Sql(ParkTimedWait);
         migrationBuilder.Sql(ClaimQueuedLeasesV2);
-        migrationBuilder.Sql(ClaimDueSleeps);
-        migrationBuilder.Sql(AdvanceWaitingRun);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

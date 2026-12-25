@@ -9,6 +9,10 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class ProducerTests
 {
+    /// <remarks>
+    /// The stalled handshake has its own listener. The latency relay must accept each physical connection
+    /// the driver opens and must never pick up a pending connection from the timeout probe.
+    /// </remarks>
     [Test]
     [Property("Consumer", "124")]
     public async Task PoolTimeoutHasAttribution()
@@ -31,18 +35,19 @@ public sealed partial class ProducerTests
             },
         };
         ActivitySource.AddActivityListener(listener);
-        using var proxy = new TcpListener(IPAddress.Loopback, 0);
-        proxy.Start();
-        var upstream = settings.Port;
-        var host = settings.Host!;
-        settings.Host = "127.0.0.1";
-        settings.Port = ((IPEndPoint)proxy.LocalEndpoint).Port;
-        settings.Timeout = 1;
-        await using (var delayed = NpgsqlDataSource.Create(settings.ConnectionString))
-        using (var gate = new ProducerAdmission(delayed, 1, 1))
+        using (var stalled = new TcpListener(IPAddress.Loopback, 0))
         {
+            stalled.Start();
+            var blockedSettings = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
+            {
+                Host = IPAddress.Loopback.ToString(),
+                Port = ((IPEndPoint)stalled.LocalEndpoint).Port,
+                Timeout = 1,
+            };
+            await using var delayed = NpgsqlDataSource.Create(blockedSettings.ConnectionString);
+            using var gate = new ProducerAdmission(delayed, 1, 1);
             var connection = Store(delayed).ExecuteBoundedAsync(gate, "red", Guid.NewGuid(), _ => Task.CompletedTask, token);
-            using var blocked = await proxy.AcceptTcpClientAsync(token);
+            using var blocked = await stalled.AcceptTcpClientAsync(token);
             await Assert.ThrowsAsync<NpgsqlException>(async () => await connection.WaitAsync(token));
         }
 
@@ -50,14 +55,8 @@ public sealed partial class ProducerTests
         events.Clear();
         foreach (var direct in new[] { true, false })
         {
-            using var relayStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var relay = direct ? Task.CompletedTask : RelayAsync(relayStop.Token);
-            var options = new NpgsqlConnectionStringBuilder(settings.ConnectionString)
-            {
-                Host = direct ? host : settings.Host,
-                Port = direct ? upstream : settings.Port,
-                Timeout = 5,
-            };
+            var options = new NpgsqlConnectionStringBuilder(settings.ConnectionString);
+            await using var relay = direct ? null : new DatabaseRoundTrips(options, TimeSpan.FromMilliseconds(5));
             await using var source = NpgsqlDataSource.Create(options.ConnectionString);
             var store = Store(source);
             using var admission = new ProducerAdmission(source, 1, 1);
@@ -68,12 +67,21 @@ public sealed partial class ProducerTests
                 ready.SetResult();
                 await release.Task.WaitAsync(token);
             }, token);
-            await ready.Task.WaitAsync(token);
-            using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-            await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, expired.Token));
-            release.SetResult();
-            await running;
+            var started = await Task.WhenAny(ready.Task, running).WaitAsync(token);
+            await started;
+            await Assert.That(ready.Task.IsCompletedSuccessfully).IsTrue();
+            try
+            {
+                using var expired = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    store.ExecuteBoundedAsync(admission, "red", Guid.NewGuid(), _ => Task.CompletedTask, expired.Token));
+            }
+            finally
+            {
+                release.SetResult();
+                await running;
+            }
+
             await Assert.That(events.Single(e => e.Status == ActivityStatusCode.Error).OperationName).IsEqualTo("producer.acquire");
             await Assert.That(events.Single(e => e.OperationName == "producer.commit").Duration).IsGreaterThan(TimeSpan.Zero);
             events.Clear();
@@ -90,31 +98,9 @@ public sealed partial class ProducerTests
             await Assert.That(events.SelectMany(e => e.TagObjects).All(pair =>
                 pair.Key is "db.response.status_code" or "db.postgresql.backend_pid")).IsTrue();
             events.Clear();
-            await relayStop.CancelAsync();
-            await relay;
-        }
-
-        async Task RelayAsync(CancellationToken stop)
-        {
-            using var downstream = await proxy.AcceptTcpClientAsync(stop);
-            using var server = new TcpClient();
-            await server.ConnectAsync(host, upstream, stop);
-            try
+            if (relay is not null)
             {
-                await Task.WhenAll(PumpAsync(server.GetStream(), downstream.GetStream()), PumpAsync(downstream.GetStream(), server.GetStream()));
-            }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
-            {
-            }
-
-            async Task PumpAsync(NetworkStream input, NetworkStream output)
-            {
-                var buffer = new byte[8192];
-                while (await input.ReadAsync(buffer, stop) is var n && n > 0)
-                {
-                    await Task.Delay(5, stop);
-                    await output.WriteAsync(buffer.AsMemory(0, n), stop);
-                }
+                await Assert.That(relay.Count).IsGreaterThan(0);
             }
         }
     }

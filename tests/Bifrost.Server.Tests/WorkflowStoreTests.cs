@@ -30,15 +30,26 @@ public sealed class WorkflowStoreTests
 
         var plan = await PlanAsync(dataSource);
         await Assert.That(plan.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(7L);
+        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(9L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
+            "'hand_off_v2', 'finish_carriers_v2', 'hand_off_lease_v2', 'advance_leases_v2', 'release_slot_v2', " +
+            "'claim_expired_leases_v2', 'claim_queued_leases_v2', 'park_timed_wait_v1', " +
+            "'claim_due_waits_v1', 'materialize_carrier_v2', 'lower_pool_counts_v1', " +
+            "'read_workflow_snapshots_v1', 'register_wait_v1', 'start_children_v1', 'apply_wait_inputs_v1', 'commit_transition_v1', " +
+            "'renew_leases_v1', 'hand_off_cross_pool_v1', 'migrate_run_v1', 'abandon_run_v1', " +
+            "'claim_emission_relays_v1', 'settle_emission_relays_v1', 'publish_program_v1', 'activate_program_v1', " +
+            "'retire_program_v1', 'publish_adapter_v1', 'claim_workflow_names_v1', 'read_program_catalog_v1', " +
+            "'raise_catalog_epoch_v1', 'require_recovery_epoch_v1')"))
+            .IsEqualTo(30L);
+        await Assert.That(await ScalarAsync<long>(
+            dataSource,
+            "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
+            "'advance_waiting_run_v1', 'park_or_consume_signal_v1', 'deliver_signal_v1', 'open_approval_v1', 'decide_approval_v1', " +
             "'hand_off_v1', 'finish_carriers_v1', 'hand_off_lease_v1', 'advance_leases_v1', 'release_slot_v1', " +
-            "'claim_expired_leases_v1', 'claim_queued_leases_v1', 'claim_queued_leases_v2', 'park_timed_wait_v1', " +
-            "'claim_due_sleeps_v1', 'claim_due_waits_v1', 'advance_waiting_run_v1', 'park_or_consume_signal_v1', " +
-            "'deliver_signal_v1', 'open_approval_v1', 'decide_approval_v1', 'materialize_carrier_v1', 'lower_pool_counts_v1')"))
-            .IsEqualTo(18L);
+            "'claim_expired_leases_v1', 'claim_queued_leases_v1', 'materialize_carrier_v1', 'claim_due_sleeps_v1')"))
+            .IsEqualTo(0L);
         await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(0L);
     }
 
@@ -61,7 +72,7 @@ public sealed class WorkflowStoreTests
 
         var before = await PlanAsync(dataSource);
         await Assert.That(before.State).IsEqualTo("legacy");
-        await Assert.That(before.Adopt.Count).IsEqualTo(7);
+        await Assert.That(before.Adopt.Count).IsEqualTo(9);
         await Assert.That(before.Apply.Count).IsEqualTo(0);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
@@ -77,7 +88,7 @@ public sealed class WorkflowStoreTests
     [Test]
     [Arguments("ALTER TABLE bifrost_server.workflow_run ADD COLUMN extra integer NULL")]
     [Arguments("CREATE FUNCTION bifrost_server.extra() RETURNS integer LANGUAGE sql AS 'SELECT 1'")]
-    [Arguments("ALTER FUNCTION bifrost_server.hand_off_v1(integer[], text[], text[], integer[], text[], bigint[], integer[], uuid[], uuid[], text[], text[], text[], text[], text[], uuid[], timestamptz[], interval) RESET jit")]
+    [Arguments("ALTER FUNCTION bifrost_server.lower_pool_counts_v1(text[], text[]) RESET jit")]
     public async Task UnknownSchemaShapeStopsTheServer(string change)
     {
         string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");
@@ -109,11 +120,11 @@ public sealed class WorkflowStoreTests
             VALUES ('race', 10, 10, 'fifo:1')
             """);
         const string admit = """
-            SELECT o_admitted_at IS NOT NULL FROM bifrost_server.advance_leases_v1(
+            SELECT o_admitted_at IS NOT NULL FROM bifrost_server.advance_leases_v2(
                 '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
                 ARRAY[0], ARRAY['tenant'], ARRAY['flow'], ARRAY[1], ARRAY[$1::text], ARRAY[gen_random_uuid()],
                 ARRAY['dep'], ARRAY['digest'], ARRAY['Running'], ARRAY['first'], ARRAY['{}'], ARRAY['{}'],
-                ARRAY['[]'], ARRAY['op'], ARRAY['effect'], ARRAY['{}'], ARRAY[true],
+                ARRAY['op'], ARRAY['effect'], ARRAY['{}'], ARRAY[true],
                 ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()], ARRAY[gen_random_uuid()],
                 'race', 10, 10, 2, 1, interval '1 minute', 1)
             """;

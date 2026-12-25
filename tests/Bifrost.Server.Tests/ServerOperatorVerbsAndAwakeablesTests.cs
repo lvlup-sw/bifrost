@@ -169,6 +169,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         });
 
         await using var server = await StartServerHostAsync(db.ConnectionString);
+        await WaitVisitGuard.InstallAsync(db.ConnectionString);
         workerV1.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
         workerV2.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
 
@@ -434,6 +435,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         });
 
         await using var server = await StartServerHostAsync(db.ConnectionString);
+        await WaitVisitGuard.InstallAsync(db.ConnectionString);
         worker.App.Services.GetRequiredService<BifrostHandlerSdkOptions>().ServerBaseUri = server.BaseUri;
 
         using var http = CreateHttp2Client(server.BaseUri, "tenant-restart");

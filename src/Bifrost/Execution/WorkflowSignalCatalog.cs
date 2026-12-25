@@ -341,7 +341,7 @@ internal sealed class WorkflowSignalCatalog
                 bindings.Bindings, components, workers, settings);
         }
 
-        return this.activation = new WorkflowActivation(manifest, service.Coordinator, bindings);
+        return this.activation = new WorkflowActivation(manifest, service, bindings);
     }
 
     internal string Digest { get; }

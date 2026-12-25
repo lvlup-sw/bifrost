@@ -134,7 +134,9 @@ public sealed class PostgresScheduleBindings
     /// <summary>Delivers one protected occurrence using the registered input and fairness projections.</summary>
     /// <remarks>
     /// An occurrence of a workflow schedule starts one durable run in the claim's transaction and returns <see langword="null"/>,
-    /// because no job admission takes place.
+    /// because no job admission takes place. An input projection that fails settles the occurrence as rejected with the
+    /// evidence as its reason, writes no run and returns <see langword="null"/> (DR-5): the projection fails the same way on
+    /// each try, so the occurrence is not offered again, and the schedule continues.
     /// </remarks>
     public async Task<AdmissionResult?> DeliverAsync(PostgresWorkflowScheduleJournal journal, ScheduleDeliveryClaim claim,
         DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default)
@@ -153,15 +155,23 @@ public sealed class PostgresScheduleBindings
             return null;
         }
 
-        if (binding.Route is not { } route)
+        if (binding.Route is { } installedRoute && journal.VisitIssuer is not null)
         {
-            await journal.StartScheduledWorkflowAsync(claim, binding, now, retryDelay, cancellationToken);
+            return await journal.AdmitBoundAsync(claim, installedRoute, default, null, now, retryDelay, cancellationToken, binding);
+        }
+
+        if (ScheduledVisitIssuer.Materialize(binding, occurrence, out var input) is { } failed)
+        {
+            await journal.SettleFailedInputAsync(claim, failed, now, cancellationToken);
             return null;
         }
 
-        if (journal.VisitIssuer is not null)
-            return await journal.AdmitBoundAsync(claim, route, default, null, now, retryDelay, cancellationToken, binding);
-        var input = binding.Projection.Materialize(occurrence);
+        if (binding.Route is not { } route)
+        {
+            await journal.StartScheduledWorkflowAsync(claim, binding, input, now, retryDelay, cancellationToken);
+            return null;
+        }
+
         var key = route.Limits.FairnessKey is null ? null :
             this.Routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
         return await journal.AdmitBoundAsync(claim, route, input, key, now, retryDelay, cancellationToken);

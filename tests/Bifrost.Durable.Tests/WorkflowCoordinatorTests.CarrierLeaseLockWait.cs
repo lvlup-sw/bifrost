@@ -4,7 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
 using System.Globalization;
+using System.Text.Json;
 using Bifrost.Builders;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
@@ -12,6 +14,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -804,6 +807,367 @@ public sealed partial class WorkflowCoordinatorTests
 
                 return input + 10;
             }
+        }
+    }
+
+    /// <summary>
+    /// Task 3.10: forced interleavings of the embedded work stop and a kernel write on one run (defect B-11, DR-7).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A holder session takes a row lock. The first write is seen blocked by the holder, then the second write is seen
+    /// blocked by another session, both through <c>pg_blocking_pids</c>, and only then does the holder roll back. The stop
+    /// (<c>EmbeddedWorkflowKernelStore.StopKernelWorkAsync</c>) locks the generation row before the run row, as every
+    /// kernel write does, so no case ends in a deadlock (SQLSTATE 40P01). The cases are a stop with a signal that is
+    /// stored in wait mode and a stop with a cross-pool step. The stop reads a snapshot with no lock first (DR-8 (e)), so a
+    /// stop of a run that waits at an approval with no active work answers <c>Conflict</c> and takes no lock at all.
+    /// </para>
+    /// <para>
+    /// The control runs the stop with the order from before the fix (the run row, then the generation row) in the
+    /// interleaving with the signal, and PostgreSQL then ends one write with 40P01. The run is an embedded run: it has a
+    /// service schema, so its generation scope is its own scope. Each case uses a private database.
+    /// </para>
+    /// </remarks>
+    public sealed class KernelStopLockOrderLockWaitTests
+    {
+        private const string StopRunLock = "commit_transition_v1";
+
+        private const string Fixture = """
+            CREATE SCHEMA kt;
+            INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy)
+            VALUES ('p1', 100, 100, 'fifo:1'), ('p2', 100, 100, 'fifo:1');
+
+            CREATE FUNCTION kt.u(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS
+            $$ SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid $$;
+
+            SELECT bifrost_server.advance_leases_v2(
+                '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
+                ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'], ARRAY[kt.u(100)],
+                ARRAY['dep'], ARRAY['digest'], ARRAY['Running'], ARRAY['first'], ARRAY['{"s":1}'], ARRAY['{}'],
+                ARRAY['op'], ARRAY['effect'], ARRAY['{}'], ARRAY[true],
+                ARRAY[kt.u(101)], ARRAY[kt.u(102)], ARRAY[kt.u(103)],
+                'p1', 100, 100, 64, 64, interval '1 hour', 1, false, 'svc', NULL, 'fifo:1', true, true);
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('t', 'a', 1) ON CONFLICT DO NOTHING;
+            """;
+
+        private const string StoreSignal = """
+            SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+            FROM bifrost_server.apply_wait_inputs_v1('svc', 'p1', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'],
+                ARRAY[1]::bigint[], ARRAY[NULL::integer], ARRAY[2::smallint], ARRAY[NULL::uuid], ARRAY['sig-1'], ARRAY['go'],
+                p_input_payload => ARRAY['{}'], p_input_sha => ARRAY['sha'], p_store => ARRAY[true], p_wait => true)
+            """;
+
+        private const string CrossPool = """
+            SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+            FROM bifrost_server.hand_off_cross_pool_v1(
+                ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'], ARRAY[1]::bigint[], ARRAY[1], ARRAY[kt.u(102)],
+                ARRAY[kt.u(103)], ARRAY['second'], ARRAY['{"s":2}'], ARRAY['{}'], ARRAY['eff'], ARRAY[''], ARRAY['p1'], ARRAY['p2'],
+                ARRAY[true], ARRAY[kt.u(112)], ARRAY[kt.u(113)], ARRAY[kt.u(111)], ARRAY[100], ARRAY[100], ARRAY[64], ARRAY[64],
+                interval '1 minute', true, false)
+            """;
+
+        private const string EnterApproval = """
+            SELECT o_code FROM bifrost_server.register_wait_v1('svc', 't', 'flow', 1, 'a', 1, 1, kt.u(102), kt.u(103),
+                5::smallint, kt.u(105), 'approve', '{"s":2}', '{}', '', 'p1')
+            """;
+
+        private const string DecideWithReservedSlot = """
+            SELECT COALESCE(string_agg(o_ord || ':' || o_code, ',' ORDER BY o_ord), '')
+            FROM bifrost_server.apply_wait_inputs_v1('svc', 'p1', ARRAY[0], ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['a'],
+                ARRAY[1]::bigint[], ARRAY[2], ARRAY[1::smallint], ARRAY[kt.u(105)], ARRAY[kt.u(500)::text], ARRAY['Approved'],
+                p_actor => ARRAY['amy'], p_next_status => ARRAY['Running'], p_next_node => ARRAY['after'],
+                p_next_effect_scope => ARRAY['eff'], p_state => ARRAY['{"s":3}'], p_loops => ARRAY['{}'], p_staged => ARRAY['{}'],
+                p_next_invocation => ARRAY[kt.u(121)], p_next_work => ARRAY[kt.u(122)], p_next_lease => ARRAY[kt.u(123)],
+                p_reserved => ARRAY[true], p_next_pool => ARRAY['p1'], p_workflow_capacity => 100, p_tenant_capacity => 100,
+                p_pool_limit => 64, p_tenant_limit => 64, p_lease => interval '1 minute', p_wait => true)
+            """;
+
+        private const string StopFromBeforeTheFix = """
+            SELECT 1 FROM bifrost_server.workflow_run /* stop from before the fix */
+            WHERE tenant = 't' AND workflow_name = 'flow' AND workflow_version = 1 AND scope = 'a' FOR NO KEY UPDATE
+            """;
+
+        /// <summary>Runs one forced interleaving of the embedded stop and a kernel write.</summary>
+        /// <param name="interleaving">The case.</param>
+        /// <returns>A task that completes when the test ends.</returns>
+        [Test]
+        [Arguments("stop with a signal")]
+        [Arguments("stop with a signal, stop from before the fix")]
+        [Arguments("stop with a cross-pool step")]
+        [Arguments("stop with a reserved-slot apply")]
+        public async Task EmbeddedStopAndKernelWriteMeetInOneLockOrder(string interleaving)
+        {
+            await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+            using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+            await InstallAsync(db.ConnectionString, deadline.Token);
+            if (interleaving.EndsWith("apply", StringComparison.Ordinal))
+            {
+                await Assert.That(await TextAsync(db.ConnectionString, EnterApproval, deadline.Token)).IsEqualTo("1");
+            }
+
+            var catalog = StopCatalog();
+            var job = new VersionedKey("job", 1);
+            var intent = new DispatchIntent(
+                new WorkflowRunIdentity("t", "a", 1, new VersionedKey("flow", 1), "digest") { ActivationId = "dep" },
+                "first",
+                Guid.CreateVersion7(),
+                Guid.CreateVersion7(),
+                job,
+                "in.v1",
+                Schema,
+                "op",
+                DateTimeOffset.UtcNow.AddMinutes(5),
+                System.Collections.Immutable.ImmutableArray.Create("{}"u8.ToArray()));
+
+            async Task<string> Stop(CancellationToken token)
+            {
+                await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+                var stopped = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+                    source, "svc", "t", "flow", 1, "a", U(102), Guid.CreateVersion7(), 0, "amy", "stop", intent, catalog, null, null, () => DateTimeOffset.UtcNow,
+                    async (commit, commitToken) =>
+                    {
+                        await using var connection = await source.OpenConnectionAsync(commitToken);
+                        await using var transaction = await connection.BeginTransactionAsync(commitToken);
+                        var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(transaction, commit, commitToken);
+                        await transaction.CommitAsync(commitToken);
+                        return committed;
+                    },
+                    token);
+                return stopped.Status.ToString();
+            }
+
+            async Task<string> OldStop(CancellationToken token)
+            {
+                await using var connection = new NpgsqlConnection(db.ConnectionString);
+                await connection.OpenAsync(token);
+                await using var transaction = await connection.BeginTransactionAsync(token);
+                await using (var lockRun = new NpgsqlCommand(StopFromBeforeTheFix, connection, transaction))
+                {
+                    await lockRun.ExecuteNonQueryAsync(token);
+                }
+
+                await using (var raise = new NpgsqlCommand("UPDATE bifrost_allocation.generation SET generation = 2 WHERE tenant = 't' AND scope = 'a'", connection, transaction))
+                {
+                    await raise.ExecuteNonQueryAsync(token);
+                }
+
+                await transaction.RollbackAsync(token);
+                return "raised";
+            }
+
+            Task<string> Sql(string sql, CancellationToken token) => TextAsync(db.ConnectionString, sql, token);
+            const string runLock = "SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'a' FOR NO KEY UPDATE";
+            LockInterleavingCase Case(string holder, Func<CancellationToken, Task<string>> first, string firstStatement, Func<CancellationToken, Task<string>> second, string? secondStatement) => new()
+            {
+                Name = "embedded " + interleaving,
+                ConnectionString = db.ConnectionString,
+                HolderSql = holder,
+                First = first,
+                FirstStatement = firstStatement,
+                Second = second,
+                SecondStatement = secondStatement,
+            };
+
+            LockInterleavingCase forced = interleaving switch
+            {
+                "stop with a signal" => Case(runLock, Stop, StopRunLock, token => Sql(StoreSignal, token), "apply_wait_inputs_v1"),
+                "stop with a signal, stop from before the fix" => Case(runLock, OldStop, "stop from before the fix", token => Sql(StoreSignal, token), "apply_wait_inputs_v1"),
+                "stop with a cross-pool step" => Case(
+                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = 'p2' FOR NO KEY UPDATE", token => Sql(CrossPool, token), "hand_off_cross_pool_v1", Stop, StopRunLock),
+                "stop with a reserved-slot apply" => Case(
+                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = 'p1' FOR NO KEY UPDATE", token => Sql(DecideWithReservedSlot, token), "apply_wait_inputs_v1", Stop, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(interleaving), interleaving, null),
+            };
+
+            LockInterleavingResult result = await LockWaitHarness.InterleaveAsync(forced, deadline.Token);
+            if (interleaving.EndsWith("from before the fix", StringComparison.Ordinal))
+            {
+                await Assert.That(result.Deadlocked).IsTrue().Because("a stop that locks the run row before the generation row makes a cycle with the signal: " + result);
+                return;
+            }
+
+            await Assert.That(result.Deadlocked).IsFalse().Because(result.ToString());
+            if (forced.SecondStatement is not null)
+            {
+                await Assert.That(result.SecondBlockedBy).Contains(result.FirstProcessId).Because("the second write waits in line behind the first: " + result);
+            }
+
+            string facts = await TextAsync(
+                db.ConnectionString,
+                "SELECT status || '/' || generation || '/' || revision FROM bifrost_server.workflow_run WHERE scope = 'a'",
+                deadline.Token);
+            switch (interleaving)
+            {
+                case "stop with a signal":
+                    await Assert.That(result.First).IsEqualTo(nameof(RemoteJobWorkStopStatus.Recorded)).Because(result.ToString());
+                    await Assert.That(result.Second).IsEqualTo("0:12").Because("the stop ended the run before the signal took the row: " + result);
+                    await Assert.That(facts).IsEqualTo("Cancelled/1/2");
+                    break;
+                case "stop with a cross-pool step":
+                    await Assert.That(result.First).IsEqualTo("0:1").Because(result.ToString());
+                    await Assert.That(result.Second).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict)).Because("the step moved the run to other work: " + result);
+                    await Assert.That(facts).IsEqualTo("Running/1/2");
+                    break;
+                default:
+                    await Assert.That(result.First).IsEqualTo("0:1").Because(result.ToString());
+                    await Assert.That(result.Second).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict)).Because("the run still waits for approval during the blocked decision: " + result);
+                    await Assert.That(await Stop(deadline.Token)).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict)).Because("the decision gave the run new work");
+                    await Assert.That(facts).IsEqualTo("Running/1/3");
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// The binding clause for a work stop (DR-8 (e)). The stop plans the <c>Cancelled</c> continuation of the stopped step,
+        /// which runs <c>durable.cancel</c> and the request of the next dispatch, while no session of the stop holds a
+        /// transaction with a lock on a run. It then commits the stop and the continuation in one kernel call.
+        /// </summary>
+        /// <remarks>
+        /// Broken control: the same plan made in a transaction that holds the run row, as the old stop route did, is seen
+        /// as <c>durable.cancel (open)</c>.
+        /// </remarks>
+        /// <param name="plansUnderTheLock">True for the broken control.</param>
+        /// <returns>A task that completes when the test ends.</returns>
+        [Test]
+        [Arguments(false)]
+        [Arguments(true)]
+        public async Task AWorkStopPlansItsContinuationWhileNoKernelRowIsLocked(bool plansUnderTheLock)
+        {
+            await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+            using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+            var token = deadline.Token;
+            await InstallAsync(db.ConnectionString, token);
+            string application = "kstop-" + Guid.NewGuid().ToString("N")[..12];
+            await using var observer = NpgsqlDataSource.Create(db.ConnectionString);
+            await using var source = NpgsqlDataSource.Create(db.ConnectionString + ";Application Name=" + application);
+            var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            var graph = Compile(cancellationSuccessor: true);
+            var plain = new FixtureBindings(graph.Coordinator, Digest("lock-order"), null);
+
+            JsonElement Observed(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context)
+            {
+                using var count = observer.CreateCommand(OpenKernelTransactionSql);
+                count.Parameters.AddWithValue(application);
+                seen.TryAdd((long)count.ExecuteScalar()! == 0 ? binding.Id : binding.Id + " (open)", 0);
+                return plain.Invoke(binding, args, context);
+            }
+
+            var catalog = StopCatalog(graph, Observed);
+            string activationId = catalog.Current.Manifest.Identity;
+            string graphDigest = catalog.Current.Manifest.GraphDigest;
+            await using (var pin = observer.CreateCommand(
+                "WITH pinned AS (UPDATE bifrost_server.workflow_run SET deployment_id = $1, graph_digest = $2, run_origin = $3::jsonb WHERE scope = 'a' RETURNING run_id) " +
+                "UPDATE bifrost_server.workflow_checkpoint SET state_envelope = '5'::jsonb WHERE run_id = (SELECT run_id FROM pinned)"))
+            {
+                pin.Parameters.AddWithValue(activationId);
+                pin.Parameters.AddWithValue(graphDigest);
+                pin.Parameters.AddWithValue(
+                    "{\"c\":\"2026-12-18T00:00:00+00:00\",\"f\":" + JsonSerializer.Serialize(JsonSerializer.Serialize(DateTimeOffset.UtcNow.AddHours(1))) + "}");
+                await pin.ExecuteNonQueryAsync(token);
+            }
+
+            var intent = new DispatchIntent(
+                new WorkflowRunIdentity("t", "a", 1, new VersionedKey("flow", 1), graphDigest) { ActivationId = activationId },
+                "first",
+                Guid.CreateVersion7(),
+                Guid.CreateVersion7(),
+                new VersionedKey("execute", 1),
+                Schema,
+                Schema,
+                "op",
+                DateTimeOffset.UtcNow.AddMinutes(5),
+                System.Collections.Immutable.ImmutableArray.Create("{}"u8.ToArray()));
+            Guid decision = Guid.CreateVersion7();
+            string status;
+            if (plansUnderTheLock)
+            {
+                await using var connection = await source.OpenConnectionAsync(token);
+                await using var transaction = await connection.BeginTransactionAsync(token);
+                await using (var lockRun = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'a' FOR NO KEY UPDATE", connection, transaction))
+                {
+                    await lockRun.ExecuteNonQueryAsync(token);
+                }
+
+                var snapshot = await EmbeddedWorkflowKernelStore.ReadKernelWorkStopSnapshotAsync(observer, "svc", "t", "flow", 1, "a", U(102), token);
+                var plan = (EmbeddedWorkflowKernelStore.KernelWorkStopPlan.Commit)EmbeddedWorkflowKernelStore.PlanKernelWorkStop(
+                    snapshot, "svc", "t", U(102), decision, 0, "amy", "stop", intent, catalog, null, null, DateTimeOffset.UtcNow);
+                var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(transaction, plan, token);
+                await transaction.CommitAsync(token);
+                status = committed.Code.ToString();
+            }
+            else
+            {
+                var stopped = await EmbeddedWorkflowKernelStore.StopKernelWorkAsync(
+                    source, "svc", "t", "flow", 1, "a", U(102), decision, 0, "amy", "stop", intent, catalog, null, null, () => DateTimeOffset.UtcNow,
+                    async (commit, commitToken) =>
+                    {
+                        await using var connection = await source.OpenConnectionAsync(commitToken);
+                        await using var transaction = await connection.BeginTransactionAsync(commitToken);
+                        var committed = await EmbeddedWorkflowKernelStore.CommitKernelWorkStopAsync(transaction, commit, commitToken);
+                        await transaction.CommitAsync(commitToken);
+                        return committed;
+                    },
+                    token);
+                status = stopped.Status == RemoteJobWorkStopStatus.Recorded ? "Applied" : stopped.Status.ToString();
+            }
+
+            await Assert.That(status).IsEqualTo("Applied");
+            await Assert.That(await TextAsync(
+                db.ConnectionString,
+                "SELECT concat_ws('/', wr.status, COALESCE(wr.current_node, '-'), wr.revision, wr.stop_decision_id IS NOT NULL, (SELECT g.generation FROM bifrost_allocation.generation AS g WHERE g.tenant = wr.tenant AND g.scope = wr.scope), (SELECT count(*) FROM bifrost_server.workflow_operator_event WHERE scope = 'a' AND action = 'WorkStop'), (SELECT count(*) FROM bifrost_server.workflow_queue WHERE scope = 'a')) FROM bifrost_server.workflow_run AS wr WHERE wr.scope = 'a'",
+                token)).IsEqualTo("Running/second/2/t/1/1/1");
+            await Assert.That(seen.Keys).Contains(plansUnderTheLock ? "durable.cancel (open)" : "durable.cancel");
+            if (!plansUnderTheLock)
+            {
+                await Assert.That(seen.Keys.Where(static key => key.EndsWith(" (open)", StringComparison.Ordinal)).ToArray()).IsEmpty();
+            }
+        }
+
+        private static Guid U(int n) => Guid.Parse(string.Create(CultureInfo.InvariantCulture, $"00000000-0000-0000-0000-{n:D12}"));
+
+        private static WorkflowActivationCatalog StopCatalog(
+            CompiledService? compiled = null, Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? invoke = null)
+        {
+            var graph = compiled ?? Compile();
+            var bindings = new FixtureBindings(graph.Coordinator, Digest("lock-order"), invoke);
+            var manifest = ActivationManifest.Create(
+                graph.Coordinator,
+                graph.Worker,
+                bindings.ArtifactDigest,
+                bindings.Bindings,
+                bindings.Readers,
+                [.. graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema)))],
+                System.Text.Json.JsonSerializer.SerializeToElement(new { release = 0 }));
+            return new WorkflowActivationCatalog(new WorkflowActivation(manifest, graph.Coordinator, bindings), []);
+        }
+
+        private static async Task InstallAsync(string connectionString, CancellationToken cancellationToken)
+        {
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using (var allocator = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken))
+            {
+                await new PostgresAllocator().InitializeAsync(allocator, cancellationToken);
+                await allocator.CommitAsync(cancellationToken);
+            }
+
+            foreach (string store in new[] { "effects", "workflow" })
+            {
+                await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+                await Bifrost.Schema.SchemaMigrator.ApplyAsync(store, Bifrost.Schema.SchemaMigrator.CurrentTarget(store), transaction, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            await using var fixture = new NpgsqlCommand(Fixture, connection);
+            await fixture.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        private static async Task<string> TextAsync(string connectionString, string sql, CancellationToken cancellationToken)
+        {
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(sql, connection);
+            return Convert.ToString(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) ?? string.Empty;
         }
     }
 }

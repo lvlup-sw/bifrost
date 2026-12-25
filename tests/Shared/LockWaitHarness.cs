@@ -136,6 +136,75 @@ internal sealed record LockWaitResult<TOutcome>
 }
 
 /// <summary>
+/// One forced interleaving of two writes. A holder session takes a row lock. The first write starts and is seen
+/// blocked by the holder. Before the holder releases the lock, the second write must either block on its named
+/// statement or complete from its snapshot, as specified by the case.
+/// </summary>
+internal sealed record LockInterleavingCase
+{
+    /// <summary>Gets a name for the case. It goes into failure messages and into the ledger.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Gets the connection string of the holder session and of the observer session.</summary>
+    public required string ConnectionString { get; init; }
+
+    /// <summary>Gets the SQL that the holder runs in its open transaction. It must take the row lock that the first write waits for.</summary>
+    public required string HolderSql { get; init; }
+
+    /// <summary>Gets the first write. It starts at an entry point of the product and runs on its own connection.</summary>
+    public required Func<CancellationToken, Task<string>> First { get; init; }
+
+    /// <summary>Gets a part of the SQL text of the first write that must be seen blocked by the holder.</summary>
+    public required string FirstStatement { get; init; }
+
+    /// <summary>Gets the second write. It starts only after the first write was seen blocked.</summary>
+    public required Func<CancellationToken, Task<string>> Second { get; init; }
+
+    /// <summary>Gets the SQL to observe blocked, or null when the second operation must finish before the holder releases.</summary>
+    public required string? SecondStatement { get; init; }
+
+    /// <summary>Gets how the holder ends its transaction. The default is <see cref="LockWaitRelease.Rollback"/>.</summary>
+    public LockWaitRelease Release { get; init; } = LockWaitRelease.Rollback;
+
+    /// <summary>Gets the longest time that one phase may take on the reference host. Other hosts scale it.</summary>
+    public TimeSpan PhaseDeadline { get; init; } = TimeSpan.FromSeconds(30);
+}
+
+/// <summary>What a forced interleaving saw: the result or the fault of each write, and who blocked the second write.</summary>
+internal sealed record LockInterleavingResult
+{
+    /// <summary>Gets the result of the first write, or <see langword="null"/> when it threw.</summary>
+    public string? First { get; init; }
+
+    /// <summary>Gets the exception that the first write threw, or <see langword="null"/>.</summary>
+    public Exception? FirstFault { get; init; }
+
+    /// <summary>Gets the result of the second write, or <see langword="null"/> when it threw.</summary>
+    public string? Second { get; init; }
+
+    /// <summary>Gets the exception that the second write threw, or <see langword="null"/>.</summary>
+    public Exception? SecondFault { get; init; }
+
+    /// <summary>Gets the process id of the holder session.</summary>
+    public required int HolderProcessId { get; init; }
+
+    /// <summary>Gets the process id of the blocked session of the first write.</summary>
+    public required int FirstProcessId { get; init; }
+
+    /// <summary>Gets the sessions that <c>pg_blocking_pids</c> showed as blockers of the second write.</summary>
+    public required IReadOnlyList<int> SecondBlockedBy { get; init; }
+
+    /// <summary>Gets a value indicating whether PostgreSQL ended one of the writes with a deadlock (SQLSTATE 40P01).</summary>
+    public bool Deadlocked => LockWaitHarness.IsDeadlock(this.FirstFault) || LockWaitHarness.IsDeadlock(this.SecondFault);
+
+    /// <summary>Describes what the case saw, for a failure message.</summary>
+    /// <returns>The description.</returns>
+    public override string ToString() =>
+        $"holder {this.HolderProcessId}, first {this.FirstProcessId}: {this.First ?? this.FirstFault?.GetType().Name + " " + this.FirstFault?.Message}; " +
+        $"second blocked by [{string.Join(",", this.SecondBlockedBy)}]: {this.Second ?? this.SecondFault?.GetType().Name + " " + this.SecondFault?.Message}";
+}
+
+/// <summary>
 /// Proves that a write does not act on a lease that expired while the write waited for a row lock.
 /// </summary>
 /// <remarks>
@@ -258,6 +327,208 @@ internal static class LockWaitHarness
         {
             await AbandonAsync(holderTransaction, holderEnded, write, writeCancellation, lockWaitCase.Follower);
             throw;
+        }
+    }
+
+    /// <summary>Returns true when <paramref name="fault"/> or one of its inner exceptions is a deadlock (SQLSTATE 40P01).</summary>
+    /// <param name="fault">The exception, or <see langword="null"/>.</param>
+    /// <returns>True for a deadlock.</returns>
+    public static bool IsDeadlock(Exception? fault)
+    {
+        for (Exception? current = fault; current is not null; current = current.InnerException)
+        {
+            if (current is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Runs one forced interleaving. Each named statement must be seen blocked through <c>pg_blocking_pids</c>.
+    /// A snapshot answer must arrive while the holder is still blocking the first write.
+    /// </summary>
+    /// <param name="interleaving">The case.</param>
+    /// <param name="cancellationToken">The token that cancels the whole case.</param>
+    /// <returns>What the case saw, after both writes ended.</returns>
+    /// <exception cref="LockWaitNotObservedException">A write was never seen blocked.</exception>
+    public static async Task<LockInterleavingResult> InterleaveAsync(
+        LockInterleavingCase interleaving,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(interleaving);
+        TimeSpan deadline = TestTiming.Deadline(interleaving.PhaseDeadline);
+        using CancellationTokenSource writeCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using NpgsqlConnection observer = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        await using NpgsqlConnection holder = await OpenAsync(interleaving.ConnectionString, cancellationToken);
+        await using NpgsqlTransaction holderTransaction = await holder.BeginTransactionAsync(cancellationToken);
+        Task<string>? first = null;
+        Task<string>? second = null;
+        bool holderEnded = false;
+        try
+        {
+            await ExecuteAsync(holder, holderTransaction, interleaving.HolderSql, cancellationToken);
+            int holderProcessId = await ScalarAsync<int>(holder, holderTransaction, "SELECT pg_backend_pid()", cancellationToken);
+            first = Task.Run(() => interleaving.First(writeCancellation.Token), CancellationToken.None);
+            int firstProcessId = await ObserveInterleavedBlockAsync(
+                interleaving.Name, "first", observer, holderProcessId, interleaving.FirstStatement, exclude: 0, first, deadline, cancellationToken);
+            second = Task.Run(() => interleaving.Second(writeCancellation.Token), CancellationToken.None);
+            IReadOnlyList<int> secondBlockedBy = await ObserveSecondWriteAsync(
+                interleaving, observer, firstProcessId, second, deadline, cancellationToken);
+
+            holderEnded = true;
+            if (interleaving.Release == LockWaitRelease.Commit)
+            {
+                await holderTransaction.CommitAsync(cancellationToken);
+            }
+            else
+            {
+                await holderTransaction.RollbackAsync(cancellationToken);
+            }
+
+            (string? firstOutcome, Exception? firstFault) = await SettleAsync(interleaving.Name, first, deadline, cancellationToken);
+            (string? secondOutcome, Exception? secondFault) = await SettleAsync(interleaving.Name, second, deadline, cancellationToken);
+            Record(interleaving.Name);
+            return new LockInterleavingResult
+            {
+                First = firstOutcome,
+                FirstFault = firstFault,
+                Second = secondOutcome,
+                SecondFault = secondFault,
+                HolderProcessId = holderProcessId,
+                FirstProcessId = firstProcessId,
+                SecondBlockedBy = secondBlockedBy,
+            };
+        }
+        catch
+        {
+            await AbandonAsync(holderTransaction, holderEnded, first, writeCancellation, follower: null);
+            if (second is not null)
+            {
+                try
+                {
+                    await second.WaitAsync(CleanupDeadline, CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private static async Task<int> ObserveInterleavedBlockAsync(
+        string name,
+        string which,
+        NpgsqlConnection observer,
+        int holderProcessId,
+        string statement,
+        int exclude,
+        Task<string> write,
+        TimeSpan deadline,
+        CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource phase = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        phase.CancelAfter(deadline);
+        try
+        {
+            while (true)
+            {
+                (IReadOnlyList<int> blocked, _) = await BlockedByAsync(observer, holderProcessId, statement, phase.Token);
+                foreach (int pid in blocked)
+                {
+                    if (pid != exclude)
+                    {
+                        return pid;
+                    }
+                }
+
+                if (write.IsCompleted)
+                {
+                    throw new LockWaitNotObservedException(
+                        $"{name}: the {which} write ended and no session that runs \"{statement}\" was blocked by session {holderProcessId}. {Describe(write)}");
+                }
+
+                await Task.Delay(PollInterval, phase.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LockWaitNotObservedException(
+                $"{name}: no session that runs \"{statement}\" was blocked by session {holderProcessId} within {deadline}. {Describe(write)}");
+        }
+    }
+
+    private static async Task<IReadOnlyList<int>> ObserveSecondWriteAsync(
+        LockInterleavingCase interleaving,
+        NpgsqlConnection observer,
+        int firstProcessId,
+        Task<string> write,
+        TimeSpan deadline,
+        CancellationToken cancellationToken)
+    {
+        if (interleaving.SecondStatement is null)
+        {
+            await write.WaitAsync(deadline, cancellationToken);
+            return [];
+        }
+
+        using CancellationTokenSource phase = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        phase.CancelAfter(deadline);
+        try
+        {
+            while (true)
+            {
+                await using (NpgsqlCommand command = new(
+                    "SELECT pg_blocking_pids(pid) FROM pg_stat_activity " +
+                    "WHERE pid <> pg_backend_pid() AND pid <> @first AND datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0 " +
+                    "AND position(@statement::text in query) > 0 ORDER BY pid LIMIT 1",
+                    observer))
+                {
+                    command.Parameters.AddWithValue("first", firstProcessId);
+                    command.Parameters.AddWithValue("statement", interleaving.SecondStatement);
+                    if (await command.ExecuteScalarAsync(phase.Token) is int[] blockers)
+                    {
+                        return blockers;
+                    }
+                }
+
+                if (write.IsCompleted)
+                {
+                    throw new LockWaitNotObservedException(
+                        $"{interleaving.Name}: the second write ended and no session that runs \"{interleaving.SecondStatement}\" was seen blocked. {Describe(write)}");
+                }
+
+                await Task.Delay(PollInterval, phase.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LockWaitNotObservedException(
+                $"{interleaving.Name}: no session that runs \"{interleaving.SecondStatement}\" was seen blocked within {deadline}. {Describe(write)}");
+        }
+    }
+
+    private static async Task<(string? Outcome, Exception? Fault)> SettleAsync(
+        string name,
+        Task<string> write,
+        TimeSpan deadline,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await write.WaitAsync(deadline, cancellationToken), null);
+        }
+        catch (TimeoutException)
+        {
+            throw new LockWaitHarnessException($"{name}: a write did not end within {deadline} after the holder released.");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return (null, exception);
         }
     }
 

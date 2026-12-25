@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
             open = (await producer.ReadRunAsync(run))!;
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => producer.Coordinator.DecideApprovalAsync(
                 open.Run, open.CursorId!.Value, decision with { Grants = new HashSet<string>() }));
-            foreach (var write in new[] { "approval-decision", "terminal-receipt", "terminal-envelope", "documents" })
+            foreach (var write in new[] { "approval-decision", "terminal-receipt", "documents" })
             {
                 producer.Fault.Cut(ExecutionTransaction.Resume, write);
                 await Assert.ThrowsAsync<FixtureFault>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
@@ -49,18 +49,20 @@ public sealed partial class WorkflowCoordinatorTests
 
         var crash = new CrashRequest(schema, open.Run, open.CursorId!.Value, decision.Id,
             TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.PatchEnd), "");
-        foreach (var cut in new[] { "approval-decision", "terminal-receipt", "terminal-envelope", "documents", "BeforeCommit", "AfterCommit" })
+        foreach (var cut in new[] { "approval-decision", "terminal-receipt", "documents", "BeforeCommit", "AfterCommit" })
         {
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
             await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountEmissionReceiptsAsync("relay_state = 0 AND relay_attempts = 0")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountCoordinatorAsync("approval", "payload->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountCoordinatorAsync("run", "(payload->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
-                .IsEqualTo(committed ? 1L : 0L);
+                .IsEqualTo(0L);
         }
 
         await CrashAtAsync(crash with { Cut = "case-commit" }, connection);
+        await Assert.That(await CountEmissionReceiptsAsync("relay_state = 1")).IsEqualTo(1L);
         await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
         await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbeCase).FullName)).IsEqualTo(1L);
         await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(0L);
@@ -95,14 +97,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
         await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(1L);
         await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
+        var relayed = (await documents.Query<ProbeCaseDelivery>().ToListAsync())
+            .Where(delivery => delivery.DeduplicationId is not null).ToArray();
+        await Assert.That(relayed.Length).IsGreaterThanOrEqualTo(1);
+        await Assert.That(relayed.Select(delivery => delivery.DeduplicationId!).Distinct()).IsEquivalentTo([crash.Emission.ToString("N")]);
+        await Assert.That(relayed.Select(delivery => delivery.EmissionId).Distinct()).IsEquivalentTo([crash.Emission]);
 
         Task<long> OutgoingAsync(object payload) => CountAsync("msg.wolverine_outgoing_envelopes", "message_type = $1",
             new Envelope(payload).MessageType!);
 
-        async Task<long> CountEmissionReceiptsAsync()
+        async Task<long> CountEmissionReceiptsAsync(string predicate = "TRUE")
         {
             await using var inspect = NpgsqlDataSource.Create(connection);
-            await using var command = inspect.CreateCommand("SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1");
+            await using var command = inspect.CreateCommand(
+                $"SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND ({predicate})");
             command.Parameters.AddWithValue(schema + "doc");
             return (long)(await command.ExecuteScalarAsync())!;
         }
@@ -163,8 +171,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(upgraded.Documents)).IsEqualTo(0);
     }
 
+    /// <summary>
+    /// The decision commits with its receipt, and no emitter code runs in that transaction (DR-8). The relay then finds that
+    /// the transport serializer differs from the pinned codec: it sends no envelope, and the receipt stays a relay duty.
+    /// </summary>
     [Test]
-    public async Task ATransportCodecMismatchRollsBackTheWinningDecisionAndEnvelope()
+    public async Task ATransportCodecMismatchSendsNoEnvelopeAndKeepsTheReceiptUnsent()
     {
         var schema = "e" + Guid.NewGuid().ToString("N");
         await using var fixture = await StartEmissionFixtureAsync(schema, incompatibleCodec: true);
@@ -172,10 +184,16 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("candidate")), Inputs(DateTimeOffset.UtcNow));
         var open = (await fixture.ReadRunAsync(run))!;
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
-        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
-        await Assert.That((await ReadApprovalAsync(fixture, open.CursorId!.Value))!.DecisionId).IsNull();
-        await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(open.Revision);
-        await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
+        await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision);
+        using var scope = fixture.OpenEffectScope();
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        await scope.ServiceProvider.GetRequiredService<DurableTerminalMessages>().Relay.DrainAsync(timeout.Token);
+        await Assert.That((await ReadApprovalAsync(fixture, open.CursorId!.Value))!.DecisionId).IsEqualTo(decision.Id);
+        await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(1);
+        var pending = await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND relay_state = 0 AND relay_attempts >= 1",
+            schema + "doc");
+        await Assert.That((long)pending!).IsEqualTo(1L);
         var outgoing = await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes");
         await Assert.That((long)outgoing!).IsEqualTo(0L);
     }
@@ -194,6 +212,8 @@ public sealed partial class WorkflowCoordinatorTests
         }
         else
         {
+            using var scope = fixture.OpenEffectScope();
+            await scope.ServiceProvider.GetRequiredService<DurableTerminalMessages>().Relay.StopAsync();
             await fixture.Coordinator.DecideApprovalAsync(request.Run, request.Cursor,
                 new(request.Decision, "maintainer", true, PatchGrants));
         }
@@ -211,6 +231,7 @@ public sealed partial class WorkflowCoordinatorTests
                 store.RegisterTestRecord<ProbePublicationIntent>(static x => x.Id.ToString("N"));
                 store.RegisterTestRecord<ProbeCase>(static x => x.Id.ToString("N"));
                 store.RegisterTestRecord<ProbePublisherDelivery>(static x => x.Id.ToString("N"));
+                store.RegisterTestRecord<ProbeCaseDelivery>(static x => x.Id.ToString("N"));
             },
             configureHost: options =>
             {

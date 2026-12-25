@@ -1,0 +1,1022 @@
+// =============================================================================
+// <copyright file="EmbeddedWorkflowKernelStore.Composition.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text.Json;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Npgsql;
+
+namespace Bifrost.Durable.Workflow;
+
+/// <summary>
+/// The composition protocol of the embedded host (DR-8): children and fork arms start through
+/// <c>start_children_v1</c>, a child or an arm that ends settles on its link or barrier in its own commit, and a
+/// parent is planned from one snapshot when its run-ready row is served.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The host plans every child and arm before the kernel call, with no transaction open: the input of each child, its
+/// first position and its pool. The kernel function makes the ownership decision and inserts the new runs, so the
+/// transition locks one existing run.
+/// </para>
+/// <para>
+/// A child or an arm whose first position is a dispatch is inserted at that dispatch with its staged dispatch. Any
+/// other first position (a wait, a subworkflow, a fork, an end) is inserted with no staged dispatch. The pool that
+/// claims the start row of that run plans the position under the lease and commits it as the first transition of the
+/// run (<see cref="EmbeddedWorkflowKernelService"/>). An arm that ends at its entry is not a run: the join plans it
+/// again from the state of the fork checkpoint, with the same pure walk.
+/// </para>
+/// </remarks>
+internal static partial class EmbeddedWorkflowKernelStore
+{
+    /// <summary>The number of compositions that one transition can fold: a fork whose arms all end at entry, or a child set that is complete.</summary>
+    private const int MaxFoldedCompositions = 64;
+
+    /// <summary>
+    /// Gives the settlement of a run that ends as a child or as a fork arm: the side record that writes its outcome on
+    /// the link or the barrier of its parent in the commit of the end (defect B-2).
+    /// </summary>
+    /// <param name="scope">The scope of the run that ends.</param>
+    /// <param name="status">The final status of the run.</param>
+    /// <returns>The side record, or null for a run that is no child and no arm, or for a status that is not final.</returns>
+    internal static WorkflowKernel.KernelSideRecord? SettlementOf(string scope, string status)
+    {
+        WorkflowKernel.RunEnd? end = status switch
+        {
+            "Succeeded" => WorkflowKernel.RunEnd.Completed,
+            "Failed" or "TimedOut" => WorkflowKernel.RunEnd.Failed,
+            "Cancelled" or "Stopped" => WorkflowKernel.RunEnd.Cancelled,
+            _ => null,
+        };
+        if (end is not { } outcome || !IsCascadingChildOrForkArmScope(scope))
+        {
+            return null;
+        }
+
+        if (TryParseForkArmScope(scope, out _, out Guid barrier, out int armIndex))
+        {
+            return WorkflowKernel.KernelSideRecord.ArmSettled(WorkflowKernel.VisitId.From(barrier), armIndex, outcome);
+        }
+
+        return TryExtractChildCallId(scope) is { } call
+            ? WorkflowKernel.KernelSideRecord.ChildSettled(WorkflowKernel.ChildCallId.From(call), outcome)
+            : null;
+    }
+
+    /// <summary>Reads the outcome word of a link or of an arm outcome row as the edge that the program folds.</summary>
+    internal static EdgeKind OutcomeEdge(string? outcome) => outcome switch
+    {
+        "Completed" or "Success" or "Succeeded" => EdgeKind.Success,
+        "Cancelled" => EdgeKind.Cancelled,
+        _ => EdgeKind.Failure,
+    };
+
+    /// <summary>
+    /// Plans the composition that <paramref name="transition"/> enters. It runs the functions of the program and sends
+    /// nothing to the store, so the caller holds no transaction while it runs (DR-8).
+    /// </summary>
+    /// <param name="activations">The activations of the host.</param>
+    /// <param name="routes">The dispatch routes of the host.</param>
+    /// <param name="terminalMessages">The projection of terminal messages, or null.</param>
+    /// <param name="defaultPool">The pool of the parent wake and of a child that names no pool.</param>
+    /// <param name="expectedRevision">The revision of the parent before the composition transition.</param>
+    /// <param name="runOriginJson">The origin of the parent, which each child keeps.</param>
+    /// <param name="transition">The transition that enters a subworkflow node or a fork. Its side records, such as the ledger entry of the job that led to it, commit with the plan.</param>
+    /// <param name="now">The recorded instant of the plan.</param>
+    /// <param name="composesFromRevision">
+    /// The revision from which the composition command runs, when it is not <paramref name="expectedRevision"/>: an
+    /// input that is applied first moves the run one revision. It only names the ids of the calls and of the wait.
+    /// </param>
+    /// <returns>
+    /// The start of the children, or the transition that follows when the composition starts no run: a fork whose arms
+    /// all end at entry, or a child set that is complete at once. Null when the program does not hold the node.
+    /// </returns>
+    internal static KernelCompositionPlan? PlanKernelComposition(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        DurableTerminalMessages? terminalMessages,
+        string defaultPool,
+        int expectedRevision,
+        string? runOriginJson,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        DateTimeOffset now,
+        int? composesFromRevision = null)
+    {
+        var current = transition;
+        int idRevision = checked((composesFromRevision ?? expectedRevision) + 1);
+        List<WorkflowKernel.KernelSideRecord>? carried = transition.SideRecords is { Count: > 0 } incoming ? [.. incoming] : null;
+        List<IOutboxFlushHandle>? wakes = null;
+        for (int hop = 0; hop < MaxFoldedCompositions; hop++)
+        {
+            if (!EntersComposition(current))
+            {
+                if (carried is { Count: > 0 } && !ReferenceEquals(current, transition))
+                {
+                    current.Carry(carried);
+                }
+
+                return new KernelCompositionPlan.Folded(current, wakes ?? []);
+            }
+
+            var parent = DurableCoordinator.CreateKernelExecutionStatic(activations, current.RunIdentity, runOriginJson, now);
+            if (parent is null || !parent.Table.Nodes.TryGetValue(current.NextNode!, out var node))
+            {
+                return null;
+            }
+
+            using var hopBudget = DurableCoordinator.BeginTransitionBudget(parent.Bindings);
+
+            if (current.WaitKind == KernelWaitKind.Subworkflow)
+            {
+                if (node.Subworkflow is not { } link)
+                {
+                    return null;
+                }
+
+                if (link.MaxOutstanding is { } limit)
+                {
+                    var set = PlanKernelChildSet(
+                        activations, routes, defaultPool, parent, current.RunIdentity, expectedRevision, idRevision, current.NextNode!, link, limit,
+                        current.StateElement, current.LoopIterations, runOriginJson, [], consumed: null, now);
+                    if (set is null)
+                    {
+                        return null;
+                    }
+
+                    if (set is KernelCompositionPlan.Folded next)
+                    {
+                        current = next.Transition;
+                        continue;
+                    }
+
+                    return Carrying(set, carried, wakes);
+                }
+
+                Guid call = DurableCoordinator.ChildCallId(current.RunIdentity, idRevision, current.NextNode!);
+                JsonElement input = parent.Bindings.Invoke(link.Input, [current.StateElement]).Clone();
+                if (input.ValueKind == JsonValueKind.Undefined)
+                {
+                    throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
+                }
+
+                var child = PlanKernelChild(activations, routes, defaultPool, current.RunIdentity, link.Workflow, call, itemKey: null, input, runOriginJson, now);
+                if (child is null)
+                {
+                    return null;
+                }
+
+                return Carrying(
+                    new KernelCompositionPlan.Start(
+                        WorkflowKernel.Composition.Children(WorkflowKernel.VisitId.From(call)),
+                        current.NextNode!,
+                        current.StateJson,
+                        current.LoopsJson,
+                        [child.Value.Run],
+                        child.Value.FirstIntent,
+                        Consumed: null,
+                        MembersJson: null,
+                        parent.Activation.Manifest),
+                    carried,
+                    wakes);
+            }
+
+            var fork = DurableCoordinator.FindCachedFork(parent.Table, current.NextNode!)
+                ?? throw new InvalidOperationException("The fork does not have a compiled all-terminal join.");
+            if (fork.Arms.Length > 32)
+            {
+                throw new InvalidOperationException("A durable fork supports at most 32 declared arms.");
+            }
+
+            Guid barrier = current.PreparedInvocationId ?? Guid.CreateVersion7();
+            var arms = new List<WorkflowKernel.ChildRunStart>(fork.Arms.Length);
+            var states = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
+            DispatchIntent? firstIntent = null;
+            for (int index = 0; index < fork.Arms.Length; index++)
+            {
+                var resolved = DurableCoordinator.ResolveKernelCursorStatic(parent, fork.Arms[index].Entry, current.StateElement, current.LoopIterations);
+                if (EndsAtEntry(resolved.Node, fork.Join))
+                {
+                    states.Add(new WorkflowForkArmState(
+                        fork.Arms[index].Label, resolved.State, resolved.Iterations, resolved.Node, Cursor: null, Invocation: null, "succeeded", resolved.End));
+                    if (resolved.End is { } end
+                        && ProjectKernelArmMessage(terminalMessages, parent, current.RunIdentity, expectedRevision + 1, resolved.State, current.LoopIterations, end, fork.Arms[index].Label) is { } message)
+                    {
+                        (carried ??= []).Add(message.Record);
+                        (wakes ??= []).Add(message.Wake);
+                    }
+
+                    continue;
+                }
+
+                string scope = string.Create(CultureInfo.InvariantCulture, $"{current.RunIdentity.Scope}{ForkScopeMarker}{barrier:N}:{index}");
+                var armIdentity = current.RunIdentity with { Scope = scope, Generation = 1 };
+                var armExecution = DurableCoordinator.CreateKernelExecutionStatic(activations, armIdentity, runOriginJson, now);
+                var first = armExecution is null
+                    ? null
+                    : DurableCoordinator.PlanResolvedKernelCursorStatic(armExecution, routes, 0, armIdentity, resolved.Node, resolved.State, resolved.Iterations, now);
+                if (first is null)
+                {
+                    return null;
+                }
+
+                firstIntent ??= first.NextIntent;
+                arms.Add(PositionOf(
+                    WorkflowKernel.ChildRunStart.Arm(
+                        KeyOf(armIdentity),
+                        WorkflowRunDocument.Key(armIdentity),
+                        index,
+                        WorkflowKernel.InvocationId.From(first.HasDispatch ? first.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7()),
+                        armIdentity.ActivationId ?? string.Empty,
+                        armIdentity.GraphDigest,
+                        first.StateJson),
+                    first,
+                    defaultPool,
+                    runOriginJson));
+            }
+
+            if (arms.Count > 0)
+            {
+                return Carrying(
+                    new KernelCompositionPlan.Start(
+                        WorkflowKernel.Composition.Fork(WorkflowKernel.VisitId.From(barrier), fork.Join),
+                        current.NextNode!,
+                        current.StateJson,
+                        current.LoopsJson,
+                        arms,
+                        firstIntent,
+                        Consumed: null,
+                        MembersJson: null,
+                        parent.Activation.Manifest),
+                    carried,
+                    wakes);
+            }
+
+            JsonElement merged = DurableCoordinator.InvokeJoinMerge(
+                parent.Bindings, parent.Table.Nodes[fork.Join].Function!, current.StateElement, states.MoveToImmutable());
+            var afterJoin = DurableCoordinator.ResolveKernelCursorStatic(
+                parent, parent.Table.FindEdge(fork.Join, EdgeKind.Next)?.Target, merged, current.LoopIterations, stateAlreadyCloned: true);
+            var joined = DurableCoordinator.PlanResolvedKernelCursorStatic(
+                parent, routes, expectedRevision, current.RunIdentity, afterJoin.Node, afterJoin.State, afterJoin.Iterations, now,
+                terminalEndNode: afterJoin.End);
+            if (joined is null)
+            {
+                return null;
+            }
+
+            current = joined;
+        }
+
+        throw new InvalidOperationException("One transition folded more compositions than the limit allows.");
+    }
+
+    /// <summary>
+    /// Sends the planned start of children or arms: one exchange that commits the state of the parent, its links or
+    /// its barrier, the new runs and their start queue rows.
+    /// </summary>
+    /// <param name="kernel">The kernel that sends the call.</param>
+    /// <param name="dataSource">The store, which records the activation of the children one time, or null in a caller transaction.</param>
+    /// <param name="serviceSchema">The service schema of the host.</param>
+    /// <param name="pool">The pool of the parent wake.</param>
+    /// <param name="tenant">The tenant.</param>
+    /// <param name="run">The parent run.</param>
+    /// <param name="expectedRevision">The revision of the parent before the transition.</param>
+    /// <param name="claim">The step lease of the parent, or null for a parent that holds no lease.</param>
+    /// <param name="plan">The planned start.</param>
+    /// <param name="callerTransaction">The transaction of a caller that owns the commit, or null.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <param name="waitForLock">False gives a result that is not applied at once when the parent is locked.</param>
+    /// <returns>
+    /// The applied outcome with one pool hint for each pool of a new run, or an outcome that is not applied. An outcome
+    /// that is not applied has <c>QueuedDispatch</c> true when the parent was locked, so the caller can send the same
+    /// start again.
+    /// </returns>
+    internal static async Task<KernelAppliedTransitionOutcome> StartKernelChildrenAsync(
+        WorkflowKernel kernel,
+        NpgsqlDataSource? dataSource,
+        string serviceSchema,
+        string pool,
+        string tenant,
+        WorkflowKernel.Run run,
+        int expectedRevision,
+        WorkflowKernel.StepLeaseClaim? claim,
+        KernelCompositionPlan.Start plan,
+        NpgsqlTransaction? callerTransaction,
+        CancellationToken cancellationToken,
+        bool waitForLock = true)
+    {
+        if (callerTransaction is { Connection: { } callerConnection })
+        {
+            await EnsureKernelActivationRecordedAsync(null, callerConnection, callerTransaction, serviceSchema, plan.Activation, cancellationToken);
+        }
+        else if (dataSource is not null)
+        {
+            await EnsureKernelActivationRecordedAsync(dataSource, serviceSchema, plan.Activation, cancellationToken);
+        }
+
+        var result = await kernel.StartChildrenAsync(
+            new WorkflowKernel.ChildrenStart
+            {
+                Parent = KeyOf(tenant, run),
+                Generation = WorkflowKernel.RunGeneration.From(run.Generation),
+                Revision = expectedRevision == 0 ? WorkflowKernel.RunRevision.Seeded : WorkflowKernel.RunRevision.From(expectedRevision),
+                Claim = claim,
+                Composition = plan.Composition,
+                Node = plan.Node,
+                StateJson = plan.StateJson,
+                LoopsJson = plan.LoopsJson,
+                StagedJson = JsonSerializer.Serialize(
+                    new EmbeddedKernelStagedDispatch(plan.Composition.Visit.Value), DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch),
+                Pool = pool,
+                Children = plan.Runs,
+                Consumed = plan.Consumed,
+                MembersJson = plan.MembersJson,
+                SideRecords = plan.SideRecords,
+                WaitForLock = waitForLock,
+                CallerTransaction = callerTransaction,
+            },
+            cancellationToken);
+        bool applied = result.Match(
+            applied: static _ => true,
+            stale: static _ => false,
+            busy: static _ => false,
+            conflict: static _ => false,
+            notFound: static _ => false,
+            superseded: static _ => false,
+            terminal: static _ => false,
+            invalid: static invalid => throw new InvalidOperationException("The kernel refused the start of the children: " + invalid.Reason));
+        if (!applied)
+        {
+            return new KernelAppliedTransitionOutcome(false, null, null, null, result.Code == WorkflowKernel.WaitInputCode.Busy);
+        }
+
+        var hints = new List<KernelPoolNotification>();
+        foreach (var child in plan.Runs)
+        {
+            string childPool = child.Pool ?? pool;
+            if (!hints.Exists(hint => string.Equals(hint.Pool, childPool, StringComparison.Ordinal)))
+            {
+                hints.Add(new KernelPoolNotification(childPool, QueuedDispatch: true));
+            }
+        }
+
+        if (plan.Consumed is not null)
+        {
+            hints.Add(new KernelPoolNotification(pool, QueuedDispatch: false, ScheduledWakeAtUtc: DateTimeOffset.UnixEpoch));
+        }
+
+        return new KernelAppliedTransitionOutcome(true, plan.FirstIntent, pool, null, false, hints);
+    }
+
+    /// <summary>
+    /// Plans the wake of a parent that waits for children or for a join, from the one snapshot
+    /// <paramref name="view"/>. It sends nothing to the store.
+    /// </summary>
+    /// <param name="host">The services of the host.</param>
+    /// <param name="identity">The parent run.</param>
+    /// <param name="view">The snapshot: the state of the parent, its visit, the children or the arms, and the ledger entries.</param>
+    /// <param name="deriveEntryArms">False drops the arms that ended at entry. Only the broken control of a test passes false.</param>
+    /// <returns>The plan: an input with its transition, a refill of a child set, a rollback, or a probe when nothing is ready.</returns>
+    internal static KernelParentWake PlanKernelParentWake(
+        KernelWaitHost host,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        bool deriveEntryArms = true)
+    {
+        var key = KeyOf(identity);
+        if (view.Visit is not { } visitId || view.Node is not { } node || view.StateJson is null)
+        {
+            return new KernelParentWake.Nothing();
+        }
+
+        var visit = WorkflowKernel.VisitId.From(visitId);
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(host.Activations, identity, view.OriginJson, view.Now);
+        if (execution is null || !execution.Table.Nodes.TryGetValue(node, out var definition))
+        {
+            return new KernelParentWake.Nothing();
+        }
+
+        using var wakeBudget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
+        JsonElement state = ParseState(view.StateJson);
+        var loops = ParseLoops(view.LoopsJson);
+        bool openLedger = view.Ledger.Any(static entry => !entry.RolledBack);
+        if (view.VisitKind == WorkflowKernel.WaitKindFork)
+        {
+            if (view.VisitStatus == "Pending" || DurableCoordinator.FindCachedFork(execution.Table, node) is not { } fork)
+            {
+                return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
+            }
+
+            var arms = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
+            bool failed = false;
+            for (int index = 0; index < fork.Arms.Length; index++)
+            {
+                var settled = view.Arms.FirstOrDefault(arm => arm.ArmIndex == index);
+                if (settled is { StateJson: { } armState })
+                {
+                    var edge = OutcomeEdge(settled.Outcome);
+                    failed |= edge == EdgeKind.Failure;
+                    arms.Add(new WorkflowForkArmState(
+                        fork.Arms[index].Label, ParseState(armState), loops, Node: null, Cursor: null, Invocation: null, DurableCoordinator.OutcomeName(edge)));
+                    continue;
+                }
+
+                if (!deriveEntryArms)
+                {
+                    continue;
+                }
+
+                var resolved = DurableCoordinator.ResolveKernelCursorStatic(execution, fork.Arms[index].Entry, state, loops);
+                if (!EndsAtEntry(resolved.Node, fork.Join))
+                {
+                    return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
+                }
+
+                arms.Add(new WorkflowForkArmState(
+                    fork.Arms[index].Label, resolved.State, resolved.Iterations, resolved.Node, Cursor: null, Invocation: null, "succeeded", resolved.End));
+            }
+
+            if (view.VisitStatus == "Quiescing" || (failed && openLedger))
+            {
+                return new KernelParentWake.Rollback(
+                    visit,
+                    node,
+                    failed ? "unhandled-fork-arm-failure" : "fork-quiesced-rollback",
+                    failed ? "Failed" : "Cancelled",
+                    Fork: true);
+            }
+
+            JsonElement merged = DurableCoordinator.InvokeJoinMerge(execution.Bindings, execution.Table.Nodes[fork.Join].Function!, state, arms.ToImmutable());
+            var afterJoin = DurableCoordinator.ResolveKernelCursorStatic(
+                execution, execution.Table.FindEdge(fork.Join, EdgeKind.Next)?.Target, merged, loops, stateAlreadyCloned: true);
+            var joined = DurableCoordinator.PlanResolvedKernelCursorStatic(
+                execution, host.Routes, view.Revision, identity, afterJoin.Node, afterJoin.State, afterJoin.Iterations, view.Now,
+                terminalEndNode: afterJoin.End);
+            return joined is null
+                ? new KernelParentWake.Nothing()
+                : new KernelParentWake.Input(WorkflowKernel.WaitInput.JoinWake(key, visit), joined);
+        }
+
+        if (view.VisitKind != WorkflowKernel.WaitKindChildren || definition.Subworkflow is not { } link)
+        {
+            return new KernelParentWake.Nothing();
+        }
+
+        var winner = view.Children.FirstOrDefault(static child => child is { Outcome: not null, StateJson: not null, CanWin: true });
+        if (winner is null)
+        {
+            return new KernelParentWake.Probe(WorkflowKernel.WaitInput.ChildWake(key, visit, call: null));
+        }
+
+        var outcome = OutcomeEdge(winner.Outcome);
+        JsonElement childState = ParseState(winner.StateJson);
+        if (link.MaxOutstanding is { } limit)
+        {
+            if (winner.ItemKey is not { } winnerKey)
+            {
+                return new KernelParentWake.Nothing();
+            }
+
+            JsonElement folded = ChildSelectionRules.Fold(execution.Bindings, link, state, new(winnerKey, winner.Call.Value, outcome, childState)).Clone();
+            KernelChildMemberRecord[] retained =
+            [
+                .. view.Children
+                    .Where(child => child.Call != winner.Call && child.ItemKey is not null)
+                    .Select(static child => new KernelChildMemberRecord(child.ItemKey!, child.Call.Value)),
+            ];
+            var set = PlanKernelChildSet(
+                host.Activations, host.Routes, host.Pool, execution, identity, view.Revision, checked(view.Revision + 1), node, link, limit, folded,
+                loops, view.OriginJson, retained, winner.Call, view.Now);
+            return set switch
+            {
+                KernelCompositionPlan.Start refill => new KernelParentWake.Refill(refill),
+                KernelCompositionPlan.Folded after => new KernelParentWake.Input(WorkflowKernel.WaitInput.ChildWake(key, visit, winner.Call), after.Transition),
+                _ => new KernelParentWake.Nothing(),
+            };
+        }
+
+        DurableCoordinator.EmbeddedKernelTransition? next;
+        if (outcome == EdgeKind.Success)
+        {
+            JsonElement folded = execution.Walker.FoldChild(link, state, winner.Call.Value, outcome, childState);
+            var resolved = DurableCoordinator.ResolveKernelCursorStatic(
+                execution, execution.Table.FindEdge(node, EdgeKind.Next)?.Target, folded, loops, stateAlreadyCloned: true);
+            next = DurableCoordinator.PlanResolvedKernelCursorStatic(
+                execution, host.Routes, view.Revision, identity, resolved.Node, resolved.State, resolved.Iterations, view.Now,
+                terminalEndNode: resolved.End, terminalChildCall: winner.Call.Value);
+        }
+        else if (outcome == EdgeKind.Failure && openLedger)
+        {
+            return new KernelParentWake.Rollback(visit, node, "subworkflow-failed", "Failed", Fork: false);
+        }
+        else
+        {
+            next = DurableCoordinator.PlanResolvedKernelCursorStatic(
+                execution, host.Routes, view.Revision, identity, nodeKey: null, state, loops, view.Now,
+                terminalStatusWhenNull: outcome == EdgeKind.Cancelled ? "Cancelled" : "Failed");
+        }
+
+        return next is null
+            ? new KernelParentWake.Nothing()
+            : new KernelParentWake.Input(WorkflowKernel.WaitInput.ChildWake(key, visit, winner.Call), next);
+    }
+
+    /// <summary>
+    /// Serves the run-ready row of a parent that waits for children or for a join: one snapshot is planned through the
+    /// one planner, and the result is applied as one wait input or as one refill of a child set.
+    /// </summary>
+    /// <remarks>
+    /// A locked parent gives <c>Busy</c>. The host sends the same proposal again, with no new read and no new decision
+    /// (DR-7, rule 2). If the host stops first, the claim of the run-ready row ends and another host of the pool serves
+    /// it. When nothing is ready, the host sends the wake with no proposal, and the function computes the queue row
+    /// again.
+    /// </remarks>
+    internal static async Task ApplyKernelParentWakeAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        CancellationToken cancellationToken)
+    {
+        var wake = PlanKernelParentWakeOrReview(host, identity, view);
+        TimeSpan pause = TimeSpan.FromMilliseconds(2);
+        for (int attempt = 0; attempt < 12; attempt++)
+        {
+            WorkflowKernel.WaitInputCode code;
+            switch (wake)
+            {
+                case KernelParentWake.Input input:
+                    var outcome = await ApplyKernelInputAsync(
+                        host, tenant, run, input.Wake, view.Revision, view.OriginJson, input.Transition, cancellationToken, waitForLock: false);
+                    if (outcome.Applied)
+                    {
+                        await CompleteKernelWaitCommitAsync(host, tenant, run, outcome, cancellationToken);
+                        if (AppliedOf(outcome.Result) is { BufferedSignal: { } buffered } applied && input.Transition.NextNode is { } nextNode)
+                        {
+                            await ConsumeBufferedKernelSignalsAsync(
+                                host, tenant, run, identity, applied.Revision.Value, nextNode, input.Transition.StateElement,
+                                input.Transition.LoopIterations, view.OriginJson, buffered, applied.Now, cancellationToken);
+                        }
+
+                        return;
+                    }
+
+                    code = outcome.Code;
+                    break;
+                case KernelParentWake.Refill refill:
+                    var started = await StartKernelChildrenAsync(
+                        host.Kernel, host.DataSource, host.ServiceSchema, host.Pool, tenant, run, view.Revision, claim: null, refill.Start,
+                        callerTransaction: null, cancellationToken, waitForLock: false);
+                    if (started.Applied)
+                    {
+                        NotifyKernelAfterTransitionCommit(host.Service, started);
+                        return;
+                    }
+
+                    if (!started.QueuedDispatch)
+                    {
+                        return;
+                    }
+
+                    code = WorkflowKernel.WaitInputCode.Busy;
+                    break;
+                case KernelParentWake.Rollback rollback:
+                    code = await BeginKernelRollbackAtWakeAsync(host, tenant, run, identity, view, rollback, cancellationToken);
+                    if (code == WorkflowKernel.WaitInputCode.Applied)
+                    {
+                        return;
+                    }
+
+                    break;
+                case KernelParentWake.Review review:
+                    var reviewed = (await host.Kernel.ApplyWaitInputsAsync(
+                        [review.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken))[0];
+                    code = reviewed.Code;
+                    if (code == WorkflowKernel.WaitInputCode.Applied)
+                    {
+                        return;
+                    }
+
+                    break;
+                case KernelParentWake.Probe probe:
+                    _ = await host.Kernel.ApplyWaitInputsAsync([probe.Wake], host.Options(host.Pool, waitForLock: false), cancellationToken);
+                    return;
+                default:
+                    return;
+            }
+
+            if (code != WorkflowKernel.WaitInputCode.Busy)
+            {
+                return;
+            }
+
+            await Task.Delay(pause, cancellationToken);
+            pause = pause < TimeSpan.FromMilliseconds(256) ? pause * 2 : pause;
+        }
+    }
+
+    /// <summary>
+    /// Plans the wake of a parent, and turns a plan that fails into a move to review. A selection of a child set that
+    /// breaks the selection rules, an expression that the evaluator refuses, or a function of the program that throws
+    /// fails the same way on every serve of the run-ready row, so the host does not plan it again: the parent goes to
+    /// review with the evidence of the failure, in the commit of the wake input (DR-5). The plan reads no store, so each
+    /// exception other than a cancellation is such a failure.
+    /// </summary>
+    internal static KernelParentWake PlanKernelParentWakeOrReview(KernelWaitHost host, WorkflowRunIdentity identity, WorkflowKernel.RunSnapshot view)
+    {
+        try
+        {
+            return PlanKernelParentWake(host, identity, view);
+        }
+        catch (Exception failure) when (failure is not OperationCanceledException
+            && view is { Visit: { } visit, Node: { } node, StateJson: { } stateJson })
+        {
+            bool join = view.VisitKind == WorkflowKernel.WaitKindFork;
+            var key = KeyOf(identity);
+            var proposal = new WorkflowKernel.WaitProposal(
+                WorkflowKernel.RunRevision.From(view.Revision),
+                WorkflowKernel.WaitSuccessor.Review(WorkflowKernel.DecisionFailure.Of(
+                    failure,
+                    join ? WorkflowKernel.DecisionInputKind.Arm : WorkflowKernel.DecisionInputKind.Child,
+                    node,
+                    visit.ToString("D"))),
+                stateJson)
+            {
+                LoopsJson = string.IsNullOrEmpty(view.LoopsJson) ? "{}" : view.LoopsJson,
+            };
+            var wake = join
+                ? WorkflowKernel.WaitInput.JoinWake(key, WorkflowKernel.VisitId.From(visit), proposal)
+                : WorkflowKernel.WaitInput.ChildWake(key, WorkflowKernel.VisitId.From(visit), call: null, proposal);
+            return new KernelParentWake.Review(wake);
+        }
+    }
+
+    /// <summary>
+    /// Starts the rollback of a parent whose child or fork arm failed while the parent has ledger entries that are not
+    /// rolled back, or whose fork an operator rollback waits for.
+    /// </summary>
+    /// <remarks>
+    /// The decision and the first rollback step are planned from the one snapshot of the wake, with no transaction
+    /// open: the synchronous compensations run on the state of the snapshot. The step commits as one call of
+    /// <c>commit_transition_v1</c>, which closes the link or the barrier of the parent in the same commit. The ledger
+    /// entries come from the snapshot, newest first, in the order that the rollback readers use.
+    /// </remarks>
+    /// <returns>The result code of the call, so the wake can send the same plan again when the parent is busy.</returns>
+    private static async Task<WorkflowKernel.WaitInputCode> BeginKernelRollbackAtWakeAsync(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowRunIdentity identity,
+        WorkflowKernel.RunSnapshot view,
+        KernelParentWake.Rollback rollback,
+        CancellationToken cancellationToken)
+    {
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(host.Activations, identity, view.OriginJson, view.Now);
+        if (execution is null)
+        {
+            return WorkflowKernel.WaitInputCode.NotFound;
+        }
+
+        KernelLedgerItem[] pending =
+        [
+            .. view.Ledger
+                .Where(static entry => !entry.RolledBack)
+                .OrderByDescending(static entry => entry.RecordedAt)
+                .ThenByDescending(static entry => entry.ArmIndex ?? int.MinValue)
+                .ThenByDescending(static entry => entry.StepOrdinal)
+                .Select(static entry => new KernelLedgerItem(entry.StepOrdinal, entry.Node, entry.Invocation, entry.EffectId, entry.RunId)),
+        ];
+        var recorded = view.VisitStatus == "Quiescing"
+            ? await ReadRecordedKernelRollbackAsync(host.DataSource, tenant, run, cancellationToken)
+            : null;
+        var step = PlanKernelRollbackStep(
+            execution, host.Routes, host.Pool, identity, view.Revision, ParseState(view.StateJson), ParseLoops(view.LoopsJson), pending,
+            recorded ?? new KernelRollbackIdentity(Guid.CreateVersion7(), null, rollback.Reason, rollback.FinalOutcome), view.Now);
+        var unwound = await CommitKernelTransitionAsync(
+            host.Kernel,
+            host.Pool,
+            tenant,
+            run,
+            view.Revision,
+            claim: null,
+            step.Transition,
+            step.Marks,
+            callerTransaction: null,
+            cancellationToken,
+            rollback: step.Row,
+            close: rollback.Fork ? WorkflowKernel.ParentVisitClose.Barrier(rollback.Visit) : WorkflowKernel.ParentVisitClose.ChildLink(rollback.Visit),
+            retryDelay: step.RetryDelay);
+        if (!unwound.Applied)
+        {
+            return unwound.QueuedDispatch ? WorkflowKernel.WaitInputCode.Busy : WorkflowKernel.WaitInputCode.Stale;
+        }
+
+        NotifyKernelAfterTransitionCommit(host.Service, unwound);
+        if (step.Transition.NextNode is null && IsCascadingChildOrForkArmScope(run.Scope))
+        {
+            host.Service?.HintParentWake();
+        }
+
+        return WorkflowKernel.WaitInputCode.Applied;
+    }
+
+    /// <summary>
+    /// Reads the rollback that an operator recorded for a run whose fork quiesces, with no lock. The join wake continues
+    /// that rollback with its id, actor, reason and final status.
+    /// </summary>
+    private static async Task<KernelRollbackIdentity?> ReadRecordedKernelRollbackAsync(
+        NpgsqlDataSource dataSource, string tenant, WorkflowKernel.Run run, CancellationToken cancellationToken)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            """
+            SELECT rb.rollback_id, rb.actor, rb.reason, rb.final_outcome
+            FROM bifrost_server.workflow_rollback AS rb
+            JOIN bifrost_server.workflow_run AS wr ON wr.run_id = rb.run_id
+            WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
+            """);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(run.WorkflowName);
+        cmd.Parameters.AddWithValue(run.WorkflowVersion);
+        cmd.Parameters.AddWithValue(run.Scope);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new KernelRollbackIdentity(
+            reader.GetGuid(0),
+            await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetString(1),
+            reader.GetString(2),
+            reader.GetString(3));
+    }
+
+    /// <summary>Tells whether a planned transition enters a subworkflow node or a fork.</summary>
+    internal static bool EntersComposition(DurableCoordinator.EmbeddedKernelTransition transition) =>
+        transition is { WaitKind: KernelWaitKind.Subworkflow or KernelWaitKind.Fork, NextNode: not null, HasDispatch: false };
+
+    private static bool EndsAtEntry(string? node, string join) => node is null || string.Equals(node, join, StringComparison.Ordinal);
+
+    private static KernelCompositionPlan Carrying(
+        KernelCompositionPlan plan, List<WorkflowKernel.KernelSideRecord>? carried, List<IOutboxFlushHandle>? wakes) =>
+        plan is KernelCompositionPlan.Start start && (carried is { Count: > 0 } || wakes is { Count: > 0 })
+            ? start with { SideRecords = carried ?? [], Wakes = wakes ?? [] }
+            : plan;
+
+    /// <summary>
+    /// Plans one registration of a child set: the selection of the program from <paramref name="state"/> and the
+    /// members that the set keeps, then the members that it starts.
+    /// </summary>
+    /// <returns>The start, or the transition after the set when the selection is complete, or null.</returns>
+    private static KernelCompositionPlan? PlanKernelChildSet(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        DurableCoordinator.CoordinatorExecution parent,
+        WorkflowRunIdentity parentIdentity,
+        int expectedRevision,
+        int idRevision,
+        string node,
+        SubworkflowDefinition link,
+        int limit,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        string? runOriginJson,
+        IReadOnlyList<KernelChildMemberRecord> retained,
+        WorkflowKernel.ChildCallId? consumed,
+        DateTimeOffset now)
+    {
+        var selection = ChildSelectionRules.Read(parent.Bindings.Invoke(link.Input, [state]), retained.Select(static member => member.Key), limit);
+        if (selection.Complete)
+        {
+            var resolved = DurableCoordinator.ResolveKernelCursorStatic(
+                parent, parent.Table.FindEdge(node, EdgeKind.Next)?.Target, state, loops, stateAlreadyCloned: true);
+            var after = DurableCoordinator.PlanResolvedKernelCursorStatic(
+                parent, routes, expectedRevision, parentIdentity, resolved.Node, resolved.State, resolved.Iterations, now, terminalEndNode: resolved.End);
+            return after is null ? null : new KernelCompositionPlan.Folded(after, []);
+        }
+
+        Guid wait = DurableCoordinator.ChildCallId(parentIdentity, idRevision, node);
+        var members = new List<KernelChildMemberRecord>(retained.Count + selection.Starts.Length);
+        members.AddRange(retained);
+        var runs = new List<WorkflowKernel.ChildRunStart>(selection.Starts.Length);
+        DispatchIntent? firstIntent = null;
+        foreach (var start in selection.Starts)
+        {
+            Guid call = ChildSelectionRules.Id(wait, start.Key);
+            members.Add(new KernelChildMemberRecord(start.Key, call));
+            var child = PlanKernelChild(activations, routes, defaultPool, parentIdentity, link.Workflow, call, start.Key, start.Input.Clone(), runOriginJson, now);
+            if (child is null)
+            {
+                return null;
+            }
+
+            firstIntent ??= child.Value.FirstIntent;
+            runs.Add(child.Value.Run);
+        }
+
+        var eligibleKeys = selection.Eligible.ToHashSet(StringComparer.Ordinal);
+        WorkflowKernel.ChildCallId[] eligible =
+        [
+            .. members.Where(member => eligibleKeys.Contains(member.Key)).Select(static member => WorkflowKernel.ChildCallId.From(member.CallId)),
+        ];
+        string loopsJson = loops.IsEmpty
+            ? "{}"
+            : JsonSerializer.Serialize(loops, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32);
+        return new KernelCompositionPlan.Start(
+            WorkflowKernel.Composition.Children(WorkflowKernel.VisitId.From(wait), eligible),
+            node,
+            state.GetRawText(),
+            loopsJson,
+            runs,
+            firstIntent,
+            consumed,
+            JsonSerializer.Serialize([.. members], DurableDefaultJsonContext.Default.KernelChildMemberRecordArray),
+            parent.Activation.Manifest);
+    }
+
+    /// <summary>Plans one child: its run, its first position and its pool.</summary>
+    private static (WorkflowKernel.ChildRunStart Run, DispatchIntent? FirstIntent)? PlanKernelChild(
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        string defaultPool,
+        WorkflowRunIdentity parentIdentity,
+        VersionedKey workflow,
+        Guid call,
+        string? itemKey,
+        JsonElement input,
+        string? runOriginJson,
+        DateTimeOffset now)
+    {
+        var identity = parentIdentity with
+        {
+            Scope = $"{DurableCoordinator.ChildScopePrefix}{call:N}",
+            Generation = 1,
+            Workflow = workflow,
+        };
+        var execution = DurableCoordinator.CreateKernelExecutionStatic(activations, identity, runOriginJson, now);
+        if (execution is null)
+        {
+            return null;
+        }
+
+        var resolved = DurableCoordinator.ResolveKernelCursorStatic(
+            execution, execution.Table.Entry, input, ImmutableDictionary<string, int>.Empty, stateAlreadyCloned: true);
+        var first = DurableCoordinator.PlanResolvedKernelCursorStatic(
+            execution, routes, 0, identity, resolved.Node, resolved.State, resolved.Iterations, now,
+            terminalEndNode: resolved.End, terminalChildCall: call);
+        if (first is null)
+        {
+            return null;
+        }
+
+        var run = WorkflowKernel.ChildRunStart.Child(
+            KeyOf(identity),
+            WorkflowRunDocument.Key(identity),
+            WorkflowKernel.ChildCallId.From(call),
+            WorkflowKernel.InvocationId.From(first.HasDispatch ? first.PreparedInvocationId ?? Guid.CreateVersion7() : Guid.CreateVersion7()),
+            identity.ActivationId ?? string.Empty,
+            identity.GraphDigest,
+            first.NextNode is null ? input.GetRawText() : first.StateJson,
+            itemKey) with
+        {
+            StateSchema = execution.Table.StateSchema,
+        };
+        return (PositionOf(run, first, defaultPool, runOriginJson), first.NextIntent);
+    }
+
+    /// <summary>
+    /// Gives a new run its first position. A dispatch has its node, its effect scope and its staged dispatch, as a
+    /// start through the lane has. Any other position has the node alone, and a run that ends at entry has no node:
+    /// the pool that claims the run plans that position under the lease.
+    /// </summary>
+    private static WorkflowKernel.ChildRunStart PositionOf(
+        WorkflowKernel.ChildRunStart run, DurableCoordinator.EmbeddedKernelTransition first, string defaultPool, string? runOriginJson)
+    {
+        bool dispatch = first.HasDispatch && first.NextNode is not null;
+        return run with
+        {
+            Node = first.NextNode,
+            EffectScope = dispatch ? run.Invocation.Value.ToString("N") : null,
+            StagedJson = dispatch && !string.IsNullOrEmpty(first.StagedJson) ? first.StagedJson : null,
+            LoopsJson = first.NextNode is null ? null : first.LoopsJson,
+            OriginJson = runOriginJson,
+            Pool = dispatch ? first.TargetPool ?? defaultPool : defaultPool,
+        };
+    }
+
+    /// <summary>Projects the terminal message of an arm that ends at entry at an emitting end node, before the kernel call.</summary>
+    private static (WorkflowKernel.KernelSideRecord Record, IOutboxFlushHandle Wake)? ProjectKernelArmMessage(
+        DurableTerminalMessages? terminalMessages,
+        DurableCoordinator.CoordinatorExecution execution,
+        WorkflowRunIdentity identity,
+        int committedRevision,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        string end,
+        string arm)
+    {
+        if (terminalMessages is null
+            || !execution.Table.Nodes.TryGetValue(end, out var definition)
+            || definition.Emit is not { } emission)
+        {
+            return null;
+        }
+
+        var arrival = BuildKernelTerminalArrival(
+            execution, identity, committedRevision, state, loops, end, terminalApproval: null, terminalApprovalGrant: null, terminalDispatch: null,
+            terminalChildCall: null, arm: arm);
+        var message = terminalMessages.ProjectKernelMessage(execution.Activation, execution.Bindings, emission, arrival);
+        return (message.Record, message.Wake);
+    }
+
+    private static async Task EnsureKernelActivationRecordedAsync(
+        NpgsqlDataSource dataSource, string serviceSchema, ActivationManifest manifest, CancellationToken cancellationToken)
+    {
+        if (RecordedKernelActivations.TryGetValue(dataSource, out var confirmed) && confirmed.ContainsKey((serviceSchema, manifest.Identity)))
+        {
+            return;
+        }
+
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await EnsureKernelActivationRecordedAsync(dataSource, conn, null, serviceSchema, manifest, cancellationToken);
+    }
+
+    /// <summary>
+    /// The plan of a composition: the start of its children or arms, or the transition that follows a composition that
+    /// starts no run. The set is closed.
+    /// </summary>
+    internal abstract record KernelCompositionPlan
+    {
+        private KernelCompositionPlan()
+        {
+        }
+
+        /// <summary>The children or arms to start, and what the parent waits for.</summary>
+        /// <param name="Composition">The children with their wait id, or the fork with its barrier id.</param>
+        /// <param name="Node">The subworkflow node or the fork at which the parent waits.</param>
+        /// <param name="StateJson">The state of the new checkpoint of the parent.</param>
+        /// <param name="LoopsJson">The loop counters of the new checkpoint of the parent.</param>
+        /// <param name="Runs">The planned runs. A refill of a child set can have none.</param>
+        /// <param name="FirstIntent">The dispatch of the first run that starts at a dispatch, or null.</param>
+        /// <param name="Consumed">The settled member that a refill of a child set consumes, or null.</param>
+        /// <param name="MembersJson">The member list of a child set, or null.</param>
+        /// <param name="Activation">The activation of the parent, which the children share.</param>
+        internal sealed record Start(
+            WorkflowKernel.Composition Composition,
+            string Node,
+            string StateJson,
+            string LoopsJson,
+            IReadOnlyList<WorkflowKernel.ChildRunStart> Runs,
+            DispatchIntent? FirstIntent,
+            WorkflowKernel.ChildCallId? Consumed,
+            string? MembersJson,
+            ActivationManifest Activation) : KernelCompositionPlan
+        {
+            /// <summary>Gets the terminal messages of the arms that ended at entry. They commit with the start.</summary>
+            internal IReadOnlyList<WorkflowKernel.KernelSideRecord> SideRecords { get; init; } = [];
+
+            /// <summary>Gets the relay wakes of those messages, for after the commit.</summary>
+            internal IReadOnlyList<IOutboxFlushHandle> Wakes { get; init; } = [];
+        }
+
+        /// <summary>The transition that follows a composition that starts no run. It carries the terminal messages of the arms that ended at entry.</summary>
+        /// <param name="Transition">The transition. It enters no composition.</param>
+        /// <param name="Wakes">The relay wakes of the carried messages, for after the commit.</param>
+        internal sealed record Folded(DurableCoordinator.EmbeddedKernelTransition Transition, IReadOnlyList<IOutboxFlushHandle> Wakes) : KernelCompositionPlan;
+    }
+
+    /// <summary>The plan of a parent wake. The set is closed.</summary>
+    internal abstract record KernelParentWake
+    {
+        private KernelParentWake()
+        {
+        }
+
+        /// <summary>A wait input with the transition that the planner made from the snapshot.</summary>
+        internal sealed record Input(WorkflowKernel.WaitInput Wake, DurableCoordinator.EmbeddedKernelTransition Transition) : KernelParentWake;
+
+        /// <summary>The refill of an open child set: one settled member is consumed and more members start.</summary>
+        internal sealed record Refill(KernelCompositionPlan.Start Start) : KernelParentWake;
+
+        /// <summary>The rollback of the parent in place of the fold or the merge.</summary>
+        internal sealed record Rollback(WorkflowKernel.VisitId Visit, string Node, string Reason, string FinalOutcome, bool Fork) : KernelParentWake;
+
+        /// <summary>The plan failed for a reason that repeats: the wake moves the parent to review with the evidence.</summary>
+        internal sealed record Review(WorkflowKernel.WaitInput Wake) : KernelParentWake;
+
+        /// <summary>Nothing is ready: the wake goes with no proposal, and the function computes the queue row again.</summary>
+        internal sealed record Probe(WorkflowKernel.WaitInput Wake) : KernelParentWake;
+
+        /// <summary>The snapshot names no wait that this host can plan.</summary>
+        internal sealed record Nothing : KernelParentWake;
+    }
+}

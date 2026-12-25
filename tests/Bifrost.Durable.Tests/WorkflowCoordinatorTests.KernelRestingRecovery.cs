@@ -1,0 +1,582 @@
+// =============================================================================
+// <copyright file="WorkflowCoordinatorTests.KernelRestingRecovery.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+using System.Data;
+using System.Text.Json;
+using Bifrost.Builders;
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+
+namespace Bifrost.Durable.Tests;
+
+/// <summary>
+/// Recovery and caller mode of the embedded host on the kernel protocol (task 3.6): a run that a host was granted at a
+/// position that is not a dispatch is finished by a fresh host after the lease expires, and a caller transaction that
+/// stays open after it entered an approval delays no start in the same pool.
+/// </summary>
+public sealed partial class WorkflowCoordinatorTests
+{
+    private const string RestingGrant = "resting.recovery.approve";
+
+    /// <summary>
+    /// A parent starts a child whose first position is a sleep. The start commits in a caller transaction after the first
+    /// host stopped, so no host claims the child. A claim with a short lease grants the child at its sleep, which is not a
+    /// dispatch, and nothing commits after the grant, as when a host stops between the claim and the commit. A fresh host
+    /// takes the expired lease, enters the sleep, runs the job of the child and finishes the parent.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: the child of a second parent is granted with a lease of one hour, as a recovery that waits for a
+    /// lease that never expires would leave it. The fresh host does not take it, and that parent still waits at its child
+    /// after the first parent finished.
+    /// </remarks>
+    [Test]
+    [RecoveryCase("Executing", CountHost.Embedded)]
+    public async Task AFreshHostFinishesARunThatWasGrantedAtAPositionThatIsNotADispatch()
+    {
+        string schema = "krr" + Guid.NewGuid().ToString("N")[..16];
+        string tenant = Guid.NewGuid().ToString("N");
+        var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "caller" };
+        var policy = new PerDeliveryTransactionPolicy();
+        var handle = new WorkflowHandle<int>("kernel-resting", "nap-parent", 1, Schema);
+        var service = RestingService();
+        string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string documentSchema;
+        string pool;
+
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(connection);
+            await using var caller = await source.OpenConnectionAsync();
+            await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            {
+                await using (var first = await RestingFixtureAsync(service, schema, policy))
+                {
+                    var client = new DurableWorkflowClient(first.Coordinator, policy, principal, JsonSerializerOptions.Web);
+                    await Assert.That(await client.StageStartAsync(handle, 4, "live", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+                    await Assert.That(await client.StageStartAsync(handle, 4, "control", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+                    documentSchema = first.Documents.Options.DatabaseSchemaName;
+                    pool = first.PhysicalPool;
+                }
+
+                await callerTx.CommitAsync();
+            }
+
+            await using (var queued = source.CreateCommand(
+                "SELECT count(*), min(pool), max(pool) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0"))
+            {
+                queued.Parameters.AddWithValue(tenant);
+                await using var reader = await queued.ExecuteReaderAsync();
+                await Assert.That(await reader.ReadAsync()).IsTrue();
+                await Assert.That(reader.GetInt64(0)).IsEqualTo(2L);
+                await Assert.That(reader.GetString(1)).IsEqualTo(reader.GetString(2));
+                pool = reader.GetString(1);
+            }
+
+            var limits = (new WorkflowPendingLimits { Pool = 65_536, PerTenant = 65_536 }, new AllocationLimits { Pool = 128, PerTenant = 128 });
+            string ordering = limits.Item2.OrderingIdentity;
+            await using var claimConnection = await source.OpenConnectionAsync();
+            var expiring = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(1), ordering)
+                .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
+            var held = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromHours(1), ordering)
+                .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
+            foreach (var granted in new[] { expiring, held })
+            {
+                await Assert.That(granted.Run.WorkflowName).IsEqualTo("nap-leaf");
+                await Assert.That(granted.CurrentNode is null or "nap").IsTrue();
+                await Assert.That(granted.Grant.Lease).IsNotNull();
+            }
+
+            await WaitForExpiredLeaseAsync(source, tenant, expiring.Run.Scope);
+            await using var second = await RestingFixtureAsync(service, schema, policy);
+            await second.WaitForAsync("the fresh host finishes the child that it took from the expired lease", async () =>
+                await RunStatusAsync(source, tenant, expiring.Run.Scope) == "Succeeded" ? Guid.Empty : null);
+            await second.WaitForAsync("the parent of that child finishes", async () =>
+                await ParentsWithStatusAsync(source, tenant, "Succeeded") == 1 ? Guid.Empty : null);
+
+            await Assert.That(await RunStatusAsync(source, tenant, held.Run.Scope)).IsNotEqualTo("Succeeded");
+            await Assert.That(await ParentsWithStatusAsync(source, tenant, "Waiting")).IsEqualTo(1L);
+            var finished = await FinishedParentStateAsync(source, tenant);
+            await Assert.That(finished).IsEqualTo(4 + ((4 + 1) * 2 * 1000));
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    /// <summary>
+    /// Caller mode with an approval. A caller transaction stages a start that enters an approval and stays open. A start
+    /// in the same pool finishes while it is open, the run of the caller is not visible, and after the commit the
+    /// approval is decided and the run finishes.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: the same open transaction also holds the pool row, as a caller-owned call with a reserved slot
+    /// would. The next start of the pool then waits for that lock until the caller rolls back to its savepoint.
+    /// </remarks>
+    [Test]
+    public async Task ACallerTransactionThatStaysOpenAfterAnApprovalDelaysNoStartInTheSamePool()
+    {
+        string schema = "kra" + Guid.NewGuid().ToString("N")[..16];
+        string tenant = Guid.NewGuid().ToString("N");
+        var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "caller" };
+        var policy = new PerDeliveryTransactionPolicy();
+        var approving = new WorkflowHandle<int>("kernel-resting", "approve-then-work", 1, Schema);
+        var working = new WorkflowHandle<int>("kernel-resting", "work-only", 1, Schema);
+        string application = "resting-approval-" + schema;
+
+        try
+        {
+            await using var fixture = await RestingFixtureAsync(
+                RestingService(), schema, policy, Environment.GetEnvironmentVariable(ConnectionVariable)! + ";Application Name=" + application);
+            var client = new DurableWorkflowClient(fixture.Coordinator, policy, principal, JsonSerializerOptions.Web);
+            await using var caller = await fixture.Database.OpenConnectionAsync();
+            WorkflowRunIdentity run;
+            await using (var openTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            {
+                var staged = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(approving, 5, "approval", openTx);
+                run = IdentityFromReceipt(staged.Receipt);
+                await using (var inside = new NpgsqlCommand(
+                    "SELECT current_node FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2", caller, openTx))
+                {
+                    inside.Parameters.AddWithValue(tenant);
+                    inside.Parameters.AddWithValue(run.Scope);
+                    await Assert.That(await inside.ExecuteScalarAsync()).IsEqualTo("gate");
+                }
+
+                var free = IdentityFromReceipt(AcceptedReceipt(await client.StartWorkflowAsync(working, 3, "free")));
+                await fixture.WaitForAsync("a start in the same pool finishes while the caller transaction is open", async () =>
+                    (await fixture.ReadRunOrKernelAsync(free))?.TerminalOutcome == EdgeKind.Success ? Guid.Empty : null);
+                await Assert.That(await fixture.ReadRunOrKernelAsync(run)).IsNull();
+
+                await openTx.SaveAsync("control");
+                await using (var holdPool = new NpgsqlCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE", caller, openTx))
+                {
+                    holdPool.Parameters.AddWithValue(fixture.PhysicalPool);
+                    await Assert.That(await holdPool.ExecuteScalarAsync()).IsEqualTo(1);
+                }
+
+                Task<WorkflowStartResult> delayed = client.StartWorkflowAsync(working, 3, "delayed").AsTask();
+                await fixture.WaitForAsync("the start waits for the pool row that the open transaction holds", async () =>
+                    (bool)(await fixture.ExecuteEffectFixtureSqlAsync(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND application_name = $1 AND wait_event_type = 'Lock')
+                        """,
+                        application))!
+                        ? Guid.NewGuid()
+                        : null);
+                await Assert.That(delayed.IsCompleted).IsFalse();
+                await openTx.RollbackAsync("control");
+                await Assert.That(await delayed is WorkflowStartResult.Accepted).IsTrue();
+
+                await openTx.CommitAsync();
+                await staged.AfterCommitAsync();
+            }
+
+            var parked = (await fixture.ReadRunOrKernelAsync(run))!;
+            await Assert.That(parked.NextNode).IsEqualTo("gate");
+            var decided = await fixture.Coordinator.DecideApprovalAsync(
+                run, parked.CursorId!.Value, new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, new HashSet<string> { RestingGrant }));
+            await Assert.That(decided.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
+            await fixture.WaitForAsync("the run of the caller finishes after the decision", async () =>
+                (await fixture.ReadRunOrKernelAsync(run))?.TerminalOutcome == EdgeKind.Success ? Guid.Empty : null);
+            await Assert.That((await fixture.ReadRunOrKernelAsync(run))!.State.GetInt32()).IsEqualTo(10);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    /// <summary>
+    /// A live host takes back a lease that another host lost, with no restart and no new poll. Another host claims a run
+    /// with a short lease and stops before it commits anything. The live host starts while that lease is still live, so
+    /// its start finds nothing to take. Its timed read of the pool sees the lease of the other host and arms the pool
+    /// timer for its expiry, and the sweep of that timer takes the lease back and finishes the run.
+    /// </summary>
+    /// <remarks>
+    /// The step pump of a host with an in-process worker already sweeps expired leases on its idle ticks. The live host
+    /// of this test ticks every 25 seconds, so within the test only the timer of the timed read can find the lease, as on
+    /// a host whose pools have no step pump.
+    /// Broken control: a run that the other host holds with a lease of one hour is never taken. Kill probe: with the lease
+    /// left out of the timed read, the live host never sweeps the pool again, and the wait for the first run times out.
+    /// </remarks>
+    [Test]
+    public async Task ALiveHostTakesBackALeaseThatAnotherHostLostWithNoRestart()
+    {
+        string schema = "krl" + Guid.NewGuid().ToString("N")[..16];
+        string tenant = Guid.NewGuid().ToString("N");
+        var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "caller" };
+        var policy = new PerDeliveryTransactionPolicy();
+        var handle = new WorkflowHandle<int>("kernel-resting", "work-only", 1, Schema);
+        var service = RestingService();
+        string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string documentSchema;
+
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(connection);
+            await using var caller = await source.OpenConnectionAsync();
+            await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            {
+                await using (var first = await RestingFixtureAsync(service, schema, policy))
+                {
+                    var client = new DurableWorkflowClient(first.Coordinator, policy, principal, JsonSerializerOptions.Web);
+                    await Assert.That(await client.StageStartAsync(handle, 3, "lost", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+                    await Assert.That(await client.StageStartAsync(handle, 3, "held", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+                    documentSchema = first.Documents.Options.DatabaseSchemaName;
+                }
+
+                await callerTx.CommitAsync();
+            }
+
+            string pool;
+            await using (var queued = source.CreateCommand("SELECT min(pool) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0"))
+            {
+                queued.Parameters.AddWithValue(tenant);
+                pool = (string)(await queued.ExecuteScalarAsync())!;
+            }
+
+            var limits = (new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, new AllocationLimits { Pool = 128, PerTenant = 128 });
+            string ordering = limits.Item2.OrderingIdentity;
+            await using var claimConnection = await source.OpenConnectionAsync();
+            var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4), ordering)
+                .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
+            var held = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromHours(1), ordering)
+                .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
+
+            await using var live = await RestingFixtureAsync(service, schema, policy, pumpInterval: TimeSpan.FromSeconds(25));
+            await using (var still = source.CreateCommand(
+                "SELECT lease_id = $3 AND lease_expires_at > clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
+            {
+                still.Parameters.AddWithValue(tenant);
+                still.Parameters.AddWithValue(lost.Run.Scope);
+                still.Parameters.AddWithValue(lost.Grant.Lease!.LeaseId);
+                await Assert.That(await still.ExecuteScalarAsync() is true).IsTrue();
+            }
+
+            await live.WaitForAsync("the live host takes the lost lease and finishes the run", async () =>
+                await RunStatusAsync(source, tenant, lost.Run.Scope) == "Succeeded" ? Guid.Empty : null);
+            await using (var attempts = source.CreateCommand(
+                """
+                SELECT c.state_envelope::text
+                FROM bifrost_server.workflow_run AS wr
+                JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = wr.run_id AND c.revision = wr.revision
+                WHERE wr.tenant = $1 AND wr.scope = $2
+                """))
+            {
+                attempts.Parameters.AddWithValue(tenant);
+                attempts.Parameters.AddWithValue(lost.Run.Scope);
+                await Assert.That(await attempts.ExecuteScalarAsync()).IsEqualTo("6");
+            }
+
+            await Assert.That(await RunStatusAsync(source, tenant, held.Run.Scope)).IsEqualTo("Running");
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    /// <summary>
+    /// A parent starts in a caller transaction that commits after the only host stopped, so the queue rows of its child are
+    /// written and no host claims them. A fresh host with empty queues finds the rows at its first sweep, claims the child,
+    /// runs it and finishes the parent.
+    /// </summary>
+    /// <remarks>
+    /// Broken control: the queue row of the child of a second parent is removed, as a start that commits its run without
+    /// its row would leave it. Nothing finds that child, and its parent still waits after the first parent finished.
+    /// </remarks>
+    [Test]
+    [RecoveryCase("Queued", CountHost.Embedded)]
+    public async Task AFreshHostFinishesAQueuedStartThatNoHostClaimed()
+    {
+        string schema = "krq" + Guid.NewGuid().ToString("N")[..16];
+        string tenant = Guid.NewGuid().ToString("N");
+        var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "caller" };
+        var policy = new PerDeliveryTransactionPolicy();
+        var handle = new WorkflowHandle<int>("kernel-resting", "nap-parent", 1, Schema);
+        var service = RestingService();
+
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await using (var caller = await source.OpenConnectionAsync())
+            await using (var callerTx = await caller.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            {
+                await using (var first = await RestingFixtureAsync(service, schema, policy))
+                {
+                    var client = new DurableWorkflowClient(first.Coordinator, policy, principal, JsonSerializerOptions.Web);
+                    await Assert.That(await client.StageStartAsync(handle, 4, "live", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+                    await Assert.That(await client.StageStartAsync(handle, 4, "control", callerTx) is StagedWorkflowStart<int>.Accepted).IsTrue();
+                }
+
+                await callerTx.CommitAsync();
+            }
+
+            string dropped;
+            await using (var drop = source.CreateCommand(
+                """
+                DELETE FROM bifrost_server.workflow_queue
+                WHERE ctid = (SELECT ctid FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0 ORDER BY scope LIMIT 1)
+                RETURNING scope
+                """))
+            {
+                drop.Parameters.AddWithValue(tenant);
+                dropped = (string)(await drop.ExecuteScalarAsync())!;
+            }
+
+            await using (var left = source.CreateCommand("SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND queue_kind = 0"))
+            {
+                left.Parameters.AddWithValue(tenant);
+                await Assert.That((long)(await left.ExecuteScalarAsync())!).IsEqualTo(1L);
+            }
+
+            await using var second = await RestingFixtureAsync(service, schema, policy);
+            await second.WaitForAsync("the fresh host claims the queued child and finishes its parent", async () =>
+                await ParentsWithStatusAsync(source, tenant, "Succeeded") == 1 ? Guid.Empty : null);
+
+            await Assert.That(await FinishedParentStateAsync(source, tenant)).IsEqualTo(4 + ((4 + 1) * 2 * 1000));
+            await Assert.That(await RunStatusAsync(source, tenant, dropped)).IsNotEqualTo("Succeeded");
+            await Assert.That(await ParentsWithStatusAsync(source, tenant, "Waiting")).IsEqualTo(1L);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    /// <summary>
+    /// Each position of the one declaration has a restart case on the embedded host, or a deferral whose capability the
+    /// host does not have yet. The control gives the check a position that nobody restarts, and the check must name it.
+    /// </summary>
+    [Test]
+    public async Task EveryDurablePositionHasARestartCaseOnTheEmbeddedHost()
+    {
+        var assembly = typeof(WorkflowCoordinatorTests).Assembly;
+        await Assert.That(RecoveryCases.Missing(RecoveryCases.Catalog(), assembly, CountHost.Embedded)).IsEmpty();
+        await Assert.That(RecoveryCases.Unknown(assembly)).IsEmpty();
+        string[] withAGap = [.. RecoveryCases.Catalog(), "PositionWithNoCase"];
+        await Assert.That(string.Join(',', RecoveryCases.Missing(withAGap, assembly, CountHost.Embedded))).IsEqualTo("PositionWithNoCase");
+
+        string source = Path.Combine(RepositoryRootOf(AppContext.BaseDirectory), "src", "Bifrost.Durable");
+        string[] files = [.. Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories).Where(static path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))];
+        string text = string.Concat(await Task.WhenAll(files.Select(static file => File.ReadAllTextAsync(file))));
+        await Assert.That(text.Contains("RegisterWaitAsync", StringComparison.Ordinal)).IsTrue();
+        foreach (var ((position, host), deferral) in RecoveryCases.Deferred.Where(static pair => pair.Key.Host == CountHost.Embedded))
+        {
+            await Assert.That(text.Contains(deferral.Marker, StringComparison.Ordinal)).IsFalse()
+                .Because($"{position} on {host}: the host now has {deferral.Marker}, so task {deferral.Task} has landed and the position needs its restart case");
+        }
+    }
+
+    /// <summary>
+    /// Each binding of each position names a member that exists on its owner and, where it calls one, a function that the
+    /// installed store has. The control is a duty that names a function the store does not have, which the same check must
+    /// report.
+    /// </summary>
+    [Test]
+    public async Task EachPositionBindingNamesARealMemberAndAFunctionOfTheStore()
+    {
+        string schema = "krb" + Guid.NewGuid().ToString("N")[..16];
+        try
+        {
+            await using (await RestingFixtureAsync(RestingService(), schema, new PerDeliveryTransactionPolicy()))
+            {
+            }
+
+            await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            var duties = new List<(string Position, DurableDuty Duty)>();
+            foreach (var field in typeof(WorkflowDurablePosition).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+            {
+                var declared = field.GetCustomAttributes(typeof(Bifrost.Conventions.DurablePositionAttribute), false)
+                    .Cast<Bifrost.Conventions.DurablePositionAttribute>().Single();
+                foreach (string binding in new[] { declared.Discovery!, declared.Recovery! })
+                {
+                    var method = typeof(WorkflowPositionBindings).GetMethod(binding, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+                    duties.Add((field.Name, (DurableDuty)method.Invoke(null, null)!));
+                }
+            }
+
+            await Assert.That(duties.Count).IsEqualTo(2 * Enum.GetValues<WorkflowDurablePosition>().Length);
+            await Assert.That(await DutyProblemsAsync(source, duties)).IsEmpty();
+            var broken = new DurableDuty(typeof(WorkflowKernel), nameof(WorkflowKernel.ClaimQueuedLeasesAsync), "bifrost_server.claim_queued_leases_v9");
+            await Assert.That(await DutyProblemsAsync(source, [("Control", broken)])).IsEquivalentTo(["Control: bifrost_server.claim_queued_leases_v9"]);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    private static async Task<List<string>> DutyProblemsAsync(NpgsqlDataSource source, IEnumerable<(string Position, DurableDuty Duty)> duties)
+    {
+        var problems = new List<string>();
+        const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
+        foreach (var (position, duty) in duties)
+        {
+            if (duty.Owner.GetMember(duty.Entry, all).Length == 0)
+            {
+                problems.Add(position + ": " + duty.Owner.Name + "." + duty.Entry);
+            }
+
+            if (duty.Function is { } function)
+            {
+                string[] parts = function.Split('.');
+                await using var command = source.CreateCommand(
+                    "SELECT count(*) FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2");
+                command.Parameters.AddWithValue(parts[0]);
+                command.Parameters.AddWithValue(parts[^1]);
+                if ((long)(await command.ExecuteScalarAsync())! == 0)
+                {
+                    problems.Add(position + ": " + function);
+                }
+            }
+        }
+
+        return problems;
+    }
+
+    private static string RepositoryRootOf(string start)
+    {
+        for (var directory = new DirectoryInfo(start); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
+            {
+                return directory.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("No repository root above " + start);
+    }
+
+    private static Task<Fixture> RestingFixtureAsync(
+        CompiledService service, string schema, PerDeliveryTransactionPolicy policy, string? connectionString = null, TimeSpan? pumpInterval = null) =>
+        Fixture.StartAsync(
+            service: service,
+            providerSchema: schema,
+            physicalPool: Pool + schema,
+            supervisedLimits: NewSupervisorLimits(),
+            polling: new SupervisorPollingPolicy { Interval = pumpInterval ?? TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+            effects: true,
+            effectPlan: new FixtureRerunEffectPlan(),
+            productionFastPath: true,
+            useWorkflowKernel: true,
+            connectionString: connectionString,
+            configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
+            customBindings: RestingBinding,
+            inProcessWorker: static (value, _, _) => ValueTask.FromResult(value * 2));
+
+    /// <summary>Waits until the database clock passes the lease of one run, as a host that starts after the expiry sees it.</summary>
+    private static async Task WaitForExpiredLeaseAsync(NpgsqlDataSource source, string tenant, string scope)
+    {
+        using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+        while (true)
+        {
+            await using (var command = source.CreateCommand(
+                "SELECT lease_expires_at < clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
+            {
+                command.Parameters.AddWithValue(tenant);
+                command.Parameters.AddWithValue(scope);
+                if (await command.ExecuteScalarAsync(deadline.Token) is true)
+                {
+                    return;
+                }
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
+        }
+    }
+
+    private static async Task<string?> RunStatusAsync(NpgsqlDataSource source, string tenant, string scope)
+    {
+        await using var command = source.CreateCommand("SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(scope);
+        return (string?)await command.ExecuteScalarAsync();
+    }
+
+    private static async Task<long> ParentsWithStatusAsync(NpgsqlDataSource source, string tenant, string status)
+    {
+        await using var command = source.CreateCommand(
+            "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = 'nap-parent' AND status = $2");
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(status);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<int> FinishedParentStateAsync(NpgsqlDataSource source, string tenant)
+    {
+        await using var command = source.CreateCommand(
+            """
+            SELECT c.state_envelope::text
+            FROM bifrost_server.workflow_run AS wr
+            JOIN bifrost_server.workflow_checkpoint AS c ON c.run_id = wr.run_id AND c.revision = wr.revision
+            WHERE wr.tenant = $1 AND wr.workflow_name = 'nap-parent' AND wr.status = 'Succeeded'
+            """);
+        command.Parameters.AddWithValue(tenant);
+        return int.Parse((string)(await command.ExecuteScalarAsync())!, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// <c>nap-parent</c> calls <c>nap-leaf</c>, whose first position is a sleep, so the child is inserted at a position
+    /// that is not a dispatch. <c>approve-then-work</c> enters an approval at its start. <c>work-only</c> runs one job.
+    /// </summary>
+    private static CompiledService RestingService()
+    {
+        var builder = Service.Create("kernel-resting");
+        var number = new Schema<int>(Schema);
+        var pool = builder.Pool("logical");
+        var job = builder.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
+        var leaf = builder.Workflow("nap-leaf", 1, number)
+            .Sleep("nap", TimeSpan.FromMilliseconds(20), "work")
+            .Dispatch("work", job, d => d
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "leaf-done"))
+            .End("leaf-done");
+        builder.Workflow("nap-parent", 1, number)
+            .Subworkflow("call", leaf, "kcp.child.in", KcpChildIn, "kcp.child.out", KcpChildOut, next: "done")
+            .End("done");
+        builder.Workflow("approve-then-work", 1, number)
+            .Approval("gate", RestingGrant, "work", "closed")
+            .Dispatch("work", job, d => d
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "done"))
+            .End("done")
+            .End("closed");
+        builder.Workflow("work-only", 1, number)
+            .Dispatch("work", job, d => d
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce));
+        return ServiceCompiler.Compile(builder.Build()).Service!;
+    }
+
+    private static JsonElement RestingBinding(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "kcp.child.in" => Json(KcpChildIn(args[0].GetInt32())),
+            "kcp.child.out" => Json(KcpChildOut(args[0].GetInt32(), args[1].GetInt32())),
+            "durable.request" => args[0],
+            "durable.reduce" => args[1],
+            "durable.deadline" => context.Facts,
+            _ => throw new InvalidOperationException($"Unexpected binding {binding.Id}"),
+        };
+}

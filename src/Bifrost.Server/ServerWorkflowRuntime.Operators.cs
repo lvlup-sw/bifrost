@@ -102,6 +102,10 @@ public sealed partial class ServerWorkflowRuntime
                     UPDATE bifrost_server.workflow_signal_cursor SET generation = $5
                 WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
                   AND generation = $6 AND revision = $7 AND status = 'Pending'
+                ), timers AS (
+                    UPDATE bifrost_server.workflow_timer SET generation = $5
+                WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+                  AND generation = $6 AND revision = $7 AND status = 'Pending'
                 )
                 DELETE FROM bifrost_server.workflow_queue
                 WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
@@ -198,9 +202,7 @@ public sealed partial class ServerWorkflowRuntime
         string? nextNode = current.CurrentNode;
         IReadOnlyDictionary<string, int> nextLoops = latestCheckpoint?.LoopIterations ?? new Dictionary<string, int>(StringComparer.Ordinal);
         StagedDispatchIntentV1? nextDispatch = latestCheckpoint?.StagedDispatch;
-        string? rawSleepStagedJson = nextDispatch is null && TryParseStoredSleepTicket(latestCheckpoint?.RawStagedJson, out _, out _)
-            ? latestCheckpoint!.RawStagedJson
-            : null;
+        int? resumedSleepMs = null;
         string effectScope = latestCheckpoint?.EffectScope ?? Guid.CreateVersion7().ToString("N");
 
         if (crossDeployment)
@@ -250,19 +252,9 @@ public sealed partial class ServerWorkflowRuntime
             nextNode = evalResult.Continuation.NextNode;
             nextLoops = evalResult.Continuation.LoopIterations;
             nextDispatch = evalResult.Continuation.NextDispatch ?? nextDispatch;
-            if (nextDispatch is null &&
-                !string.IsNullOrWhiteSpace(nextNode) &&
-                evalResult.Continuation.SleepDurationMs is { } migratedSleepMs)
-            {
-                DateTimeOffset now = this.clock.GetUtcNow();
-                TimeSpan dur = TimeSpan.FromMilliseconds(Math.Max(0, migratedSleepMs));
-                DateTimeOffset wakeAt = dur < DateTimeOffset.MaxValue - now ? now + dur : DateTimeOffset.MaxValue;
-                rawSleepStagedJson = SerializeStoredSleepTicket(Guid.CreateVersion7(), wakeAt, dur);
-            }
-            else if (nextDispatch is not null || string.IsNullOrWhiteSpace(nextNode))
-            {
-                rawSleepStagedJson = null;
-            }
+            resumedSleepMs = nextDispatch is null && !string.IsNullOrWhiteSpace(nextNode)
+                ? evalResult.Continuation.SleepDurationMs
+                : null;
         }
 
         var nextStatus = string.IsNullOrWhiteSpace(nextNode)
@@ -277,18 +269,19 @@ public sealed partial class ServerWorkflowRuntime
         string loopsJson = JsonSerializer.Serialize(nextLoops, WireOptions);
         string? stagedJson = nextDispatch is not null
             ? JsonSerializer.Serialize(nextDispatch, WireOptions)
-            : rawSleepStagedJson;
-        Guid resumedSleepCursorId = Guid.Empty;
-        DateTimeOffset resumedSleepWakeAt = default;
-        bool hasResumedSleepTicket = nextDispatch is null &&
-            !string.IsNullOrWhiteSpace(nextNode) &&
-            TryParseStoredSleepTicket(rawSleepStagedJson, out resumedSleepCursorId, out resumedSleepWakeAt);
-
+            : null;
         DateTimeOffset? resumedWaitTimeoutAt = null;
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
+            var locked = await LockWorkflowRunAsync(tx, tenant, workflowName, workflowVersion, scope, cancellationToken);
+            if (locked is null || locked.Generation != current.Generation || locked.Revision != current.Revision || locked.Status != ServerWorkflowRunStatus.Paused)
+            {
+                throw new WorkflowOperatorConflictException(
+                    $"Concurrent modification prevented resuming workflow '{scope}' at generation {current.Generation}.");
+            }
+
             await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, current.Generation, newGeneration, cancellationToken);
 
             await using var updateCmd = new NpgsqlCommand(
@@ -346,123 +339,27 @@ public sealed partial class ServerWorkflowRuntime
                 stateJson,
                 loopsJson,
                 nextDispatch,
-                cancellationToken,
-                rawStagedJsonOverride: rawSleepStagedJson);
+                cancellationToken);
 
-            if (hasResumedSleepTicket)
+            if (nextStatus == ServerWorkflowRunStatus.Waiting && !string.IsNullOrWhiteSpace(nextNode))
             {
-                await UpsertSleepQueueRowInTransactionAsync(
+                var targetBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
+                resumedWaitTimeoutAt = await this.RebindOrRegisterWaitInTransactionAsync(
                     tx,
-                    this.options.DefaultPool,
                     tenant,
                     workflowName,
                     workflowVersion,
                     scope,
-                    resumedSleepCursorId,
-                    resumedSleepWakeAt,
+                    current.RunId,
+                    current.Generation,
+                    newGeneration,
+                    newRevision,
+                    nextNode,
+                    resumedSleepMs is null,
+                    DescribeWait(targetBinding, nextNode, resumedSleepMs),
+                    stateJson,
+                    loopsJson,
                     cancellationToken);
-            }
-            else if (nextStatus == ServerWorkflowRunStatus.Waiting && !string.IsNullOrWhiteSpace(nextNode))
-            {
-                await using var rebindApprovalCmd = new NpgsqlCommand(
-                    """
-                    WITH rebound AS (
-                        UPDATE bifrost_server.workflow_approval
-                        SET generation = $7,
-                            revision = $8
-                        WHERE tenant = $1
-                          AND workflow_name = $2
-                          AND workflow_version = $3
-                          AND scope = $4
-                          AND generation = $5
-                          AND node_key = $6
-                          AND status = 'Pending'
-                        RETURNING approval_id, timeout_at
-                    ),
-                    requeued AS (
-                        INSERT INTO bifrost_server.workflow_queue
-                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                        SELECT $9, $1, $2, $3, $4, r.approval_id, clock_timestamp(), r.timeout_at, $10
-                        FROM rebound AS r
-                        WHERE r.timeout_at IS NOT NULL
-                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
-                        SET pool = EXCLUDED.pool,
-                            invocation_id = EXCLUDED.invocation_id,
-                            queued_at = EXCLUDED.queued_at,
-                            not_before = EXCLUDED.not_before,
-                            queue_kind = EXCLUDED.queue_kind
-                    )
-                    SELECT timeout_at FROM rebound LIMIT 1
-                    """,
-                    conn,
-                    tx);
-                rebindApprovalCmd.Parameters.AddWithValue(tenant);
-                rebindApprovalCmd.Parameters.AddWithValue(workflowName);
-                rebindApprovalCmd.Parameters.AddWithValue(workflowVersion);
-                rebindApprovalCmd.Parameters.AddWithValue(scope);
-                rebindApprovalCmd.Parameters.AddWithValue(current.Generation);
-                rebindApprovalCmd.Parameters.AddWithValue(nextNode);
-                rebindApprovalCmd.Parameters.AddWithValue(newGeneration);
-                rebindApprovalCmd.Parameters.AddWithValue(newRevision);
-                rebindApprovalCmd.Parameters.AddWithValue(this.options.DefaultPool);
-                rebindApprovalCmd.Parameters.AddWithValue(WorkflowKernel.QueueKindApprovalTimeout);
-                await using (var reader = await rebindApprovalCmd.ExecuteReaderAsync(cancellationToken))
-                {
-                    if (await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken))
-                    {
-                        resumedWaitTimeoutAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
-                    }
-                }
-
-                await using var rebindSignalCmd = new NpgsqlCommand(
-                    """
-                    WITH rebound AS (
-                        UPDATE bifrost_server.workflow_signal_cursor
-                        SET generation = $7,
-                            revision = $8
-                        WHERE tenant = $1
-                          AND workflow_name = $2
-                          AND workflow_version = $3
-                          AND scope = $4
-                          AND generation = $5
-                          AND node_key = $6
-                          AND status = 'Pending'
-                        RETURNING cursor_id, timeout_at
-                    ),
-                    requeued AS (
-                        INSERT INTO bifrost_server.workflow_queue
-                            (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at, not_before, queue_kind)
-                        SELECT $9, $1, $2, $3, $4, r.cursor_id, clock_timestamp(), r.timeout_at, $10
-                        FROM rebound AS r
-                        WHERE r.timeout_at IS NOT NULL
-                        ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO UPDATE
-                        SET pool = EXCLUDED.pool,
-                            invocation_id = EXCLUDED.invocation_id,
-                            queued_at = EXCLUDED.queued_at,
-                            not_before = EXCLUDED.not_before,
-                            queue_kind = EXCLUDED.queue_kind
-                    )
-                    SELECT timeout_at FROM rebound LIMIT 1
-                    """,
-                    conn,
-                    tx);
-                rebindSignalCmd.Parameters.AddWithValue(tenant);
-                rebindSignalCmd.Parameters.AddWithValue(workflowName);
-                rebindSignalCmd.Parameters.AddWithValue(workflowVersion);
-                rebindSignalCmd.Parameters.AddWithValue(scope);
-                rebindSignalCmd.Parameters.AddWithValue(current.Generation);
-                rebindSignalCmd.Parameters.AddWithValue(nextNode);
-                rebindSignalCmd.Parameters.AddWithValue(newGeneration);
-                rebindSignalCmd.Parameters.AddWithValue(newRevision);
-                rebindSignalCmd.Parameters.AddWithValue(this.options.DefaultPool);
-                rebindSignalCmd.Parameters.AddWithValue(WorkflowKernel.QueueKindSignalTimeout);
-                await using (var reader = await rebindSignalCmd.ExecuteReaderAsync(cancellationToken))
-                {
-                    if (await reader.ReadAsync(cancellationToken) && !await reader.IsDBNullAsync(0, cancellationToken))
-                    {
-                        resumedWaitTimeoutAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
-                    }
-                }
             }
 
             await RecordOperatorEventAsync(
@@ -502,11 +399,6 @@ public sealed partial class ServerWorkflowRuntime
                 nextDispatch,
                 cancellationToken,
                 hydratePriorMemos: true);
-        }
-        else if (hasResumedSleepTicket)
-        {
-            this.kernel.RecordTimedWaitParked();
-            this.ArmLocalWakeTimer(resumedSleepWakeAt, notifyPeers: true);
         }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting)
         {
@@ -581,6 +473,7 @@ public sealed partial class ServerWorkflowRuntime
         StateEnvelopeV1 restoredState = checkpoint.State;
         IReadOnlyDictionary<string, int> restoredLoops = checkpoint.LoopIterations;
         StagedDispatchIntentV1? restoredDispatch = checkpoint.StagedDispatch;
+        int? restoredSleepMs = null;
         string restoredNode = request.FromNode;
 
         if (crossDeployment)
@@ -629,6 +522,7 @@ public sealed partial class ServerWorkflowRuntime
             restoredState = evalResult.Continuation.NextState;
             restoredLoops = evalResult.Continuation.LoopIterations;
             restoredDispatch = evalResult.Continuation.NextDispatch ?? restoredDispatch;
+            restoredSleepMs = restoredDispatch is null ? evalResult.Continuation.SleepDurationMs : null;
         }
 
         string effectScope = request.ClearMemos
@@ -640,6 +534,11 @@ public sealed partial class ServerWorkflowRuntime
             ? ServerWorkflowRunStatus.Running
             : ServerWorkflowRunStatus.Waiting;
 
+        if (!crossDeployment && nextStatus == ServerWorkflowRunStatus.Waiting && restoredSleepMs is null)
+        {
+            restoredSleepMs = checkpoint.SleepDurationMs ?? TryParseStoredSleepDurationMs(checkpoint.RawStagedJson);
+        }
+
         long priorGeneration = current.Generation;
         long newGeneration = checked(priorGeneration + 1);
         int newRevision;
@@ -648,6 +547,7 @@ public sealed partial class ServerWorkflowRuntime
         string? restoredStagedJson = restoredDispatch is not null ? JsonSerializer.Serialize(restoredDispatch, WireOptions) : null;
 
         string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
+        DateTimeOffset? restartedWaitDue = null;
         await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
@@ -716,6 +616,27 @@ public sealed partial class ServerWorkflowRuntime
                 restoredDispatch,
                 cancellationToken);
 
+            if (nextStatus == ServerWorkflowRunStatus.Waiting)
+            {
+                var targetBinding = await this.ReadWorkflowBindingAsync(tenant, workflowName, workflowVersion, targetDeploymentId, cancellationToken);
+                restartedWaitDue = await this.RebindOrRegisterWaitInTransactionAsync(
+                    tx,
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    locked.RunId,
+                    priorGeneration,
+                    newGeneration,
+                    newRevision,
+                    restoredNode,
+                    keepOpenVisit: false,
+                    DescribeWait(targetBinding, restoredNode, restoredSleepMs),
+                    stateJson,
+                    loopsJson,
+                    cancellationToken);
+            }
+
             await RecordOperatorEventAsync(
                 tx,
                 tenant,
@@ -758,6 +679,12 @@ public sealed partial class ServerWorkflowRuntime
         }
         else if (nextStatus == ServerWorkflowRunStatus.Waiting)
         {
+            if (restartedWaitDue is { } waitDue)
+            {
+                this.kernel.RecordTimedWaitParked();
+                this.ArmLocalWakeTimer(waitDue, notifyPeers: true);
+            }
+
             return await this.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken)
                 ?? (await this.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken))!;
         }
@@ -904,6 +831,13 @@ public sealed partial class ServerWorkflowRuntime
         return this.CompleteAwakeableCoreAsync(callerTenant, request.AwakeableId, envelope, awakeableCodec, cancellationToken);
     }
 
+    /// <summary>
+    /// Locks the generation row and then the run row of an operator verb, in the one lock order of the kernel
+    /// (generation, then run), and reads the head of the run. The two statements go out as one batch, so the verb
+    /// pays one exchange. A kernel write takes the generation row before the run row too, so an operator verb and a
+    /// kernel write that meet on one run wait in a line and never in a cycle (B-11). The verb then raises the
+    /// generation on the row that it already holds.
+    /// </summary>
     private static async Task<LockedRunHead?> LockWorkflowRunAsync(
         NpgsqlTransaction tx,
         string tenant,
@@ -912,21 +846,32 @@ public sealed partial class ServerWorkflowRuntime
         string scope,
         CancellationToken cancellationToken)
     {
-        await using var cmd = new NpgsqlCommand(
+        await using var batch = new NpgsqlBatch(tx.Connection, tx);
+        var generation = new NpgsqlBatchCommand(
+            """
+            SELECT g.generation
+            FROM bifrost_allocation.generation AS g
+            WHERE g.tenant = $1 AND g.scope = $2
+            FOR NO KEY UPDATE
+            """);
+        generation.Parameters.AddWithValue(tenant);
+        generation.Parameters.AddWithValue(FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope));
+        batch.BatchCommands.Add(generation);
+        var cmd = new NpgsqlBatchCommand(
             """
             SELECT run_id, deployment_id, graph_digest, generation, revision, status, current_node
             FROM bifrost_server.workflow_run
             WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-            FOR UPDATE
-            """,
-            tx.Connection,
-            tx);
+            FOR NO KEY UPDATE
+            """);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(workflowName);
         cmd.Parameters.AddWithValue(workflowVersion);
         cmd.Parameters.AddWithValue(scope);
+        batch.BatchCommands.Add(cmd);
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
@@ -1002,7 +947,27 @@ public sealed partial class ServerWorkflowRuntime
         var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
-        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged, checkpoint.StagedJson);
+        return new StoredCheckpoint(checkpoint.Revision, checkpoint.EffectScope, state, loops, staged, checkpoint.StagedJson, checkpoint.SleepDurationMs);
+    }
+
+    private static int? TryParseStoredSleepDurationMs(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return null;
+        }
+
+        using var doc = JsonDocument.Parse(rawJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object
+            || !doc.RootElement.TryGetProperty("d", out var durationElement)
+            || durationElement.ValueKind != JsonValueKind.String
+            || !TimeSpan.TryParse(durationElement.GetString(), CultureInfo.InvariantCulture, out var duration))
+        {
+            return null;
+        }
+
+        double ms = Math.Max(0, duration.TotalMilliseconds);
+        return ms >= int.MaxValue ? int.MaxValue : (int)Math.Round(ms);
     }
 
     private async ValueTask<(LeaseFenceStatus Status, ServerWorkflowSnapshot? Snapshot)> CompleteAwakeableCoreAsync(
@@ -1065,5 +1030,6 @@ public sealed partial class ServerWorkflowRuntime
         StateEnvelopeV1 State,
         IReadOnlyDictionary<string, int> LoopIterations,
         StagedDispatchIntentV1? StagedDispatch,
-        string? RawStagedJson = null);
+        string? RawStagedJson,
+        int? SleepDurationMs);
 }

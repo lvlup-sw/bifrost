@@ -19,6 +19,7 @@ public sealed record ProbePublicationIntent(Guid Id, string Tenant, string Candi
 public sealed record ProbeCase(Guid Id, Guid AuthorizedBy);
 public sealed record ProbePublishPatch(Guid EmissionId);
 public sealed record ProbePublisherDelivery(Guid Id, Guid EmissionId);
+public sealed record ProbeCaseDelivery(Guid Id, Guid EmissionId, string? DeduplicationId);
 
 internal static class TerminalEmissionProbe
 {
@@ -150,6 +151,11 @@ public static class TerminalProbeCaseHandler
                 !envelope.Body.Span.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(authorized, JsonSerializerOptions.Web))))
             {
                 throw new InvalidDataException("The delivered payload conflicts with the original approval or pinned codec.");
+            }
+
+            if (envelope is not null)
+            {
+                context.Documents.Store(new ProbeCaseDelivery(envelope.Id, message.EmissionId, envelope.DeduplicationId));
             }
 
             if (generation != run.Generation)

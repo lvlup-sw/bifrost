@@ -1,7 +1,7 @@
 {
   "rules": {
     "BFI001": {
-      "projects": [],
+      "projects": ["Bifrost.Durable"],
       "restrictions": [
         {
           "symbols": [
@@ -19,15 +19,142 @@
             "System.Data.Common.DbCommand.ExecuteScalar",
             "System.Data.Common.DbCommand.ExecuteScalarAsync"
           ],
-          "owners": [],
+          "owners": [
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
+            "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore",
+            "Bifrost.Durable.Workflow.Registry.ProgramRegistry",
+            "Bifrost.Durable.Workflow.SqlDeliveryAndEmissionStore",
+            "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper",
+            "Bifrost.Durable.Workflow.DirectStepExecutionService"
+          ],
+          "tables": {
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
+              "bifrost_allocation.generation",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.workflow_pending",
+              "bifrost_effects.review_case",
+              "bifrost_server.advance_leases_v2",
+              "bifrost_server.apply_wait_inputs_v1",
+              "bifrost_server.claim_due_waits_v1",
+              "bifrost_server.claim_expired_leases_v2",
+              "bifrost_server.claim_queued_leases_v2",
+              "bifrost_server.commit_lane_batch_v1",
+              "bifrost_server.commit_transition_v1",
+              "bifrost_server.finish_carriers_v2",
+              "bifrost_server.hand_off_cross_pool_v1",
+              "bifrost_server.hand_off_lease_compact_v1",
+              "bifrost_server.hand_off_lease_v2",
+              "bifrost_server.hand_off_v2",
+              "bifrost_server.park_timed_wait_v1",
+              "bifrost_server.read_workflow_snapshots_v1",
+              "bifrost_server.register_wait_v1",
+              "bifrost_server.release_slot_v2",
+              "bifrost_server.start_children_v1",
+              "bifrost_server.workflow_attempt_event",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_lane_state",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_timer"
+            ],
+            "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2": [
+              "bifrost_allocation.intent",
+              "bifrost_effects.review_case",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run"
+            ],
+            "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore": [
+              "bifrost_allocation.generation",
+              "bifrost_allocation.open_work",
+              "bifrost_allocation.pool",
+              "bifrost_allocation.workflow_pending",
+              "bifrost_server.release_slot_v2",
+              "bifrost_server.workflow_activation",
+              "bifrost_server.workflow_approval",
+              "bifrost_server.workflow_arm_outcome",
+              "bifrost_server.workflow_attempt_event",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_child_link",
+              "bifrost_server.workflow_child_wait",
+              "bifrost_server.workflow_compensation_ledger",
+              "bifrost_server.workflow_compensation_receipt",
+              "bifrost_server.workflow_delivery_receipt",
+              "bifrost_server.workflow_history",
+              "bifrost_server.workflow_join_barrier",
+              "bifrost_server.workflow_operator_event",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_rollback",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_signal",
+              "bifrost_server.workflow_signal_cursor",
+              "bifrost_server.workflow_slot",
+              "bifrost_server.workflow_work_rerun"
+            ],
+            "Bifrost.Durable.Workflow.Registry.ProgramRegistry": [
+              "bifrost_server.activate_program_v1",
+              "bifrost_server.claim_workflow_names_v1",
+              "bifrost_server.portable_schema_adapter",
+              "bifrost_server.publish_adapter_v1",
+              "bifrost_server.publish_program_v1",
+              "bifrost_server.read_program_catalog_v1",
+              "bifrost_server.retire_program_v1"
+            ],
+            "Bifrost.Durable.Workflow.SqlDeliveryAndEmissionStore": [
+              "bifrost_server.claim_emission_relays_v1",
+              "bifrost_server.settle_emission_relays_v1",
+              "bifrost_server.workflow_delivery_receipt",
+              "bifrost_server.workflow_emission_receipt",
+              "bifrost_server.workflow_run"
+            ],
+            "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper": [
+              "bifrost_allocation.workflow_pending",
+              "bifrost_server.workflow_checkpoint",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run"
+            ],
+            "Bifrost.Durable.Workflow.DirectStepExecutionService": [
+              "bifrost_allocation.attempt_event",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.read_attempt_journal"
+            ]
+          },
           "entryPoint": "the typed conditional command of the store that owns the row"
         }
       ]
     },
     "BFI004": {
-      "projects": [],
-      "boundaries": [],
-      "identityTypes": []
+      "projects": ["Bifrost.Durable"],
+      "boundaries": [
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitRegistration",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitTarget",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitSuccessor",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInput",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitProposal",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInputBatchOptions",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+StepLeaseClaim",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+TransitionCommit",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+ChildrenStart",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WorkStopRecord"
+      ],
+      "identityTypes": [
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RunKey",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RunGeneration",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RunRevision",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WorkId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+LeaseId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+VisitId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+InvocationId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WakeToken",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+DecisionId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+ChildCallId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+SignalDeliveryId",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+SignalFingerprint",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+StepLeaseClaim",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+RecoveryEpochClaim"
+      ]
     },
     "BFI005": {
       "projects": ["Bifrost"],
@@ -63,12 +190,23 @@
       ]
     },
     "BFI007": {
-      "projects": [],
-      "catalogs": []
+      "projects": ["Bifrost.Durable"],
+      "catalogs": [
+        "Bifrost.Durable.Workflow.WorkflowDurablePosition",
+        "Bifrost.Durable.Workflow.WorkflowSuccessor"
+      ]
     },
     "BFI009": {
-      "projects": [],
-      "closedOutcomes": []
+      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "closedOutcomes": [
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInputCode",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInputResult",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitRegistrationResult",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+TransitionCommitResult",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+DecisionFailureOutcome",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+ChildrenStartResult",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2+CrossPoolHandoffOutcome"
+      ]
     }
   }
 }

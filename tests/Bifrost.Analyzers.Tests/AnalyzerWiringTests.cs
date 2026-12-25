@@ -45,6 +45,34 @@ public sealed class AnalyzerWiringTests
         await Assert.That((string?)import.Attribute("Condition")).IsEqualTo("$(_BifrostProjectPath.StartsWith('src/'))");
     }
 
+    /// <summary>
+    /// No product project references a test project (DR-18, BFI007): the production compilation checks its own
+    /// declarations, and the test compilations check the scenario bindings. The control is a project text with such a
+    /// reference, which the same check must find.
+    /// </summary>
+    [Test]
+    public async Task NoProductProjectReferencesATestProject()
+    {
+        var offending = Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src"), "*.csproj", SearchOption.AllDirectories)
+            .Where(path => TestReferences(path, File.ReadAllText(path)).Count != 0)
+            .Select(path => Path.GetRelativePath(RepoRoot.Path, path))
+            .ToList();
+
+        await Assert.That(offending).IsEmpty().Because("a product project may not reference a test project");
+        string control = Path.Combine(RepoRoot.Path, "src", "Bifrost.Durable", "Bifrost.Durable.csproj");
+        await Assert.That(TestReferences(control, "<Project><ItemGroup><ProjectReference Include=\"..\\..\\tests\\Bifrost.Durable.Tests\\Bifrost.Durable.Tests.csproj\" /></ItemGroup></Project>"))
+            .IsEquivalentTo(["Bifrost.Durable.Tests.csproj"]);
+    }
+
+    private static List<string> TestReferences(string projectPath, string text) =>
+        XDocument.Parse(text).Descendants("ProjectReference")
+            .Select(reference => (string?)reference.Attribute("Include") ?? string.Empty)
+            .Select(include => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(projectPath)!, include.Replace('\\', Path.DirectorySeparatorChar))))
+            .Where(full => full.StartsWith(Path.Combine(RepoRoot.Path, "tests") + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                || Path.GetFileName(full).EndsWith(".Tests.csproj", StringComparison.Ordinal))
+            .Select(full => Path.GetFileName(full))
+            .ToList();
+
     [Test]
     public async Task NoProductProjectOptsOutOfTheAnalyzer()
     {
@@ -54,7 +82,8 @@ public sealed class AnalyzerWiringTests
                 && (text.Contains("Bifrost.Analyzers", StringComparison.Ordinal)
                     || text.Contains("BifrostInternalAnalyzerProject", StringComparison.Ordinal)
                     || text.Contains("AD0001", StringComparison.Ordinal)
-                    || text.Contains("CS8032", StringComparison.Ordinal)))
+                    || text.Contains("CS8032", StringComparison.Ordinal)
+                    || text.Contains("BifrostConventionMarkerProjects", StringComparison.Ordinal)))
             .Select(path => Path.GetRelativePath(RepoRoot.Path, path))
             .ToList();
 
