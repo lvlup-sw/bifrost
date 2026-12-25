@@ -1,0 +1,173 @@
+---
+import { suiteSections } from '../lib/suites';
+---
+<section class="panel suite-explorer" id="suites" aria-labelledby="suites-title">
+  <div class="eyebrow">Multi-suite program &nbsp; / &nbsp; Epic #657 &nbsp; / &nbsp; PG 16 &amp; PG 19</div>
+  <h2 id="suites-title">Suites A–D by topology bucket</h2>
+  <p class="lead">
+    Every cell below passed fail-closed durability barrier probes and deterministic completion census on PostgreSQL 16 and PostgreSQL 19.
+    Topology buckets (<code>embedded-in-process</code>, <code>http2-server</code>, <code>event-driven-broker</code>, and <code>multi-cell-distributed</code>) are always rendered separately under invariant <code>U-20</code>.
+  </p>
+
+  <div class="suite-controls">
+    <div class="suite-tabs" role="tablist" aria-label="Benchmark suites">
+      {suiteSections.map((section, idx) => (
+        <button
+          type="button"
+          role="tab"
+          class:list={['tab-btn', idx === 0 && 'active']}
+          aria-selected={idx === 0 ? 'true' : 'false'}
+          data-suite-tab={section.id}
+        >
+          {section.label}
+        </button>
+      ))}
+    </div>
+    <label class="pg-filter">
+      PostgreSQL
+      <select class="control-select" data-suite-pg>
+        <option value="16" selected>PostgreSQL 16</option>
+        <option value="19">PostgreSQL 19</option>
+      </select>
+    </label>
+  </div>
+
+  {suiteSections.map((section, idx) => (
+    <div class:list={['suite-panel', idx !== 0 && 'hidden']} data-suite-panel={section.id}>
+      <div class="suite-meta">
+        <div>
+          <h3>{section.title}</h3>
+          <p>{section.description}</p>
+        </div>
+        <div class="suite-links">
+          <a href={section.reportHref} target="_blank" rel="noreferrer">Report MD</a>
+          <a href={section.csvHref} target="_blank" rel="noreferrer">Raw CSV</a>
+        </div>
+      </div>
+
+      {section.buckets.map((bucketGroup) => {
+        const maxRateByPg = {
+          '16': Math.max(1, ...bucketGroup.rows.filter((r) => r.pgMajor === '16').map((r) => r.runsPerSec)),
+          '19': Math.max(1, ...bucketGroup.rows.filter((r) => r.pgMajor === '19').map((r) => r.runsPerSec)),
+        };
+        return (
+          <div class="bucket-block" data-topology-bucket={bucketGroup.bucket}>
+            <div class="bucket-header">
+              <span class="bucket-badge">{bucketGroup.bucket}</span>
+              <h4>{bucketGroup.label}</h4>
+            </div>
+            <div class="data-table-wrap" tabindex="0" role="region" aria-label={`${section.label} ${bucketGroup.label}`}>
+              <table class="data-table suite-table">
+                <thead>
+                  <tr>
+                    <th>Suite</th>
+                    <th>Arm</th>
+                    <th>Shape</th>
+                    <th>Throughput (ops/s)</th>
+                    <th>WAL B/unit</th>
+                    <th>Tail / Cutover (ms)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bucketGroup.rows.map((row) => {
+                    const maxRate = row.pgMajor === '19' ? maxRateByPg['19'] : maxRateByPg['16'];
+                    const pct = Math.max(2, Math.min(100, (row.runsPerSec / maxRate) * 100));
+                    const shapeParts: string[] = [row.workload];
+                    if (row.payloadBytes > 64 || row.handlerDelayMs > 0) {
+                      shapeParts.push(`${row.payloadBytes} / ${row.handlerDelayMs}`);
+                    }
+                    const tailValue =
+                      row.recoveryTakeoverMs !== null
+                        ? `cutover ${row.recoveryTakeoverMs.toFixed(1)}`
+                        : row.quietTenantP99Ms !== null
+                          ? `quiet p99 ${row.quietTenantP99Ms.toFixed(1)}`
+                          : row.wakeLagP99Ms !== null
+                            ? `wake p99 ${row.wakeLagP99Ms.toFixed(1)}`
+                            : row.p99Ms !== null
+                              ? `p99 ${row.p99Ms.toFixed(1)}`
+                              : row.p95Ms !== null
+                                ? `p95 ${row.p95Ms.toFixed(1)}`
+                                : '—';
+                    return (
+                      <tr data-pg={row.pgMajor} class:list={[row.pgMajor !== '16' && 'hidden']}>
+                        <td><code>{row.suite}</code></td>
+                        <td><code>{row.arm}</code></td>
+                        <td>{shapeParts.join(' · ')}</td>
+                        <td class="bar-cell">
+                          <div class="bar-wrap">
+                            <span class="bar-fill" style={`width:${pct.toFixed(1)}%`}></span>
+                            <span class="bar-num">{row.runsPerSec.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
+                          </div>
+                        </td>
+                        <td>{row.walBytesPerUnit !== null ? row.walBytesPerUnit.toLocaleString('en-US', { maximumFractionDigits: 1 }) : '—'}</td>
+                        <td>{tailValue}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  ))}
+</section>
+
+<script>
+  const root = document.querySelector<HTMLElement>('.suite-explorer');
+  if (root) {
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-suite-tab]'));
+    const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-suite-panel]'));
+    const pgSelect = root.querySelector<HTMLSelectElement>('[data-suite-pg]');
+
+    const applyPg = (pg: string) => {
+      root.querySelectorAll<HTMLTableRowElement>('tr[data-pg]').forEach((row) => {
+        row.classList.toggle('hidden', row.dataset.pg !== pg);
+      });
+    };
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.suiteTab;
+        tabs.forEach((t) => {
+          const active = t.dataset.suiteTab === target;
+          t.classList.toggle('active', active);
+          t.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        panels.forEach((panel) => {
+          panel.classList.toggle('hidden', panel.dataset.suitePanel !== target);
+        });
+      });
+    });
+
+    pgSelect?.addEventListener('change', () => applyPg(pgSelect.value));
+    applyPg(pgSelect?.value || '16');
+  }
+</script>
+
+<style>
+  .suite-explorer { margin-top:2rem; }
+  .eyebrow { color:var(--orange); font:700 .78rem/1.6 var(--font-mono); text-transform:uppercase; letter-spacing:.09em; }
+  h2 { margin:.25rem 0 .4rem; font-size:clamp(1.4rem,2.4vw,1.9rem); letter-spacing:-.03em; }
+  h3 { margin:0; font-size:1.15rem; }
+  h4 { margin:0; font-size:.98rem; }
+  .lead, .suite-meta p { color:var(--muted); max-width:95ch; margin:.35rem 0 1rem; }
+  .suite-controls { display:flex; flex-wrap:wrap; gap:.75rem 1rem; align-items:end; justify-content:space-between; padding-block:.9rem; border-block:1px solid var(--border); margin-bottom:1.25rem; }
+  .suite-tabs { display:flex; flex-wrap:wrap; gap:.5rem; }
+  .tab-btn { border:1px solid var(--border); background:var(--surface); color:var(--text); padding:.45rem .8rem; border-radius:6px; font-weight:600; font-size:.86rem; cursor:pointer; }
+  .tab-btn.active { border-color:var(--orange); color:var(--orange); }
+  .pg-filter { display:grid; gap:.25rem; font-size:.78rem; color:var(--muted); font-weight:600; }
+  .suite-meta { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:1rem; margin-bottom:1rem; }
+  .suite-links { display:flex; gap:1rem; font-size:.85rem; }
+  .suite-links a { color:var(--accent); font-weight:700; text-underline-offset:.25em; }
+  .bucket-block { margin-bottom:1.5rem; }
+  .bucket-header { display:flex; align-items:center; gap:.65rem; margin-bottom:.5rem; }
+  .bucket-badge { font:700 .72rem/1.4 var(--font-mono); padding:.15rem .45rem; border-radius:4px; border:1px solid var(--border); color:var(--orange); }
+  .suite-table :is(td,th):nth-child(n+4) { text-align:right; }
+  .bar-cell { min-width:165px; }
+  .bar-wrap { position:relative; display:flex; align-items:center; justify-content:flex-end; gap:.5rem; }
+  .bar-fill { position:absolute; left:0; top:50%; transform:translateY(-50%); height:6px; border-radius:3px; background:color-mix(in srgb, var(--orange) 35%, transparent); }
+  .bar-num { position:relative; font-weight:700; font-variant-numeric:tabular-nums; }
+  .hidden { display:none; }
+</style>

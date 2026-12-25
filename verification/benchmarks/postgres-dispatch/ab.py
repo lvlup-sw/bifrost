@@ -155,6 +155,12 @@ SUITE_C_CELLS = (
 )
 SUITE_C_EMB_MODES = ("noisy-neighbor", "payload-io-matrix", "mixed-ops-crash")
 SUITE_C_SRV_MODES = ("noisy-neighbor", "payload-io-matrix")
+SUITE_D_CELLS = (
+    "sub-agents-memo:32",
+    "sub-ontology-guardrails:32",
+    "sub-multicell-r14:32",
+)
+SUITE_D_SUB_MODES = ("agents-memo", "ontology-guardrails", "multicell-r14")
 CELL_PRESETS: dict[str, tuple[str, ...]] = {
     "low-depth": LOW_DEPTH_CELLS,
     "keyed-guard": KEYED_GUARD_CELLS,
@@ -163,6 +169,7 @@ CELL_PRESETS: dict[str, tuple[str, ...]] = {
     "suite-a": SUITE_A_CELLS,
     "suite-b": SUITE_B_CELLS,
     "suite-c": SUITE_C_CELLS,
+    "suite-d": SUITE_D_CELLS,
 }
 
 
@@ -250,6 +257,11 @@ def parse_cell(text: str) -> Cell:
         if mode in SUITE_A_SRV_MODES or mode in SUITE_B_SRV_MODES or mode in SUITE_C_SRV_MODES:
             depth = parse_depth(parts[1], token)
             return Cell(f"srv-{mode}:{depth}", "BifrostServerBench.dll", [mode, depth])
+    if kind.startswith("sub-") and len(parts) == 2:
+        mode = kind[len("sub-"):]
+        if mode in SUITE_D_SUB_MODES:
+            depth = parse_depth(parts[1], token)
+            return Cell(f"sub-{mode}:{depth}", "BifrostSubsystemsBench.dll", ["--mode", mode, "--depths", depth])
     if kind == "srvinproc" and len(parts) == 2:
         depth = parse_depth(parts[1], token)
         return Cell(f"srvinproc:{depth}", "BifrostServerBench.dll", ["workflow-inproc", depth])

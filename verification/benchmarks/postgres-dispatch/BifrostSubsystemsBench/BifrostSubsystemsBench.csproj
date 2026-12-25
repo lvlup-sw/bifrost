@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);IL2026;IL3050</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/BenchWal.cs" Link="Shared/BenchWal.cs" />
+    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <ProjectReference Include="../../../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Ontology/Bifrost.Ontology.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Ontology.Npgsql/Bifrost.Ontology.Npgsql.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Ontology.MCP/Bifrost.Ontology.MCP.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Infrastructure/Bifrost.Infrastructure.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Server/Bifrost.Server.csproj" />
+    <ProjectReference Include="../../../../src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj" />
+  </ItemGroup>
+</Project>

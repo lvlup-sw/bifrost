@@ -42,6 +42,7 @@ EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
 BIFROST_WORKFLOW_PROJ = HERE / "BifrostWorkflowBench/BifrostWorkflowBench.csproj"
 BIFROST_WOLVERINE_PROJ = HERE / "BifrostWolverineBench/BifrostWolverineBench.csproj"
 BIFROST_SERVER_PROJ = HERE / "BifrostServerBench/BifrostServerBench.csproj"
+BIFROST_SUBSYSTEMS_PROJ = HERE / "BifrostSubsystemsBench/BifrostSubsystemsBench.csproj"
 INNGEST_DIR = HERE / "InngestBench"
 INNGEST_IMAGE = "docker.io/inngest/inngest@sha256:f4d2774e65fc25ddee146878af407da47b08d87e82d0bf90714404cf203bb1c7"
 REDIS_IMAGE = "docker.io/library/redis@sha256:e4ee3e03ce8f75471f40937a7c6b2b0e500390b6812fcdf5cb32c01295ded446"
@@ -86,7 +87,7 @@ SUITE_C_RESTATE_MODES = "restate-go-c1-keyed-noisy-neighbor,restate-go-wf-payloa
 SUITE_C_INNGEST_MODES = (
     "inngest-wf-payload-io-matrix",
 )
-VALID_SUITES = ("baseline", "suite-a", "suite-b", "suite-c", "all")
+VALID_SUITES = ("baseline", "suite-a", "suite-b", "suite-c", "suite-d", "all")
 DEFAULT_HTTP2_MAX_STREAMS = 1024
 CROSS_SDK_EQUIVALENCE_PAIRS = (
     ("restate-default", "restate-go-default"),
@@ -540,6 +541,9 @@ def run_parity_preflight(
     run_bifrost_server_suite_c: bool = False,
     run_dbos_suite_c: bool = False,
     run_inngest_suite_c: bool = False,
+    run_suite_d: bool = False,
+    run_bifrost_suite_d: bool = False,
+    bifrost_subsystems_dll: Path | None = None,
 ) -> dict[str, object]:
     """Fail-closed parity preflight across all selected workflow engines and Restate endpoints."""
     arms: dict[str, dict[str, object]] = {}
@@ -581,6 +585,7 @@ def run_parity_preflight(
         or run_bifrost_server_suite_c
         or run_dbos_suite_c
         or run_inngest_suite_c
+        or run_bifrost_suite_d
     )
     if need_pg_probe:
         pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
@@ -612,6 +617,8 @@ def run_parity_preflight(
                 probes.append(("bifrost-server-suite-c", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-c-barrier-probe"], None))
             if run_suite_c and run_dbos_suite_c and dbos_bin is not None:
                 probes.append(("dbos-suite-c", [*pin, str(dbos_bin), "--barrier-probe-suite-c", pg.url], None))
+            if run_suite_d and run_bifrost_suite_d and bifrost_subsystems_dll is not None:
+                probes.append(("bifrost-suite-d", [*pin, dotnet, str(bifrost_subsystems_dll), pg.conn, "--barrier-probe-suite-d"], None))
             for arm_name, cmd, suite_expand in probes:
                 raw = subprocess.check_output(cmd, text=True, env=env)
                 verdict = json.loads(raw.strip().splitlines()[-1])
@@ -813,7 +820,7 @@ def parse_suites(raw: str) -> set[str]:
     selected = set(tokens)
     if "all" in selected:
         selected.discard("all")
-        selected.update({"baseline", "suite-a", "suite-b", "suite-c"})
+        selected.update({"baseline", "suite-a", "suite-b", "suite-c", "suite-d"})
     return selected
 
 
@@ -892,7 +899,7 @@ def main() -> None:
     parser.add_argument("--allow-unverified-barrier", action="store_true",
                         help="Diagnostic only: allow workflow arms that fail the sequential step durability barrier probe.")
     parser.add_argument("--suites", default="baseline",
-                        help="Comma-separated benchmark suites to run (baseline, suite-a, suite-b, suite-c, all; default baseline).")
+                        help="Comma-separated benchmark suites to run (baseline, suite-a, suite-b, suite-c, suite-d, all; default baseline).")
     parser.add_argument("--suite-depths", default="64,256",
                         help="Comma-separated run counts for Suite A-D cells (default 64,256).")
     parser.add_argument("--skip-wolverine", action="store_true",
@@ -910,6 +917,14 @@ def main() -> None:
     run_suite_a = "suite-a" in selected_suites
     run_suite_b = "suite-b" in selected_suites
     run_suite_c = "suite-c" in selected_suites
+    run_suite_d = "suite-d" in selected_suites
+    if run_suite_d and "pgvector" not in POSTGRES_IMAGE:
+        # Suite D2 requires the pgvector extension; map stock postgres:<major> images to pgvector/pgvector:pg<major>.
+        for major in ("16", "17", "18", "19"):
+            if POSTGRES_IMAGE.endswith(f":{major}"):
+                POSTGRES_IMAGE = f"pgvector/pgvector:pg{major}"
+                args.pg_image = POSTGRES_IMAGE
+                break
     inngest_modes = [] if args.inngest_modes == "none" else args.inngest_modes.split(",")
     if len(set(inngest_modes)) != len(inngest_modes) or set(inngest_modes) - {"inngest-live", "inngest-workflow", "inngest-latency"}:
         parser.error("Select distinct inngest-live,inngest-workflow,inngest-latency modes or none")
@@ -1027,6 +1042,8 @@ def main() -> None:
     run_restate_suite_c = run_suite_c and restate_enabled
     run_inngest_suite_c = run_suite_c and bool(inngest_modes)
 
+    run_bifrost_suite_d = run_suite_d and bifrost_enabled
+
     tools = {"dotnet": capture([dotnet, "--list-runtimes" if prebuilt else "--version"])}
 
     if inngest_modes:
@@ -1047,6 +1064,7 @@ def main() -> None:
     bifrost_dll = executable(BIFROST_PROJ, "bifrost", ROOT) if run_bifrost else None
     bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if (run_bifrost_workflow or run_bifrost_suite_a or run_bifrost_suite_b or run_bifrost_suite_c) else None
     bifrost_wolverine_dll = executable(BIFROST_WOLVERINE_PROJ, "bifrost-wolverine", ROOT) if run_bifrost_wolverine_suite_b else None
+    bifrost_subsystems_dll = executable(BIFROST_SUBSYSTEMS_PROJ, "bifrost-subsystems", ROOT) if run_bifrost_suite_d else None
     bifrost_server_dll = None
     if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow or portable_arm_blocks or run_bifrost_server_suite_a or run_bifrost_server_suite_b or run_bifrost_server_suite_c:
         bifrost_server_dll = executable(BIFROST_SERVER_PROJ, "bifrost-server", ROOT)
@@ -1148,6 +1166,9 @@ def main() -> None:
             run_bifrost_server_suite_c=run_bifrost_server_suite_c,
             run_dbos_suite_c=run_dbos_suite_c,
             run_inngest_suite_c=run_inngest_suite_c,
+            run_suite_d=run_suite_d,
+            run_bifrost_suite_d=run_bifrost_suite_d,
+            bifrost_subsystems_dll=bifrost_subsystems_dll,
         )
 
         blocks = []
@@ -1212,6 +1233,9 @@ def main() -> None:
             blocks.append("restate-suite-c")
         if run_inngest_suite_c:
             blocks.extend(SUITE_C_INNGEST_MODES)
+
+        if run_bifrost_suite_d:
+            blocks.append("bifrost-suite-d")
 
         for rnd in range(1, args.repeats + 1):
             order = blocks[:]
@@ -1294,6 +1318,12 @@ def main() -> None:
                         elif block == "bifrost-suite-c":
                             subprocess.run(
                                 [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--mode", "suite-c", args.suite_depths, str(out / f"bifrost-suite-c.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-suite-d":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_subsystems_dll), pg.conn, "--mode", "suite-d", "--depths", args.suite_depths, "--out", str(out / f"bifrost-suite-d.r{rnd}.csv")],
                                 check=True,
                                 env=env,
                             )
@@ -1420,6 +1450,7 @@ def main() -> None:
         "dbos-suite-c",
         "restate-suite-c",
         *SUITE_C_INNGEST_MODES,
+        "bifrost-suite-d",
     ):
         merge_rounds(out, suite_block, args.repeats)
     finish_host_json(out, round_log)
@@ -1836,7 +1867,7 @@ def _detect_pg_major(out: Path, host: dict[str, object]) -> str:
     image = str(host.get("pg_image") or POSTGRES_IMAGE)
     if ":" in image:
         tag = image.rsplit(":", 1)[1]
-        major = tag.split("-", 1)[0].split(".", 1)[0]
+        major = tag.split("-", 1)[0].split(".", 1)[0].removeprefix("pg")
         if major.isdigit():
             return major
     return "16"
@@ -1861,6 +1892,7 @@ def write_suite_summary_for_session(out: Path) -> None:
         out / "dbos-suite-c.csv",
         out / "restate-suite-c.csv",
         *(out / f"{mode}.csv" for mode in SUITE_C_INNGEST_MODES),
+        out / "bifrost-suite-d.csv",
     ]
     raw_rows: list[dict[str, object]] = []
     for path in suite_files:
