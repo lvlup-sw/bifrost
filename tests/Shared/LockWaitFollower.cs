@@ -8,9 +8,9 @@ namespace Bifrost.Tests.Shared;
 /// <remarks>
 /// A host continues to work after its write: when a lease is stale, the next owner claims the row at once. A case
 /// that reads the row only then cannot tell a stale write that changed nothing from a late write. The harness
-/// starts this session after it saw the write blocked and while the lease is still live. PostgreSQL gives a row
-/// lock to its waiters in the order in which they arrived, so this session gets the lock when the transaction of
-/// the write ends, and before a session that came later. Its SQL must lock the row, for example with
+/// starts this session after it saw the write blocked and while the lease is still live. It queues for the same
+/// tuple before the next owner. When the holder changes the tuple, the waiters can reach the new version in
+/// either order, so the session waits for the writer's transaction first. Its SQL must lock the row, for example with
 /// <c>FOR UPDATE</c>, and return the columns that the case checks. The lock stays until <see cref="DisposeAsync"/>,
 /// so the case can read other tables before the next owner continues.
 /// </remarks>
@@ -34,15 +34,32 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     /// <summary>Opens the session and starts its SQL, which then waits for the row lock.</summary>
     /// <param name="connectionString">The connection string of the session.</param>
     /// <param name="cancellationToken">The token that cancels the start.</param>
+    /// <param name="writers">For a takeover, the sessions whose blocked transactions must end first.</param>
     /// <returns>The process id of the session.</returns>
-    internal async Task<int> StartAsync(string connectionString, CancellationToken cancellationToken)
+    internal async Task<int> StartAsync(string connectionString, CancellationToken cancellationToken, IReadOnlyList<int>? writers = null)
     {
         NpgsqlConnectionStringBuilder builder = new(connectionString) { Pooling = false };
         this.connection = new NpgsqlConnection(builder.ConnectionString);
         await this.connection.OpenAsync(cancellationToken);
         this.transaction = await this.connection.BeginTransactionAsync(cancellationToken);
         int processId = this.connection.ProcessID;
-        this.reading = Task.Run(this.ReadAsync, CancellationToken.None);
+        string[] transactions = [];
+        if (writers is not null)
+        {
+            // Even a writer that has not changed a row holds its virtual transaction ID until commit or
+            // rollback. Track that ID rather than the lifetime of a pooled connection.
+            await using NpgsqlCommand capture = new(
+                "SELECT ARRAY(SELECT virtualxid FROM pg_locks WHERE pid = ANY(@writers) AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)",
+                this.connection, this.transaction);
+            capture.Parameters.AddWithValue("writers", writers.ToArray());
+            transactions = (string[])(await capture.ExecuteScalarAsync(cancellationToken))!;
+            if (transactions.Length != writers.Count)
+            {
+                throw new LockWaitHarnessException("The follower could not identify every blocked writer transaction.");
+            }
+        }
+
+        this.reading = Task.Run(() => this.ReadAsync(transactions), CancellationToken.None);
         return processId;
     }
 
@@ -82,10 +99,22 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
         this.stop.Dispose();
     }
 
-    private async Task ReadAsync()
+    private async Task ReadAsync(string[] transactions)
     {
         try
         {
+            if (transactions.Length > 0)
+            {
+                await using NpgsqlCommand pending = new(
+                    "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'virtualxid' AND virtualxid = ANY(@transactions) AND mode = 'ExclusiveLock' AND granted)",
+                    this.connection, this.transaction);
+                pending.Parameters.AddWithValue("transactions", transactions);
+                while (await pending.ExecuteScalarAsync(this.stop.Token) is true)
+                {
+                    await Task.Delay(10, this.stop.Token);
+                }
+            }
+
             List<IReadOnlyList<object?>> read = [];
             await using NpgsqlCommand command = new(sql, this.connection, this.transaction);
             await using (NpgsqlDataReader reader = await command.ExecuteReaderAsync(this.stop.Token))

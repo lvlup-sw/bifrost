@@ -221,7 +221,13 @@ internal static class LockWaitHarness
             write = Task.Run(() => lockWaitCase.Write(writeCancellation.Token), CancellationToken.None);
             (IReadOnlyList<int> blocked, IReadOnlyList<string> statements, DateTimeOffset blockObservedAt) = await ObserveBlockAsync(
                 lockWaitCase, leaseExpiry, observer, holderProcessId, write, deadline, cancellationToken);
-            if (lockWaitCase.Follower is { } follower)
+            if (lockWaitCase is { Follower: { } takeoverFollower, HolderSqlBeforeRelease: not null, Release: LockWaitRelease.Commit })
+            {
+                // A takeover creates a new tuple with its own lock queue. The replacement lease keeps other
+                // owners out, so follow the blocked transactions to completion before locking that tuple.
+                await takeoverFollower.StartAsync(lockWaitCase.ConnectionString, cancellationToken, blocked);
+            }
+            else if (lockWaitCase.Follower is { } follower)
             {
                 await QueueFollowerAsync(lockWaitCase, follower, leaseExpiry, observer, deadline, cancellationToken);
             }
