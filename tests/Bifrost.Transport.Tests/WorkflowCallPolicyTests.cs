@@ -12,6 +12,27 @@ namespace Bifrost.Transport.Tests;
 public sealed class WorkflowCallPolicyTests
 {
     [Test]
+    public async Task RequestTimeoutRetriesOnlyWhileTheWorkflowDeadlineAllowsIt()
+    {
+        var clock = new FakeTimeProvider();
+        var policy = new WorkflowCallPolicy(clock.GetUtcNow().AddSeconds(2)) { Clock = clock };
+        using var transport = new Sequence(
+            () => Defer(HttpStatusCode.RequestTimeout, clock, false, 1),
+            () => Defer(HttpStatusCode.RequestTimeout, clock, false, 1));
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://example.invalid/") };
+        var client = new BifrostClient(http);
+
+        await Assert.ThrowsAsync<TimeoutException>(async () =>
+        {
+            var call = client.AttachWithDeadlineAsync("orders", 1, "a", policy);
+            await Assert.That(transport.Sends).IsEqualTo(1);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await call;
+        });
+        await Assert.That(transport.Sends).IsEqualTo(2);
+    }
+
+    [Test]
     [Property("Consumer", "148")]
     public async Task DevelopmentRespectsRetryAfter()
     {

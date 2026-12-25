@@ -131,7 +131,7 @@ public sealed partial class BifrostClient
                         delay = minimum.Value;
                     }
 
-                    if (delay >= policy.Remaining())
+                    if (response.StatusCode != HttpStatusCode.RequestTimeout && delay >= policy.Remaining())
                     {
                         response.EnsureSuccessStatusCode();
                     }
