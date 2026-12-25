@@ -59,6 +59,8 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
                 promoted_cell text COLLATE "C" NOT NULL,
                 active_epoch bigint NOT NULL CHECK (active_epoch >= 1),
                 uncertain_work_charges_remaining integer NOT NULL CHECK (uncertain_work_charges_remaining >= 0),
+                added_charges integer NOT NULL DEFAULT 0 CHECK (added_charges >= 0),
+                preserved_state jsonb NOT NULL DEFAULT '{}'::jsonb,
                 promoted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
                 PRIMARY KEY (bucket_id, promotion_id)
             );
@@ -76,6 +78,7 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
             DECLARE
                 v_gate bifrost_recovery_control.local_bucket_gate%ROWTYPE;
                 v_rows integer;
+                v_existing_payload text;
             BEGIN
                 SELECT * INTO v_gate
                 FROM bifrost_recovery_control.local_bucket_gate
@@ -94,6 +97,17 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
                 ON CONFLICT (bucket_id, write_id) DO NOTHING;
 
                 GET DIAGNOSTICS v_rows = ROW_COUNT;
+                IF v_rows = 0 THEN
+                    SELECT bwl.payload INTO v_existing_payload
+                    FROM bifrost_recovery_control.bucket_write_log AS bwl
+                    WHERE bwl.bucket_id = p_bucket_id AND bwl.write_id = p_write_id;
+
+                    IF v_existing_payload IS DISTINCT FROM p_payload THEN
+                        RETURN QUERY SELECT false, v_gate.epoch, true;
+                        RETURN;
+                    END IF;
+                END IF;
+
                 RETURN QUERY SELECT true, v_gate.epoch, (v_rows = 0);
             END
             $fn$;
@@ -146,6 +160,7 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
                 p_expected_epochs bigint[])
             RETURNS void
             LANGUAGE plpgsql
+            SET plan_cache_mode = force_custom_plan
             AS $fn$
             DECLARE
                 v_item record;
@@ -155,11 +170,16 @@ internal sealed class BucketOwnershipAndMoves : Microsoft.EntityFrameworkCore.Mi
                     RETURN;
                 END IF;
 
+                IF p_expected_epochs IS NULL OR cardinality(p_bucket_ids) <> cardinality(p_expected_epochs) THEN
+                    RAISE EXCEPTION 'Mismatched bucket epoch fence arrays for cell %', p_cell_id
+                        USING ERRCODE = 'BFR02';
+                END IF;
+
                 FOR v_item IN
-                    SELECT u.bucket_id COLLATE "C" AS bucket_id, MAX(u.expected_epoch) AS expected_epoch
+                    SELECT u.bucket_id COLLATE "C" AS bucket_id, u.expected_epoch
                     FROM unnest(p_bucket_ids, p_expected_epochs) AS u(bucket_id, expected_epoch)
-                    GROUP BY u.bucket_id COLLATE "C"
-                    ORDER BY u.bucket_id COLLATE "C"
+                    GROUP BY u.bucket_id COLLATE "C", u.expected_epoch
+                    ORDER BY u.bucket_id COLLATE "C", u.expected_epoch ASC
                 LOOP
                     SELECT * INTO v_gate
                     FROM bifrost_recovery_control.local_bucket_gate

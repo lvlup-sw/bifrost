@@ -26,14 +26,20 @@ public sealed class BucketOwnershipMoveTests
 
         string dbDir = $"bifrost_bdir_{Guid.NewGuid():N}"[..31];
         string dbTarget = $"bifrost_btgt_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbDir, ct);
-        await CreateDatabaseAsync(baseConn, dbTarget, ct);
-
-        var dsDir = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDir }.ConnectionString);
-        var dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
+        bool createdDir = false;
+        bool createdTarget = false;
+        NpgsqlDataSource? dsDir = null;
+        NpgsqlDataSource? dsTarget = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, dbDir, ct);
+            createdDir = true;
+            await CreateDatabaseAsync(baseConn, dbTarget, ct);
+            createdTarget = true;
+
+            dsDir = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDir }.ConnectionString);
+            dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
             foreach (NpgsqlDataSource ds in new[] { dsDir, dsTarget })
             {
                 await using var conn = await ds.OpenConnectionAsync(ct);
@@ -51,9 +57,16 @@ public sealed class BucketOwnershipMoveTests
             await using (var tx = await conn.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.InitializeBucketAsync(tx, bucket, cellA, """{"cursor":10}""", uncertainWorkCharges: 2, ct);
-                BucketFencedWriteResult w1 = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, Guid.CreateVersion7(), "ack-1", ct);
+                Guid w1Id = Guid.CreateVersion7();
+                BucketFencedWriteResult w1 = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, w1Id, "ack-1", ct);
+                BucketFencedWriteResult w1Replay = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, w1Id, "ack-1", ct);
+                BucketFencedWriteResult w1Conflict = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, w1Id, "ack-tampered", ct);
                 BucketFencedWriteResult w2 = await WorkflowKernel.BucketFencedWriteAsync(tx, cellA, bucket, 1, Guid.CreateVersion7(), "ack-2", ct);
                 await Assert.That(w1.Accepted).IsTrue();
+                await Assert.That(w1Replay.Accepted).IsTrue();
+                await Assert.That(w1Replay.Duplicate).IsTrue();
+                await Assert.That(w1Conflict.Accepted).IsFalse();
+                await Assert.That(w1Conflict.Duplicate).IsTrue();
                 await Assert.That(w2.Accepted).IsTrue();
                 await tx.CommitAsync(ct);
             }
@@ -165,10 +178,25 @@ public sealed class BucketOwnershipMoveTests
         }
         finally
         {
-            await dsDir.DisposeAsync();
-            await dsTarget.DisposeAsync();
-            await DropDatabaseAsync(baseConn, dbDir);
-            await DropDatabaseAsync(baseConn, dbTarget);
+            if (dsDir is not null)
+            {
+                await dsDir.DisposeAsync();
+            }
+
+            if (dsTarget is not null)
+            {
+                await dsTarget.DisposeAsync();
+            }
+
+            if (createdDir)
+            {
+                await DropDatabaseAsync(baseConn, dbDir);
+            }
+
+            if (createdTarget)
+            {
+                await DropDatabaseAsync(baseConn, dbTarget);
+            }
         }
     }
 
@@ -365,12 +393,15 @@ public sealed class BucketOwnershipMoveTests
         await Assert.That(WorkflowKernel.ComputeLogicalBucketId("tenant-1", "billing", 256)).IsEqualTo(bucketId);
 
         string dbName = $"bifrost_bktf_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbName, ct);
-        string dbConn = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
-        await using var ds = NpgsqlDataSource.Create(dbConn);
+        bool created = false;
+        NpgsqlDataSource? ds = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, dbName, ct);
+            created = true;
+            string dbConn = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
+            ds = NpgsqlDataSource.Create(dbConn);
             await using (var conn = await ds.OpenConnectionAsync(ct))
             await using (var tx = await conn.BeginTransactionAsync(ct))
             {
@@ -462,7 +493,15 @@ public sealed class BucketOwnershipMoveTests
         }
         finally
         {
-            await DropDatabaseAsync(baseConn, dbName);
+            if (ds is not null)
+            {
+                await ds.DisposeAsync();
+            }
+
+            if (created)
+            {
+                await DropDatabaseAsync(baseConn, dbName);
+            }
         }
     }
 
@@ -476,11 +515,14 @@ public sealed class BucketOwnershipMoveTests
         }
 
         string dbName = $"bifrost_bktchg_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbName, ct);
-        await using var ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString);
+        bool created = false;
+        NpgsqlDataSource? ds = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, dbName, ct);
+            created = true;
+            ds = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString);
             const string bucketId = "bkt-0099";
             await using (var conn = await ds.OpenConnectionAsync(ct))
             await using (var tx = await conn.BeginTransactionAsync(ct))
@@ -549,7 +591,15 @@ public sealed class BucketOwnershipMoveTests
         }
         finally
         {
-            await DropDatabaseAsync(baseConn, dbName);
+            if (ds is not null)
+            {
+                await ds.DisposeAsync();
+            }
+
+            if (created)
+            {
+                await DropDatabaseAsync(baseConn, dbName);
+            }
         }
     }
 

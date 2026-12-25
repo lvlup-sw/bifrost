@@ -85,7 +85,7 @@ public sealed class CrossDomainInvocationTests
                     sourceVisitId,
                     sourceEpoch: 2,
                     contractDigest,
-                    requestJson,
+                    """{ "amount": 125, "orderId": "ord-42" }""",
                     ct);
                 await Assert.That(replayBegin.InvocationId).IsEqualTo(env1.InvocationId);
                 await tx.CommitAsync(ct);
@@ -116,9 +116,15 @@ public sealed class CrossDomainInvocationTests
 
                 CrossDomainAcceptResult badPayload = await WorkflowKernel.AcceptCrossDomainInvocationAsync(
                     tx,
-                    env1 with { RequestFingerprint = WorkflowKernel.ComputeCrossDomainFingerprint("""{"orderId":"ord-42","amount":999}""") },
+                    env1 with { RequestFingerprint = WorkflowKernel.ComputeCrossDomainFingerprint("""{"orderId":"ord-42","amount":999}"""), RequestPayloadJson = """{"orderId":"ord-42","amount":999}""" },
                     ct);
                 await Assert.That(badPayload.Status).IsEqualTo(CrossDomainAcceptStatus.Conflict);
+
+                CrossDomainAcceptResult tamperedBody = await WorkflowKernel.AcceptCrossDomainInvocationAsync(
+                    tx,
+                    env1 with { RequestPayloadJson = """{"orderId":"ord-42","amount":999}""" },
+                    ct);
+                await Assert.That(tamperedBody.Status).IsEqualTo(CrossDomainAcceptStatus.Conflict);
 
                 CrossDomainAcceptResult badDigest = await WorkflowKernel.AcceptCrossDomainInvocationAsync(
                     tx,

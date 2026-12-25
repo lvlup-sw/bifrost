@@ -78,8 +78,14 @@ internal sealed class CapacityEscrowCoordinator
         string targetCell,
         long policyRevision)
     {
-        string canonical = $"{transferId:N}|{pool}|{unitId}|{sourceCell}|{targetCell}|{policyRevision}";
-        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(canonical));
+        var sb = new StringBuilder(128);
+        sb.Append("cert|").Append(transferId.ToString("N")).Append('|');
+        AppendLengthPrefixed(sb, pool);
+        AppendLengthPrefixed(sb, unitId);
+        AppendLengthPrefixed(sb, sourceCell);
+        AppendLengthPrefixed(sb, targetCell);
+        sb.Append(policyRevision);
+        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(sb.ToString()));
     }
 
     internal bool VerifyCertificate(EscrowTransferCertificate cert)
@@ -96,14 +102,48 @@ internal sealed class CapacityEscrowCoordinator
 
     internal byte[] SignBorrowRequest(Guid transferId, string pool, string requestingCell)
     {
-        string canonical = $"borrow|{transferId:N}|{pool}|{requestingCell}";
-        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(canonical));
+        var sb = new StringBuilder(96);
+        sb.Append("borrow|").Append(transferId.ToString("N")).Append('|');
+        AppendLengthPrefixed(sb, pool);
+        AppendLengthPrefixed(sb, requestingCell);
+        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(sb.ToString()));
     }
 
     internal bool VerifyBorrowRequest(Guid transferId, string pool, string requestingCell, byte[] authMac)
     {
         byte[] expected = this.SignBorrowRequest(transferId, pool, requestingCell);
         return CryptographicOperations.FixedTimeEquals(expected, authMac);
+    }
+
+    internal byte[] SignCrossDomainReply(CrossDomainReplyEnvelope reply)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        var sb = new StringBuilder(256);
+        sb.Append("xd-reply|")
+            .Append(reply.InvocationId.ToString("N")).Append('|')
+            .Append(reply.SourceRunId.ToString("N")).Append('|')
+            .Append(reply.SourceVisitId.ToString("N")).Append('|');
+        AppendLengthPrefixed(sb, reply.SourceDomain);
+        AppendLengthPrefixed(sb, reply.TargetDomain);
+        AppendLengthPrefixed(sb, reply.ContractDigest);
+        sb.Append(Convert.ToHexStringLower(reply.ReplyFingerprint));
+        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(sb.ToString()));
+    }
+
+    internal bool VerifyCrossDomainReply(CrossDomainReplyEnvelope reply, byte[] authMac)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        ArgumentNullException.ThrowIfNull(authMac);
+        byte[] expected = this.SignCrossDomainReply(reply);
+        return CryptographicOperations.FixedTimeEquals(expected, authMac);
+    }
+
+    private static void AppendLengthPrefixed(StringBuilder builder, string value)
+    {
+        builder.Append(Encoding.UTF8.GetByteCount(value))
+            .Append(':')
+            .Append(value)
+            .Append('|');
     }
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ResizeGates =
@@ -460,6 +500,7 @@ internal sealed class CapacityEscrowCoordinator
             }
 
             long nextRevision = currentRevision + 1;
+            string[] globalAdditions = [.. unitsToAdd];
             for (int index = orderedCells.Count - 1; index >= 0; index--)
             {
                 (string cellName, NpgsqlDataSource cellDb) = orderedCells[index];
@@ -467,9 +508,15 @@ internal sealed class CapacityEscrowCoordinator
                     ? [.. list]
                     : [];
                 string[] add = string.Equals(cellName, targetCellForDelta, StringComparison.Ordinal)
-                    ? [.. unitsToAdd]
+                    ? globalAdditions
                     : [];
-                var decision = new WorkflowKernel.EscrowResizeDecisionRow(nextRevision, newTotalBudget, newProtectedFloor, retire, add);
+                var decision = new WorkflowKernel.EscrowResizeDecisionRow(
+                    nextRevision,
+                    newTotalBudget,
+                    newProtectedFloor,
+                    retire,
+                    add,
+                    index == 0 ? globalAdditions : []);
                 await using var conn = await cellDb.OpenConnectionAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
                 await WorkflowKernel.EscrowUpsertResizeDecisionAsync(tx, pool, decision, ct);
@@ -581,34 +628,39 @@ internal sealed class CapacityEscrowCoordinator
 
         if (coordinatorDecision is null)
         {
-            for (int index = 1; index < orderedCells.Count; index++)
+            for (int index = 0; index < orderedCells.Count; index++)
             {
                 await using var conn = await orderedCells[index].Value.OpenConnectionAsync(ct);
                 await using var tx = await conn.BeginTransactionAsync(ct);
-                WorkflowKernel.EscrowResizeDecisionRow? orphan = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
-                if (orphan is not null)
-                {
-                    await WorkflowKernel.EscrowClearResizeDecisionAndUnfreezeAsync(tx, pool, ct);
-                }
-
+                await WorkflowKernel.EscrowClearResizeDecisionAndUnfreezeIfFrozenAsync(tx, pool, ct);
                 await tx.CommitAsync(ct);
             }
 
             return null;
         }
 
-        var addedUnits = new List<string>();
-        foreach ((_, NpgsqlDataSource cellDb) in orderedCells)
+        IReadOnlyList<string> addedUnits;
+        if (coordinatorDecision.GlobalAddUnits is { Length: > 0 } globalAdded)
         {
-            await using var conn = await cellDb.OpenConnectionAsync(ct);
-            await using var tx = await conn.BeginTransactionAsync(ct);
-            WorkflowKernel.EscrowResizeDecisionRow? cellDecision = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
-            if (cellDecision is not null && cellDecision.TargetRevision == coordinatorDecision.TargetRevision)
+            addedUnits = globalAdded;
+        }
+        else
+        {
+            var collected = new List<string>();
+            foreach ((_, NpgsqlDataSource cellDb) in orderedCells)
             {
-                addedUnits.AddRange(cellDecision.AddUnits);
+                await using var conn = await cellDb.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                WorkflowKernel.EscrowResizeDecisionRow? cellDecision = await WorkflowKernel.EscrowReadResizeDecisionAsync(tx, pool, ct);
+                if (cellDecision is not null && cellDecision.TargetRevision == coordinatorDecision.TargetRevision)
+                {
+                    collected.AddRange(cellDecision.AddUnits);
+                }
+
+                await tx.CommitAsync(ct);
             }
 
-            await tx.CommitAsync(ct);
+            addedUnits = collected;
         }
 
         await ApplyAndUnfreezeDecidedResizeAsync(orderedCells, pool, coordinatorDecision.TargetRevision, ct);
@@ -843,7 +895,7 @@ internal abstract partial class WorkflowKernel
         CancellationToken ct = default)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT policy_revision FROM bifrost_allocation.capacity_policy WHERE pool = $1 FOR SHARE",
+            "SELECT policy_revision FROM bifrost_allocation.capacity_policy WHERE pool = $1 FOR UPDATE",
             RequireOpenConnection(tx),
             tx);
         cmd.Parameters.AddWithValue(pool);
@@ -1100,7 +1152,7 @@ internal abstract partial class WorkflowKernel
     {
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT target_revision, new_total_budget, new_protected_floor, retire_units, add_units
+            SELECT target_revision, new_total_budget, new_protected_floor, retire_units, add_units, global_add_units
             FROM bifrost_allocation.capacity_resize_decision
             WHERE pool = $1
             """,
@@ -1118,7 +1170,8 @@ internal abstract partial class WorkflowKernel
             reader.GetInt32(1),
             reader.GetInt32(2),
             await reader.GetFieldValueAsync<string[]>(3, ct),
-            await reader.GetFieldValueAsync<string[]>(4, ct));
+            await reader.GetFieldValueAsync<string[]>(4, ct),
+            await reader.GetFieldValueAsync<string[]>(5, ct));
     }
 
     internal static async Task EscrowUpsertResizeDecisionAsync(
@@ -1143,14 +1196,15 @@ internal abstract partial class WorkflowKernel
         await using var cmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_allocation.capacity_resize_decision
-                (pool, target_revision, new_total_budget, new_protected_floor, retire_units, add_units, decided_at)
-            VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+                (pool, target_revision, new_total_budget, new_protected_floor, retire_units, add_units, global_add_units, decided_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())
             ON CONFLICT (pool) DO UPDATE
                 SET target_revision = EXCLUDED.target_revision,
                     new_total_budget = EXCLUDED.new_total_budget,
                     new_protected_floor = EXCLUDED.new_protected_floor,
                     retire_units = EXCLUDED.retire_units,
                     add_units = EXCLUDED.add_units,
+                    global_add_units = EXCLUDED.global_add_units,
                     decided_at = clock_timestamp()
             """,
             conn,
@@ -1161,6 +1215,7 @@ internal abstract partial class WorkflowKernel
         cmd.Parameters.AddWithValue(decision.NewProtectedFloor);
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = decision.RetireUnits });
         cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = decision.AddUnits });
+        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = decision.GlobalAddUnits ?? [] });
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -1180,6 +1235,29 @@ internal abstract partial class WorkflowKernel
         }
 
         await EscrowSetFreezeAsync(tx, pool, frozen: false, ct);
+    }
+
+    internal static async Task EscrowClearResizeDecisionAndUnfreezeIfFrozenAsync(
+        NpgsqlTransaction tx,
+        string pool,
+        CancellationToken ct = default)
+    {
+        NpgsqlConnection conn = RequireOpenConnection(tx);
+        await using (var del = new NpgsqlCommand(
+            "DELETE FROM bifrost_allocation.capacity_resize_decision WHERE pool = $1",
+            conn,
+            tx))
+        {
+            del.Parameters.AddWithValue(pool);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var unfreeze = new NpgsqlCommand(
+            "UPDATE bifrost_allocation.capacity_policy SET frozen = false, updated_at = clock_timestamp() WHERE pool = $1 AND frozen",
+            conn,
+            tx);
+        unfreeze.Parameters.AddWithValue(pool);
+        await unfreeze.ExecuteNonQueryAsync(ct);
     }
 
     internal static async Task EscrowApplyDecidedResizeCellAsync(
@@ -1302,7 +1380,8 @@ internal abstract partial class WorkflowKernel
         int NewTotalBudget,
         int NewProtectedFloor,
         string[] RetireUnits,
-        string[] AddUnits);
+        string[] AddUnits,
+        string[]? GlobalAddUnits = null);
 
     internal static async Task<(int Budget, int ProtFloor, string? ProtTenant, List<(string UnitId, short State, string? Tenant)> Units, List<(Guid TransferId, string UnitId, bool Acked)> Outbox, List<Guid> Receipts)> ReadEscrowAuditDataAsync(
         NpgsqlTransaction tx,

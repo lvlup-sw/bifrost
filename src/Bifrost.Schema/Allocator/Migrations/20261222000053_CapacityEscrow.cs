@@ -76,6 +76,7 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                 new_protected_floor integer NOT NULL CHECK (new_protected_floor >= 0),
                 retire_units text[] NOT NULL DEFAULT ARRAY[]::text[],
                 add_units text[] NOT NULL DEFAULT ARRAY[]::text[],
+                global_add_units text[] NOT NULL DEFAULT ARRAY[]::text[],
                 decided_at timestamptz NOT NULL DEFAULT clock_timestamp(),
                 CHECK (new_protected_floor <= new_total_budget)
             );
@@ -88,6 +89,7 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                 p_count integer)
             RETURNS TABLE(o_unit_id text)
             LANGUAGE plpgsql
+            SET plan_cache_mode = force_custom_plan
             AS $fn$
             DECLARE
                 v_policy bifrost_allocation.capacity_policy%ROWTYPE;
@@ -187,7 +189,7 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                 SELECT * INTO v_policy
                 FROM bifrost_allocation.capacity_policy
                 WHERE pool = p_pool
-                FOR SHARE;
+                FOR UPDATE;
 
                 IF NOT FOUND OR v_policy.frozen THEN
                     RETURN QUERY SELECT 4::smallint, COALESCE(v_policy.policy_revision, 0::bigint);
@@ -235,6 +237,7 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
             AS $fn$
             DECLARE
                 v_existing bifrost_allocation.capacity_transfer_receipt%ROWTYPE;
+                v_unit_state smallint;
             BEGIN
                 PERFORM pg_advisory_xact_lock(hashtextextended(p_transfer_id::text, 709481203));
 
@@ -255,6 +258,15 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                     RETURN 3::smallint;
                 END IF;
 
+                SELECT state INTO v_unit_state
+                FROM bifrost_allocation.capacity_unit
+                WHERE pool = p_pool AND unit_id = p_unit_id
+                FOR UPDATE;
+
+                IF FOUND AND v_unit_state <> 2 THEN
+                    RETURN 3::smallint;
+                END IF;
+
                 INSERT INTO bifrost_allocation.capacity_transfer_receipt
                     (transfer_id, pool, unit_id, source_cell, target_cell, policy_revision, auth_mac)
                 VALUES
@@ -268,7 +280,8 @@ internal sealed class CapacityEscrow : Microsoft.EntityFrameworkCore.Migrations.
                     SET state = 0,
                         tenant = NULL,
                         holder_id = NULL,
-                        updated_at = clock_timestamp();
+                        updated_at = clock_timestamp()
+                WHERE bifrost_allocation.capacity_unit.state = 2;
 
                 RETURN 1::smallint;
             END

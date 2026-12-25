@@ -57,7 +57,83 @@ internal sealed record CrossDomainReplyEnvelope(
 internal abstract partial class WorkflowKernel
 {
     internal static byte[] ComputeCrossDomainFingerprint(string payloadJson)
-        => SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
+    {
+        ArgumentNullException.ThrowIfNull(payloadJson);
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(payloadJson);
+            var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+            using (var writer = new System.Text.Json.Utf8JsonWriter(
+                buffer,
+                new System.Text.Json.JsonWriterOptions
+                {
+                    Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                }))
+            {
+                WriteCanonicalJsonElement(writer, doc.RootElement);
+            }
+
+            return SHA256.HashData(buffer.WrittenSpan);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson));
+        }
+    }
+
+    private static void WriteCanonicalJsonElement(System.Text.Json.Utf8JsonWriter writer, System.Text.Json.JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.Object:
+                writer.WriteStartObject();
+                var props = new List<System.Text.Json.JsonProperty>();
+                foreach (var prop in element.EnumerateObject())
+                {
+                    props.Add(prop);
+                }
+
+                props.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+                for (int i = 0; i < props.Count; i++)
+                {
+                    writer.WritePropertyName(props[i].Name);
+                    WriteCanonicalJsonElement(writer, props[i].Value);
+                }
+
+                writer.WriteEndObject();
+                break;
+
+            case System.Text.Json.JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteCanonicalJsonElement(writer, item);
+                }
+
+                writer.WriteEndArray();
+                break;
+
+            case System.Text.Json.JsonValueKind.String:
+                writer.WriteStringValue(element.GetString());
+                break;
+
+            case System.Text.Json.JsonValueKind.Number:
+                writer.WriteRawValue(element.GetRawText(), skipInputValidation: true);
+                break;
+
+            case System.Text.Json.JsonValueKind.True:
+                writer.WriteBooleanValue(true);
+                break;
+
+            case System.Text.Json.JsonValueKind.False:
+                writer.WriteBooleanValue(false);
+                break;
+
+            default:
+                writer.WriteNullValue();
+                break;
+        }
+    }
 
     /// <summary>
     /// Atomically records a source domain invocation wait and durable outbox row (Item 2).
@@ -193,6 +269,12 @@ internal abstract partial class WorkflowKernel
         CancellationToken ct = default)
     {
         NpgsqlConnection conn = RequireOpenConnection(tx);
+        byte[] computedFp = ComputeCrossDomainFingerprint(envelope.RequestPayloadJson);
+        if (!CryptographicOperations.FixedTimeEquals(computedFp, envelope.RequestFingerprint))
+        {
+            return new CrossDomainAcceptResult(CrossDomainAcceptStatus.Conflict, Guid.Empty, false, null, null);
+        }
+
         Guid targetRunId = Guid.CreateVersion7();
         int inserted;
         await using (var ins = new NpgsqlCommand(
@@ -368,6 +450,12 @@ internal abstract partial class WorkflowKernel
         CancellationToken ct = default)
     {
         NpgsqlConnection conn = RequireOpenConnection(tx);
+        byte[] computedReplyFp = ComputeCrossDomainFingerprint(reply.ReplyPayloadJson);
+        if (!CryptographicOperations.FixedTimeEquals(computedReplyFp, reply.ReplyFingerprint))
+        {
+            return CrossDomainReplyStatus.Conflict;
+        }
+
         short state;
         string contractDigest;
         Guid sourceRunId;
