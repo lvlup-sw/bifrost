@@ -479,7 +479,7 @@ class ParityInvariants(unittest.TestCase):
 
         self.assertEqual(compare.parse_suites("baseline"), {"baseline"})
         self.assertEqual(compare.parse_suites("suite-a"), {"suite-a"})
-        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a", "suite-b", "suite-c"})
+        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a", "suite-b", "suite-c", "suite-d"})
         with self.assertRaises(ValueError):
             compare.parse_suites("unknown-suite")
 
@@ -695,6 +695,85 @@ class ParityInvariants(unittest.TestCase):
         self.assertTrue(any(c.label == "emb-noisy-neighbor:64" for c in cells))
         self.assertTrue(any(c.label == "emb-mixed-ops-crash:64" for c in cells))
         self.assertTrue(any(c.label == "srv-payload-io-matrix:64" for c in cells))
+
+    def test_suite_d_parsing_multicell_and_site_topology_buckets(self) -> None:
+        import ab  # noqa: PLC0415
+        import suite_schema  # noqa: PLC0415
+
+        self.assertEqual(compare.parse_suites("suite-d"), {"suite-d"})
+        self.assertIn("suite-d", compare.parse_suites("all"))
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-d1-agent-streaming-agents-memo"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-d2-ontology-hybrid-ontology-guardrails"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-multicell-forward-reply-multicell-r14"), suite_schema.TOPOLOGY_MULTI_CELL)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-multicell-escrow-borrow-multicell-r14"), suite_schema.TOPOLOGY_MULTI_CELL)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-multicell-bucket-cutover-multicell-r14"), suite_schema.TOPOLOGY_MULTI_CELL)
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-d1-step-memo-replay-agents-memo"), "agents-memo")
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-d2-guardrails-ledgers-ontology-guardrails"), "ontology-guardrails")
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-multicell-bucket-cutover-multicell-r14"), "multicell-r14")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["agents-memo"], "D1")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["ontology-guardrails"], "D2")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["multicell-r14"], "D3")
+
+        # U-1 invariant: BifrostSubsystemsBench must NOT reference Wolverine or Marten.
+        sub_csproj = (compare.HERE / "BifrostSubsystemsBench/BifrostSubsystemsBench.csproj").read_text(encoding="utf-8")
+        self.assertNotIn("Wolverine", sub_csproj)
+        self.assertNotIn("Marten", sub_csproj)
+
+        # Static parity check: Suite D runner enforces PG 16-19 WAL sync fallback, pg_stat_statements.track=none,
+        # zero steady-state logging, and all D1/D2/D3 arms.
+        suite_d_sources = {
+            "BifrostSubsystemsBench/Program.cs": (
+                "--barrier-probe-suite-d",
+                "pg_stat_statements.track=none",
+                "pg_stat_io",
+            ),
+            "BifrostSubsystemsBench/SuiteD1AgentsMemo.cs": (
+                "AgentStepBuilder",
+                "PostgresAttemptStepMemoizer",
+                "bifrost-d1-agent-streaming-agents-memo",
+                "bifrost-d1-step-memo-write-agents-memo",
+                "bifrost-d1-step-memo-replay-agents-memo",
+            ),
+            "BifrostSubsystemsBench/SuiteD2OntologyGuardrails.cs": (
+                "PgVectorObjectSetProvider",
+                "PgVectorIndexType.Hnsw",
+                "RankFusion.Reciprocal",
+                "ContextualAgentSelector",
+                "TaskLedger",
+                "ProgressLedger",
+            ),
+            "BifrostSubsystemsBench/SuiteD3MultiCellR14.cs": (
+                "BENCH_HTTP2_MAX_STREAMS",
+                "ClearProviders",
+                "IntentStatus.Superseded",
+                "bifrost-multicell-forward-reply-multicell-r14",
+                "bifrost-multicell-escrow-borrow-multicell-r14",
+                "bifrost-multicell-bucket-cutover-multicell-r14",
+            ),
+        }
+        for rel, tokens in suite_d_sources.items():
+            src = (compare.HERE / rel).read_text(encoding="utf-8")
+            for tok in tokens:
+                self.assertIn(tok, src, f"{rel} missing required Suite D token {tok!r}")
+
+        # ab.py Suite D preset & sub-* selectors parse cleanly.
+        self.assertIn("suite-d", ab.CELL_PRESETS)
+        cells = ab.parse_cells("suite-d")
+        self.assertTrue(any(c.label == "sub-agents-memo:32" for c in cells))
+        self.assertTrue(any(c.label == "sub-ontology-guardrails:32" for c in cells))
+        self.assertTrue(any(c.label == "sub-multicell-r14:32" for c in cells))
+
+        # U-20 site guard: benchmarks/src/lib/suites.ts must enforce fail-closed verification and all 4 topology buckets.
+        suites_ts = (compare.ROOT / "benchmarks/src/lib/suites.ts").read_text(encoding="utf-8")
+        for token in (
+            "embedded-in-process",
+            "http2-server",
+            "event-driven-broker",
+            "multi-cell-distributed",
+            "barrier_verified !== 'true'",
+            "census_verified !== 'true'",
+        ):
+            self.assertIn(token, suites_ts, f"benchmarks/src/lib/suites.ts missing U-20 guard {token!r}")
 
 
 if __name__ == "__main__":
