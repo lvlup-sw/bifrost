@@ -84,6 +84,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         await bench.RunToEndAsync("three");
+        await bench.WaitForKernelQuietAsync();
 
         long before = bench.LaneCalls;
         long snapshots = bench.Exchanges.Count("read_workflow_snapshots_v1");
@@ -110,6 +111,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync();
         await bench.RunToEndAsync("bare");
+        await bench.WaitForKernelQuietAsync();
         long calls = bench.KernelCalls;
         long lanes = bench.LaneCalls;
         await bench.RunToEndAsync("bare");
@@ -135,6 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync(evidence: evidence);
         await bench.RunToEndAsync("comp");
+        await bench.WaitForKernelQuietAsync();
         long lanes = bench.LaneCalls;
         long reads = bench.Exchanges.Count("/*evidence*/");
         long mark = bench.Exchanges.Exchanges;
@@ -1032,13 +1035,16 @@ public sealed partial class WorkflowCoordinatorTests
             return writes;
         }
 
-        /// <summary>Returns when two reads of the exchange count, 300 ms apart, are the same: the host has finished what the last run left.</summary>
-        public async Task WaitForQuietAsync()
+        /// <summary>
+        /// The startup sweep of the other pools can outlast a warm-up run. Wait for its kernel calls
+        /// to settle before measuring. The unrelated message queues keep polling throughout the test.
+        /// </summary>
+        public async Task WaitForKernelQuietAsync()
         {
             long previous = -1;
-            while (this.Exchanges.Exchanges != previous)
+            while (this.KernelCalls != previous)
             {
-                previous = this.Exchanges.Exchanges;
+                previous = this.KernelCalls;
                 await Task.Delay(300, this.Token);
             }
         }
