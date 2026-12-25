@@ -321,6 +321,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var bench = await CountBench.StartAsync(otherPoolCapacity: 1);
         await bench.RunToEndAsync("cross");
+        await bench.Services.GetRequiredService<EmbeddedWorkflowKernelService>().WaitForIdleAsync(bench.Token);
         if (!room)
         {
             await bench.StartAsync("solo-other", CountBench.HeldOtherInput);
@@ -343,7 +344,8 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(bench.Exchanges.Count("hand_off_cross_pool_v1(") - handOffs).IsEqualTo(1L).Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
-        await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L);
+        await Assert.That(bench.Exchanges.Count("claim_queued_leases_v2(") - claims).IsEqualTo(room ? 1L : 2L)
+            .Because(string.Join('\n', bench.Exchanges.Log.Skip((int)mark)));
     }
 
     private static readonly SemaphoreSlim BatchGate = new(1, 1);

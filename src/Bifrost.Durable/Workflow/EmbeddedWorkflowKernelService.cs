@@ -433,14 +433,56 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         this.executionCts = null;
     }
 
+    private readonly TaskCompletionSource startupSweepDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal async Task WaitForIdleAsync(CancellationToken cancellationToken)
+    {
+        if (this.ExecuteTask is not null && this.isReady && this.dataSource is not null)
+        {
+            await this.startupSweepDone.Task.WaitAsync(cancellationToken);
+        }
+
+        while (true)
+        {
+            await this.sweepGate.WaitAsync(cancellationToken);
+            this.sweepGate.Release();
+
+            var active = this.runningTasks.Values.ToArray();
+            if (active.Length > 0)
+            {
+                await Task.WhenAll(active).WaitAsync(cancellationToken);
+                continue;
+            }
+
+            if (this.CurrentGeneration is { DetachedCount: > 0 } current)
+            {
+                await current.DrainAsync().WaitAsync(cancellationToken);
+                continue;
+            }
+
+            if (this.pendingResweepPools.IsEmpty && this.runningTasks.IsEmpty)
+            {
+                return;
+            }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!this.isReady || this.dataSource is null)
         {
+            this.startupSweepDone.TrySetResult();
             return;
         }
 
-        await this.SweepAllPoolsAsync(reclaimExpired: true, stoppingToken);
+        try
+        {
+            await this.SweepAllPoolsAsync(reclaimExpired: true, stoppingToken);
+        }
+        finally
+        {
+            this.startupSweepDone.TrySetResult();
+        }
 
         TimeSpan interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, this.leaseDuration.Ticks / 3));
         using var timer = new PeriodicTimer(interval, clock);
