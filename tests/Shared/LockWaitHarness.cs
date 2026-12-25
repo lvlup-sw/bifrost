@@ -137,9 +137,8 @@ internal sealed record LockWaitResult<TOutcome>
 
 /// <summary>
 /// One forced interleaving of two writes. A holder session takes a row lock. The first write starts and is seen
-/// blocked by the holder. Then the second write starts and is seen blocked by another session. Only then does the
-/// holder end its transaction, so both writes are in flight together at the point where a wrong lock order makes a
-/// cycle.
+/// blocked by the holder. Before the holder releases the lock, the second write must either block on its named
+/// statement or complete from its snapshot, as specified by the case.
 /// </summary>
 internal sealed record LockInterleavingCase
 {
@@ -161,8 +160,8 @@ internal sealed record LockInterleavingCase
     /// <summary>Gets the second write. It starts only after the first write was seen blocked.</summary>
     public required Func<CancellationToken, Task<string>> Second { get; init; }
 
-    /// <summary>Gets a part of the SQL text of the second write that must be seen blocked by another session.</summary>
-    public required string SecondStatement { get; init; }
+    /// <summary>Gets the SQL to observe blocked, or null when the second operation must finish before the holder releases.</summary>
+    public required string? SecondStatement { get; init; }
 
     /// <summary>Gets how the holder ends its transaction. The default is <see cref="LockWaitRelease.Rollback"/>.</summary>
     public LockWaitRelease Release { get; init; } = LockWaitRelease.Rollback;
@@ -348,9 +347,8 @@ internal static class LockWaitHarness
     }
 
     /// <summary>
-    /// Runs one forced interleaving. Each phase ends on an event seen through <c>pg_blocking_pids</c>: the first write
-    /// blocked by the holder, then the second write blocked by another session. A write that ends before it is seen
-    /// blocked fails the case, because the interleaving did not form.
+    /// Runs one forced interleaving. Each named statement must be seen blocked through <c>pg_blocking_pids</c>.
+    /// A snapshot answer must arrive while the holder is still blocking the first write.
     /// </summary>
     /// <param name="interleaving">The case.</param>
     /// <param name="cancellationToken">The token that cancels the whole case.</param>
@@ -377,7 +375,7 @@ internal static class LockWaitHarness
             int firstProcessId = await ObserveInterleavedBlockAsync(
                 interleaving.Name, "first", observer, holderProcessId, interleaving.FirstStatement, exclude: 0, first, deadline, cancellationToken);
             second = Task.Run(() => interleaving.Second(writeCancellation.Token), CancellationToken.None);
-            IReadOnlyList<int> secondBlockedBy = await ObserveSecondBlockAsync(
+            IReadOnlyList<int> secondBlockedBy = await ObserveSecondWriteAsync(
                 interleaving, observer, firstProcessId, second, deadline, cancellationToken);
 
             holderEnded = true;
@@ -464,7 +462,7 @@ internal static class LockWaitHarness
         }
     }
 
-    private static async Task<IReadOnlyList<int>> ObserveSecondBlockAsync(
+    private static async Task<IReadOnlyList<int>> ObserveSecondWriteAsync(
         LockInterleavingCase interleaving,
         NpgsqlConnection observer,
         int firstProcessId,
@@ -472,6 +470,12 @@ internal static class LockWaitHarness
         TimeSpan deadline,
         CancellationToken cancellationToken)
     {
+        if (interleaving.SecondStatement is null)
+        {
+            await write.WaitAsync(deadline, cancellationToken);
+            return [];
+        }
+
         using CancellationTokenSource phase = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         phase.CancelAfter(deadline);
         try

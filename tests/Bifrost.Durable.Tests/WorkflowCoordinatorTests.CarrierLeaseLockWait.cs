@@ -957,7 +957,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             Task<string> Sql(string sql, CancellationToken token) => TextAsync(db.ConnectionString, sql, token);
             const string runLock = "SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'a' FOR NO KEY UPDATE";
-            LockInterleavingCase Case(string holder, Func<CancellationToken, Task<string>> first, string firstStatement, Func<CancellationToken, Task<string>> second, string secondStatement) => new()
+            LockInterleavingCase Case(string holder, Func<CancellationToken, Task<string>> first, string firstStatement, Func<CancellationToken, Task<string>> second, string? secondStatement) => new()
             {
                 Name = "embedded " + interleaving,
                 ConnectionString = db.ConnectionString,
@@ -975,21 +975,9 @@ public sealed partial class WorkflowCoordinatorTests
                 "stop with a cross-pool step" => Case(
                     "SELECT 1 FROM bifrost_allocation.pool WHERE pool = 'p2' FOR NO KEY UPDATE", token => Sql(CrossPool, token), "hand_off_cross_pool_v1", Stop, StopRunLock),
                 "stop with a reserved-slot apply" => Case(
-                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = 'p1' FOR NO KEY UPDATE", token => Sql(DecideWithReservedSlot, token), "apply_wait_inputs_v1", Stop, StopRunLock),
+                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = 'p1' FOR NO KEY UPDATE", token => Sql(DecideWithReservedSlot, token), "apply_wait_inputs_v1", Stop, null),
                 _ => throw new ArgumentOutOfRangeException(nameof(interleaving), interleaving, null),
             };
-
-            if (interleaving.EndsWith("apply", StringComparison.Ordinal))
-            {
-                await Assert.That(await Sql(DecideWithReservedSlot, deadline.Token)).IsEqualTo("0:1");
-                await Assert.That(await Stop(deadline.Token)).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict))
-                    .Because("the run waits at the approval with no active work, so the snapshot of the stop answers with no lock");
-                await Assert.That(await TextAsync(
-                    db.ConnectionString,
-                    "SELECT status || '/' || generation || '/' || revision FROM bifrost_server.workflow_run WHERE scope = 'a'",
-                    deadline.Token)).IsEqualTo("Running/1/3");
-                return;
-            }
 
             LockInterleavingResult result = await LockWaitHarness.InterleaveAsync(forced, deadline.Token);
             if (interleaving.EndsWith("from before the fix", StringComparison.Ordinal))
@@ -999,7 +987,11 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await Assert.That(result.Deadlocked).IsFalse().Because(result.ToString());
-            await Assert.That(result.SecondBlockedBy).Contains(result.FirstProcessId).Because("the second write waits in line behind the first: " + result);
+            if (forced.SecondStatement is not null)
+            {
+                await Assert.That(result.SecondBlockedBy).Contains(result.FirstProcessId).Because("the second write waits in line behind the first: " + result);
+            }
+
             string facts = await TextAsync(
                 db.ConnectionString,
                 "SELECT status || '/' || generation || '/' || revision FROM bifrost_server.workflow_run WHERE scope = 'a'",
@@ -1018,7 +1010,8 @@ public sealed partial class WorkflowCoordinatorTests
                     break;
                 default:
                     await Assert.That(result.First).IsEqualTo("0:1").Because(result.ToString());
-                    await Assert.That(result.Second).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict)).Because("the decision gave the run new work: " + result);
+                    await Assert.That(result.Second).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict)).Because("the run still waits for approval during the blocked decision: " + result);
+                    await Assert.That(await Stop(deadline.Token)).IsEqualTo(nameof(RemoteJobWorkStopStatus.Conflict)).Because("the decision gave the run new work");
                     await Assert.That(facts).IsEqualTo("Running/1/3");
                     break;
             }
