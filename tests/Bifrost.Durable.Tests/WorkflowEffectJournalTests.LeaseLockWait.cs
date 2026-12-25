@@ -4,8 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Globalization;
-
 using Bifrost.Durable.Workflow.Effects;
 
 namespace Bifrost.Durable.Tests;
@@ -41,8 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(effects: true);
         var (_, claim) = await StartEffectVisitAsync(fixture);
         bool liveLease = variant is EffectLiveLease or EffectReplacedOwner or EffectWrongScope;
-        TimeSpan lease = TestTiming.Deadline(TimeSpan.FromSeconds(4));
-        string notional = ((long)lease.TotalMilliseconds).ToString(CultureInfo.InvariantCulture) + " milliseconds";
+        const string notional = "4 seconds";
         await fixture.ExecuteEffectFixtureSqlAsync(
             $"UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() + interval '{(liveLease ? "1 hour" : notional)}' WHERE tenant = $1 AND work_id = $2",
             claim.Address.Tenant,
