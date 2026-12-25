@@ -1496,6 +1496,14 @@ public sealed partial class WorkflowCoordinatorTests
                 await entered.Task.WaitAsync(ct);
             }
 
+            string attempts = await ScalarTextAsync(
+                connection,
+                "SELECT attempt FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+                ct,
+                run.Tenant,
+                run.Scope);
+            await Assert.That(attempts).IsEqualTo("0").Because("host 1 must not reclaim its own expired lease during shutdown and consume a retry");
+
             await using var host2 = await StartCarrierHostAsync(compiled, schema, (input, context, _) =>
             {
                 effects.Enqueue((input, context.EffectId));

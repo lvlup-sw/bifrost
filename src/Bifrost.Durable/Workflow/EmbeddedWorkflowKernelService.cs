@@ -499,7 +499,10 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    /// <remarks>Drain any sweep already claiming leases before taking the final snapshot of running tasks.</remarks>
+    /// <remarks>
+    /// Drain any sweep already claiming leases before cancelling the handlers. Cancellation expires their leases,
+    /// and an unfinished sweep could reclaim them and consume another attempt during shutdown.
+    /// </remarks>
     public async Task StoppingAsync(CancellationToken cancellationToken)
     {
         this.isReady = false;
@@ -510,13 +513,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 await Task.Delay(10, cancellationToken);
         }
 
-        if (this.executionCts is { } cts)
+        try
         {
-            await cts.CancelAsync();
+            await this.sweepGate.WaitAsync(cancellationToken);
+            this.sweepGate.Release();
+        }
+        finally
+        {
+            if (this.executionCts is { } cts)
+            {
+                await cts.CancelAsync();
+            }
         }
 
-        await this.sweepGate.WaitAsync(cancellationToken);
-        this.sweepGate.Release();
         var remaining = this.runningTasks.Values.ToArray();
         if (remaining.Length > 0)
         {
