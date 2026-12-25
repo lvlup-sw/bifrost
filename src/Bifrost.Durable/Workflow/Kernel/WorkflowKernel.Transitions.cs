@@ -86,7 +86,12 @@ internal abstract partial class WorkflowKernel
 
         try
         {
-            return await this.CallAsync(cmd, commit.CallerTransaction, ReadTransitionCommitAsync, cancellationToken);
+            return await this.CallAsync(
+                cmd,
+                commit.CallerTransaction,
+                ReadTransitionCommitAsync,
+                cancellationToken,
+                this.IsBucketFencingActive ? [this.BucketIdFor(commit.Run.Tenant, commit.Run.Scope)] : null);
         }
         catch (PostgresException exception) when (IsItemFault(exception))
         {

@@ -123,7 +123,8 @@ internal abstract partial class WorkflowKernel
                 cmd,
                 registration.CallerTransaction,
                 (reader, token) => this.ReadRegistrationAsync(reader, wait, pool, token),
-                cancellationToken);
+                cancellationToken,
+                this.IsBucketFencingActive ? [this.BucketIdFor(registration.Run.Tenant, registration.Run.Scope)] : null);
         }
         catch (PostgresException exception) when (IsItemFault(exception))
         {
@@ -148,9 +149,10 @@ internal abstract partial class WorkflowKernel
         NpgsqlCommand call,
         NpgsqlTransaction? callerTransaction,
         Func<NpgsqlDataReader, CancellationToken, ValueTask<T>> read,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? targetBucketIds = null)
     {
-        await using var fence = await this.EnterCallFenceAsync(callerTransaction, cancellationToken);
+        await using var fence = await this.EnterCallFenceAsync(callerTransaction, cancellationToken, targetBucketIds);
         if (callerTransaction is null)
         {
             await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
@@ -165,6 +167,13 @@ internal abstract partial class WorkflowKernel
             ?? throw new InvalidOperationException("The caller transaction has ended.");
         await using var batch = new NpgsqlBatch(connection, callerTransaction);
         batch.BatchCommands.Add(new NpgsqlBatchCommand("SAVEPOINT " + CallerSavepoint));
+        int prefixCount = 0;
+        if (fence.BucketClaim is { } buckets)
+        {
+            batch.BatchCommands.Add(FencedCall.BucketEpochCommand(buckets));
+            prefixCount++;
+        }
+
         var body = new NpgsqlBatchCommand(call.CommandText);
         var parameters = new NpgsqlParameter[call.Parameters.Count];
         call.Parameters.CopyTo(parameters, 0);
@@ -179,6 +188,11 @@ internal abstract partial class WorkflowKernel
         try
         {
             await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+            for (int skipped = 0; skipped < prefixCount; skipped++)
+            {
+                await reader.NextResultAsync(cancellationToken);
+            }
+
             T result = await read(reader, cancellationToken);
             while (await reader.NextResultAsync(cancellationToken))
             {
@@ -189,6 +203,11 @@ internal abstract partial class WorkflowKernel
         catch (Exception error) when (callerTransaction.Connection is not null)
         {
             await UndoCallerCallAsync(callerTransaction);
+            if (error is PostgresException { SqlState: BucketEpochMovedSqlState } bucketMoved)
+            {
+                throw new BucketEpochFenceException(bucketMoved.MessageText, bucketMoved);
+            }
+
             if (error is PostgresException { SqlState: RecoveryEpochMovedSqlState } && carried is { } moved && this.RecoveryFence is { } enrolled)
             {
                 throw await enrolled.Match(
@@ -205,9 +224,14 @@ internal abstract partial class WorkflowKernel
     /// the independent gate, because the transaction of the caller holds its own permit and receipt; the managed epoch
     /// still goes into the call, which costs nothing.
     /// </summary>
-    private ValueTask<FencedCall> EnterCallFenceAsync(NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken) =>
-        callerTransaction is null || this.RecoveryFence?.Match(static _ => true, static _ => false) == true
-            ? this.EnterFenceAsync(cancellationToken)
+    private ValueTask<FencedCall> EnterCallFenceAsync(
+        NpgsqlTransaction? callerTransaction,
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? targetBucketIds = null) =>
+        callerTransaction is null
+        || this.RecoveryFence?.Match(static _ => true, static _ => false) == true
+        || this.IsBucketFencingActive
+            ? this.EnterFenceAsync(cancellationToken, targetBucketIds)
             : ValueTask.FromResult(FencedCall.None);
 
     /// <summary>
@@ -957,6 +981,16 @@ internal abstract partial class WorkflowKernel
         AddArray(cmd, NpgsqlDbType.Text, expectedDeployment);
         AddArray(cmd, NpgsqlDbType.Text, expectedGraphDigest);
 
+        HashSet<string>? targetBuckets = null;
+        if (this.IsBucketFencingActive)
+        {
+            targetBuckets = new HashSet<string>(count, StringComparer.Ordinal);
+            for (int position = 0; position < count; position++)
+            {
+                targetBuckets.Add(this.BucketIdFor(tenant[position], scope[position]));
+            }
+        }
+
         StoredWaitInputResult?[] chunkResults = await this.CallAsync(
             cmd,
             options.CallerTransaction,
@@ -976,7 +1010,8 @@ internal abstract partial class WorkflowKernel
 
                 return read;
             },
-            cancellationToken);
+            cancellationToken,
+            targetBuckets);
 
         for (int position = 0; position < count; position++)
         {

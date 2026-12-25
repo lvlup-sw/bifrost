@@ -258,7 +258,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         var (connection, rented) = await this.OpenWorkflowBatchConnectionAsync();
         try
         {
-            await using var call = await this.EnterFenceAsync(CancellationToken.None);
+            await using var call = await this.EnterFenceAsync(CancellationToken.None, tenants, scopes);
             await using var tx = hasLeaseFence
                 ? await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted)
                 : null;

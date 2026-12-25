@@ -65,6 +65,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261217000050_OperatorQueues", "59cf37211ddb3e0aaedba116e32204bc35278f42f66ba56dd62287f8009953a0"),
                 ("20261222000051_SetBasedClaimAndOperatorGuard", "f034c6b282aa72a48d123ae0afaae01a4389a490147bb373846d2b626ed3c2e9"),
                 ("20261222000052_RecoveryFloorSelection", "0320fd4a5aa88f5e8a69fe9daafe0588a75f85aaf528c01e0ad93a42dc339b9b"),
+                ("20261222000053_CapacityEscrow", "75dc0487fc032eddd1c6434a49819507aa82755f8809dbad18bd086af8339c01"),
             ]),
         "effects" => new("effects", "bifrost_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
@@ -106,6 +107,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
             [
                 ("20261204000001_InitialControl", "17046163f58552247e38cae7459d8b94bdc2afc426b0a7311d69c490a578718e"),
                 ("20261204000002_QuartzEpoch", "db69f567fa1da448a147c9ac83c73b20e74352804926de0ac302cf747a810ff0"),
+                ("20261222000003_BucketOwnershipAndMoves", "a269c1d7474221ad588346a2c3398da96cac826187303b2c9affa14e88d9ea86"),
             ]),
         "catalog" => new("catalog", "bifrost_recovery", "hashtextextended('bifrost_recovery.catalog.schema', 0)", false,
             connection => new Catalog.CatalogContext(new DbContextOptionsBuilder<Catalog.CatalogContext>()
@@ -132,6 +134,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000007_KernelEmissionAndDeliveryReceipts", "3765928a7e5c963ac5a79efb1e341a777462f450f1233c40d11acfb542b46a0a"),
                 ("20261217000008_PortableWorkflows", "944c7708b89a7f4bbaa0ac99ff1d881b46836e020134ad56b1d0e03a482eba06"),
                 ("20261222000009_AdaptiveLaneCursor", "52f10530b6b002e519736302040b4a1239a85b4d6ef6078279357a2411003244"),
+                ("20261222000010_CrossDomainInvocations", "770148afe63e8bc92060e4a2154ecbb4b36cbbcb18f3c4b17991c29494e2d7d6"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

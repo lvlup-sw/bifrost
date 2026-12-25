@@ -22,11 +22,48 @@ internal abstract partial class WorkflowKernel
     /// <summary>The SQLSTATE of <c>require_recovery_epoch_v1</c> when the managed epoch moved.</summary>
     internal const string RecoveryEpochMovedSqlState = "BFR01";
 
+    /// <summary>The SQLSTATE of <c>require_bucket_epoch_v1</c> when a local bucket gate is stale or sealed.</summary>
+    internal const string BucketEpochMovedSqlState = "BFR02";
+
     /// <summary>
     /// The epoch check of a statement that is not a kernel function. It goes in the same batch as the statement, so the
     /// statement keeps its exchange; only a host with a managed recovery session sends it.
     /// </summary>
     private const string RequireRecoveryEpochSql = "SELECT bifrost_server.require_recovery_epoch_v1($1, $2)";
+
+    /// <summary>
+    /// The database-level bucket ownership epoch fence prepended in the same <see cref="NpgsqlBatch"/> when the host
+    /// serves bucketed multi-cell traffic.
+    /// </summary>
+    private const string RequireBucketEpochSql = "SELECT bifrost_recovery_control.require_bucket_epoch_v1($1, $2, $3)";
+
+    private BucketEpochDirectoryCache? bucketDirectoryCache;
+
+    /// <summary>Gets or sets the optional bucket ownership directory cache for zero-extra-RTT kernel batch fencing.</summary>
+    internal BucketEpochDirectoryCache? BucketDirectoryCache
+    {
+        get => this.bucketDirectoryCache;
+        set
+        {
+            this.bucketDirectoryCache = value;
+            this.RequireBucketOwnership = value is not null;
+        }
+    }
+
+    /// <summary>Gets or sets the local cell identifier paired with <see cref="BucketDirectoryCache"/>.</summary>
+    internal string? LocalCellId { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether explicitly configured bucket fencing fails closed when local ownership is absent.</summary>
+    internal bool RequireBucketOwnership { get; set; }
+
+    /// <summary>Gets or sets the default execution domain used when deriving bucket identifiers for unprefixed workflow scopes.</summary>
+    internal string DefaultExecutionDomain { get; set; } = "default";
+
+    /// <summary>Gets or sets the logical bucket count modulus used when deriving bucket identifiers.</summary>
+    internal int BucketCount { get; set; } = 256;
+
+    /// <summary>Gets a value indicating whether bucket ownership fencing is active on this kernel.</summary>
+    internal bool IsBucketFencingActive => this.bucketDirectoryCache is not null || this.RequireBucketOwnership;
 
     /// <summary>Gets the recovery fence of the data source of this kernel, or null.</summary>
     private protected KernelRecoveryFence? RecoveryFence => KernelRecoveryFence.Of(this.FencedDataSource);
@@ -37,23 +74,194 @@ internal abstract partial class WorkflowKernel
     /// </summary>
     protected virtual NpgsqlDataSource? FencedDataSource => this.DataSource;
 
+    /// <summary>Attaches an ambient server directory cache that enforces bucket epoch gates for registered buckets without blocking unbucketed single-cell hosts.</summary>
+    internal void AttachAmbientBucketDirectoryCache(BucketEpochDirectoryCache cache, string cellId)
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentException.ThrowIfNullOrEmpty(cellId);
+        this.bucketDirectoryCache = cache;
+        this.LocalCellId = cellId;
+        this.RequireBucketOwnership = false;
+    }
+
+    /// <summary>Derives the logical bucket identifier for <paramref name="tenant"/> and <paramref name="scope"/>.</summary>
+    internal string BucketIdFor(string tenant, string scope) =>
+        ComputeLogicalBucketId(tenant, DeriveExecutionDomain(scope, this.DefaultExecutionDomain), this.BucketCount);
+
     /// <summary>Opens the fence of one kernel call of this kernel.</summary>
     private protected ValueTask<FencedCall> EnterFenceAsync(CancellationToken cancellationToken) =>
-        EnterFenceAsync(this.RecoveryFence, cancellationToken);
+        EnterFenceAsync(
+            this.RecoveryFence,
+            cancellationToken,
+            this.IsBucketFencingActive ? this.ResolveBucketFenceClaim(targetBucketIds: null) : null);
+
+    /// <summary>Opens the fence of one kernel call scoped to a single workflow run's <paramref name="tenant"/> and <paramref name="scope"/>.</summary>
+    private protected ValueTask<FencedCall> EnterFenceAsync(
+        CancellationToken cancellationToken,
+        string tenant,
+        string scope) =>
+        !this.IsBucketFencingActive
+            ? EnterFenceAsync(this.RecoveryFence, cancellationToken)
+            : EnterFenceAsync(
+                this.RecoveryFence,
+                cancellationToken,
+                this.ResolveSingleBucketFenceClaim(this.BucketIdFor(tenant, scope)));
+
+    /// <summary>Opens the fence of one batched kernel call scoped to <paramref name="tenants"/> and <paramref name="scopes"/>.</summary>
+    private protected ValueTask<FencedCall> EnterFenceAsync(
+        CancellationToken cancellationToken,
+        IReadOnlyList<string> tenants,
+        IReadOnlyList<string> scopes) =>
+        !this.IsBucketFencingActive
+            ? EnterFenceAsync(this.RecoveryFence, cancellationToken)
+            : EnterFenceAsync(
+                this.RecoveryFence,
+                cancellationToken,
+                this.ResolveBatchBucketFenceClaim(tenants, scopes));
+
+    /// <summary>Opens the fence of one kernel call scoped to explicit <paramref name="targetBucketIds"/>.</summary>
+    private protected ValueTask<FencedCall> EnterFenceAsync(
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? targetBucketIds) =>
+        !this.IsBucketFencingActive
+            ? EnterFenceAsync(this.RecoveryFence, cancellationToken)
+            : EnterFenceAsync(
+                this.RecoveryFence,
+                cancellationToken,
+                this.ResolveBucketFenceClaim(targetBucketIds));
+
+    private BucketEpochDirectoryCache EnsureBucketFenceConfigured(out string localCellId)
+    {
+        if (this.bucketDirectoryCache is null || string.IsNullOrEmpty(this.LocalCellId))
+        {
+            throw new BucketEpochFenceException("Bucket fencing is enabled without a directory cache or local cell identifier.");
+        }
+
+        localCellId = this.LocalCellId;
+        return this.bucketDirectoryCache;
+    }
+
+    private BucketEpochFenceClaim? ResolveSingleBucketFenceClaim(string bucketId)
+    {
+        BucketEpochDirectoryCache cache = this.EnsureBucketFenceConfigured(out string localCellId);
+        if (cache.TryGet(bucketId, out BucketDirectoryEntry? entry))
+        {
+            if (!string.Equals(entry.OwnerCell, localCellId, StringComparison.Ordinal))
+            {
+                throw new BucketEpochFenceException(
+                    $"Bucket '{bucketId}' is owned by cell '{entry.OwnerCell}', not local cell '{localCellId}'.");
+            }
+
+            return new BucketEpochFenceClaim(localCellId, [entry.BucketId], [entry.Epoch]);
+        }
+
+        return this.RequireBucketOwnership
+            ? throw new BucketEpochFenceException($"Bucket '{bucketId}' is not owned by local cell '{localCellId}'.")
+            : null;
+    }
+
+    private BucketEpochFenceClaim? ResolveBatchBucketFenceClaim(
+        IReadOnlyList<string> tenants,
+        IReadOnlyList<string> scopes)
+    {
+        int count = Math.Min(tenants.Count, scopes.Count);
+        if (count == 0)
+        {
+            return this.ResolveBucketFenceClaim(targetBucketIds: null);
+        }
+
+        if (count == 1)
+        {
+            return this.ResolveSingleBucketFenceClaim(this.BucketIdFor(tenants[0], scopes[0]));
+        }
+
+        var bucketIds = new HashSet<string>(count, StringComparer.Ordinal);
+        for (int i = 0; i < count; i++)
+        {
+            bucketIds.Add(this.BucketIdFor(tenants[i], scopes[i]));
+        }
+
+        return this.ResolveBucketFenceClaim(bucketIds);
+    }
+
+    private BucketEpochFenceClaim? ResolveBucketFenceClaim(IReadOnlyCollection<string>? targetBucketIds)
+    {
+        BucketEpochDirectoryCache cache = this.EnsureBucketFenceConfigured(out string localCellId);
+        if (targetBucketIds is { Count: > 0 })
+        {
+            var matched = new List<BucketDirectoryEntry>(targetBucketIds.Count);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string bucketId in targetBucketIds)
+            {
+                if (!seen.Add(bucketId))
+                {
+                    continue;
+                }
+
+                if (cache.TryGet(bucketId, out BucketDirectoryEntry? entry))
+                {
+                    if (!string.Equals(entry.OwnerCell, localCellId, StringComparison.Ordinal))
+                    {
+                        throw new BucketEpochFenceException(
+                            $"Bucket '{bucketId}' is owned by cell '{entry.OwnerCell}', not local cell '{localCellId}'.");
+                    }
+
+                    matched.Add(entry);
+                }
+                else if (this.RequireBucketOwnership)
+                {
+                    throw new BucketEpochFenceException(
+                        $"Bucket '{bucketId}' is not owned by local cell '{localCellId}'.");
+                }
+            }
+
+            if (matched.Count == 0)
+            {
+                return this.RequireBucketOwnership
+                    ? throw new BucketEpochFenceException($"Local cell '{localCellId}' owns no active buckets for this call.")
+                    : null;
+            }
+
+            matched.Sort(static (a, b) => string.CompareOrdinal(a.BucketId, b.BucketId));
+            var ids = new string[matched.Count];
+            var epochs = new long[matched.Count];
+            for (int i = 0; i < matched.Count; i++)
+            {
+                ids[i] = matched[i].BucketId;
+                epochs[i] = matched[i].Epoch;
+            }
+
+            return new BucketEpochFenceClaim(localCellId, ids, epochs);
+        }
+
+        BucketEpochFenceClaim? active = cache.GetActiveLocalFenceClaim(localCellId);
+        if (active is null && this.RequireBucketOwnership)
+        {
+            throw new BucketEpochFenceException($"Local cell '{localCellId}' owns no active buckets.");
+        }
+
+        return active;
+    }
 
     /// <summary>
     /// Opens the fence of one kernel call: nothing for no fence, the epoch claim for the managed gate, and one permit on
     /// the control cluster for the independent gate. A host whose independent epoch moved gets no permit and sends nothing.
     /// </summary>
-    internal static ValueTask<FencedCall> EnterFenceAsync(KernelRecoveryFence? fence, CancellationToken cancellationToken) =>
+    internal static ValueTask<FencedCall> EnterFenceAsync(
+        KernelRecoveryFence? fence,
+        CancellationToken cancellationToken,
+        BucketEpochFenceClaim? bucketClaim = null) =>
         fence is null || fence.EnforcesNothing
-            ? ValueTask.FromResult(FencedCall.None)
+            ? (bucketClaim is null ? ValueTask.FromResult(FencedCall.None) : ValueTask.FromResult(new FencedCall(null, null, null, bucketClaim)))
             : fence.Match(
-                managed => ValueTask.FromResult(new FencedCall(managed, managed.Claim, permit: null)),
-                independent => EnterIndependentAsync(independent, cancellationToken));
+                managed => ValueTask.FromResult(new FencedCall(managed, managed.Claim, permit: null, bucketClaim)),
+                independent => EnterIndependentAsync(independent, bucketClaim, cancellationToken));
 
-    private static async ValueTask<FencedCall> EnterIndependentAsync(KernelRecoveryFence.IndependentFence fence, CancellationToken cancellationToken) =>
-        new(fence, claim: null, await fence.EnterBatchAsync(Guid.CreateVersion7(), cancellationToken));
+    private static async ValueTask<FencedCall> EnterIndependentAsync(
+        KernelRecoveryFence.IndependentFence fence,
+        BucketEpochFenceClaim? bucketClaim,
+        CancellationToken cancellationToken) =>
+        new(fence, claim: null, await fence.EnterBatchAsync(Guid.CreateVersion7(), cancellationToken), bucketClaim);
 
     /// <summary>
     /// The fence of one kernel call: the managed epoch that the call carries, or the permit of the independent gate.
@@ -64,14 +272,20 @@ internal abstract partial class WorkflowKernel
         private readonly KernelRecoveryFence? fence;
         private readonly RecoveryEpochClaim? claim;
         private readonly IRecoveryMutationPermit? permit;
+        private readonly BucketEpochFenceClaim? bucketClaim;
         private bool settled;
         private NpgsqlTransaction? staged;
 
-        internal FencedCall(KernelRecoveryFence? fence, RecoveryEpochClaim? claim, IRecoveryMutationPermit? permit)
+        internal FencedCall(
+            KernelRecoveryFence? fence,
+            RecoveryEpochClaim? claim,
+            IRecoveryMutationPermit? permit,
+            BucketEpochFenceClaim? bucketClaim = null)
         {
             this.fence = fence;
             this.claim = claim;
             this.permit = permit;
+            this.bucketClaim = bucketClaim;
         }
 
         /// <summary>Gets the call of a data source with no fence. It sends each command as it is.</summary>
@@ -79,6 +293,9 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>Gets the managed epoch that a kernel function takes in its own arguments, or null.</summary>
         internal RecoveryEpochClaim? Claim => this.claim;
+
+        /// <summary>Gets the bucket epoch claim attached to this call, or null.</summary>
+        internal BucketEpochFenceClaim? BucketClaim => this.bucketClaim;
 
         /// <summary>
         /// Runs a call of a kernel function that takes <c>p_recovery_installation</c> and <c>p_recovery_epoch</c> as its
@@ -104,6 +321,11 @@ internal abstract partial class WorkflowKernel
             }
 
             RecoveryEpochClaim carried = this.BindEpochArguments(command) ?? managed;
+            if (this.bucketClaim is not null)
+            {
+                return await this.ReadAsync(command, function: false, pinned: false, cancellationToken);
+            }
+
             try
             {
                 return new FencedReader(await command.ExecuteReaderAsync(cancellationToken), batch: null, owner: null, body: 0);
@@ -212,7 +434,7 @@ internal abstract partial class WorkflowKernel
         internal async ValueTask StageAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(transaction);
-            if (this.fence is null)
+            if (this.fence is null && this.bucketClaim is null)
             {
                 return;
             }
@@ -227,9 +449,18 @@ internal abstract partial class WorkflowKernel
                 ?? throw new InvalidOperationException("The transaction of a fenced kernel call has ended.");
             await using var batch = new NpgsqlBatch(connection, transaction);
             batch.BatchCommands.Add(this.StagedCommand());
+            if (this.bucketClaim is { } buckets)
+            {
+                batch.BatchCommands.Add(BucketEpochCommand(buckets));
+            }
+
             try
             {
                 await batch.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (PostgresException error) when (error.SqlState == BucketEpochMovedSqlState)
+            {
+                throw new BucketEpochFenceException(error.MessageText, error);
             }
             catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState && this.claim is { } moved)
             {
@@ -253,14 +484,34 @@ internal abstract partial class WorkflowKernel
             NpgsqlConnection connection = command.Connection
                 ?? throw new InvalidOperationException("A fenced kernel call needs a connection.");
             await using var batch = new NpgsqlBatch(connection, this.staged);
-            batch.BatchCommands.Add(this.StagedCommand());
+            int prefixCount = 0;
+            if (this.fence is not null)
+            {
+                batch.BatchCommands.Add(this.StagedCommand());
+                prefixCount++;
+            }
+
+            if (this.bucketClaim is { } buckets)
+            {
+                batch.BatchCommands.Add(BucketEpochCommand(buckets));
+                prefixCount++;
+            }
+
             batch.BatchCommands.Add(MoveToBatch(command));
             this.staged = null;
             try
             {
                 await using NpgsqlDataReader reader = await batch.ExecuteReaderAsync(cancellationToken);
-                await reader.NextResultAsync(cancellationToken);
+                for (int skipped = 0; skipped < prefixCount; skipped++)
+                {
+                    await reader.NextResultAsync(cancellationToken);
+                }
+
                 return await reader.ReadAsync(cancellationToken) ? reader.GetValue(0) : null;
+            }
+            catch (PostgresException error) when (error.SqlState == BucketEpochMovedSqlState)
+            {
+                throw new BucketEpochFenceException(error.MessageText, error);
             }
             catch (PostgresException error) when (error.SqlState == RecoveryEpochMovedSqlState && this.claim is { } moved)
             {
@@ -324,12 +575,12 @@ internal abstract partial class WorkflowKernel
         private async ValueTask<FencedReader> ReadAsync(NpgsqlCommand command, bool function, bool pinned, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(command);
-            if (!pinned && this.fence is null)
+            if (!pinned && this.fence is null && this.bucketClaim is null)
             {
                 return new FencedReader(await command.ExecuteReaderAsync(cancellationToken), batch: null, owner: null, body: 0);
             }
 
-            if (!pinned && this.claim is { } managed && function)
+            if (!pinned && this.claim is { } managed && function && this.bucketClaim is null)
             {
                 BindClaim(command, managed);
                 try
@@ -364,6 +615,11 @@ internal abstract partial class WorkflowKernel
                     }
                 }
 
+                if (this.bucketClaim is { } buckets)
+                {
+                    batch.BatchCommands.Add(BucketEpochCommand(buckets));
+                }
+
                 int body = batch.BatchCommands.Count;
                 batch.BatchCommands.Add(MoveToBatch(command));
                 if (this.permit is not null)
@@ -390,6 +646,16 @@ internal abstract partial class WorkflowKernel
             catch (PostgresException error)
             {
                 await batch.DisposeAsync();
+                if (error.SqlState == BucketEpochMovedSqlState)
+                {
+                    if (command.Transaction is null)
+                    {
+                        await this.NoMutationAsync();
+                    }
+
+                    throw new BucketEpochFenceException(error.MessageText, error);
+                }
+
                 if (error.SqlState == RecoveryEpochMovedSqlState && this.claim is { } moved)
                 {
                     throw await this.RefuseAsync(moved, cancellationToken);
@@ -444,6 +710,15 @@ internal abstract partial class WorkflowKernel
             var check = new NpgsqlBatchCommand(RequireRecoveryEpochSql);
             check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.Installation });
             check.Parameters.Add(new NpgsqlParameter<long> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.Epoch });
+            return check;
+        }
+
+        internal static NpgsqlBatchCommand BucketEpochCommand(BucketEpochFenceClaim claim)
+        {
+            var check = new NpgsqlBatchCommand(RequireBucketEpochSql);
+            check.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.CellId });
+            check.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = claim.BucketIds });
+            check.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint, TypedValue = claim.ExpectedEpochs });
             return check;
         }
 

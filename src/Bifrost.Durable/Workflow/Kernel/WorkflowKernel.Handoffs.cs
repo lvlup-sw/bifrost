@@ -292,7 +292,17 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         {
             try
             {
-                await using var call = await this.EnterFenceAsync(CancellationToken.None);
+                HashSet<string>? targetBuckets = null;
+                if (this.IsBucketFencingActive)
+                {
+                    targetBuckets = new HashSet<string>(batch.Count, StringComparer.Ordinal);
+                    for (int i = 0; i < batch.Count; i++)
+                    {
+                        targetBuckets.Add(this.BucketIdFor(batch[i].CurrentGrant.Tenant, batch[i].Run.Scope));
+                    }
+                }
+
+                await using var call = await this.EnterFenceAsync(CancellationToken.None, targetBuckets);
                 await using var cmd = new NpgsqlCommand(HandOffLeaseCompactCallSql, connection);
                 slot = this.PopulateCompactHandoffParameters(batch, cmd.Parameters);
                 await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
@@ -547,12 +557,14 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
         {
             async Task SendAsync(bool kernel, List<int>? rows)
             {
+                string[] batchTenants = rows is null ? tenants : Pick(tenants, rows);
+                string[] batchScopes = rows is null ? scopes : Pick(scopes, rows);
                 await using var cmd = new NpgsqlCommand { Connection = connection };
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? ords : [.. rows] });
-                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? tenants : Pick(tenants, rows) });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = batchTenants });
                 cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? wfNames : Pick(wfNames, rows) });
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? wfVers : Pick(wfVers, rows) });
-                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = rows is null ? scopes : Pick(scopes, rows) });
+                cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = batchScopes });
                 cmd.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = rows is null ? expectedGens : Pick(expectedGens, rows) });
                 cmd.Parameters.Add(new NpgsqlParameter<int[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, TypedValue = rows is null ? expectedRevs : Pick(expectedRevs, rows) });
                 cmd.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = rows is null ? carrierWorkIds : Pick(carrierWorkIds, rows) });
@@ -579,7 +591,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 }
 
                 bool withSideRecords = sideRecords is not null && sideRecords.TryAddParameters(cmd.Parameters, rows);
-                await using var call = await this.EnterFenceAsync(CancellationToken.None);
+                await using var call = await this.EnterFenceAsync(CancellationToken.None, batchTenants, batchScopes);
                 if (kernel)
                 {
                     cmd.CommandText = withSideRecords ? HandOffLeaseWithSideRecordsCallSql : HandOffLeaseCallSql;
@@ -1078,7 +1090,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                 cmd.CommandText = withSideRecords ? HandOffCrossPoolWithSideRecordsCallSql : HandOffCrossPoolCallSql;
             }
 
-            await using var call = await this.EnterFenceAsync(CancellationToken.None);
+            await using var call = await this.EnterFenceAsync(CancellationToken.None, tenants, scopes);
             await using (var fenced = await call.ReadFunctionAsync(cmd, CancellationToken.None))
             {
                 var reader = fenced.Reader;
