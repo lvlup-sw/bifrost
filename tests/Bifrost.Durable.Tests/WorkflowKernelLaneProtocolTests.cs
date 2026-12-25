@@ -2057,7 +2057,8 @@ public sealed class WorkflowKernelLaneProtocolTests
 
     /// <summary>
     /// A private database with the stores and the fixture. <see cref="Lanes"/> goes through a relay that counts the
-    /// exchanges of the lanes. <see cref="Direct"/> is for the statements of the test.
+    /// exchanges of the lanes. It uses the host's pool defaults because a reply to a connection reset can arrive
+    /// between fragments of one large batch and count as an extra exchange. <see cref="Direct"/> is for test setup.
     /// </summary>
     private sealed class LaneDatabase : IAsyncDisposable
     {
@@ -2105,6 +2106,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             {
                 direct = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString);
                 var relayed = new NpgsqlConnectionStringBuilder(baseConnection) { Database = name, MaxPoolSize = 8, Pooling = true };
+                DurableWorkflowRegistration.ApplyDefaultDataSourceSettings(relayed);
                 relay = new DatabaseRoundTrips(relayed);
                 lanes = NpgsqlDataSource.Create(relayed.ConnectionString);
                 database = new LaneDatabase(baseConnection, name, direct, lanes, relay);
