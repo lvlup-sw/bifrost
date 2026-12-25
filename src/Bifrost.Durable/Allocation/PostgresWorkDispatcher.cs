@@ -681,6 +681,17 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
         return false;
     }
 
+    /// <summary>
+    /// Holds the operator queue's share lock through admission. A pause leaves requests pending even
+    /// when the dispatcher has free slots, just as it does for the ordinary grant pump.
+    /// </summary>
+    private async Task<bool> OperatorQueueAllowsDirectLeaseAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        await using var gate = new NpgsqlCommand("SELECT bifrost_allocation.allow_grant($1)", transaction.Connection, transaction);
+        gate.Parameters.AddWithValue(this.pool);
+        return await gate.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     private async Task<(int Dispatched, IReadOnlyList<IntentStatus> Outcomes, Action?[]? DeferredDispatches)> StartAndClaimCoreAsync(
         IReadOnlyList<AllocationRequest> requests,
         WorkflowPendingLimits pendingLimits,
@@ -770,7 +781,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
             var allocator = new PostgresAllocator();
             await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
 
-            bool tryAutocommitDirect = !anyFirstGrantAfter &&
+            bool tryAutocommitDirect = !this.operatorQueue && !anyFirstGrantAfter &&
                 reserved > 0 &&
                 (requests.Count == 1 || (allowBatchAutocommit && reserved >= requests.Count));
             if (tryAutocommitDirect)
@@ -904,7 +915,8 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                         await using var tx = await conn.BeginTransactionAsync(cancellationToken);
 
                         HashSet<int>? leasedIndices = preLeasedIndices;
-                        if (candidates is { Count: > 0 })
+                        if (candidates is { Count: > 0 } &&
+                            (!this.operatorQueue || await this.OperatorQueueAllowsDirectLeaseAsync(tx, cancellationToken)))
                         {
                             var leasedByOrd = await PostgresAllocator.TryRecordAndLeaseDirectBatchAsync(
                                 tx,
