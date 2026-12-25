@@ -99,6 +99,63 @@ public sealed class SimdLoopDetectorParityTests
     }
 
     /// <summary>
+    /// Verifies that large finite float32 vectors that overflow float32 SIMD accumulators
+    /// fall back cleanly to double-precision scalar accumulation without returning NaN.
+    /// </summary>
+    /// <param name="dimension">The embedding vector dimension.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments(8)]
+    [Arguments(15)]
+    [Arguments(16)]
+    [Arguments(17)]
+    [Arguments(32)]
+    public async Task SimdCosineSimilarity_LargeAndTinyFiniteVectors_NeverReturnNaNAndMatchExactValues(int dimension)
+    {
+        var large = Enumerable.Repeat(1e20f, dimension).ToArray();
+        var negLarge = Enumerable.Repeat(-1e20f, dimension).ToArray();
+        var maxFinite = Enumerable.Repeat(float.MaxValue, dimension).ToArray();
+        var tiny = Enumerable.Repeat(1e-25f, dimension).ToArray();
+        var epsilon = Enumerable.Repeat(float.Epsilon, dimension).ToArray();
+        var zeros = new float[dimension];
+        var ones = Enumerable.Repeat(1f, dimension).ToArray();
+
+        var largeSelf = SimdCosineSimilarity.CosineSimilarity(large, large);
+        var pairwiseArray = SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new float[][] { large, large });
+        var pairwiseMemory = SimdCosineSimilarity.MaxPairwiseCosineSimilarity(new ReadOnlyMemory<float>[] { large, large });
+        var largeOpposite = SimdCosineSimilarity.CosineSimilarity(large, negLarge);
+        var maxFiniteSelf = SimdCosineSimilarity.CosineSimilarity(maxFinite, maxFinite);
+        var largeVsZero = SimdCosineSimilarity.CosineSimilarity(large, zeros);
+        var zeroVsZero = SimdCosineSimilarity.CosineSimilarity(zeros, zeros);
+        var onesSelf = SimdCosineSimilarity.CosineSimilarity(ones, ones);
+        var tinySelf = SimdCosineSimilarity.CosineSimilarity(tiny, tiny);
+        var epsilonSelf = SimdCosineSimilarity.CosineSimilarity(epsilon, epsilon);
+
+        await Assert.That(largeSelf).IsEqualTo(1.0).Within(1e-12);
+        await Assert.That(pairwiseArray).IsEqualTo(1.0).Within(1e-12);
+        await Assert.That(pairwiseMemory).IsEqualTo(1.0).Within(1e-12);
+        await Assert.That(largeOpposite).IsEqualTo(-1.0).Within(1e-12);
+        await Assert.That(maxFiniteSelf).IsEqualTo(1.0).Within(1e-12);
+        await Assert.That(largeVsZero).IsEqualTo(0.0);
+        await Assert.That(zeroVsZero).IsEqualTo(0.0);
+        await Assert.That(onesSelf).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(tinySelf).IsEqualTo(1.0).Within(1e-12);
+        await Assert.That(epsilonSelf).IsEqualTo(1.0).Within(1e-12);
+
+        if (dimension % 2 == 0)
+        {
+            var alternating = new float[dimension];
+            for (var i = 0; i < dimension; i++)
+            {
+                alternating[i] = (i % 2 == 0) ? 1e20f : -1e20f;
+            }
+
+            var orthoLarge = SimdCosineSimilarity.CosineSimilarity(large, alternating);
+            await Assert.That(orthoLarge).IsEqualTo(0.0).Within(1e-12);
+        }
+    }
+
+    /// <summary>
     /// Verifies that LoopDetector trailing-window indexing ignores earlier history on a 1,000-entry
     /// ledger and handles window sizes exceeding 64 entries accurately.
     /// </summary>
