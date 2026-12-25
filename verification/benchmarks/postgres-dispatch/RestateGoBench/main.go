@@ -264,6 +264,21 @@ func main() {
 			"log_mode":          "discard",
 		})
 	})
+	mux.HandleFunc("GET /suite-b-stats", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(suiteBStatsPayload())
+	})
+	mux.HandleFunc("POST /suite-b-reset", func(w http.ResponseWriter, r *http.Request) {
+		resetSuiteBState()
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("POST /suite-b-mark-sent", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if id != "" {
+			restateB2SentAt.Store(id, time.Now())
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	go func() {
 		if err := http.ListenAndServe("127.0.0.1:"+os.Args[2], mux); err != nil {
 			fmt.Fprintln(os.Stderr, "control:", err)

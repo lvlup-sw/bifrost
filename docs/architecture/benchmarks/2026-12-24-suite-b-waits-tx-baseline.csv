@@ -1,0 +1,37 @@
+suite,topology_bucket,workload,arm,engine,pg_major,depth,runs,fault_rate,payload_bytes,handler_delay_ms,runs_per_s,runs_per_s_min,runs_per_s_max,logical_steps_per_s,commits_per_unit,stmts_per_unit,wal_b_per_unit,db_ms_per_unit,wal_syncs_per_unit,store_cpu_ms_per_unit,worker_cpu_ms_per_unit,p50_ms,p95_ms,p99_ms,wake_lag_p99_ms,quiet_tenant_p99_ms,recovery_takeover_ms,barrier_verified,census_verified
+B2,http2-server,signal-early,bifrost-server-wf-signal-early,Bifrost-server,16,64,1,0.00,64,0,42.1,42.1,42.1,84.2,17.9531,31.922,9104.4,16.188,3.8125,20.8474,28.9910,606.735,1070.565,1108.520,,,,true,true
+B2,http2-server,signal-late,bifrost-server-wf-signal-late,Bifrost-server,16,64,1,0.00,64,0,55.6,55.6,55.6,111.2,17.1250,28.453,8772.6,178.652,3.3438,24.2360,18.0888,294.563,524.946,581.858,,,,true,true
+B1,http2-server,sleep-timers,bifrost-server-wf-sleep-timers,Bifrost-server,16,64,1,0.00,64,0,99.1,99.1,99.1,99.1,3.3594,3.125,5992.5,5.033,1.0312,7.8488,10.7088,195.269,351.504,409.468,409.468,,,true,true
+B3,http2-server,tx-admit-emit,bifrost-server-wf-tx-admit-emit,Bifrost-server,16,64,1,0.00,64,0,39.2,39.2,39.2,39.2,6.1562,7.594,10231.4,231.274,1.7500,32.3090,23.1935,,,,,,,true,true
+B2,embedded-in-process,approval,bifrost-wf-approval,Bifrost-workflow,16,64,1,0.00,64,0,70.0,70.0,70.0,140.0,14.4219,23.094,7807.9,248.114,1.9531,22.1229,12.8225,260.921,342.292,343.154,,,,true,true
+B2,embedded-in-process,signal-early,bifrost-wf-signal-early,Bifrost-workflow,16,64,1,0.00,64,0,68.0,68.0,68.0,136.0,13.4062,24.562,8813.4,156.402,2.1250,19.4407,12.3354,119.037,206.590,252.654,,,,true,true
+B2,embedded-in-process,signal-late,bifrost-wf-signal-late,Bifrost-workflow,16,64,1,0.00,64,0,63.9,63.9,63.9,127.8,14.7188,25.344,7959.8,219.029,1.8438,23.4529,14.4515,416.008,442.265,443.824,,,,true,true
+B1,embedded-in-process,sleep-timers,bifrost-wf-sleep-timers,Bifrost-workflow,16,64,1,0.00,64,0,96.9,96.9,96.9,96.9,10.1719,26.828,5631.3,8.250,1.4688,8.7517,7.5098,197.786,400.166,467.023,467.023,,,true,true
+B3,embedded-in-process,tx-admit-emit,bifrost-wf-tx-admit-emit,Bifrost-workflow,16,64,1,0.00,64,0,42.1,42.1,42.1,42.1,15.5625,39.750,9497.4,520.194,2.2812,24.9314,25.7202,,,,,,,true,true
+B3,embedded-in-process,tx-admit-emit,bifrost-wolverine-tx-admit-emit,Bifrost-wolverine,16,64,1,0.00,64,0,10.3,10.3,10.3,10.3,63.7188,95.750,13840.1,712.804,4.4844,56.3082,106.7489,,,,,,,true,true
+B2,embedded-in-process,signal-early,dbos-wf-signal-early,DBOS-Go-1.10.0,16,64,1,0.00,64,0,40.6,40.6,40.6,81.2,14.5625,43.500,4922.2,7.499,2.6094,20.9437,12.4120,1021.456,1077.735,1095.118,,,,true,true
+B2,embedded-in-process,signal-late,dbos-wf-signal-late,DBOS-Go-1.10.0,16,64,1,0.00,64,0,43.3,43.3,43.3,86.6,15.2969,43.438,4897.3,10.912,2.9688,21.1827,11.8488,897.653,1085.810,1101.154,,,,true,true
+B1,embedded-in-process,sleep-timers,dbos-wf-sleep-timers,DBOS-Go-1.10.0,16,64,1,0.00,64,0,42.7,42.7,42.7,42.7,11.6250,25.203,3556.9,4.230,2.1562,14.8774,8.3520,62.854,243.098,294.855,294.855,,,true,true
+B3,embedded-in-process,tx-admit-emit,dbos-wf-tx-admit-emit,DBOS-Go-1.10.0,16,64,1,0.00,64,0,42.2,42.2,42.2,42.2,15.0469,18.078,3217.3,7.847,3.0000,22.5808,11.8832,,,,,,,true,true
+B2,event-driven-broker,signal-late,inngest-wf-signal-late,Inngest 1.57.0 (live),16,64,1,0.00,64,0,11.3,11.3,11.3,22.5,,,,,,,,,,,,,,true,true
+B1,event-driven-broker,sleep-timers,inngest-wf-sleep-timers,Inngest 1.57.0 (live),16,64,1,0.00,64,0,11.5,11.5,11.5,11.5,,,,,,,,,,,,,,true,true
+B2,http2-server,signal-late,restate-go-wf-signal-late,Restate-1.8.1,16,64,1,0.00,64,0,207.5,207.5,207.5,415.0,,9.969,3452.8,6.250,0.5625,6.2500,3.7686,,,,,,,true,true
+B1,http2-server,sleep-timers,restate-go-wf-sleep-timers,Restate-1.8.1,16,64,1,0.00,64,0,148.6,148.6,148.6,148.6,,8.984,3227.0,6.562,0.9688,6.5625,5.3999,,,,,,,true,true
+B2,http2-server,signal-early,bifrost-server-wf-signal-early,Bifrost-server,19,64,1,0.00,64,0,40.0,40.0,40.0,80.0,15.5938,32.719,11265.6,15.056,3.0781,21.6843,31.6861,767.947,1205.160,1266.735,,,,true,true
+B2,http2-server,signal-late,bifrost-server-wf-signal-late,Bifrost-server,19,64,1,0.00,64,0,52.6,52.6,52.6,105.2,16.7656,28.766,11143.1,179.335,3.5312,26.3371,17.7243,383.179,661.678,678.132,,,,true,true
+B1,http2-server,sleep-timers,bifrost-server-wf-sleep-timers,Bifrost-server,19,64,1,0.00,64,0,90.2,90.2,90.2,90.2,3.4062,3.141,7792.6,4.657,1.1406,7.7227,11.3263,237.696,388.901,434.559,434.559,,,true,true
+B3,http2-server,tx-admit-emit,bifrost-server-wf-tx-admit-emit,Bifrost-server,19,64,1,0.00,64,0,72.4,72.4,72.4,72.4,5.0156,7.188,15803.1,130.308,1.2344,17.3914,14.7515,,,,,,,true,true
+B2,embedded-in-process,approval,bifrost-wf-approval,Bifrost-workflow,19,64,1,0.00,64,0,68.2,68.2,68.2,136.4,17.4531,24.922,9408.8,134.161,1.0312,22.8630,12.7522,177.463,440.641,440.942,,,,true,true
+B2,embedded-in-process,signal-early,bifrost-wf-signal-early,Bifrost-workflow,19,64,1,0.00,64,0,62.6,62.6,62.6,125.2,12.6562,24.906,11183.3,166.366,0.6875,20.4005,13.4608,164.783,241.618,242.660,,,,true,true
+B2,embedded-in-process,signal-late,bifrost-wf-signal-late,Bifrost-workflow,19,64,1,0.00,64,0,68.0,68.0,68.0,136.0,15.6094,23.547,10651.6,226.729,0.8594,23.1149,14.1375,369.803,457.171,463.173,,,,true,true
+B1,embedded-in-process,sleep-timers,bifrost-wf-sleep-timers,Bifrost-workflow,19,64,1,0.00,64,0,89.0,89.0,89.0,89.0,11.0156,27.984,7060.6,8.650,0.1406,9.2382,8.2221,221.453,411.504,450.747,450.747,,,true,true
+B3,embedded-in-process,tx-admit-emit,bifrost-wf-tx-admit-emit,Bifrost-workflow,19,64,1,0.00,64,0,40.4,40.4,40.4,40.4,15.5625,40.031,11730.0,572.073,1.4844,24.7273,25.2963,,,,,,,true,true
+B3,embedded-in-process,tx-admit-emit,bifrost-wolverine-tx-admit-emit,Bifrost-wolverine,19,64,1,0.00,64,0,9.8,9.8,9.8,9.8,62.6562,96.703,16802.4,710.154,3.3594,62.8571,99.8158,,,,,,,true,true
+B2,embedded-in-process,signal-early,dbos-wf-signal-early,DBOS-Go-1.10.0,19,64,1,0.00,64,0,18.7,18.7,18.7,37.4,16.0781,48.797,6674.5,5.196,2.4062,25.6620,16.3710,975.195,1779.134,1782.028,,,,true,true
+B2,embedded-in-process,signal-late,dbos-wf-signal-late,DBOS-Go-1.10.0,19,64,1,0.00,64,0,39.1,39.1,39.1,78.2,17.3906,52.500,6835.9,7.516,2.8750,24.6764,15.0096,237.079,312.418,337.546,,,,true,true
+B1,embedded-in-process,sleep-timers,dbos-wf-sleep-timers,DBOS-Go-1.10.0,19,64,1,0.00,64,0,68.8,68.8,68.8,68.8,7.2656,25.016,4837.6,12.163,0.7500,18.3637,9.0669,99.848,336.917,347.361,347.361,,,true,true
+B3,embedded-in-process,tx-admit-emit,dbos-wf-tx-admit-emit,DBOS-Go-1.10.0,19,64,1,0.00,64,0,30.7,30.7,30.7,30.7,15.0156,18.188,4635.8,4.141,2.2188,27.9140,14.7604,,,,,,,true,true
+B2,event-driven-broker,signal-late,inngest-wf-signal-late,Inngest 1.57.0 (live),19,64,1,0.00,64,0,11.0,11.0,11.0,22.1,,,,,,,,,,,,,,true,true
+B1,event-driven-broker,sleep-timers,inngest-wf-sleep-timers,Inngest 1.57.0 (live),19,64,1,0.00,64,0,5.7,5.7,5.7,5.7,,,,,,,,,,,,,,true,true
+B2,http2-server,signal-late,restate-go-wf-signal-late,Restate-1.8.1,19,64,1,0.00,64,0,215.9,215.9,215.9,431.8,,9.984,3454.8,6.250,0.5938,6.2500,4.5013,,,,,,,true,true
+B1,http2-server,sleep-timers,restate-go-wf-sleep-timers,Restate-1.8.1,19,64,1,0.00,64,0,171.5,171.5,171.5,171.5,,8.984,3226.1,5.781,0.8906,5.7812,4.2071,,,,,,,true,true

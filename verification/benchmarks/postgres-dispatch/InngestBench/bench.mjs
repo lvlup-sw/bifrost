@@ -12,6 +12,7 @@ const paced = mode === "inngest-latency";
 const workflow = mode === "inngest-workflow";
 const barrierProbe = mode === "barrier-probe";
 const suiteABarrierProbe = mode === "suite-a-barrier-probe";
+const suiteBBarrierProbe = mode === "suite-b-barrier-probe";
 const suiteAModes = new Set([
   "inngest-wf-fork4",
   "inngest-wf-branch-loop",
@@ -19,14 +20,21 @@ const suiteAModes = new Set([
   "inngest-wf-saga-retry",
   "inngest-wf-saga-compensate",
 ]);
+const suiteBModes = new Set([
+  "inngest-wf-sleep-timers",
+  "inngest-wf-signal-late",
+]);
 const isSuiteA = suiteAModes.has(mode);
+const isSuiteB = suiteBModes.has(mode);
 const allowedModes = new Set([
   "inngest-live",
   "inngest-workflow",
   "inngest-latency",
   "barrier-probe",
   "suite-a-barrier-probe",
+  "suite-b-barrier-probe",
   ...suiteAModes,
+  ...suiteBModes,
 ]);
 const baseUrl = process.env.INNGEST_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !allowedModes.has(mode)) {
@@ -50,6 +58,10 @@ let a2ChildStep1Seq = -1;
 let a2ChildStep2Seq = -1;
 let a3ReserveSeq = -1;
 let a3ReleaseSeq = -1;
+let b1AfterSleepSeq = -1;
+let b2AfterWaitSeq = -1;
+let b2Payload = null;
+const readyToSignal = new Set();
 
 function expectedFork4Checksum(index) {
   let sum = 0;
@@ -74,12 +86,13 @@ function expectedResultFor(index) {
   if (mode === "inngest-wf-saga-compensate") {
     return (index % 10) === 0 ? -(1000 + index) : 3000 + index;
   }
+  if (mode === "inngest-wf-sleep-timers") return (index + 1) * 2;
+  if (mode === "inngest-wf-signal-late") return (index + 10) + (100 + index) + 1;
   return 0;
 }
 
 const escalationChildFn = client.createFunction(
-  { id: "escalation-child", retries: 0 },
-  { event: "bench/escalation-child" },
+  { id: "escalation-child", retries: 0, triggers: [{ event: "bench/escalation-child" }] },
   async ({ event, step }) => {
     let val = event.data.value;
     val = await step.run("child-audit", () => {
@@ -148,7 +161,39 @@ const fn = client.createFunction(
       return 1;
     }
 
-    if (workflow) {
+    if (suiteBBarrierProbe) {
+      await step.sleep("probe-b1-sleep", "100ms");
+      await step.run("probe-b1-after", () => {
+        b1AfterSleepSeq = httpRequestSeq;
+        return 1;
+      });
+      const sig = await step.waitForEvent("probe-b2-wait", {
+        event: "bench/signal",
+        match: "data.key",
+        timeout: "30s",
+      });
+      b2Payload = await step.run("probe-b2-after", () => {
+        b2AfterWaitSeq = httpRequestSeq;
+        return sig?.data?.payload ?? 0;
+      });
+      runs.set(index, runId);
+      return 1;
+    }
+
+    if (mode === "inngest-wf-sleep-timers") {
+      const delayMs = 50 + ((index % 10) * 20);
+      await step.sleep("b1-sleep", `${delayMs}ms`);
+      result = await step.run("after-wake", () => (index + 1) * 2);
+    } else if (mode === "inngest-wf-signal-late") {
+      const reqVal = await step.run("request", () => index + 10);
+      readyToSignal.add(index);
+      const sig = await step.waitForEvent("wait-signal", {
+        event: "bench/signal",
+        match: "data.key",
+        timeout: "2m",
+      });
+      result = await step.run("apply", () => reqVal + (sig?.data?.payload ?? 0) + 1);
+    } else if (workflow) {
       for (let i = 1; i <= 3; i++) {
         result = await step.run("increment-" + i, () => result + 1);
       }
@@ -225,8 +270,9 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
   size = jobs;
   runs.clear();
   sagaAttempts.clear();
+  readyToSignal.clear();
   const events = Array.from({ length: jobs }, (_, index) => ({
-    name: "bench/job", data: { index, batch: cell },
+    name: "bench/job", data: { index, batch: cell, key: `${cell}-${index}` },
   }));
   await db.query("CHECKPOINT");
   entries = rate ? new Float64Array(jobs) : null;
@@ -242,16 +288,40 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
     if (rate) await sleep(5);
   }
   if (ids.length !== jobs || new Set(ids).size !== jobs) throw new Error("Event ID mismatch");
+  const signaledAt = new Map();
   let completed = 0;
   let runIds;
   while (true) {
     if (invalid) throw invalid;
+    if (mode === "inngest-wf-signal-late" && runs.size < jobs) {
+      const now = performance.now();
+      const toSend = [];
+      for (const idx of readyToSignal) {
+        if (runs.has(idx)) continue;
+        const prev = signaledAt.get(idx);
+        if (prev === undefined || (now - prev) > 1500) {
+          toSend.push(idx);
+        }
+      }
+      if (toSend.length > 0) {
+        await sleep(80);
+        const batchEvents = toSend.map(index => ({
+          name: "bench/signal",
+          data: { key: `${cell}-${index}`, payload: 100 + index },
+        }));
+        const sentNow = performance.now();
+        for (let i = 0; i < batchEvents.length; i += 100) {
+          await client.send(batchEvents.slice(i, i + 100));
+        }
+        for (const idx of toSend) signaledAt.set(idx, sentNow);
+      }
+    }
     if (runs.size === jobs) {
       if (!runIds) {
         if (new Set(runs.values()).size !== jobs) throw new Error("Duplicate run ID");
         runIds = Array.from({ length: jobs }, (_, i) => runBytes(runs.get(i)));
       }
-      if (isSuiteA) {
+      if (isSuiteA || isSuiteB) {
         const { rows } = await db.query(
           "SELECT status, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status",
           [runIds],
@@ -364,8 +434,37 @@ try {
       },
     }));
     if (!passed) process.exitCode = 1;
+  } else if (suiteBBarrierProbe) {
+    runs.clear();
+    cell = 1;
+    size = 1;
+    await client.send([{ name: "bench/job", data: { index: 0, batch: 1, key: "probe-0" } }]);
+    const deadline = performance.now() + 60_000;
+    let nextSignalAt = 0;
+    while (runs.size < 1) {
+      if (invalid) throw invalid;
+      if (performance.now() > deadline) throw new Error("Inngest suite-b-barrier-probe timed out");
+      if (b1AfterSleepSeq > 0 && b2AfterWaitSeq < 0 && performance.now() >= nextSignalAt) {
+        await sleep(80);
+        await client.send([{ name: "bench/signal", data: { key: "probe-0", payload: 77 } }]);
+        nextSignalAt = performance.now() + 1500;
+      }
+      await sleep(10);
+    }
+    const b1Ok = b1AfterSleepSeq > 0;
+    const b2Ok = b2AfterWaitSeq > b1AfterSleepSeq && b2Payload === 77;
+    const passed = b1Ok && b2Ok;
+    console.log(JSON.stringify({
+      suite: "suite-b",
+      passed,
+      arms: {
+        "inngest-wf-sleep-timers": { step_barrier_verified: b1Ok, detail: `after_sleep_seq=${b1AfterSleepSeq}` },
+        "inngest-wf-signal-late": { step_barrier_verified: b2Ok, detail: `after_wait_seq=${b2AfterWaitSeq}, payload=${b2Payload}` },
+      },
+    }));
+    if (!passed) process.exitCode = 1;
   } else {
-    await measure(isSuiteA ? 32 : (workflow ? 64 : 200), 120_000);
+    await measure((isSuiteA || isSuiteB) ? 32 : (workflow ? 64 : 200), 120_000);
     const rows = [];
     if (paced) {
       const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
@@ -376,7 +475,7 @@ try {
       }
     } else {
       for (const depth of depths.split(",")) {
-        rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * ((workflow || isSuiteA) ? 500 : 200))));
+        rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * ((workflow || isSuiteA || isSuiteB) ? 500 : 200))));
       }
     }
     console.log(JSON.stringify(rows));

@@ -67,6 +67,12 @@ internal static class Program
             return;
         }
 
+        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-b", StringComparison.Ordinal))
+        {
+            await SuiteBRunner.RunBarrierProbeAsync(host);
+            return;
+        }
+
         string modeArg = "three-steps";
         int depthArgIdx = 1;
         if (args.Length > 2 && string.Equals(args[1], "--mode", StringComparison.Ordinal))
@@ -77,6 +83,20 @@ internal static class Program
 
         int[] depths = args[depthArgIdx].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
         await using StreamWriter? output = args.Length > depthArgIdx + 1 ? new StreamWriter(args[depthArgIdx + 1]) : null;
+        if (SuiteBRunner.IsSuiteBMode(modeArg.Split(',')[0]))
+        {
+            await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,p50_ms,p95_ms,p99_ms,wake_lag_p99_ms");
+            foreach (string mode in SuiteBRunner.ExpandModes(modeArg))
+            {
+                foreach (int runs in depths)
+                {
+                    await EmitAsync(output, await SuiteBRunner.RunCellAsync(host, mode, runs));
+                }
+            }
+
+            return;
+        }
+
         await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows");
         if (string.Equals(modeArg, "three-steps", StringComparison.OrdinalIgnoreCase))
         {
@@ -494,7 +514,7 @@ internal static class Program
     internal sealed class NumberReader(string digest) : IDurableResultReader
     {
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
-            (schema == BenchFlow.NumberSchema || schema == SuiteAService.NumberSchema) && readerDigest == digest && result.TryGetInt32(out _);
+            (schema == BenchFlow.NumberSchema || schema == SuiteAService.NumberSchema || schema == SuiteBService.NumberSchema) && readerDigest == digest && result.TryGetInt32(out _);
     }
 
     /// <summary>The step writes nothing outside the workflow, so a relaunch is always safe.</summary>

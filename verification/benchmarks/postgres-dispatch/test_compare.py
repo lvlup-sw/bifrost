@@ -479,7 +479,7 @@ class ParityInvariants(unittest.TestCase):
 
         self.assertEqual(compare.parse_suites("baseline"), {"baseline"})
         self.assertEqual(compare.parse_suites("suite-a"), {"suite-a"})
-        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a"})
+        self.assertEqual(compare.parse_suites("all"), {"baseline", "suite-a", "suite-b"})
         with self.assertRaises(ValueError):
             compare.parse_suites("unknown-suite")
 
@@ -529,6 +529,48 @@ class ParityInvariants(unittest.TestCase):
                 suite_schema.validate_suite_rows([{**embedded_row, "census_verified": "false"}])
             with self.assertRaisesRegex(ValueError, "Mismatched topology_bucket"):
                 suite_schema.validate_suite_rows([{**embedded_row, "topology_bucket": suite_schema.TOPOLOGY_HTTP2_SERVER}])
+
+    def test_suite_b_parsing_presets_and_u1_isolation(self) -> None:
+        import ab  # noqa: PLC0415
+        import suite_schema  # noqa: PLC0415
+
+        self.assertEqual(compare.parse_suites("suite-b"), {"suite-b"})
+        self.assertIn("suite-b", compare.parse_suites("all"))
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-wolverine-tx-admit-emit"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-wf-sleep-timers"), suite_schema.TOPOLOGY_EMBEDDED)
+        self.assertEqual(suite_schema.topology_bucket_for("bifrost-server-wf-signal-late"), suite_schema.TOPOLOGY_HTTP2_SERVER)
+        self.assertEqual(suite_schema.topology_bucket_for("restate-go-wf-signal-late"), suite_schema.TOPOLOGY_HTTP2_SERVER)
+        self.assertEqual(suite_schema.topology_bucket_for("inngest-wf-sleep-timers"), suite_schema.TOPOLOGY_EVENT_BROKER)
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-wolverine-tx-admit-emit"), "tx-admit-emit")
+        self.assertEqual(suite_schema.workload_from_arm("bifrost-wf-approval"), "approval")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["sleep-timers"], "B1")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["signal-late"], "B2")
+        self.assertEqual(suite_schema.SUITE_CODE_FOR_WORKLOAD["tx-admit-emit"], "B3")
+        # U-1 invariant: core BifrostWorkflowBench must NOT reference Wolverine or Marten.
+        core_csproj = (compare.HERE / "BifrostWorkflowBench/BifrostWorkflowBench.csproj").read_text(encoding="utf-8")
+        self.assertNotIn("Wolverine", core_csproj)
+        self.assertNotIn("Marten", core_csproj)
+        # Opt-in Wolverine bench project exists separately.
+        wlv_csproj = (compare.HERE / "BifrostWolverineBench/BifrostWolverineBench.csproj").read_text(encoding="utf-8")
+        self.assertIn("Bifrost.Durable.Wolverine", wlv_csproj)
+        # Static parity check: every Suite B runner implements barrier probes and rollback/orphan assertions.
+        suite_b_sources = {
+            "BifrostWorkflowBench/SuiteBRunner.cs": ("sleep-timers", "signal-late", "signal-early", "approval", "tx-admit-emit"),
+            "BifrostWolverineBench/Program.cs": ("--barrier-probe-suite-b", "WolverineTerminalOutboxEmitter", "RollbackAsync"),
+            "BifrostServerBench/SuiteBServer.cs": ("sleep-timers", "signal-late", "signal-early", "tx-admit-emit"),
+            "DbosBench/suite_b.go": ("dbos-wf-sleep-timers", "dbos-wf-signal-late", "dbos-wf-signal-early", "dbos-wf-tx-admit-emit"),
+            "RestateGoBench/suite_b.go": ("SleepTimer", "SignalAwakeable", "SuiteBBarrierProbe"),
+            "InngestBench/bench.mjs": ("suite-b-barrier-probe", "inngest-wf-sleep-timers", "inngest-wf-signal-late"),
+        }
+        for rel, tokens in suite_b_sources.items():
+            src = (compare.HERE / rel).read_text(encoding="utf-8")
+            for tok in tokens:
+                self.assertIn(tok, src, f"{rel} missing required Suite B token {tok!r}")
+        # ab.py Suite B preset & selectors parse cleanly.
+        self.assertIn("suite-b", ab.CELL_PRESETS)
+        cells = ab.parse_cells("suite-b")
+        self.assertTrue(any(c.label == "emb-sleep-timers:64" for c in cells))
+        self.assertTrue(any(c.label == "srv-tx-admit-emit:64" for c in cells))
 
 
 if __name__ == "__main__":

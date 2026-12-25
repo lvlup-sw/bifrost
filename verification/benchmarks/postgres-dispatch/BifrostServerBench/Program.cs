@@ -103,6 +103,12 @@ internal static partial class Program
             return;
         }
 
+        if (string.Equals(mode, "suite-b-barrier-probe", StringComparison.OrdinalIgnoreCase))
+        {
+            await SuiteBServer.RunBarrierProbeAsync(host, monitorConn);
+            return;
+        }
+
         if (string.Equals(mode, "latency", StringComparison.OrdinalIgnoreCase))
         {
             foreach (int rate in BenchLatency.Rates())
@@ -126,12 +132,14 @@ internal static partial class Program
         }
 
         bool suiteA = SuiteAServer.IsSuiteAMode(mode);
-        bool workflow = suiteA || string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
+        bool suiteB = SuiteBServer.IsSuiteBMode(mode);
+        bool workflow = suiteA || suiteB || string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
         await EmitLineAsync(
             writer,
             "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job" +
-            (workflow ? ",completed_workflows" : string.Empty));
+            (workflow ? ",completed_workflows" : string.Empty) +
+            (suiteB ? ",p50_ms,p95_ms,p99_ms,wake_lag_p99_ms" : string.Empty));
 
         if (suiteA)
         {
@@ -140,6 +148,19 @@ internal static partial class Program
                 foreach (int runs in depths)
                 {
                     await EmitLineAsync(writer, await SuiteAServer.RunCellAsync(host, monitorConn, subMode, runs));
+                }
+            }
+
+            return;
+        }
+
+        if (suiteB)
+        {
+            foreach (string subMode in SuiteBServer.ExpandModes(mode))
+            {
+                foreach (int runs in depths)
+                {
+                    await EmitLineAsync(writer, await SuiteBServer.RunCellAsync(host, monitorConn, subMode, runs));
                 }
             }
 

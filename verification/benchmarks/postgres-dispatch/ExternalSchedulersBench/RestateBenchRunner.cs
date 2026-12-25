@@ -51,12 +51,17 @@ internal static class RestateBenchRunner
         "restate-go-wf-saga-0",
         "restate-go-wf-saga-retry",
         "restate-go-wf-saga-compensate",
+        "restate-go-wf-sleep-timers",
+        "restate-go-wf-signal-late",
         "restate-latency",
         "restate-go-latency",
     ];
 
     private static bool IsSuiteAMode(string mode) =>
         mode is "restate-go-wf-fork4" or "restate-go-wf-branch-loop" or "restate-go-wf-saga-0" or "restate-go-wf-saga-retry" or "restate-go-wf-saga-compensate";
+
+    private static bool IsSuiteBMode(string mode) =>
+        mode is "restate-go-wf-sleep-timers" or "restate-go-wf-signal-late";
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
     private const int TunedPartitions = 4;
@@ -231,10 +236,64 @@ internal static class RestateBenchRunner
                         }
                     }
 
+                    bool needsSuiteBBarrier = official && sdkModes.Any(IsSuiteBMode);
+                    bool suiteBSleepOk = false;
+                    bool suiteBSignalOk = false;
+                    string? suiteBDetail = null;
+                    if (needsSuiteBBarrier && goEndpoint is not null)
+                    {
+                        await goEndpoint.ResetSuiteBAsync();
+                        string queryUrl = string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{adminPort}/query");
+                        using var resolveCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                        Task resolver = Task.Run(async () =>
+                        {
+                            while (!resolveCts.Token.IsCancellationRequested)
+                            {
+                                string statsJson = await goEndpoint.ReadSuiteBStatsJsonAsync(resolveCts.Token);
+                                using var statsDoc = JsonDocument.Parse(statsJson);
+                                if (statsDoc.RootElement.TryGetProperty("awakeables", out var awks) &&
+                                    awks.TryGetProperty("-999", out var awkIdEl))
+                                {
+                                    string awkId = awkIdEl.GetString()!;
+                                    using var resReq = new HttpRequestMessage(
+                                        HttpMethod.Post,
+                                        $"http://127.0.0.1:{ingressPort}/restate/awakeables/{Uri.EscapeDataString(awkId)}/resolve")
+                                    {
+                                        Content = new StringContent("77", Encoding.UTF8, JsonMediaType),
+                                    };
+                                    using var resResp = await http.SendAsync(resReq, resolveCts.Token);
+                                    resResp.EnsureSuccessStatusCode();
+                                    return;
+                                }
+
+                                await Task.Delay(10, resolveCts.Token);
+                            }
+                        }, CancellationToken.None);
+
+                        using var probeReq = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{ingressPort}/DispatchBenchService/SuiteBBarrierProbe")
+                        {
+                            Content = new StringContent(JsonSerializer.Serialize(new { adminQueryUrl = queryUrl }), Encoding.UTF8, JsonMediaType),
+                        };
+                        using var probeResp = await http.SendAsync(probeReq);
+                        probeResp.EnsureSuccessStatusCode();
+                        await resolver;
+                        string rawStr = JsonSerializer.Deserialize<string>(await probeResp.Content.ReadAsStringAsync())!;
+                        using var doc = JsonDocument.Parse(rawStr);
+                        var armsEl = doc.RootElement.GetProperty("arms");
+                        suiteBSleepOk = armsEl.GetProperty("restate-go-wf-sleep-timers").GetProperty("step_barrier_verified").GetBoolean();
+                        suiteBSignalOk = armsEl.GetProperty("restate-go-wf-signal-late").GetProperty("step_barrier_verified").GetBoolean();
+                        suiteBDetail = rawStr;
+                        if ((!suiteBSleepOk || !suiteBSignalOk) && !allowUnverifiedBarrier)
+                        {
+                            failures.Add($"{sdkName}: Suite B barrier probe FAILED ({suiteBDetail})");
+                        }
+                    }
+
                     foreach (string mode in sdkModes)
                     {
                         bool isWorkflow = mode.EndsWith("-workflow", StringComparison.Ordinal);
                         bool isSuiteA = IsSuiteAMode(mode);
+                        bool isSuiteB = IsSuiteBMode(mode);
                         bool? modeBarrier = isWorkflow
                             ? barrierVerified
                             : isSuiteA
@@ -244,8 +303,10 @@ internal static class RestateBenchRunner
                                     "restate-go-wf-branch-loop" => suiteABranchOk,
                                     _ => suiteASagaOk,
                                 }
-                                : null;
-                        string? modeDetail = isWorkflow ? barrierDetail : (isSuiteA ? suiteADetail : null);
+                                : isSuiteB
+                                    ? mode == "restate-go-wf-sleep-timers" ? suiteBSleepOk : suiteBSignalOk
+                                    : null;
+                        string? modeDetail = isWorkflow ? barrierDetail : (isSuiteA ? suiteADetail : (isSuiteB ? suiteBDetail : null));
                         armResults[mode] = new Dictionary<string, object?>
                         {
                             ["sdk"] = sdkName,
@@ -258,7 +319,7 @@ internal static class RestateBenchRunner
                             ["passed"] = actualStreams == expectedStreams
                                 && actualCpus == expectedCpus
                                 && logBytes == 0
-                                && (!(isWorkflow || isSuiteA) || modeBarrier == true),
+                                && (!(isWorkflow || isSuiteA || isSuiteB) || modeBarrier == true),
                         };
                     }
                 }
@@ -531,7 +592,7 @@ internal static class RestateBenchRunner
                 await RegisterDeploymentAsync(http, adminPort, endpointPort);
 
                 bool isVirtualObject = mode == "restate-virtual-object";
-                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal) || IsSuiteAMode(mode);
+                bool isLiveSend = mode == "restate-live-send" || mode.EndsWith("-workflow", StringComparison.Ordinal) || IsSuiteAMode(mode) || IsSuiteBMode(mode);
                 bool isKeyedRules = mode is "restate-keyed-rules" or "restate-go-keyed-rules";
 
                 await WarmupAsync(gates, http, ingressPort, adminPort, isVirtualObject, 200);
@@ -545,7 +606,7 @@ internal static class RestateBenchRunner
                 }
                 else if (isLiveSend)
                 {
-                    row = await RunLiveSendAsync(gates, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
+                    row = await RunLiveSendAsync(gates, goEndpoint, containerEngine, cid, http, ingressPort, adminPort, metricsPort, mode, jobs);
                 }
                 else if (isVirtualObject)
                 {
@@ -731,6 +792,7 @@ internal static class RestateBenchRunner
 
     private static async Task<string> RunLiveSendAsync(
         IRestateGates gates,
+        RestateGoEndpoint? goEndpoint,
         string containerEngine,
         string cid,
         HttpClient http,
@@ -745,6 +807,8 @@ internal static class RestateBenchRunner
             "restate-go-wf-fork4" => "Fork4",
             "restate-go-wf-branch-loop" => "BranchLoop",
             "restate-go-wf-saga-0" or "restate-go-wf-saga-retry" or "restate-go-wf-saga-compensate" => "Saga",
+            "restate-go-wf-sleep-timers" => "SleepTimer",
+            "restate-go-wf-signal-late" => "SignalAwakeable",
             _ => mode.EndsWith("-workflow", StringComparison.Ordinal) ? "Steps3" : "Run",
         };
         string? sagaProfile = mode switch
@@ -761,9 +825,62 @@ internal static class RestateBenchRunner
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         long sinceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1;
         await gates.ResetAsync(expectedJobs: jobs, expectedHolds: 0);
+        if (IsSuiteBMode(mode) && goEndpoint is not null)
+        {
+            await goEndpoint.ResetSuiteBAsync(cts.Token);
+        }
 
         var before = await ReadCountersAsync(containerEngine, cid, http, metricsPort);
         long startTick = Stopwatch.GetTimestamp();
+
+        Task awakeableResolver = Task.CompletedTask;
+        if (mode == "restate-go-wf-signal-late" && goEndpoint is not null)
+        {
+            awakeableResolver = Task.Run(async () =>
+            {
+                var resolved = new HashSet<string>(StringComparer.Ordinal);
+                while (resolved.Count < jobs && !cts.Token.IsCancellationRequested)
+                {
+                    string statsJson = await goEndpoint.ReadSuiteBStatsJsonAsync(cts.Token);
+                    using var doc = JsonDocument.Parse(statsJson);
+                    var batch = new List<(int RunId, string AwkId)>();
+                    if (doc.RootElement.TryGetProperty("awakeables", out var awks))
+                    {
+                        foreach (var prop in awks.EnumerateObject())
+                        {
+                            if (int.TryParse(prop.Name, CultureInfo.InvariantCulture, out int runId) && runId >= 0)
+                            {
+                                string awkId = prop.Value.GetString()!;
+                                if (resolved.Add(awkId))
+                                {
+                                    batch.Add((runId, awkId));
+                                }
+                            }
+                        }
+                    }
+
+                    if (batch.Count > 0)
+                    {
+                        await Task.WhenAll(batch.Select(async item =>
+                        {
+                            await goEndpoint.MarkSuiteBSentAsync(item.AwkId, cts.Token);
+                            using var req = new HttpRequestMessage(
+                                HttpMethod.Post,
+                                $"http://127.0.0.1:{ingressPort}/restate/awakeables/{Uri.EscapeDataString(item.AwkId)}/resolve")
+                            {
+                                Content = new StringContent((100 + item.RunId).ToString(CultureInfo.InvariantCulture), Encoding.UTF8, JsonMediaType),
+                            };
+                            using var resp = await http.SendAsync(req, cts.Token);
+                            resp.EnsureSuccessStatusCode();
+                        }));
+                    }
+                    else
+                    {
+                        await Task.Delay(5, cts.Token);
+                    }
+                }
+            }, CancellationToken.None);
+        }
 
         await SendBatchAsync(
             http,
@@ -772,6 +889,7 @@ internal static class RestateBenchRunner
             cts.Token,
             payloadFactory);
 
+        await awakeableResolver;
         await gates.WaitJobsCompletedAsync(cts.Token);
         double eventSpan = await WaitDurableCompletedAsync(
             http,
