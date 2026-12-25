@@ -1,7 +1,7 @@
 # Portable workflows and the engineering convention: consumer-upgrade notice
 
 **Date:** 2026-12-19
-**Status:** Ships in 4.2.0. Requires `LevelUp.Bifrost.Contracts` 0.31.0.
+**Status:** Ships in 4.2.0. Requires `LevelUp.Bifrost.Contracts` 0.32.0.
 **For:** basileus, exarchos, valkyrie and dynatoi.
 
 Version 4.2.0 adds portable workflows. A portable workflow is a format 4 program that the server and the embedded host plan with the same planner. A C# catalog or a TypeScript program can author it, and a worker in any language can run its jobs.
