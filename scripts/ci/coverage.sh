@@ -336,7 +336,9 @@ main() {
 
   if [[ "$phase" != test ]]; then
     echo "--- Building $(basename "$scope")"
-    dotnet restore "$scope"
+    # The architecture tests read project.assets.json for every src project,
+    # including tools outside the coverage filter. Only build the selected projects.
+    dotnet restore "$SOLUTION"
     dotnet build "$scope" -c Release --no-restore &
     local build_pid=$!
     start_postgres
