@@ -39,9 +39,9 @@ internal static partial class Program
 {
     private const string HarnessTag = "comparison-harness";
     private const string CommentPrefix = "/* " + HarnessTag + " */ ";
-    private const string BenchTenant = "bench-tenant";
-    private const string DeploymentId = "bench-v1";
-    private const int PoolWindow = 128;
+    internal const string BenchTenant = "bench-tenant";
+    internal const string DeploymentId = "bench-v1";
+    internal const int PoolWindow = 128;
     private const int KeyConcurrency = 32;
     private const int KeyCount = 8;
     private const int PendingCapacity = 131_072;
@@ -50,7 +50,7 @@ internal static partial class Program
     private const int WorkflowProducers = 16;
     private const int WorkflowSteps = 3;
 
-    private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
+    internal static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {
         WriteIndented = false,
     };
@@ -97,6 +97,12 @@ internal static partial class Program
             return;
         }
 
+        if (string.Equals(mode, "suite-a-barrier-probe", StringComparison.OrdinalIgnoreCase))
+        {
+            await SuiteAServer.RunBarrierProbeAsync(host, monitorConn);
+            return;
+        }
+
         if (string.Equals(mode, "latency", StringComparison.OrdinalIgnoreCase))
         {
             foreach (int rate in BenchLatency.Rates())
@@ -119,12 +125,26 @@ internal static partial class Program
             return;
         }
 
-        bool workflow = string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
+        bool suiteA = SuiteAServer.IsSuiteAMode(mode);
+        bool workflow = suiteA || string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
         await EmitLineAsync(
             writer,
             "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job" +
             (workflow ? ",completed_workflows" : string.Empty));
+
+        if (suiteA)
+        {
+            foreach (string subMode in SuiteAServer.ExpandModes(mode))
+            {
+                foreach (int runs in depths)
+                {
+                    await EmitLineAsync(writer, await SuiteAServer.RunCellAsync(host, monitorConn, subMode, runs));
+                }
+            }
+
+            return;
+        }
 
         if (workflow)
         {
@@ -633,7 +653,7 @@ internal static partial class Program
         DeadlineUtc = InProcessDeadlineUtc,
     };
 
-    private static async Task RegisterDeploymentAsync(HttpClient http, Uri workerBaseUri)
+    internal static async Task RegisterDeploymentAsync(HttpClient http, Uri workerBaseUri)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/deployments")
         {
@@ -650,7 +670,7 @@ internal static partial class Program
     }
 
     /// <remarks>Set BIFROST_BENCH_SERVER_LOG to 1 to report server warnings during diagnostics.</remarks>
-    private static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity, bool keyed = false)
+    internal static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity, bool keyed = false)
     {
         _ = pendingCapacity;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
@@ -871,10 +891,10 @@ internal static partial class Program
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
         }).Service!.PortableJson;
 
-    private static StateEnvelopeV1 MakeStateEnvelope(JsonElement payload) =>
+    internal static StateEnvelopeV1 MakeStateEnvelope(JsonElement payload, string schemaId = "bench.state") =>
         new()
         {
-            SchemaId = "bench.state",
+            SchemaId = schemaId,
             SchemaVersion = 1,
             Digest = ServerStepStore.ComputePrefixedSha256(payload),
             Encoding = "inline",
@@ -882,7 +902,7 @@ internal static partial class Program
             Payload = payload,
         };
 
-    private static ByteArrayContent JsonContent<T>(T value)
+    internal static ByteArrayContent JsonContent<T>(T value)
     {
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireOptions);
         var content = new ByteArrayContent(bytes);
@@ -890,7 +910,7 @@ internal static partial class Program
         return content;
     }
 
-    private static HttpClient CreateHttp2Client(Uri baseUri)
+    internal static HttpClient CreateHttp2Client(Uri baseUri)
     {
         var handler = new SocketsHttpHandler
         {
@@ -1127,7 +1147,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally.")]
-    private static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
+    internal static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
     {
         await DropDatabaseAsync(monitorConn, dbName);
         await using var conn = new NpgsqlConnection(monitorConn);
@@ -1149,7 +1169,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally.")]
-    private static async Task DropDatabaseAsync(string monitorConn, string dbName)
+    internal static async Task DropDatabaseAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -1254,7 +1274,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
-    private static async Task VacuumAnalyzeAsync(string harnessConn)
+    internal static async Task VacuumAnalyzeAsync(string harnessConn)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
         await conn.OpenAsync();
@@ -1262,7 +1282,7 @@ internal static partial class Program
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task CheckpointAndResetCountersAsync(string monitorConn)
+    internal static async Task CheckpointAndResetCountersAsync(string monitorConn)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -1276,7 +1296,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "HarnessTag is a compile-time constant.")]
-    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
+    internal static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
         {
@@ -1304,7 +1324,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "HarnessTag is a compile-time constant.")]
-    private static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
+    internal static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -1334,7 +1354,7 @@ internal static partial class Program
         return new Counters(r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3), r.GetInt64(4));
     }
 
-    private readonly record struct Counters(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs);
+    internal readonly record struct Counters(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs);
 
     private sealed record BenchJobInput(int Index);
 
@@ -1346,7 +1366,7 @@ internal static partial class Program
 
     private sealed record BenchStepOutput(int StepOrdinal);
 
-    private sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
+    internal sealed record RunningApp(WebApplication App, Uri BaseUri) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
         {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Inngest } from "inngest";
+import { Inngest, NonRetriableError } from "inngest";
 import { serve } from "inngest/node";
 import pg from "pg";
 
@@ -11,13 +11,32 @@ const [mode, depths] = process.argv.slice(2);
 const paced = mode === "inngest-latency";
 const workflow = mode === "inngest-workflow";
 const barrierProbe = mode === "barrier-probe";
+const suiteABarrierProbe = mode === "suite-a-barrier-probe";
+const suiteAModes = new Set([
+  "inngest-wf-fork4",
+  "inngest-wf-branch-loop",
+  "inngest-wf-saga-0",
+  "inngest-wf-saga-retry",
+  "inngest-wf-saga-compensate",
+]);
+const isSuiteA = suiteAModes.has(mode);
+const allowedModes = new Set([
+  "inngest-live",
+  "inngest-workflow",
+  "inngest-latency",
+  "barrier-probe",
+  "suite-a-barrier-probe",
+  ...suiteAModes,
+]);
 const baseUrl = process.env.INNGEST_BASE_URL;
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !["inngest-live", "inngest-workflow", "inngest-latency", "barrier-probe"].includes(mode)) {
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl) || !allowedModes.has(mode)) {
   throw new Error("Run with compare.py against a local Inngest server");
 }
-const client = new Inngest({ id: "dispatch-bench", baseUrl, isDev: false });
+// Use the same server round trip between steps for the probes, child functions and measured runs.
+const client = new Inngest({ id: "dispatch-bench", baseUrl, isDev: false, checkpointing: false });
 const db = new pg.Client({ connectionString: process.env.BENCH_DATABASE_URL });
 const runs = new Map();
+const sagaAttempts = new Map();
 let invalid;
 let entries;
 let cell = 0;
@@ -25,12 +44,63 @@ let size = 0;
 let httpRequestSeq = 0;
 let step1RequestSeq = -1;
 let step2RequestSeq = -1;
+let a1ArmMaxSeq = -1;
+let a1FinalizeSeq = -1;
+let a2ChildStep1Seq = -1;
+let a2ChildStep2Seq = -1;
+let a3ReserveSeq = -1;
+let a3ReleaseSeq = -1;
+
+function expectedFork4Checksum(index) {
+  let sum = 0;
+  const seed = index + 1;
+  for (let a = 0; a < 4; a++) {
+    sum += (seed * 4) + a + 1;
+  }
+  return (sum * 10) + 4;
+}
+
+function expectedBranchLoopChecksum(index) {
+  return (index % 10) < 7
+    ? 1000 + (index * 10) + 2
+    : 2000 + (index * 10) + 5;
+}
+
+function expectedResultFor(index) {
+  if (workflow) return 3;
+  if (mode === "inngest-wf-fork4") return expectedFork4Checksum(index);
+  if (mode === "inngest-wf-branch-loop") return expectedBranchLoopChecksum(index);
+  if (mode === "inngest-wf-saga-0" || mode === "inngest-wf-saga-retry") return 3000 + index;
+  if (mode === "inngest-wf-saga-compensate") {
+    return (index % 10) === 0 ? -(1000 + index) : 3000 + index;
+  }
+  return 0;
+}
+
+const escalationChildFn = client.createFunction(
+  { id: "escalation-child", retries: 0 },
+  { event: "bench/escalation-child" },
+  async ({ event, step }) => {
+    let val = event.data.value;
+    val = await step.run("child-audit", () => {
+      a2ChildStep1Seq = httpRequestSeq;
+      return val + 1;
+    });
+    val = await step.run("child-approve", () => {
+      a2ChildStep2Seq = httpRequestSeq;
+      return val + 1;
+    });
+    return val;
+  },
+);
+
 const fn = client.createFunction(
-  { id: mode, retries: 0, triggers: [{ event: "bench/job" }] },
+  { id: mode, retries: mode === "inngest-wf-saga-retry" ? 2 : 0, triggers: [{ event: "bench/job" }] },
   async ({ event, runId, step }) => {
     const { index, batch } = event.data;
     if (entries) entries[index] = performance.now();
     let result = 0;
+
     if (barrierProbe) {
       result = await step.run("step-1", () => {
         step1RequestSeq = httpRequestSeq;
@@ -43,14 +113,96 @@ const fn = client.createFunction(
       runs.set(index, runId);
       return result;
     }
+
+    if (suiteABarrierProbe) {
+      const arms = await Promise.all([0, 1, 2, 3].map(a =>
+        step.run(`probe-arm-${a}`, () => {
+          a1ArmMaxSeq = Math.max(a1ArmMaxSeq, httpRequestSeq);
+          return 4 + a + 1;
+        }),
+      ));
+      const armSum = arms.reduce((acc, v) => acc + v, 0);
+      await step.run("probe-finalize", () => {
+        a1FinalizeSeq = httpRequestSeq;
+        return (armSum * 10) + 4;
+      });
+      await step.invoke("probe-child", {
+        function: escalationChildFn,
+        data: { value: 2073 },
+      });
+      await step.run("probe-reserve", () => {
+        a3ReserveSeq = httpRequestSeq;
+        return 1000;
+      });
+      try {
+        await step.run("probe-charge", () => {
+          throw new NonRetriableError("probe-terminal-charge");
+        });
+      } catch {
+        await step.run("probe-release-reserve", () => {
+          a3ReleaseSeq = httpRequestSeq;
+          return -1000;
+        });
+      }
+      runs.set(index, runId);
+      return 1;
+    }
+
     if (workflow) {
       for (let i = 1; i <= 3; i++) {
         result = await step.run("increment-" + i, () => result + 1);
       }
+    } else if (mode === "inngest-wf-fork4") {
+      const seed = index + 1;
+      const arms = await Promise.all([0, 1, 2, 3].map(a =>
+        step.run(`arm-${a}`, () => (seed * 4) + a + 1),
+      ));
+      const armSum = arms.reduce((acc, v) => acc + v, 0);
+      result = await step.run("finalize", () => (armSum * 10) + 4);
+    } else if (mode === "inngest-wf-branch-loop") {
+      if ((index % 10) < 7) {
+        result = 1000 + (index * 10);
+        for (let i = 0; i < 2; i++) {
+          result = await step.run(`std-step-${i}`, () => result + 1);
+        }
+      } else {
+        result = 2000 + (index * 10);
+        for (let i = 0; i < 3; i++) {
+          result = await step.run(`esc-step-${i}`, () => result + 1);
+        }
+        result = await step.invoke("escalate-child", {
+          function: escalationChildFn,
+          data: { value: result },
+        });
+      }
+    } else if (mode === "inngest-wf-saga-0" || mode === "inngest-wf-saga-retry" || mode === "inngest-wf-saga-compensate") {
+      await step.run("reserve", () => 1000 + index);
+      let compensated = false;
+      try {
+        await step.run("charge", () => {
+          const attempt = (sagaAttempts.get(runId) ?? 0) + 1;
+          sagaAttempts.set(runId, attempt);
+          if (mode === "inngest-wf-saga-retry" && (index % 10) === 0 && attempt === 1) {
+            throw new Error("transient-charge-failure");
+          }
+          if (mode === "inngest-wf-saga-compensate" && (index % 10) === 0) {
+            throw new NonRetriableError("terminal-charge-declined");
+          }
+          return 2000 + index;
+        });
+      } catch {
+        result = await step.run("release-reserve", () => -(1000 + index));
+        compensated = true;
+      }
+      if (!compensated) {
+        result = await step.run("fulfill", () => 3000 + index);
+      }
     }
+
+    const expected = expectedResultFor(index);
     if (batch !== cell || !Number.isInteger(index) || index < 0 || index >= size ||
-        runs.has(index) || (workflow && result !== 3)) {
-      invalid = new Error(`Invalid or duplicate completion for ${batch}/${index}`);
+        runs.has(index) || result !== expected) {
+      invalid = new Error(`Invalid or duplicate completion for ${batch}/${index}: got ${result}, expected ${expected}`);
       throw invalid;
     }
     runs.set(index, runId);
@@ -72,6 +224,7 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
   cell++;
   size = jobs;
   runs.clear();
+  sagaAttempts.clear();
   const events = Array.from({ length: jobs }, (_, index) => ({
     name: "bench/job", data: { index, batch: cell },
   }));
@@ -98,12 +251,21 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
         if (new Set(runs.values()).size !== jobs) throw new Error("Duplicate run ID");
         runIds = Array.from({ length: jobs }, (_, i) => runBytes(runs.get(i)));
       }
-      const { rows } = await db.query(
-        "SELECT status, output::text AS result, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status, output::text",
-        [runIds],
-      );
-      if (rows.some(r => r.status !== "Completed" || r.result !== (workflow ? "3" : "0"))) throw new Error(JSON.stringify(rows));
-      completed = rows[0]?.n ?? 0;
+      if (isSuiteA) {
+        const { rows } = await db.query(
+          "SELECT status, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status",
+          [runIds],
+        );
+        if (rows.some(r => r.status !== "Completed")) throw new Error(JSON.stringify(rows));
+        completed = rows[0]?.n ?? 0;
+      } else {
+        const { rows } = await db.query(
+          "SELECT status, output::text AS result, count(*)::int AS n FROM function_finishes WHERE run_id = ANY($1) GROUP BY status, output::text",
+          [runIds],
+        );
+        if (rows.some(r => r.status !== "Completed" || r.result !== (workflow ? "3" : "0"))) throw new Error(JSON.stringify(rows));
+        completed = rows[0]?.n ?? 0;
+      }
       if (completed === jobs) break;
     }
     if (performance.now() - start > timeoutMs) {
@@ -140,7 +302,7 @@ async function measure(jobs, timeoutMs, rate = 0, ramp = 0) {
   return { jobs, seconds, completed };
 }
 
-const inngestHandler = serve({ client, functions: [fn] });
+const inngestHandler = serve({ client, functions: [fn, escalationChildFn] });
 const server = createServer((req, res) => {
   httpRequestSeq++;
   return inngestHandler(req, res);
@@ -175,8 +337,35 @@ try {
     if (!verified) {
       process.exitCode = 1;
     }
+  } else if (suiteABarrierProbe) {
+    runs.clear();
+    cell = 1;
+    size = 1;
+    await client.send([{ name: "bench/job", data: { index: 0, batch: 1 } }]);
+    const deadline = performance.now() + 60_000;
+    while (runs.size < 1) {
+      if (invalid) throw invalid;
+      if (performance.now() > deadline) throw new Error("Inngest suite-a-barrier-probe timed out");
+      await sleep(10);
+    }
+    const a1Ok = a1ArmMaxSeq > 0 && a1FinalizeSeq > a1ArmMaxSeq;
+    const a2Ok = a2ChildStep1Seq > 0 && a2ChildStep2Seq > a2ChildStep1Seq;
+    const a3Ok = a3ReserveSeq > 0 && a3ReleaseSeq > a3ReserveSeq;
+    const passed = a1Ok && a2Ok && a3Ok;
+    console.log(JSON.stringify({
+      suite: "suite-a",
+      passed,
+      arms: {
+        "inngest-wf-fork4": { step_barrier_verified: a1Ok, detail: `arm_max=${a1ArmMaxSeq}, finalize=${a1FinalizeSeq}` },
+        "inngest-wf-branch-loop": { step_barrier_verified: a2Ok, detail: `child1=${a2ChildStep1Seq}, child2=${a2ChildStep2Seq}` },
+        "inngest-wf-saga-0": { step_barrier_verified: a3Ok, detail: `reserve=${a3ReserveSeq}, release=${a3ReleaseSeq}` },
+        "inngest-wf-saga-retry": { step_barrier_verified: a3Ok, detail: `reserve=${a3ReserveSeq}, release=${a3ReleaseSeq}` },
+        "inngest-wf-saga-compensate": { step_barrier_verified: a3Ok, detail: `reserve=${a3ReserveSeq}, release=${a3ReleaseSeq}` },
+      },
+    }));
+    if (!passed) process.exitCode = 1;
   } else {
-    await measure(workflow ? 64 : 200, 120_000);
+    await measure(isSuiteA ? 32 : (workflow ? 64 : 200), 120_000);
     const rows = [];
     if (paced) {
       const seconds = Number(process.env.BENCH_LATENCY_SECONDS);
@@ -187,7 +376,7 @@ try {
       }
     } else {
       for (const depth of depths.split(",")) {
-        rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * (workflow ? 500 : 200))));
+        rows.push(await measure(Number(depth), Math.max(1_800_000, Number(depth) * ((workflow || isSuiteA) ? 500 : 200))));
       }
     }
     console.log(JSON.stringify(rows));

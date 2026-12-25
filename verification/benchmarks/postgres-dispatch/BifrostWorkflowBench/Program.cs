@@ -61,12 +61,39 @@ internal static class Program
             return;
         }
 
-        int[] depths = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
-        await using StreamWriter? output = args.Length > 2 ? new StreamWriter(args[2]) : null;
-        await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows");
-        foreach (int runs in depths)
+        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-a", StringComparison.Ordinal))
         {
-            await EmitAsync(output, await RunCellAsync(host, runs));
+            await SuiteARunner.RunBarrierProbeAsync(host);
+            return;
+        }
+
+        string modeArg = "three-steps";
+        int depthArgIdx = 1;
+        if (args.Length > 2 && string.Equals(args[1], "--mode", StringComparison.Ordinal))
+        {
+            modeArg = args[2];
+            depthArgIdx = 3;
+        }
+
+        int[] depths = args[depthArgIdx].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+        await using StreamWriter? output = args.Length > depthArgIdx + 1 ? new StreamWriter(args[depthArgIdx + 1]) : null;
+        await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows");
+        if (string.Equals(modeArg, "three-steps", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (int runs in depths)
+            {
+                await EmitAsync(output, await RunCellAsync(host, runs));
+            }
+
+            return;
+        }
+
+        foreach (string mode in SuiteARunner.ExpandModes(modeArg))
+        {
+            foreach (int runs in depths)
+            {
+                await EmitAsync(output, await SuiteARunner.RunCellAsync(host, mode, runs));
+            }
         }
     }
 
@@ -377,7 +404,7 @@ internal static class Program
         }
     }
 
-    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
+    internal static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
         {
@@ -404,7 +431,7 @@ internal static class Program
         }
     }
 
-    private static async Task ExecAsync(string conn, string sql)
+    internal static async Task ExecAsync(string conn, string sql)
     {
         await using var c = new NpgsqlConnection(conn);
         await c.OpenAsync();
@@ -412,7 +439,7 @@ internal static class Program
         await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task<long> ScalarAsync(string conn, string sql)
+    internal static async Task<long> ScalarAsync(string conn, string sql)
     {
         await using var c = new NpgsqlConnection(conn);
         await c.OpenAsync();
@@ -420,7 +447,7 @@ internal static class Program
         return (long)(await cmd.ExecuteScalarAsync())!;
     }
 
-    private static async Task<(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs)> ReadCountersAsync(string monitorConn, string dbName)
+    internal static async Task<(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs)> ReadCountersAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -450,7 +477,7 @@ internal static class Program
     }
 
     /// <summary>Admits every start from the benchmark producer.</summary>
-    private sealed class AllowAll : IDurableWorkflowStartPolicy, IWorkflowRunAccess
+    internal sealed class AllowAll : IDurableWorkflowStartPolicy, IWorkflowRunAccess
     {
         public ValueTask<bool> AuthorizeAsync(RemoteJobPrincipal principal, WorkflowRunIdentity run,
             WorkflowRunOperation operation, CancellationToken cancellationToken) =>
@@ -464,14 +491,14 @@ internal static class Program
         }
     }
 
-    private sealed class NumberReader(string digest) : IDurableResultReader
+    internal sealed class NumberReader(string digest) : IDurableResultReader
     {
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
-            schema == BenchFlow.NumberSchema && readerDigest == digest && result.TryGetInt32(out _);
+            (schema == BenchFlow.NumberSchema || schema == SuiteAService.NumberSchema) && readerDigest == digest && result.TryGetInt32(out _);
     }
 
     /// <summary>The step writes nothing outside the workflow, so a relaunch is always safe.</summary>
-    private sealed class NoEffects : IWorkerEffectReconciler
+    internal sealed class NoEffects : IWorkerEffectReconciler
     {
         public ValueTask<WorkerEffectDecision> ReconcileAsync(
             WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken) =>

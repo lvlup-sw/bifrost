@@ -21,16 +21,21 @@ import shutil
 import socket
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
 import urllib.request
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import suite_schema  # noqa: E402
+
 WARP_COMMIT = "128ac1bbc9cf67f121446175766ab0557001d1e7"
 RESTATE_IMAGE = "docker.io/restatedev/restate:1.8.1"
 POSTGRES_IMAGE = "docker.io/library/postgres:16"
 STORE_DATA_DIR: Path | None = None
-HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
@@ -57,6 +62,19 @@ DEFAULT_RESTATE_MODES = (
     "restate-strict4,restate-w32,restate-w128,restate-default,restate-default-p4,"
     "restate-keyed-rules,restate-go-default,restate-go-default-p4,restate-go-keyed-rules,restate-go-workflow"
 )
+SUITE_A_DBOS_MODES = "dbos-wf-fork4,dbos-wf-branch-loop,dbos-wf-saga-0,dbos-wf-saga-retry,dbos-wf-saga-compensate"
+SUITE_A_RESTATE_MODES = (
+    "restate-go-wf-fork4,restate-go-wf-branch-loop,"
+    "restate-go-wf-saga-0,restate-go-wf-saga-retry,restate-go-wf-saga-compensate"
+)
+SUITE_A_INNGEST_MODES = (
+    "inngest-wf-fork4",
+    "inngest-wf-branch-loop",
+    "inngest-wf-saga-0",
+    "inngest-wf-saga-retry",
+    "inngest-wf-saga-compensate",
+)
+VALID_SUITES = ("baseline", "suite-a", "all")
 DEFAULT_HTTP2_MAX_STREAMS = 1024
 CROSS_SDK_EQUIVALENCE_PAIRS = (
     ("restate-default", "restate-go-default"),
@@ -161,7 +179,7 @@ def calibrate_fsync(engine: str, store_cpus: str, out: Path) -> dict[str, object
     )
     try:
         raw = subprocess.check_output(
-            [engine, "exec", cid, "pg_test_fsync", "-f", "/var/lib/postgresql/data/pg_test_fsync.out", "--secs-per-test=2"],
+            [engine, "exec", cid, "sh", "-c", "mkdir -p /var/lib/postgresql/data && exec pg_test_fsync -f /var/lib/postgresql/data/pg_test_fsync.out --secs-per-test=2"],
             text=True,
             stderr=subprocess.STDOUT,
         )
@@ -268,6 +286,8 @@ def write_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], 
         "wal_segment_mb": args.wal_segment_mb,
         "warm_wal": args.warm_wal,
         "bifrost_latency_modes": args.bifrost_latency_modes,
+        "suites": getattr(args, "suites", "baseline"),
+        "pg_image": POSTGRES_IMAGE,
         "pg_test_fsync": fsync_calibration,
         "inngest_modes": args.inngest_modes,
         "tools": tools,
@@ -420,8 +440,8 @@ def verify_restate_durability(engine: str, dotnet: str, external_dll: Path, mode
         (out / f"{label}.toml").write_text(f"# env: {env}\n# partitions={cfg.get('default-num-partitions')} replication={cfg.get('default-replication')}\n" + dump, encoding="utf-8")
 
 
-def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str]) -> dict[str, object]:
-    """Run InngestBench's two-step barrier-probe against an isolated Inngest server."""
+def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str], probe_mode: str = "barrier-probe") -> dict[str, object]:
+    """Run InngestBench's durability barrier probe against an isolated Inngest server."""
     with contextlib.ExitStack() as stack:
         def start(command):
             cid, _ = start_pinned_container(args.engine, args.store_cpus, command)
@@ -456,8 +476,14 @@ def run_inngest_barrier_probe(args, pg: Postgres, pin: list[str]) -> dict[str, o
         probe_env = {k: v for k, v in os.environ.items() if not k.startswith("INNGEST_")}
         probe_env.update(INNGEST_BASE_URL=base_url, INNGEST_EVENT_KEY=event_key, INNGEST_SIGNING_KEY=signing_key,
                          INNGEST_DEV="0", BENCH_DATABASE_URL=database)
-        output = subprocess.check_output([*pin, "node", "bench.mjs", "barrier-probe"], cwd=INNGEST_DIR, text=True, env=probe_env)
+        output = subprocess.check_output([*pin, "node", "bench.mjs", probe_mode], cwd=INNGEST_DIR, text=True, env=probe_env)
         return json.loads(output.strip().splitlines()[-1])
+
+
+def _expand_suite_a_arm_verdicts(prefix: str, verdict: dict[str, object]) -> dict[str, dict[str, object]]:
+    verified = bool(verdict.get("step_barrier_verified"))
+    entry = {**verdict, "passed": verified}
+    return {f"{prefix}-{w}": dict(entry) for w in suite_schema.SUITE_A_WORKLOADS}
 
 
 def run_parity_preflight(
@@ -477,13 +503,24 @@ def run_parity_preflight(
     run_bifrost_server_workflow: bool,
     run_dbos_workflow: bool,
     run_inngest_workflow: bool,
+    run_suite_a: bool = False,
+    run_restate_suite_a: bool = False,
+    run_bifrost_suite_a: bool = False,
+    run_bifrost_server_suite_a: bool = False,
+    run_dbos_suite_a: bool = False,
+    run_inngest_suite_a: bool = False,
 ) -> dict[str, object]:
     """Fail-closed parity preflight across all selected workflow engines and Restate endpoints."""
     arms: dict[str, dict[str, object]] = {}
     failures: list[str] = []
 
-    if run_restate and external_dll is not None:
-        cmd = [*pin, dotnet, str(external_dll), "--restate-preflight", args.engine, RESTATE_IMAGE, args.restate_modes, args.store_cpus]
+    if (run_restate or run_restate_suite_a) and external_dll is not None:
+        restate_modes_for_probe = []
+        if run_restate:
+            restate_modes_for_probe.append(args.restate_modes)
+        if run_restate_suite_a:
+            restate_modes_for_probe.append(SUITE_A_RESTATE_MODES)
+        cmd = [*pin, dotnet, str(external_dll), "--restate-preflight", args.engine, RESTATE_IMAGE, ",".join(restate_modes_for_probe), args.store_cpus]
         if args.allow_unverified_barrier:
             cmd.append("--allow-unverified-barrier")
         raw = subprocess.check_output(cmd, text=True, env=env)
@@ -491,29 +528,48 @@ def run_parity_preflight(
         arms.update(restate_verdict.get("arms", {}))
         failures.extend(restate_verdict.get("failures", []))
 
-    need_pg_probe = run_bifrost_workflow or run_bifrost_server_workflow or run_dbos_workflow or run_inngest_workflow
+    need_pg_probe = (
+        run_bifrost_workflow
+        or run_bifrost_server_workflow
+        or run_dbos_workflow
+        or run_inngest_workflow
+        or run_bifrost_suite_a
+        or run_bifrost_server_suite_a
+        or run_dbos_suite_a
+        or run_inngest_suite_a
+    )
     if need_pg_probe:
         pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
         try:
-            probes: list[tuple[str, list[str]]] = []
+            probes: list[tuple[str, list[str], str | None]] = []
             if run_bifrost_workflow and bifrost_workflow_dll is not None:
-                probes.append(("bifrost-workflow", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe"]))
+                probes.append(("bifrost-workflow", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe"], None))
             if run_bifrost_server_workflow and bifrost_server_dll is not None:
-                probes.append(("bifrost-server-workflow", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "barrier-probe"]))
+                probes.append(("bifrost-server-workflow", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "barrier-probe"], None))
             if run_dbos_workflow and dbos_bin is not None:
-                probes.append(("dbos-workflow", [*pin, str(dbos_bin), "--barrier-probe", pg.url]))
-            for arm_name, cmd in probes:
+                probes.append(("dbos-workflow", [*pin, str(dbos_bin), "--barrier-probe", pg.url], None))
+            if run_suite_a and run_bifrost_suite_a and bifrost_workflow_dll is not None:
+                probes.append(("bifrost-suite-a", [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--barrier-probe-suite-a"], "bifrost-wf"))
+            if run_suite_a and run_bifrost_server_suite_a and bifrost_server_dll is not None:
+                probes.append(("bifrost-server-suite-a", [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-a-barrier-probe"], "bifrost-server-wf"))
+            if run_suite_a and run_dbos_suite_a and dbos_bin is not None:
+                probes.append(("dbos-suite-a", [*pin, str(dbos_bin), "--barrier-probe-suite-a", pg.url], "dbos-wf"))
+            for arm_name, cmd, suite_a_prefix in probes:
                 raw = subprocess.check_output(cmd, text=True, env=env)
                 verdict = json.loads(raw.strip().splitlines()[-1])
-                verified = bool(verdict.get("step_barrier_verified"))
+                verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
                 arms[arm_name] = {
                     **verdict,
                     "passed": verified,
                 }
+                if isinstance(verdict.get("arms"), dict):
+                    arms.update(verdict["arms"])
+                elif suite_a_prefix:
+                    arms.update(_expand_suite_a_arm_verdicts(suite_a_prefix, verdict))
                 if not verified and not args.allow_unverified_barrier:
-                    failures.append(f"{arm_name}: step durability barrier probe FAILED ({verdict.get('detail')})")
+                    failures.append(f"{arm_name}: step durability barrier probe FAILED ({verdict.get('detail') or verdict.get('arms')})")
             if run_inngest_workflow:
-                verdict = run_inngest_barrier_probe(args, pg, pin)
+                verdict = run_inngest_barrier_probe(args, pg, pin, "barrier-probe")
                 verified = bool(verdict.get("step_barrier_verified"))
                 arms["inngest-workflow"] = {
                     **verdict,
@@ -521,6 +577,19 @@ def run_parity_preflight(
                 }
                 if not verified and not args.allow_unverified_barrier:
                     failures.append(f"inngest-workflow: step durability barrier probe FAILED ({verdict.get('detail')})")
+            if run_suite_a and run_inngest_suite_a:
+                verdict = run_inngest_barrier_probe(args, pg, pin, "suite-a-barrier-probe")
+                verified = bool(verdict.get("step_barrier_verified", verdict.get("passed")))
+                arms["inngest-suite-a"] = {
+                    **verdict,
+                    "passed": verified,
+                }
+                if isinstance(verdict.get("arms"), dict):
+                    arms.update(verdict["arms"])
+                else:
+                    arms.update(_expand_suite_a_arm_verdicts("inngest-wf", verdict))
+                if not verified and not args.allow_unverified_barrier:
+                    failures.append(f"inngest-suite-a: step durability barrier probe FAILED ({verdict.get('detail') or verdict.get('arms')})")
         finally:
             pg.close()
 
@@ -607,7 +676,8 @@ def run_inngest(args, pg: Postgres, mode: str, pin: list[str], output: Path, rnd
         if mode == "inngest-latency":
             env.update(BENCH_LATENCY_DIR=str(output.parent.resolve() / "latency"), BENCH_ROUND=str(rnd),
                        BENCH_LATENCY_RATES=args.latency_rates, BENCH_LATENCY_SECONDS=args.latency_seconds)
-        result = subprocess.check_output([*pin, "node", "bench.mjs", mode, args.depths],
+        depths_arg = args.suite_depths if mode.startswith("inngest-wf-") else args.depths
+        result = subprocess.check_output([*pin, "node", "bench.mjs", mode, depths_arg],
                                          cwd=INNGEST_DIR, text=True, env=env)
         rows = json.loads(result.strip().splitlines()[-1])
         if mode == "inngest-latency":
@@ -622,7 +692,7 @@ def run_inngest(args, pg: Postgres, mode: str, pin: list[str], output: Path, rnd
                         or cell["jobs"] != cell["completed"]):
                     raise ValueError("Incomplete Inngest latency measurement")
         else:
-            write_inngest(output, mode, rows, list(map(int, args.depths.split(","))))
+            write_inngest(output, mode, rows, list(map(int, depths_arg.split(","))))
 
 
 def write_inngest(output: Path, mode: str, rows: list[dict], depths: list[int]) -> None:
@@ -630,15 +700,31 @@ def write_inngest(output: Path, mode: str, rows: list[dict], depths: list[int]) 
         r["completed"] != r["jobs"] or not math.isfinite(r["seconds"]) or r["seconds"] <= 0 for r in rows
     ):
         raise ValueError(f"{mode}: missing or invalid measurement")
-    workflow = mode == "inngest-workflow"
+    workflow = mode == "inngest-workflow" or mode.startswith("inngest-wf-")
+    steps_mult = suite_schema.LOGICAL_STEPS_PER_RUN.get(suite_schema.workload_from_arm(mode), WORKFLOW_STEPS) if workflow else 1
     with output.open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow("engine,mode,jobs,drain_s,drain_per_s,handler_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,completed_workflows".split(","))
         for row in rows:
             jobs, seconds = row["jobs"], row["seconds"]
             rate = jobs / seconds
-            writer.writerow(["Inngest 1.57.0 (live)", mode, jobs, seconds, rate, rate * (WORKFLOW_STEPS if workflow else 1),
+            writer.writerow(["Inngest 1.57.0 (live)", mode, jobs, seconds, rate, rate * steps_mult,
                              "", "", "", "", row["completed"] if workflow else ""])
+
+
+def parse_suites(raw: str) -> set[str]:
+    """Parse --suites CSV into canonical suite names."""
+    tokens = [t.strip().lower() for t in raw.split(",") if t.strip()]
+    if not tokens:
+        raise ValueError("--suites must name at least one suite (baseline, suite-a, all)")
+    invalid = [t for t in tokens if t not in VALID_SUITES]
+    if invalid:
+        raise ValueError(f"Unknown suite(s): {', '.join(invalid)} (valid: {', '.join(VALID_SUITES)})")
+    selected = set(tokens)
+    if "all" in selected:
+        selected.discard("all")
+        selected.update({"baseline", "suite-a"})
+    return selected
 
 
 def verify_prebuilt(directory: Path) -> dict:
@@ -715,11 +801,21 @@ def main() -> None:
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
     parser.add_argument("--allow-unverified-barrier", action="store_true",
                         help="Diagnostic only: allow workflow arms that fail the sequential step durability barrier probe.")
+    parser.add_argument("--suites", default="baseline",
+                        help="Comma-separated benchmark suites to run (baseline, suite-a, all; default baseline).")
+    parser.add_argument("--suite-depths", default="64,256",
+                        help="Comma-separated run counts for Suite A-D cells (default 64,256).")
     global POSTGRES_IMAGE
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE,
                         help=f"PostgreSQL container image (default {POSTGRES_IMAGE}; supports PostgreSQL 16–19).")
     args = parser.parse_args()
     POSTGRES_IMAGE = args.pg_image
+    try:
+        selected_suites = parse_suites(args.suites)
+    except ValueError as exc:
+        parser.error(str(exc))
+    run_baseline = "baseline" in selected_suites
+    run_suite_a = "suite-a" in selected_suites
     inngest_modes = [] if args.inngest_modes == "none" else args.inngest_modes.split(",")
     if len(set(inngest_modes)) != len(inngest_modes) or set(inngest_modes) - {"inngest-live", "inngest-workflow", "inngest-latency"}:
         parser.error("Select distinct inngest-live,inngest-workflow,inngest-latency modes or none")
@@ -794,25 +890,35 @@ def main() -> None:
         bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         bifrost_describe = capture(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT)
 
-    run_bifrost = args.bifrost_modes.lower() != "none"
+    bifrost_enabled = args.bifrost_modes.lower() != "none"
+    run_bifrost = run_baseline and bifrost_enabled
     server_mode_tokens = {m.strip().lower() for m in args.bifrost_server_modes.split(",") if m.strip()}
     run_bifrost_server_any = "none" not in server_mode_tokens and len(server_mode_tokens) > 0
-    run_bifrost_server_drain = run_bifrost_server_any and ("default" in server_mode_tokens or "drain" in server_mode_tokens or "all" in server_mode_tokens)
-    run_bifrost_server_keyed = run_bifrost_server_any and bool(server_mode_tokens & {"all", "keyed"})
+    run_bifrost_server_drain = run_baseline and run_bifrost_server_any and ("default" in server_mode_tokens or "drain" in server_mode_tokens or "all" in server_mode_tokens)
+    run_bifrost_server_keyed = run_baseline and run_bifrost_server_any and bool(server_mode_tokens & {"all", "keyed"})
     run_bifrost_server_workflow = (
-        run_bifrost_server_any
+        run_baseline
+        and run_bifrost_server_any
         and args.bifrost_server_workflow_depths.lower() != "none"
         and ("workflow" in server_mode_tokens or "all" in server_mode_tokens)
     )
     portable_arm_blocks = [
         f"bifrost-server-{arm}"
         for arm in PORTABLE_SERVER_ARMS
-        if run_bifrost_server_any and args.bifrost_server_workflow_depths.lower() != "none" and (arm in server_mode_tokens or "portable-all" in server_mode_tokens)
+        if run_baseline and run_bifrost_server_any and args.bifrost_server_workflow_depths.lower() != "none" and (arm in server_mode_tokens or "portable-all" in server_mode_tokens)
     ]
-    run_external = args.external_modes.lower() != "none"
-    run_restate = args.restate_modes.lower() != "none"
-    run_dbos = args.dbos_modes.lower() != "none"
-    run_warp = not args.skip_warp
+    run_external = run_baseline and args.external_modes.lower() != "none"
+    restate_enabled = args.restate_modes.lower() != "none"
+    dbos_enabled = args.dbos_modes.lower() != "none"
+    run_restate = run_baseline and restate_enabled
+    run_dbos = run_baseline and dbos_enabled
+    run_warp = run_baseline and not args.skip_warp
+
+    run_bifrost_suite_a = run_suite_a and bifrost_enabled
+    run_bifrost_server_suite_a = run_suite_a and run_bifrost_server_any
+    run_dbos_suite_a = run_suite_a and dbos_enabled
+    run_restate_suite_a = run_suite_a and restate_enabled
+    run_inngest_suite_a = run_suite_a and bool(inngest_modes)
 
     tools = {"dotnet": capture([dotnet, "--list-runtimes" if prebuilt else "--version"])}
 
@@ -832,25 +938,28 @@ def main() -> None:
 
     run_bifrost_workflow = run_bifrost and args.bifrost_workflow_depths.lower() != "none"
     bifrost_dll = executable(BIFROST_PROJ, "bifrost", ROOT) if run_bifrost else None
-    bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if run_bifrost_workflow else None
+    bifrost_workflow_dll = executable(BIFROST_WORKFLOW_PROJ, "bifrost-workflow", ROOT) if (run_bifrost_workflow or run_bifrost_suite_a) else None
     bifrost_server_dll = None
-    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow or portable_arm_blocks:
+    if run_bifrost_server_drain or run_bifrost_server_keyed or run_bifrost_server_workflow or portable_arm_blocks or run_bifrost_server_suite_a:
         bifrost_server_dll = executable(BIFROST_SERVER_PROJ, "bifrost-server", ROOT)
-    external_dll = executable(EXTERNAL_PROJ, "external", EXTERNAL_PROJ.parent) if run_external or run_restate else None
+    need_external = run_external or run_restate or run_restate_suite_a
+    external_dll = executable(EXTERNAL_PROJ, "external", EXTERNAL_PROJ.parent) if need_external else None
 
+    need_dbos = run_dbos or run_dbos_suite_a
+    need_restate = run_restate or run_restate_suite_a
     go = shutil.which(args.go)
-    if (run_dbos or run_restate) and not go and not prebuilt:
+    if (need_dbos or need_restate) and not go and not prebuilt:
         raise RuntimeError("Go 1.26+ is required for the DBOS arm and the official-SDK Restate arm (or skip both)")
     dbos_bin = None
-    if prebuilt and (run_dbos or run_restate):
+    if prebuilt and (need_dbos or need_restate):
         tools["go"] = manifest["go"]
         dbos_bin = prebuilt / "DbosBench"
         env["RESTATE_GO_BENCH_BIN"] = str(prebuilt / "RestateGoBench")
-    if run_dbos and not prebuilt:
+    if need_dbos and not prebuilt:
         dbos_bin = out / "dbosbench"
         with (out / "dbos-build.log").open("w", encoding="utf-8") as log:
             subprocess.run([go, "build", "-trimpath", "-o", str(dbos_bin), "."], cwd=DBOS_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
-    if run_restate and not prebuilt:
+    if need_restate and not prebuilt:
         restate_go_bin = out / "restategobench"
         with (out / "restate-go-build.log").open("w", encoding="utf-8") as log:
             subprocess.run([go, "build", "-trimpath", "-o", str(restate_go_bin), "."], cwd=RESTATE_GO_DIR, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -880,13 +989,14 @@ def main() -> None:
         (out / "commits.txt").write_text(
             f"Bifrost {bifrost_commit}\nWarp {WARP_COMMIT if run_warp else 'skipped'}\n"
             "TickerQ 10.3.0\nHangfire 1.8.25 (Hangfire.PostgreSql 1.21.1)\n"
-            f"Restate {RESTATE_IMAGE + ' (Restate.Sdk 0.5.0 community .NET SDK; ' + RESTATE_GO_SDK + ' official Go SDK)' if run_restate else 'skipped'}\n"
-            f"DBOS {DBOS_SDK if run_dbos else 'skipped'}\n"
+            f"Restate {RESTATE_IMAGE + ' (Restate.Sdk 0.5.0 community .NET SDK; ' + RESTATE_GO_SDK + ' official Go SDK)' if need_restate else 'skipped'}\n"
+            f"DBOS {DBOS_SDK if need_dbos else 'skipped'}\n"
             f"PostgreSQL {POSTGRES_IMAGE}\n",
             encoding="utf-8",
         )
-        if run_restate:
-            verify_restate_durability(args.engine, dotnet, external_dll, args.restate_modes, out)
+        if need_restate:
+            restate_durability_modes = ",".join(m for m in (args.restate_modes if run_restate else "", SUITE_A_RESTATE_MODES if run_restate_suite_a else "") if m)
+            verify_restate_durability(args.engine, dotnet, external_dll, restate_durability_modes, out)
         run_parity_preflight(
             args,
             out,
@@ -902,7 +1012,13 @@ def main() -> None:
             run_bifrost_workflow=run_bifrost_workflow,
             run_bifrost_server_workflow=run_bifrost_server_workflow,
             run_dbos_workflow=run_dbos and any(m.strip() in ("all", "dbos-workflow") for m in args.dbos_modes.split(",")),
-            run_inngest_workflow="inngest-workflow" in inngest_modes,
+            run_inngest_workflow=run_baseline and "inngest-workflow" in inngest_modes,
+            run_suite_a=run_suite_a,
+            run_restate_suite_a=run_restate_suite_a,
+            run_bifrost_suite_a=run_bifrost_suite_a,
+            run_bifrost_server_suite_a=run_bifrost_server_suite_a,
+            run_dbos_suite_a=run_dbos_suite_a,
+            run_inngest_suite_a=run_inngest_suite_a,
         )
 
         blocks = []
@@ -921,16 +1037,28 @@ def main() -> None:
             blocks.append("external")
         if run_dbos:
             blocks.append("dbos")
-        blocks.extend(inngest_modes)
+        if run_baseline:
+            blocks.extend(inngest_modes)
         if run_warp:
             blocks.append("warp")
         if run_restate:
             blocks.append("restate")
-        run_latency = args.latency_rates.lower() != "none"
+        run_latency = run_baseline and args.latency_rates.lower() != "none"
         if run_latency:
             # One latency block per engine, shuffled with the drain blocks; each gets its own fresh store.
             blocks += [f"{b}-latency" for b in ("bifrost", "bifrost-server", "external", "dbos", "restate") if b in blocks]
             env.update({"BENCH_HOSTED_MODES": args.bifrost_latency_modes, "BENCH_LATENCY_RATES": args.latency_rates, "BENCH_LATENCY_SECONDS": args.latency_seconds, "BENCH_LATENCY_DIR": str(out / "latency")})
+
+        if run_bifrost_suite_a:
+            blocks.append("bifrost-suite-a")
+        if run_bifrost_server_suite_a:
+            blocks.append("bifrost-server-suite-a")
+        if run_dbos_suite_a:
+            blocks.append("dbos-suite-a")
+        if run_restate_suite_a:
+            blocks.append("restate-suite-a")
+        if run_inngest_suite_a:
+            blocks.extend(SUITE_A_INNGEST_MODES)
 
         for rnd in range(1, args.repeats + 1):
             order = blocks[:]
@@ -963,6 +1091,13 @@ def main() -> None:
                             env=env,
                         )
                         continue
+                    if block == "restate-suite-a":
+                        subprocess.run(
+                            [*pin, dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, SUITE_A_RESTATE_MODES, args.suite_depths, str(out / f"restate-suite-a.r{rnd}.csv"), "1", args.store_cpus],
+                            check=True,
+                            env=env,
+                        )
+                        continue
                     pg = Postgres(args.engine, args.store_cpus, out, args.wal_segment_mb, args.warm_wal)
                     try:
                         if block == "bifrost":
@@ -974,6 +1109,12 @@ def main() -> None:
                         elif block == "bifrost-workflow":
                             subprocess.run(
                                 [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, args.bifrost_workflow_depths, str(out / f"bifrost-workflow.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
+                        elif block == "bifrost-suite-a":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_workflow_dll), pg.conn, "--mode", "suite-a", args.suite_depths, str(out / f"bifrost-suite-a.r{rnd}.csv")],
                                 check=True,
                                 env=env,
                             )
@@ -998,6 +1139,12 @@ def main() -> None:
                                 check=True,
                                 env=env,
                             )
+                        elif block == "bifrost-server-suite-a":
+                            subprocess.run(
+                                [*pin, dotnet, str(bifrost_server_dll), pg.conn, "suite-a", args.suite_depths, str(out / f"bifrost-server-suite-a.r{rnd}.csv")],
+                                check=True,
+                                env=env,
+                            )
                         elif block == "bifrost-server-latency":
                             subprocess.run(
                                 [*pin, dotnet, str(bifrost_server_dll), pg.conn, "latency", "64", str(out / f"bifrost-server-latency.r{rnd}.csv")],
@@ -1010,11 +1157,13 @@ def main() -> None:
                                 check=True,
                                 env=env,
                             )
-                        elif block in inngest_modes:
+                        elif block in inngest_modes or block in SUITE_A_INNGEST_MODES:
                             run_inngest(args, pg, block, pin, out / f"{block}.r{rnd}.csv", rnd)
                         elif block == "dbos":
                             # DBOS runs as a Go process (no official .NET SDK); fresh database per cell.
                             subprocess.run([*pin, str(dbos_bin), pg.url, args.dbos_modes, args.depths, str(out / f"dbos.r{rnd}.csv")], check=True, env=env)
+                        elif block == "dbos-suite-a":
+                            subprocess.run([*pin, str(dbos_bin), pg.url, SUITE_A_DBOS_MODES, args.suite_depths, str(out / f"dbos-suite-a.r{rnd}.csv")], check=True, env=env)
                         elif block == "warp":
                             run_warp_round(pg, dotnet, warp_dir, out, args.depths, rnd, pin, env)
                         elif block == "bifrost-latency":
@@ -1053,10 +1202,13 @@ def main() -> None:
             merge_rounds(out, mode, args.repeats)
     merge_rounds(out, "dbos", args.repeats)
     merge_rounds(out, "restate", args.repeats)
+    for suite_block in ("bifrost-suite-a", "bifrost-server-suite-a", "dbos-suite-a", "restate-suite-a", *SUITE_A_INNGEST_MODES):
+        merge_rounds(out, suite_block, args.repeats)
     finish_host_json(out, round_log)
     write_unified_csv(out)
     write_summary_csv(out)
     write_latency_csv(out)
+    write_suite_summary_for_session(out)
 
 
 def parse_cpuset(spec: str) -> set[int]:
@@ -1454,6 +1606,47 @@ def write_unified_csv(out: Path) -> None:
         w = csv.DictWriter(f, fieldnames=fieldnames)
         w.writeheader()
         w.writerows(rows)
+
+
+def _detect_pg_major(out: Path, host: dict[str, object]) -> str:
+    pg_txt = out / "postgres.txt"
+    if pg_txt.exists():
+        first_line = pg_txt.read_text(encoding="utf-8").splitlines()[0] if pg_txt.read_text(encoding="utf-8").splitlines() else ""
+        parts = first_line.split()
+        if len(parts) >= 2 and parts[0] == "PostgreSQL":
+            return parts[1].split(".")[0]
+    image = str(host.get("pg_image") or POSTGRES_IMAGE)
+    if ":" in image:
+        tag = image.rsplit(":", 1)[1]
+        major = tag.split("-", 1)[0].split(".", 1)[0]
+        if major.isdigit():
+            return major
+    return "16"
+
+
+def write_suite_summary_for_session(out: Path) -> None:
+    """Write DR-1 suite-summary.csv when any Suite A-D merged CSV exists in the session directory."""
+    suite_files = [
+        out / "bifrost-suite-a.csv",
+        out / "bifrost-server-suite-a.csv",
+        out / "dbos-suite-a.csv",
+        out / "restate-suite-a.csv",
+        *(out / f"{mode}.csv" for mode in SUITE_A_INNGEST_MODES),
+    ]
+    raw_rows: list[dict[str, object]] = []
+    for path in suite_files:
+        if not path.exists():
+            continue
+        with path.open(encoding="utf-8") as stream:
+            for row in csv.DictReader(stream):
+                raw_rows.append(dict(row))
+    if not raw_rows:
+        return
+    host_path = out / "host.json"
+    host = json.loads(host_path.read_text(encoding="utf-8")) if host_path.exists() else {}
+    pg_major = _detect_pg_major(out, host)
+    preflight = host.get("parity_preflight") if isinstance(host, dict) else None
+    suite_schema.write_suite_summary_csv(out / "suite-summary.csv", raw_rows, pg_major, preflight)
 
 
 if __name__ == "__main__":
