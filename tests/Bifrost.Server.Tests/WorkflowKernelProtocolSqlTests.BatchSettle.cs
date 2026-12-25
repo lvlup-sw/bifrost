@@ -96,11 +96,9 @@ public sealed partial class WorkflowKernelProtocolSqlTests
     {
         string variant = caseName["kernel batch settle, ".Length..];
         bool live = variant == BatchLiveDeadline;
-        TimeSpan lease = TestTiming.Deadline(TimeSpan.FromSeconds(3));
-        string notional = Interval(lease);
 
         await using var db = await KernelDatabase.CreateAsync();
-        await db.ExecuteAsync(BatchSetup.Replace("{deadline}", live ? "1 hour" : notional, StringComparison.Ordinal));
+        await db.ExecuteAsync(BatchSetup.Replace("{deadline}", live ? "1 hour" : ProbeLease, StringComparison.Ordinal));
         if (variant == BatchClockReadBeforeTheLock)
         {
             await ReadClockAtEntryAsync(db, "settle_batch_group_v1");
@@ -112,7 +110,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             ConnectionString = db.Source.ConnectionString,
             HolderSql = "SELECT 1 FROM bifrost_allocation.batch_group WHERE service_schema = 'svc' AND group_id = kt.u(700) FOR UPDATE",
             LeaseExpirySql = live
-                ? $"SELECT clock_timestamp() + interval '{notional}'"
+                ? $"SELECT clock_timestamp() + interval '{ProbeLease}'"
                 : "SELECT (payload->'Receipt'->>'AdmissionDeadline')::timestamptz FROM bifrost_allocation.batch_item WHERE item_id = kt.u(702)",
             BlockedStatement = "bifrost_server.",
             StartAfterExpiry = variant == BatchExpiredAtEntry,
