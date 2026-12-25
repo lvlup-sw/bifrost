@@ -29,6 +29,7 @@ public sealed partial class BifrostServerTests
     [
         "advance_leases_v2(",
         "hand_off_lease_v2(",
+        "hand_off_lease_compact_v1(",
         "hand_off_v2(",
         "finish_carriers_v2(",
         "claim_queued_leases_v2(",
