@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Runtime.InteropServices;
 
 using Bifrost.Abstractions;
@@ -39,6 +40,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
     private readonly ITaskFeatureExtractor _featureExtractor;
     private readonly IBeliefPriorFactory _priorFactory;
     private readonly Random _random;
+    private readonly Lock? _randomLock;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ContextualAgentSelector"/> class.
@@ -63,7 +65,16 @@ public sealed class ContextualAgentSelector : IAgentSelector
         _beliefStore = beliefStore;
         _featureExtractor = featureExtractor;
         _priorFactory = priorFactory;
-        _random = randomSeed.HasValue ? new Random(randomSeed.Value) : new Random();
+        if (randomSeed.HasValue)
+        {
+            _random = new Random(randomSeed.Value);
+            _randomLock = new Lock();
+        }
+        else
+        {
+            _random = Random.Shared;
+            _randomLock = null;
+        }
     }
 
     /// <inheritdoc/>
@@ -245,7 +256,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
             obsCount = prior.ObservationCount;
         }
 
-        var theta = BetaSampler.SampleBeta(_random, alpha, beta);
+        var theta = SampleBeta(alpha, beta);
         if (theta > bestTheta || bestAgentId is null)
         {
             bestTheta = theta;
@@ -275,9 +286,25 @@ public sealed class ContextualAgentSelector : IAgentSelector
                 continue;
             }
 
-            var beliefResult = await _beliefStore
-                .GetBeliefAsync(agentId, categoryName, cancellationToken);
+            var beliefTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
+            if (!beliefTask.IsCompleted)
+            {
+                return await SelectFromGenericStorePendingAsync(
+                    available,
+                    i,
+                    agentId,
+                    beliefTask,
+                    smallExcluded,
+                    excludedSet,
+                    features,
+                    categoryName,
+                    bestAgentId,
+                    bestTheta,
+                    bestObservationCount,
+                    cancellationToken);
+            }
 
+            var beliefResult = await beliefTask;
             SampleGenericCandidate(
                 agentId,
                 beliefResult,
@@ -298,6 +325,67 @@ public sealed class ContextualAgentSelector : IAgentSelector
         return BuildSelectionResult(bestAgentId, features, bestTheta, bestObservationCount);
     }
 
+    private async Task<Result<AgentSelection>> SelectFromGenericStorePendingAsync(
+        IReadOnlyList<string> available,
+        int firstPendingIndex,
+        string firstPendingAgentId,
+        ValueTask<Result<AgentBelief>> firstPendingTask,
+        IReadOnlyList<string>? smallExcluded,
+        IReadOnlySet<string>? excludedSet,
+        TaskFeatures features,
+        string categoryName,
+        string? bestAgentId,
+        double bestTheta,
+        int bestObservationCount,
+        CancellationToken cancellationToken)
+    {
+        var maxRemaining = available.Count - firstPendingIndex;
+        var rentedTasks = ArrayPool<ValueTask<Result<AgentBelief>>>.Shared.Rent(maxRemaining);
+        var rentedAgents = ArrayPool<string>.Shared.Rent(maxRemaining);
+        var pendingCount = 0;
+
+        try
+        {
+            rentedAgents[0] = firstPendingAgentId;
+            rentedTasks[0] = firstPendingTask;
+            pendingCount = 1;
+
+            for (var i = firstPendingIndex + 1; i < available.Count; i++)
+            {
+                var agentId = available[i];
+                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+                {
+                    continue;
+                }
+
+                rentedAgents[pendingCount] = agentId;
+                rentedTasks[pendingCount] = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
+                pendingCount++;
+            }
+
+            for (var p = 0; p < pendingCount; p++)
+            {
+                var beliefResult = await rentedTasks[p];
+                SampleGenericCandidate(
+                    rentedAgents[p],
+                    beliefResult,
+                    features,
+                    ref bestAgentId,
+                    ref bestTheta,
+                    ref bestObservationCount);
+            }
+        }
+        finally
+        {
+            Array.Clear(rentedTasks, 0, pendingCount);
+            Array.Clear(rentedAgents, 0, pendingCount);
+            ArrayPool<ValueTask<Result<AgentBelief>>>.Shared.Return(rentedTasks);
+            ArrayPool<string>.Shared.Return(rentedAgents);
+        }
+
+        return BuildSelectionResult(bestAgentId!, features, bestTheta, bestObservationCount);
+    }
+
     private void SampleGenericCandidate(
         string agentId,
         Result<AgentBelief> beliefResult,
@@ -316,12 +404,25 @@ public sealed class ContextualAgentSelector : IAgentSelector
             belief = _priorFactory.CreatePrior(agentId, features);
         }
 
-        var theta = BetaSampler.SampleBeta(_random, belief.Alpha, belief.Beta);
+        var theta = SampleBeta(belief.Alpha, belief.Beta);
         if (theta > bestTheta || bestAgentId is null)
         {
             bestTheta = theta;
             bestAgentId = agentId;
             bestObservationCount = belief.ObservationCount;
+        }
+    }
+
+    private double SampleBeta(double alpha, double beta)
+    {
+        if (_randomLock is null)
+        {
+            return BetaSampler.SampleBeta(_random, alpha, beta);
+        }
+
+        using (_randomLock.EnterScope())
+        {
+            return BetaSampler.SampleBeta(_random, alpha, beta);
         }
     }
 
