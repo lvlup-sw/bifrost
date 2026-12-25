@@ -65,7 +65,9 @@ internal sealed record LockWaitCase<TOutcome>
 
     /// <summary>
     /// Gets an optional session that waits for the same row lock behind the write. Use it when the product
-    /// continues to work after the write, to read the rows before the next owner changes them.
+    /// continues to work after the write, to read the rows before the next owner changes them. A committed
+    /// takeover creates a new tuple with its own lock queue. The replacement lease keeps other owners out
+    /// while the follower waits for the blocked transactions to end before locking that tuple.
     /// </summary>
     public LockWaitFollower? Follower { get; init; }
 
@@ -223,8 +225,6 @@ internal static class LockWaitHarness
                 lockWaitCase, leaseExpiry, observer, holderProcessId, write, deadline, cancellationToken);
             if (lockWaitCase is { Follower: { } takeoverFollower, HolderSqlBeforeRelease: not null, Release: LockWaitRelease.Commit })
             {
-                // A takeover creates a new tuple with its own lock queue. The replacement lease keeps other
-                // owners out, so follow the blocked transactions to completion before locking that tuple.
                 await takeoverFollower.StartAsync(lockWaitCase.ConnectionString, cancellationToken, blocked);
             }
             else if (lockWaitCase.Follower is { } follower)

@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
         [Arguments(false, true, true)]
         public async Task AWriteWhoseLeaseExpiresDuringTheLockWaitIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool parkable)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), parkable);
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, parkable);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
@@ -93,7 +93,7 @@ public sealed partial class WorkflowCoordinatorTests
         [Arguments(true)]
         public async Task TheCarrierSqlFromBeforeTheFixWritesAfterTheExpiryInTheSameCase(bool park)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried: true, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease), parkable: park);
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried: true, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, parkable: park);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
             Guid rotatedLease = Guid.CreateVersion7();
@@ -207,7 +207,7 @@ public sealed partial class WorkflowCoordinatorTests
         [Arguments(false, true)]
         public async Task AWriteUnderALeaseThatIsExpiredAtEntryIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease));
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
@@ -228,7 +228,7 @@ public sealed partial class WorkflowCoordinatorTests
         [Arguments(false, true)]
         public async Task AWriteAfterAnotherOwnerTookTheRowIsStaleAndLeavesTheNewLeaseIntact(bool carried, bool park)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease));
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
             Guid replacement = Guid.CreateVersion7();
@@ -252,7 +252,7 @@ public sealed partial class WorkflowCoordinatorTests
         [Arguments(false, true)]
         public async Task AWriteOnARowOfAnotherGenerationIsStaleAndChangesNothing(bool carried, bool park)
         {
-            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, TestTiming.Deadline(Lease));
+            await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease);
             StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 

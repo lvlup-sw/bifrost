@@ -34,7 +34,7 @@ public sealed class AgentSessionLeaseLockWaitTests
     [Test]
     public async Task ACommitWhoseLeaseExpiresDuringTheLockWaitIsStaleAndStoresNothing()
     {
-        await using SessionBench bench = await SessionBench.CreateAsync(TestTiming.Deadline(Lease));
+        await using SessionBench bench = await SessionBench.CreateAsync(Lease);
         AgentSessionLease lease = await bench.Store.CheckOutAsync(bench.Session);
         SessionRow before = await bench.ReadRowAsync();
 
@@ -51,7 +51,7 @@ public sealed class AgentSessionLeaseLockWaitTests
     [Test]
     public async Task TheCommitSqlFromBeforeTheFixWritesAfterTheExpiryInTheSameCase()
     {
-        await using SessionBench bench = await SessionBench.CreateAsync(TestTiming.Deadline(Lease));
+        await using SessionBench bench = await SessionBench.CreateAsync(Lease);
         AgentSessionLease lease = await bench.Store.CheckOutAsync(bench.Session);
         SessionRow before = await bench.ReadRowAsync();
 
@@ -145,7 +145,7 @@ public sealed class AgentSessionLeaseLockWaitTests
     [Test]
     public async Task ARenewalWhoseLeaseExpiresDuringTheLockWaitIsStaleAndDoesNotExtendTheLease()
     {
-        await using SessionBench bench = await SessionBench.CreateAsync(TestTiming.Deadline(Lease));
+        await using SessionBench bench = await SessionBench.CreateAsync(Lease);
         AgentSessionLease lease = await bench.Store.CheckOutAsync(bench.Session);
         SessionRow before = await bench.ReadRowAsync();
 
@@ -162,7 +162,7 @@ public sealed class AgentSessionLeaseLockWaitTests
     [Test]
     public async Task TheRenewalSqlFromBeforeTheFixExtendsTheLeaseAfterTheExpiryInTheSameCase()
     {
-        await using SessionBench bench = await SessionBench.CreateAsync(TestTiming.Deadline(Lease));
+        await using SessionBench bench = await SessionBench.CreateAsync(Lease);
         AgentSessionLease lease = await bench.Store.CheckOutAsync(bench.Session);
         SessionRow before = await bench.ReadRowAsync();
 

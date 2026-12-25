@@ -32,6 +32,10 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
     public Task<IReadOnlyList<IReadOnlyList<object?>>> Rows => this.rows.Task;
 
     /// <summary>Opens the session and starts its SQL, which then waits for the row lock.</summary>
+    /// <remarks>
+    /// Even a writer that has yet to change a row holds its virtual transaction ID until commit or rollback.
+    /// Tracking that ID lets the follower distinguish transactions on a pooled connection.
+    /// </remarks>
     /// <param name="connectionString">The connection string of the session.</param>
     /// <param name="cancellationToken">The token that cancels the start.</param>
     /// <param name="writers">For a takeover, the sessions whose blocked transactions must end first.</param>
@@ -46,8 +50,6 @@ internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
         string[] transactions = [];
         if (writers is not null)
         {
-            // Even a writer that has not changed a row holds its virtual transaction ID until commit or
-            // rollback. Track that ID rather than the lifetime of a pooled connection.
             await using NpgsqlCommand capture = new(
                 "SELECT ARRAY(SELECT virtualxid FROM pg_locks WHERE pid = ANY(@writers) AND locktype = 'virtualxid' AND mode = 'ExclusiveLock' AND granted)",
                 this.connection, this.transaction);

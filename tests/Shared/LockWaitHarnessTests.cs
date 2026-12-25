@@ -7,13 +7,14 @@ namespace Bifrost.Tests.Shared;
 /// </summary>
 public sealed class LockWaitHarnessTests
 {
+    // The database must actually spend this interval under lock. Only the harness deadlines scale with load.
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(1.5);
 
     [Test]
     public async Task TheBlockIsSeenAndReleasedAfterDatabaseTimePassesTheExpiry()
     {
         await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
 
         LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
@@ -36,7 +37,7 @@ public sealed class LockWaitHarnessTests
     public async Task TheIntendedWriteIsSeenBehindAnEarlierWaiterOnTheSameRow()
     {
         await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
         LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
             Name = "scratch table, earlier waiter",
@@ -58,7 +59,7 @@ public sealed class LockWaitHarnessTests
     public async Task AWriteThatDecidesBeforeItLocksIsCaughtWritingAfterTheExpiry()
     {
         await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
 
         LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
@@ -79,7 +80,7 @@ public sealed class LockWaitHarnessTests
     public async Task AWriteThatNeverBlocksIsReportedAsAFailure()
     {
         await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
 
         await Assert.That(async () => await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
@@ -112,7 +113,7 @@ public sealed class LockWaitHarnessTests
     public async Task OnlyTheIntendedStatementCountsAsBlocked()
     {
         await using LockWaitScratchTable matching = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
         LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
             Name = "scratch table, intended statement",
@@ -146,7 +147,7 @@ public sealed class LockWaitHarnessTests
     public async Task AFollowerGetsTheRowAfterTheWriteAndTheHolderCanChangeTheRowBeforeItReleases()
     {
         await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
         await using LockWaitFollower follower = new(table.LockRowAndReadWritesSql);
 
         LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
@@ -171,7 +172,7 @@ public sealed class LockWaitHarnessTests
     public async Task AWriteThatStartsAfterTheExpiryIsSeenBlockedOnlyWhenItLocksFirst()
     {
         await using LockWaitScratchTable locking = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
         LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
             Name = "scratch table, expired at entry, lock first",
@@ -187,7 +188,7 @@ public sealed class LockWaitHarnessTests
         await Assert.That(await locking.WritesAsync()).IsEqualTo(0);
 
         await using LockWaitScratchTable deciding = await LockWaitScratchTable.CreateAsync(
-            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+            LockWaitHarness.RequireConnectionString(), Lease);
         await Assert.That(async () => await LockWaitHarness.RunAsync(new LockWaitCase<string>
         {
             Name = "scratch table, expired at entry, decide before the lock",

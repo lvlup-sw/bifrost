@@ -63,7 +63,7 @@ public sealed class ServerMemoLeaseLockWaitTests
     [Arguments(false)]
     public async Task AMemoWriteWhoseLeaseExpiresDuringTheLockWaitReturnsStaleLeaseAndInsertsNothing(bool carrierLease)
     {
-        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, TestTiming.Deadline(Lease));
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, Lease);
         StoredRows before = await bench.ReadRowsAsync();
 
         LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
@@ -80,7 +80,7 @@ public sealed class ServerMemoLeaseLockWaitTests
     [Arguments(false)]
     public async Task TheMemoSqlFromBeforeTheFixInsertsAfterTheExpiryInTheSameCase(bool carrierLease)
     {
-        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, TestTiming.Deadline(Lease));
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, Lease);
         StoredRows before = await bench.ReadRowsAsync();
 
         LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
@@ -183,7 +183,7 @@ public sealed class ServerMemoLeaseLockWaitTests
     [Test]
     public async Task AnEffectAuthorizationWhoseLeaseExpiresDuringTheLockWaitReturnsStaleLeaseAndWritesNothing()
     {
-        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, TestTiming.Deadline(Lease));
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
         StoredEffects before = await bench.ReadEffectsAsync();
 
         LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
@@ -204,7 +204,7 @@ public sealed class ServerMemoLeaseLockWaitTests
     [Test]
     public async Task TheEffectLeaseSqlFromBeforeTheFixAcceptsAnAuthorizationAfterTheExpiryInTheSameCase()
     {
-        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, TestTiming.Deadline(Lease));
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
 
         LockWaitResult<LeaseFenceStatus> result = await LockWaitHarness.RunAsync(bench.Case(
             "server effect authorization, carrier lease, SQL from before the fix",
@@ -223,7 +223,7 @@ public sealed class ServerMemoLeaseLockWaitTests
     [Test]
     public async Task AnEffectObservationWhoseLeaseExpiresDuringTheLockWaitReturnsStaleLeaseAndWritesNothing()
     {
-        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, TestTiming.Deadline(Lease));
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
         var permit = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("observed"));
         await Assert.That(permit.Status).IsEqualTo(LeaseFenceStatus.Applied);
         StoredEffects before = await bench.ReadEffectsAsync();
@@ -246,7 +246,7 @@ public sealed class ServerMemoLeaseLockWaitTests
     [Test]
     public async Task TheEffectLeaseSqlFromBeforeTheFixAcceptsAnObservationAfterTheExpiryInTheSameCase()
     {
-        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, TestTiming.Deadline(Lease));
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease: true, Lease);
         var permit = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("observed"));
         await Assert.That(permit.Status).IsEqualTo(LeaseFenceStatus.Applied);
 
