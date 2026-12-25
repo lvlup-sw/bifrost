@@ -33,6 +33,28 @@ public sealed class LockWaitHarnessTests
     }
 
     [Test]
+    public async Task TheIntendedWriteIsSeenBehindAnEarlierWaiterOnTheSameRow()
+    {
+        await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(
+            LockWaitHarness.RequireConnectionString(), TestTiming.Deadline(Lease));
+        LockWaitResult<string> result = await LockWaitHarness.RunAsync(new LockWaitCase<string>
+        {
+            Name = "scratch table, earlier waiter",
+            ConnectionString = table.ConnectionString,
+            HolderSql = table.LockRowSql,
+            LeaseExpiry = table.LeaseExpiry,
+            BlockedStatement = table.LockRowSql,
+            Write = table.WriteBehindAnotherWaiterAsync,
+        });
+
+        await Assert.That(result.BlockedStatements.Count).IsEqualTo(1);
+        await Assert.That(result.BlockedStatements[0]).IsEqualTo(table.LockRowSql);
+        await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
+        await Assert.That(result.RequireOutcome()).IsEqualTo("Stale");
+        await Assert.That(await table.WritesAsync()).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task AWriteThatDecidesBeforeItLocksIsCaughtWritingAfterTheExpiry()
     {
         await using LockWaitScratchTable table = await LockWaitScratchTable.CreateAsync(

@@ -82,6 +82,33 @@ internal sealed class LockWaitScratchTable : IAsyncDisposable
         return rows == 1 ? "Written" : "Stale";
     }
 
+    /// <summary>Queues a competing lock request before the write, as a supervisor renewing a busy lease does.</summary>
+    /// <param name="cancellationToken">The token that cancels the write and the competing session.</param>
+    /// <returns>The outcome of the write after the competing session releases the row.</returns>
+    public async Task<string> WriteBehindAnotherWaiterAsync(CancellationToken cancellationToken)
+    {
+        await using NpgsqlConnection first = await this.OpenAsync(cancellationToken);
+        await using NpgsqlConnection observer = await this.OpenAsync(cancellationToken);
+        await using NpgsqlCommand takeLock = new(this.LockRowAndReadWritesSql, first);
+        await using NpgsqlCommand blocked = new("SELECT cardinality(pg_blocking_pids(@pid)) > 0", observer);
+        blocked.Parameters.AddWithValue("pid", first.ProcessID);
+        Task<int> waiting = takeLock.ExecuteNonQueryAsync(cancellationToken);
+        while (await blocked.ExecuteScalarAsync(cancellationToken) is not true)
+        {
+            if (waiting.IsCompleted)
+            {
+                await waiting;
+                throw new LockWaitHarnessException("The competing session did not wait for the holder.");
+            }
+
+            await Task.Delay(10, cancellationToken);
+        }
+
+        Task<string> write = this.WriteLockingFirstAsync(cancellationToken);
+        await Task.WhenAll(waiting, write);
+        return await write;
+    }
+
     /// <summary>
     /// A broken write, kept as a control: it checks the lease before it waits for the lock, so it writes
     /// after the lease expired during the wait.

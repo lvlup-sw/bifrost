@@ -214,11 +214,10 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
       --treenode-filter '/*/*/*/(Authoring*|PublicWorkflowSymbols*|CompiledExtensions*)'
   fi
 
-  echo "--- Verifying the lock-wait cases"
-  verify_lock_wait_cases
-
   echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then
+    # The coverage run already checks each assembly's ledger during its full test run.
+    verify_lock_wait_cases
     for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators Bifrost.Transport; do
       parallel=()
       if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi

@@ -187,8 +187,8 @@ run_project() {
   esac
   local environment=()
   case "$project" in
-    */Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj)
-      [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The agent session lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
+    */Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj|*/Bifrost.Durable.Tests.csproj|*/Bifrost.Server.Tests.csproj)
+      [[ -n "${BIFROST_ALLOCATION_TEST_CONN:-}" ]] || die 'The lock-wait cases need BIFROST_ALLOCATION_TEST_CONN'
       environment=("BIFROST_LOCK_WAIT_LEDGER=$output/lock-wait-ledger.tsv")
       ;;
   esac

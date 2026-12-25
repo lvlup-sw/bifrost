@@ -548,6 +548,11 @@ internal static class LockWaitHarness
         return reader.GetFieldValue<DateTimeOffset>(0);
     }
 
+    /// <summary>
+    /// A supervisor renewal can queue on the same row before the write. PostgreSQL then reports the renewal as
+    /// the write's blocker. Follow the chain back to the holder, retaining the original writer and its SQL.
+    /// The union visits each writer and blocker pair once, even if the server is resolving a deadlock.
+    /// </summary>
     private static async Task<(IReadOnlyList<int> ProcessIds, IReadOnlyList<string> Statements)> BlockedByAsync(
         NpgsqlConnection connection,
         int holderProcessId,
@@ -555,9 +560,18 @@ internal static class LockWaitHarness
         CancellationToken cancellationToken)
     {
         await using NpgsqlCommand command = new(
-            "SELECT pid, coalesce(query, '') FROM pg_stat_activity " +
-            "WHERE pid <> pg_backend_pid() AND @holder = ANY (pg_blocking_pids(pid)) " +
-            "AND (@statement::text IS NULL OR position(@statement::text in query) > 0) ORDER BY pid",
+            """
+            WITH RECURSIVE waits(pid, query, blocker) AS (
+                SELECT pid, coalesce(query, ''), unnest(pg_blocking_pids(pid))
+                FROM pg_stat_activity
+                WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+                  AND (@statement::text IS NULL OR position(@statement::text in query) > 0)
+                UNION
+                SELECT pid, query, unnest(pg_blocking_pids(blocker))
+                FROM waits WHERE blocker > 0 AND blocker <> @holder
+            )
+            SELECT pid, query FROM waits WHERE blocker = @holder ORDER BY pid
+            """,
             connection);
         command.Parameters.AddWithValue("holder", holderProcessId);
         command.Parameters.Add(new NpgsqlParameter("statement", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)blockedStatement ?? DBNull.Value });
