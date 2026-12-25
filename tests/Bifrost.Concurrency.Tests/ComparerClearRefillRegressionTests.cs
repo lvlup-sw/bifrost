@@ -12,11 +12,11 @@ internal class ComparerClearRefillRegressionTests
         var comparer = new FaultComparer();
         var queue = ShippingQueue.Create(new()
         {
-            Capacity = 8, Stickiness = int.MaxValue, BufferCapacity = 0, Comparer = comparer,
+            Capacity = 8, Stickiness = 8, BufferCapacity = 0, Comparer = comparer,
         });
         var fresh = ShippingQueue.Create(new()
         {
-            Capacity = 8, Stickiness = int.MaxValue, BufferCapacity = 0, Comparer = comparer,
+            Capacity = 8, Stickiness = 8, BufferCapacity = 0, Comparer = comparer,
         });
         queue.Enqueue("retained", 10);
         comparer.Fail = true;

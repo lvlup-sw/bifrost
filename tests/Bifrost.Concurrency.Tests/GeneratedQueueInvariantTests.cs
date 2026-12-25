@@ -29,7 +29,7 @@ public class GeneratedQueueInvariantTests
     }
 
     private static ConcurrentPriorityQueue<Item, int> Create(int capacity, int stripes, int buffer, IComparer<int>? comparer = null) =>
-        ConcurrentPriorityQueue<Item, int>.Create(new() { Capacity = capacity, SubQueueCount = stripes, BufferCapacity = buffer, Comparer = comparer });
+        ConcurrentPriorityQueue<Item, int>.Create(new() { Capacity = capacity, StripeCount = stripes, BufferCapacity = buffer, Comparer = comparer });
 
     private static void Snapshot(ConcurrentPriorityQueue<Item, int> queue, Dictionary<Item, int> live, string context)
     {
@@ -147,7 +147,7 @@ public class GeneratedQueueInvariantTests
 
     private static void VerifyMinimum<T>(int seed, int buffer, IComparer<T> comparer, Func<int, T> priority)
     {
-        var queue = ConcurrentPriorityQueue<Item, T>.Create(new() { SubQueueCount = 4, BufferCapacity = buffer, Comparer = comparer });
+        var queue = ConcurrentPriorityQueue<Item, T>.Create(new() { StripeCount = 4, BufferCapacity = buffer, Comparer = comparer });
         var random = new Random(seed);
         var live = new Dictionary<Item, T>();
         int[] extremes = [int.MinValue, int.MaxValue, -1, 0, 1];
@@ -373,7 +373,7 @@ public class GeneratedQueueInvariantTests
 
     private static (Item Element, int Priority)[] Drain((Item Element, int Priority)[] input, int stripes, int buffer, bool prefix = false)
     {
-        var queue = ConcurrentPriorityQueue<Item, int>.Create(new() { SubQueueCount = stripes, BufferCapacity = buffer });
+        var queue = ConcurrentPriorityQueue<Item, int>.Create(new() { StripeCount = stripes, BufferCapacity = buffer });
         if (prefix)
         {
             foreach (var item in input.Take(31)) queue.Enqueue(new Item(-item.Element.Id - 1, 9), int.MinValue);

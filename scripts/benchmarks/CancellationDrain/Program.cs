@@ -83,7 +83,7 @@ static PoolWorkClass ClassFor(int i) => (i % 7) switch
 
 static async Task<Timing> Bare(int workers, bool profileGc)
 {
-    var queue = ConcurrentPriorityQueue<long, DispatchRank>.Create(new() { SubQueueCount = new RelaxedDispatchTopology(Environment.ProcessorCount).StripeCount });
+    var queue = ConcurrentPriorityQueue<long, DispatchRank>.Create(new() { StripeCount = new RelaxedDispatchTopology(Environment.ProcessorCount).StripeCount });
     for (int i = 0; i < count; ++i) queue.Enqueue(i + 1L, DispatchRank.Create(i, i + 1L, ClassFor(i), TimeSpan.FromMinutes(1)));
     using var ready = new CountdownEvent(workers);
     using var start = new ManualResetEventSlim();

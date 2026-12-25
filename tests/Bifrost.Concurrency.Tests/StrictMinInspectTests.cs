@@ -38,7 +38,7 @@ public class StrictMinInspectTests
     /// <param name="subQueueCount">The exact sub-queue count to pin.</param>
     /// <returns>A pinned-size unbounded <c>(int, int)</c> queue.</returns>
     private static ConcurrentPriorityQueue<int, int> NewPinned(int subQueueCount)
-        => new(subQueueCount: subQueueCount, boundedCapacity: -1, comparer: null);
+        => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = subQueueCount, BufferCapacity = 0 });
 
     /// <summary>
     /// Builds a pinned-size unbounded queue with ESA 2021 §4 buffering ENABLED at the given logical
@@ -50,7 +50,7 @@ public class StrictMinInspectTests
     /// <param name="bufferCapacity">The logical buffer capacity <c>C</c> (1..16).</param>
     /// <returns>A pinned-size unbounded buffered <c>(int, int)</c> queue.</returns>
     private static ConcurrentPriorityQueue<int, int> NewBufferedPinned(int subQueueCount, int bufferCapacity)
-        => new(subQueueCount: subQueueCount, boundedCapacity: -1, comparer: null, bufferCapacity: bufferCapacity);
+        => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = subQueueCount, BufferCapacity = bufferCapacity });
 
     /// <summary>
     /// Single-threaded, the strict <see cref="ConcurrentPriorityQueue{TElement, TPriority}.TryDequeueBestObserved"/>

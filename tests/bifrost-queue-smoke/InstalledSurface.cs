@@ -7,10 +7,10 @@ internal static class InstalledSurface
         var comparer = Comparer<int>.Create((left, right) => right.CompareTo(left));
         var options = new ConcurrentPriorityQueueOptions<int>
         {
-            Capacity = 1, SubQueueCount = 1, Stickiness = 2, BufferCapacity = 4, Comparer = comparer,
+            Capacity = 1, StripeCount = 1, Stickiness = 2, BufferCapacity = 4, Comparer = comparer,
         };
         var queue = ConcurrentPriorityQueue<string, int>.Create(options);
-        Check(queue.Capacity == options.Capacity && queue.SubQueueCount == options.SubQueueCount &&
+        Check(queue.Capacity == options.Capacity && queue.StripeCount == options.StripeCount &&
             queue.Stickiness == options.Stickiness && queue.BufferCapacity == options.BufferCapacity &&
             ReferenceEquals(queue.Comparer, options.Comparer), "configuration");
         Check(new ConcurrentPriorityQueue<string, int>().IsEmpty, "default construction");
@@ -36,11 +36,11 @@ internal static class InstalledSurface
 
         var sotaQueue = ConcurrentPriorityQueue<int, AotTrustedRank>.Create(new()
         {
-            SubQueueCount = 16,
+            StripeCount = 16,
             BufferCapacity = 8,
-            LocalityBias = true,
+            LocalityMode = PriorityQueueLocalityMode.Enabled,
         });
-        Check(sotaQueue.LocalityBias, "locality option");
+        Check(sotaQueue.LocalityMode == PriorityQueueLocalityMode.Enabled && sotaQueue.IsLocalityActive, "locality option");
         var session = sotaQueue.CreateSession();
         ReadOnlySpan<(int Element, AotTrustedRank Priority)> batch =
         [

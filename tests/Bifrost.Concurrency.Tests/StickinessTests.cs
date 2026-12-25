@@ -26,63 +26,44 @@ namespace Bifrost.Tests.Concurrency;
 public class StickinessTests
 {
     /// <summary>
-    /// The stickiness constructor resolves the <c>-1</c> sentinel to the default factor (<c>1</c>)
-    /// and honors an explicit positive factor, exposed through <c>StickinessForTest</c>.
+    /// Explicit stickiness values in <c>[1, 8]</c> are preserved by <see cref="ConcurrentPriorityQueue{TElement, TPriority}.Create"/>.
     /// </summary>
     [Test]
-    [Arguments(-1, 1)]
     [Arguments(1, 1)]
     [Arguments(4, 4)]
     [Arguments(7, 7)]
-    public async Task Ctor_StickinessResolution_HonorsDefaultAndExplicit(int requested, int expected)
+    [Arguments(8, 8)]
+    public async Task Create_Stickiness_HonorsValidRange(int requested, int expected)
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -1, comparer: null, stickiness: requested);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Stickiness = requested });
 
-        await Assert.That(queue.StickinessForTest).IsEqualTo(expected).Because(
-            $"stickiness {requested} must resolve to {expected} (-1 is the default sentinel, positives pass through)");
+        await Assert.That(queue.Stickiness).IsEqualTo(expected);
+        await Assert.That(queue.StickinessForTest).IsEqualTo(expected);
     }
 
     /// <summary>
-    /// The default-constructed and three-argument queues resolve to the default stickiness of
-    /// <c>1</c>, the contract-preserving resample-every-op behavior.
+    /// Default-constructed queues resolve to stickiness <c>1</c>.
     /// </summary>
     [Test]
     public async Task Ctor_DefaultOverloads_ResolveToDefaultStickiness()
     {
-        await Assert.That(new ConcurrentPriorityQueue<int, int>().StickinessForTest).IsEqualTo(1).Because(
-            "the parameterless constructor uses the default stickiness of 1");
-        await Assert.That(new ConcurrentPriorityQueue<int, int>(comparer: null).StickinessForTest).IsEqualTo(1).Because(
-            "the comparer-only constructor uses the default stickiness of 1");
+        await Assert.That(new ConcurrentPriorityQueue<int, int>().Stickiness).IsEqualTo(1);
+        await Assert.That(new ConcurrentPriorityQueue<int, int>(comparer: null).Stickiness).IsEqualTo(1);
     }
 
     /// <summary>
-    /// A stickiness below one (and not the <c>-1</c> default sentinel) is rejected with
-    /// <see cref="ArgumentOutOfRangeException"/> by <c>ResolveStickiness</c>, mirroring the
-    /// ConcurrentDictionary concurrency-level convention.
+    /// Stickiness values outside <c>[1, 8]</c> are rejected with <see cref="ArgumentOutOfRangeException"/>.
     /// </summary>
     [Test]
     [Arguments(0)]
+    [Arguments(-1)]
     [Arguments(-2)]
-    [Arguments(-100)]
-    public async Task Ctor_InvalidStickiness_Throws(int stickiness)
+    [Arguments(9)]
+    [Arguments(100)]
+    public async Task Create_InvalidStickiness_Throws(int stickiness)
     {
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -1, comparer: null, stickiness: stickiness))
-            .Throws<ArgumentOutOfRangeException>().Because(
-                $"stickiness {stickiness} is below one and not the -1 sentinel, so it must be rejected");
-    }
-
-    /// <summary>
-    /// The public <c>(boundedCapacity, stickiness, comparer)</c> constructor validates stickiness the
-    /// same way and accepts the <c>-1</c> sentinel and positive factors on an unbounded queue.
-    /// </summary>
-    [Test]
-    public async Task PublicStickinessCtor_ValidatesAndResolves()
-    {
-        await Assert.That(new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 4).StickinessForTest).IsEqualTo(4);
-        await Assert.That(new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: -1).StickinessForTest).IsEqualTo(1).Because(
-            "the -1 sentinel resolves to the default through the public stickiness constructor too");
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 0))
-            .Throws<ArgumentOutOfRangeException>().Because("stickiness 0 is invalid on the public constructor as well");
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Stickiness = stickiness }))
+            .Throws<ArgumentOutOfRangeException>();
     }
 
     /// <summary>

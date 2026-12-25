@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -32,17 +31,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             return;
         }
 
-        if (_boundedCapacity <= 0)
+        ThreadHandle handle = ThreadHandle.Current;
+        if (IsAutoLocalityEnabled)
         {
-            EnqueueRangeCore(ThreadHandle.Current, items);
-            return;
+            int cluster = handle.GetClusterIndexHint(out int op);
+            ObserveProducerCluster(cluster, op);
         }
 
-        int admitted = TryEnqueueRangeBounded(ThreadHandle.Current, items, requireAll: true);
-        if (admitted < items.Length)
-        {
-            throw new InvalidOperationException("The queue is full and cannot accept all elements in the batch.");
-        }
+        bool useLocality = IsLocalityActiveFast;
+        int topoRank = useLocality ? handle.GetTopologicalRankHint() : 0;
+        EnqueueRangeWithSeed(ref handle.SeedRef, topoRank, items, useLocality);
     }
 
     /// <summary>
@@ -60,13 +58,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         ThreadHandle handle = ThreadHandle.Current;
-        if (_boundedCapacity <= 0)
+        if (IsAutoLocalityEnabled)
         {
-            EnqueueRangeCore(handle, items);
-            return items.Length;
+            int cluster = handle.GetClusterIndexHint(out int op);
+            ObserveProducerCluster(cluster, op);
         }
 
-        return TryEnqueueRangeBounded(handle, items, requireAll: false);
+        bool useLocality = IsLocalityActiveFast;
+        int topoRank = useLocality ? handle.GetTopologicalRankHint() : 0;
+        return TryEnqueueRangeWithSeed(ref handle.SeedRef, topoRank, items, useLocality);
     }
 
     /// <summary>
@@ -83,10 +83,61 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <c>Bifrost.DequeuedCount</c> gives the length of the prefix already removed and written.</remarks>
     public int TryDequeueRange(Span<(TElement Element, TPriority Priority)> destination)
     {
+        if (destination.IsEmpty)
+        {
+            return 0;
+        }
+
+        ThreadHandle handle = ThreadHandle.Current;
+        bool useLocality = IsLocalityActiveFast;
+        int topoRank = useLocality ? handle.GetTopologicalRankHint() : 0;
+        return TryDequeueRangeWithSeed(ref handle.SeedRef, topoRank, destination, useLocality);
+    }
+
+    internal void EnqueueRangeWithSeed(
+        ref ulong seed,
+        int topoRank,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> items,
+        bool useLocality)
+    {
+        if (_boundedCapacity <= 0)
+        {
+            EnqueueRangeCore(ref seed, topoRank, items, useLocality);
+            return;
+        }
+
+        int admitted = TryEnqueueRangeBounded(ref seed, topoRank, items, requireAll: true, useLocality);
+        if (admitted < items.Length)
+        {
+            throw new InvalidOperationException("The queue is full and cannot accept all elements in the batch.");
+        }
+    }
+
+    internal int TryEnqueueRangeWithSeed(
+        ref ulong seed,
+        int topoRank,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> items,
+        bool useLocality)
+    {
+        if (_boundedCapacity <= 0)
+        {
+            EnqueueRangeCore(ref seed, topoRank, items, useLocality);
+            return items.Length;
+        }
+
+        return TryEnqueueRangeBounded(ref seed, topoRank, items, requireAll: false, useLocality);
+    }
+
+    internal int TryDequeueRangeWithSeed(
+        ref ulong seed,
+        int topoRank,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool useLocality)
+    {
         int totalPopped = 0;
         try
         {
-            return TryDequeueRangeCore(ThreadHandle.Current, destination, ref totalPopped);
+            return TryDequeueRangeCore(ref seed, topoRank, destination, useLocality, ref totalPopped);
         }
         catch (Exception exception)
         {
@@ -95,7 +146,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
     }
 
-    internal void EnqueueRangeCore(ThreadHandle handle, ReadOnlySpan<(TElement Element, TPriority Priority)> items)
+    private void EnqueueRangeCore(
+        ref ulong seed,
+        int topoRank,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> items,
+        bool useLocality)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
         int mask = _subQueueMask;
@@ -110,7 +165,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             while (true)
             {
-                int index = handle.NextIndex(mask);
+                int index = useLocality && misses == 0
+                    ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, mask, _localityMask, _localityCpuShift)
+                    : (int)(ThreadHandle.AdvanceSeed(ref seed) & (ulong)mask);
                 SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
                 if (stripe == emptyStripe)
                 {
@@ -132,9 +189,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     }
 
     private int TryEnqueueRangeBounded(
-        ThreadHandle handle,
+        ref ulong seed,
+        int topoRank,
         ReadOnlySpan<(TElement Element, TPriority Priority)> items,
-        bool requireAll)
+        bool requireAll,
+        bool useLocality)
     {
         int reserved = _returns?.TryTake(items.Length) == true
             ? items.Length
@@ -159,7 +218,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                 while (true)
                 {
-                    int index = handle.NextIndex(mask);
+                    int index = useLocality && misses == 0
+                        ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, mask, _localityMask, _localityCpuShift)
+                        : (int)(ThreadHandle.AdvanceSeed(ref seed) & (ulong)mask);
                     SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
                     if (stripe == emptyStripe)
                     {
@@ -213,12 +274,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return ReserveAfterSweep(_returns, requested, requireAll);
     }
 
-    /// <summary>
-    /// Freeze the buckets so releases use the shared counter. Exchanging that counter for the
-    /// capacity claims all remaining free slots at one instant. Keep the requested share and
-    /// redistribute the rest before another sweep can reject an admission. No stripe lock or
-    /// user comparison participates. A preceding sweep may already have refilled this bucket.
-    /// </summary>
     private int ReserveAfterSweep(BoundedSlotCache cache, int requested, bool requireAll)
     {
         lock (cache.SweepLock)
@@ -263,7 +318,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
     }
 
-    private int TryDequeueRangeCore(ThreadHandle handle, Span<(TElement Element, TPriority Priority)> destination, ref int totalPopped)
+    private int TryDequeueRangeCore(
+        ref ulong seed,
+        int topoRank,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool useLocality,
+        ref int totalPopped)
     {
         if (destination.IsEmpty)
         {
@@ -291,14 +351,20 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     i = 0;
                     j = 0;
                 }
+                else if (useLocality && round == 0)
+                {
+                    ThreadHandle.NextLocalityTwoDistinct(ref seed, topoRank, mask, _localityMask, _localityCpuShift, out i, out j);
+                }
                 else
                 {
-                    handle.NextTwoDistinct(mask, out i, out j);
+                    ThreadHandle.NextTwoDistinct(ref seed, mask, out i, out j);
                 }
 
                 lastSampledI = i;
                 bool iFinite;
                 bool jFinite;
+                bool emptyI;
+                bool emptyJ;
                 TPriority topI;
                 TPriority topJ;
 
@@ -308,18 +374,18 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     iFinite = TopSlot<TPriority>.TryReadInline(
                         ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift),
                         out topI,
-                        out bool emptyI) && !emptyI;
+                        out emptyI) && !emptyI;
                     jFinite = TopSlot<TPriority>.TryReadInline(
                         ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift),
                         out topJ,
-                        out bool emptyJ) && !emptyJ;
+                        out emptyJ) && !emptyJ;
                 }
                 else
                 {
                     SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
                     SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
-                    iFinite = qI.TryReadTop(out topI, out bool emptyI) && !emptyI;
-                    jFinite = qJ.TryReadTop(out topJ, out bool emptyJ) && !emptyJ;
+                    iFinite = qI.TryReadTop(out topI, out emptyI) && !emptyI;
+                    jFinite = qJ.TryReadTop(out topJ, out emptyJ) && !emptyJ;
                 }
 
                 int chosenIndex;
@@ -341,6 +407,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 else if (jFinite)
                 {
                     chosenIndex = j;
+                }
+                else if (emptyI && emptyJ)
+                {
+                    continue;
                 }
                 else
                 {

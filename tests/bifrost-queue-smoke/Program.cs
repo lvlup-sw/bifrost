@@ -171,7 +171,7 @@ foreach (IComparer<int>? comparer in new IComparer<int>?[] { null, Comparer<int>
 {
     var compact = ConcurrentPriorityQueue<int, int>.Create(new()
     {
-        BufferCapacity = 16, SubQueueCount = 1, Comparer = comparer,
+        BufferCapacity = 16, StripeCount = 1, Comparer = comparer,
     });
     for (int i = elementCount - 1; i >= 0; i--) compact.Enqueue(i, i);
     for (int i = 0; i < elementCount; i++)

@@ -27,7 +27,7 @@ public class DebugViewTests
     [Test]
     public async Task DebugView_Items_ProjectsFullSnapshot()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 8, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8, BufferCapacity = 0 });
         const int n = 100;
         for (int i = 0; i < n; i++)
         {
@@ -56,7 +56,7 @@ public class DebugViewTests
     [Test]
     public async Task DebugView_EmptyQueue_ProjectsEmptyArray()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, BufferCapacity = 0 });
 
         var view = new ConcurrentPriorityQueueDebugView<int, int>(queue);
 

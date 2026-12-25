@@ -129,7 +129,7 @@ public class PriorityComparerHelpersTests
     [Test]
     public async Task CustomComparer_ChangesDrainOrder_AndComparerPropertyIsNeverNull()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 8, boundedCapacity: -1, comparer: new DescendingIntComparer());
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8, Comparer = new DescendingIntComparer(), BufferCapacity = 0 });
         int[] values = [3, 1, 4, 1, 5, 9, 2, 6];
         foreach (int v in values)
         {

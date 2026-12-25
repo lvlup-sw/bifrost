@@ -124,7 +124,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private bool EnqueueCore(TElement element, TPriority priority)
     {
         ThreadHandle handle = ThreadHandle.Current;
-        if (_boundedCapacity <= 0 && _emptyStripe is null && _stickiness == 1 && !_localityBias)
+        if (IsAutoLocalityEnabled)
+        {
+            int cluster = handle.GetClusterIndexHint(out int op);
+            ObserveProducerCluster(cluster, op);
+        }
+
+        bool useLocality = IsLocalityActiveFast;
+        if (_boundedCapacity <= 0 && _emptyStripe is null && _stickiness == 1 && !useLocality)
         {
             if (_queues[handle.NextIndex(_subQueueMask)].TryLockedPush(element, priority))
             {
@@ -132,11 +139,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
         }
 
-        return EnqueueCoreSlow(handle, element, priority);
+        return EnqueueCoreSlow(handle, element, priority, useLocality);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private bool EnqueueCoreSlow(ThreadHandle handle, TElement element, TPriority priority)
+    private bool EnqueueCoreSlow(ThreadHandle handle, TElement element, TPriority priority, bool useLocality)
     {
         SubQueue<TElement, TPriority>[] queues = _queues;
         int mask = _subQueueMask;
@@ -145,14 +152,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         if (_boundedCapacity > 0)
         {
-            return EnqueueBounded(handle, queues, mask, stickiness, emptyStripe, element, priority);
+            return EnqueueBounded(handle, queues, mask, stickiness, emptyStripe, element, priority, useLocality);
         }
 
         if (emptyStripe is null)
         {
             if (stickiness == 1)
             {
-                if (_localityBias)
+                if (useLocality)
                 {
                     int localIdx = handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift);
                     if (queues[localIdx].TryLockedPush(element, priority))
@@ -179,7 +186,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             int stickyMisses = 0;
             while (true)
             {
-                if (queues[handle.NextStickyIndex(mask, stickiness)].TryLockedPush(element, priority))
+                int idx = useLocality && stickyMisses == 0
+                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift, stickiness)
+                    : handle.NextStickyIndex(mask, stickiness);
+                if (queues[idx].TryLockedPush(element, priority))
                 {
                     return true;
                 }
@@ -192,9 +202,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
         }
 
+        int deferredMisses = 0;
         while (true)
         {
-            int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+            int index = stickiness == 1
+                ? (useLocality && deferredMisses == 0
+                    ? handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift)
+                    : handle.NextIndex(mask))
+                : (useLocality && deferredMisses == 0
+                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift, stickiness)
+                    : handle.NextStickyIndex(mask, stickiness));
             var stripe = Volatile.Read(ref queues[index]);
             if (stripe == emptyStripe)
             {
@@ -210,6 +227,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 handle.ResetStickyEnqueue();
             }
+
+            deferredMisses++;
         }
     }
 
@@ -220,9 +239,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         int stickiness,
         SubQueue<TElement, TPriority>? emptyStripe,
         TElement element,
-        TPriority priority)
+        TPriority priority,
+        bool useLocality)
     {
-        int index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+        int index = stickiness == 1
+            ? (useLocality ? handle.NextLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift) : handle.NextIndex(mask))
+            : (useLocality ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, _localityCpuShift, stickiness) : handle.NextStickyIndex(mask, stickiness));
         if ((_returns is null || !_returns.TryTake(1)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
         {
             return false;

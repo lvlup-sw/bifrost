@@ -179,7 +179,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </remarks>
     public bool TryDequeue([MaybeNullWhen(false)] out TElement element, [MaybeNullWhen(false)] out TPriority priority)
     {
-        if (_localityBias)
+        if (IsLocalityActiveFast)
         {
             return TryDequeueLocality(out element, out priority);
         }
@@ -211,38 +211,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     handle.NextStickyPair(mask, stickiness, out i, out j);
                 }
 
-                ref ulong first = ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift);
-                ref ulong second = ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift);
-                int chosenIndex;
-                if (TopSlot<TPriority>.UsesPacked32)
-                {
-                    ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
-                    ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
-                    if (((a | b) & TopSlotArena.TopStatusMask) == 0)
-                    {
-                        if (typeof(TPriority) == typeof(int) && _comparer is null)
-                        {
-                            chosenIndex = unchecked((int)(a >> 32)) <= unchecked((int)(b >> 32)) ? i : j;
-                        }
-                        else
-                        {
-                            chosenIndex = CompareEffective(TopSlot<TPriority>.DecodePacked(a), TopSlot<TPriority>.DecodePacked(b)) <= 0 ? i : j;
-                        }
-                    }
-                    else
-                    {
-                        chosenIndex = (b & TopSlotArena.TopStatusMask) == 0 ? j
-                            : (a & b & TopSlotArena.TopEmptyBit) != 0 ? -1 : i;
-                    }
-                }
-                else
-                {
-                    bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
-                    bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
-                    chosenIndex = iFinite && jFinite ? (CompareEffective(topI, topJ) <= 0 ? i : j)
-                        : jFinite ? j : emptyI && emptyJ ? -1 : i;
-                }
-
+                int chosenIndex = SelectArenaChoice(ref arenaBase, i, j);
                 if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
                 {
                     return true;
@@ -277,34 +246,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
             SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
-
-            bool iFinite = qI.TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
-            bool jFinite = qJ.TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
-
-            SubQueue<TElement, TPriority> chosen;
-            if (iFinite && jFinite)
-            {
-                chosen = CompareEffective(topI, topJ) <= 0 ? qI : qJ;
-            }
-            else if (jFinite)
-            {
-                chosen = qJ;
-            }
-            else if (emptyI && emptyJ)
-            {
-                if (stickiness > 1)
-                {
-                    handle.ResetStickyDequeue();
-                }
-
-                continue;
-            }
-            else
-            {
-                chosen = qI;
-            }
-
-            if (TryPopStripe(chosen, out element, out priority) == SubQueuePopStatus.Success)
+            int chosenIndex = SelectStripeChoice(qI, qJ, i, j);
+            if (chosenIndex >= 0 && TryPopStripe(chosenIndex == i ? qI : qJ, out element, out priority) == SubQueuePopStatus.Success)
             {
                 return true;
             }
@@ -347,25 +290,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                         handle.NextTwoDistinct(mask, out i, out j);
                     }
                 }
+                else if (round == 0)
+                {
+                    handle.NextStickyLocalityPair(mask, localMask, cpuShift, stickiness, out i, out j);
+                }
                 else
                 {
                     handle.NextStickyPair(mask, stickiness, out i, out j);
                 }
 
-                bool iFinite = TopSlot<TPriority>.TryReadInline(
-                    ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift),
-                    out TPriority topI,
-                    out bool emptyI) && !emptyI;
-                bool jFinite = TopSlot<TPriority>.TryReadInline(
-                    ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift),
-                    out TPriority topJ,
-                    out bool emptyJ) && !emptyJ;
-
-                int chosenIndex = (iFinite && jFinite)
-                    ? (CompareEffective(topI, topJ) <= 0 ? i : j)
-                    : (jFinite ? j : i);
-
-                if (TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
+                int chosenIndex = SelectArenaChoice(ref arenaBase, i, j);
+                if (chosenIndex >= 0 && TryPopStripe(queues[chosenIndex], out element, out priority) == SubQueuePopStatus.Success)
                 {
                     return true;
                 }
@@ -383,13 +318,20 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         for (int round = 0; round < SampleRounds; round++)
         {
             int j;
-            if (round == 0 && stickiness == 1)
+            if (stickiness == 1)
             {
-                handle.NextLocalityTwoDistinct(mask, localMask, cpuShift, out i, out j);
+                if (round == 0)
+                {
+                    handle.NextLocalityTwoDistinct(mask, localMask, cpuShift, out i, out j);
+                }
+                else
+                {
+                    handle.NextTwoDistinct(mask, out i, out j);
+                }
             }
-            else if (stickiness == 1)
+            else if (round == 0)
             {
-                handle.NextTwoDistinct(mask, out i, out j);
+                handle.NextStickyLocalityPair(mask, localMask, cpuShift, stickiness, out i, out j);
             }
             else
             {
@@ -398,13 +340,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
             SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
-            bool iFinite = qI.TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
-            bool jFinite = qJ.TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
-            SubQueue<TElement, TPriority> chosen = (iFinite && jFinite)
-                ? (CompareEffective(topI, topJ) <= 0 ? qI : qJ)
-                : (jFinite ? qJ : qI);
-
-            if (TryPopStripe(chosen, out element, out priority) == SubQueuePopStatus.Success)
+            int chosenIndex = SelectStripeChoice(qI, qJ, i, j);
+            if (chosenIndex >= 0 && TryPopStripe(chosenIndex == i ? qI : qJ, out element, out priority) == SubQueuePopStatus.Success)
             {
                 return true;
             }
@@ -416,6 +353,44 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         return TryDequeueSlow(i, out element, out priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int SelectArenaChoice(ref ulong arenaBase, int i, int j)
+    {
+        ref ulong first = ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift);
+        ref ulong second = ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift);
+        if (TopSlot<TPriority>.UsesPacked32)
+        {
+            ulong a = TopSlot<TPriority>.ReadPackedSample(ref first);
+            ulong b = TopSlot<TPriority>.ReadPackedSample(ref second);
+            if (((a | b) & TopSlotArena.TopStatusMask) == 0)
+            {
+                if (typeof(TPriority) == typeof(int) && _comparer is null)
+                {
+                    return unchecked((int)(a >> 32)) <= unchecked((int)(b >> 32)) ? i : j;
+                }
+
+                return CompareEffective(TopSlot<TPriority>.DecodePacked(a), TopSlot<TPriority>.DecodePacked(b)) <= 0 ? i : j;
+            }
+
+            return (b & TopSlotArena.TopStatusMask) == 0 ? j
+                : (a & b & TopSlotArena.TopEmptyBit) != 0 ? -1 : i;
+        }
+
+        bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
+        bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
+        return iFinite && jFinite ? (CompareEffective(topI, topJ) <= 0 ? i : j)
+            : jFinite ? j : emptyI && emptyJ ? -1 : i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int SelectStripeChoice(SubQueue<TElement, TPriority> qI, SubQueue<TElement, TPriority> qJ, int i, int j)
+    {
+        bool iFinite = qI.TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
+        bool jFinite = qJ.TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
+        return iFinite && jFinite ? (CompareEffective(topI, topJ) <= 0 ? i : j)
+            : jFinite ? j : emptyI && emptyJ ? -1 : i;
     }
 
     /// <summary>

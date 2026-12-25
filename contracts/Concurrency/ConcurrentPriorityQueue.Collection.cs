@@ -123,6 +123,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 t.LockedClear();
             }
         }
+
+        ResetLocalityWindow();
     }
 
     /// <summary>

@@ -38,7 +38,7 @@ public sealed class QueueReplayTests
     private static HistoryObservation Run(HistoryCase history)
     {
         var fault = new FaultComparer();
-        var queue = ConcurrentPriorityQueue<string, int>.Create(new() { Capacity = (int)history.Configuration["capacity"], SubQueueCount = (int)history.Configuration["stripes"], BufferCapacity = (int)history.Configuration["buffer"], Comparer = fault });
+        var queue = ConcurrentPriorityQueue<string, int>.Create(new() { Capacity = (int)history.Configuration["capacity"], StripeCount = (int)history.Configuration["stripes"], BufferCapacity = (int)history.Configuration["buffer"], Comparer = fault });
         var live = new Dictionary<string, int>();
         var shift = history.Configuration.GetValueOrDefault("translation");
         var drained = new List<string>();

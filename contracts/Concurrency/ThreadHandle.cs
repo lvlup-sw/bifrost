@@ -66,24 +66,9 @@ internal sealed class ThreadHandle
 
     private ulong _seed;
     private int _topoRank;
+    private int _clusterIndex;
     private int _ops;
 
-    // Stickiness state (ESA 2021): reuse a sampled sub-queue selection for s consecutive
-    // operations before re-sampling, amortizing the per-op sampling cost. These are HINTS
-    // only: like the RNG, stale values are harmless (they only ever bias which sub-queue is
-    // sampled, never key into shared state), so they need no synchronization and survive
-    // thread-pool churn. The enqueue side sticks a single index; the dequeue side sticks the
-    // sampled pair. A countdown of 0 means "re-sample on the next call", so s == 1 reproduces
-    // the original resample-every-op behavior exactly.
-    //
-    // The mask the selection was sampled for is stored alongside it: the [ThreadStatic] handle is
-    // shared across EVERY queue instance on the thread, and those queues may have different sub-queue
-    // counts. A stuck index sampled for a 16-sub-queue queue is out of range for a 4-sub-queue one, so
-    // reuse is gated on the mask matching: a different mask forces a fresh sample in the new range.
-    // This is what keeps "stale stuck-state is harmless" literally true across heterogeneous queues.
-    // Two queues with the SAME sub-queue count on one thread do share these fields, so their sticky
-    // periods interleave when a thread alternates between them, still only a sampling bias
-    // (correctness-neutral), it just dilutes the per-queue locality payoff in that pattern.
     private int _stuckEnqIndex;
     private int _stuckEnqMask;
     private int _stuckEnqRemaining;
@@ -92,25 +77,20 @@ internal sealed class ThreadHandle
     private int _stuckDeqMask;
     private int _stuckDeqRemaining;
 
-    /// <summary>
-    /// Initializes a new <see cref="ThreadHandle"/> with state seeded from
-    /// <see cref="Random.Shared"/>, guaranteeing a non-zero (legal) xoshiro256** state.
-    /// </summary>
-    /// <remarks>
-    /// xoshiro256** is undefined for the all-zero state, so the loop draws again until at least one
-    /// word is non-zero. The probability of an all-zero draw is negligible (2^-256), so the loop
-    /// effectively never runs more than once.
-    /// </remarks>
     private ThreadHandle()
     {
         _seed = unchecked((ulong)Random.Shared.NextInt64()) | 1UL;
-        _topoRank = MapProcessorToTopologicalRank(Thread.GetCurrentProcessorId());
+        int cpu = Thread.GetCurrentProcessorId();
+        _topoRank = MapProcessorToTopologicalRank(cpu);
+        _clusterIndex = MapProcessorToClusterIndex(cpu);
     }
 
     private ThreadHandle(ulong s0, ulong s1, ulong s2, ulong s3)
     {
         _seed = (s0 ^ BitOperations.RotateLeft(s1, 17) ^ BitOperations.RotateLeft(s2, 33) ^ BitOperations.RotateLeft(s3, 49)) | 1UL;
-        _topoRank = MapProcessorToTopologicalRank(Thread.GetCurrentProcessorId());
+        int cpu = Thread.GetCurrentProcessorId();
+        _topoRank = MapProcessorToTopologicalRank(cpu);
+        _clusterIndex = MapProcessorToClusterIndex(cpu);
     }
 
     internal static int TopologicalLogicalCpuCount => s_topology.LogicalCpuCount;
@@ -182,15 +162,42 @@ internal sealed class ThreadHandle
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int MapProcessorToClusterIndex(int processorId)
+    {
+        byte[] map = s_topology.CpuToClusterIndex;
+        if ((uint)processorId < (uint)map.Length)
+        {
+            return map[processorId];
+        }
+
+        int len = map.Length;
+        int wrapped = ((processorId % len) + len) % len;
+        return map[wrapped];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int ComputeClusterBase(int preScaledRank, int mask, int localMask, int cpuRightShift)
         => (preScaledRank >> cpuRightShift) & mask & ~localMask;
 
     internal static (ushort[] CpuToPreScaledRank, int LogicalCpuCount, int ClusterCount) BuildTopologyTable(
         ReadOnlySpan<CpuDescriptor> descriptors)
     {
+        TopologyTable table = BuildTopology(descriptors);
+        return (table.CpuToTopologicalRank, table.LogicalCpuCount, table.ClusterCount);
+    }
+
+    internal static (ushort[] CpuToPreScaledRank, byte[] CpuToClusterIndex, int LogicalCpuCount, int ClusterCount) BuildTopologyTableWithClusters(
+        ReadOnlySpan<CpuDescriptor> descriptors)
+    {
+        TopologyTable table = BuildTopology(descriptors);
+        return (table.CpuToTopologicalRank, table.CpuToClusterIndex, table.LogicalCpuCount, table.ClusterCount);
+    }
+
+    private static TopologyTable BuildTopology(ReadOnlySpan<CpuDescriptor> descriptors)
+    {
         if (descriptors.IsEmpty)
         {
-            return ([0], 1, 1);
+            return new TopologyTable([0], [0], 1, 1);
         }
 
         CpuDescriptor[] sorted = descriptors.ToArray();
@@ -225,37 +232,42 @@ internal sealed class ThreadHandle
         });
 
         int maxCpuId = 0;
-        int clusters = 0;
-        (int Numa, int Socket, int L3, int L2) prevCluster = (-1, -1, -1, -1);
         for (int i = 0; i < sorted.Length; i++)
         {
             if (sorted[i].CpuId > maxCpuId)
             {
                 maxCpuId = sorted[i].CpuId;
             }
-
-            var currentCluster = (sorted[i].NumaNode, sorted[i].SocketId, sorted[i].L3ClusterId, sorted[i].L2ClusterId);
-            if (i == 0 || currentCluster != prevCluster)
-            {
-                clusters++;
-                prevCluster = currentCluster;
-            }
         }
 
         int count = sorted.Length;
         ushort[] table = new ushort[maxCpuId + 1];
+        byte[] clusterTable = new byte[maxCpuId + 1];
         for (int c = 0; c < table.Length; c++)
         {
             table[c] = (ushort)Math.Clamp((c % count) << 4, 0, ushort.MaxValue);
         }
 
+        int clusters = 0;
+        (int Numa, int Socket, int L3, int L2) prevCluster = (-1, -1, -1, -1);
         for (int rank = 0; rank < count; rank++)
         {
-            table[sorted[rank].CpuId] = (ushort)Math.Clamp(rank << 4, 0, ushort.MaxValue);
+            var currentCluster = (sorted[rank].NumaNode, sorted[rank].SocketId, sorted[rank].L3ClusterId, sorted[rank].L2ClusterId);
+            if (rank == 0 || currentCluster != prevCluster)
+            {
+                clusters++;
+                prevCluster = currentCluster;
+            }
+
+            int cpuId = sorted[rank].CpuId;
+            table[cpuId] = (ushort)Math.Clamp(rank << 4, 0, ushort.MaxValue);
+            clusterTable[cpuId] = (byte)((clusters - 1) & 63);
         }
 
-        return (table, count, Math.Max(1, clusters));
+        return new TopologyTable(table, clusterTable, count, Math.Max(1, clusters));
     }
+
+    internal ref ulong SeedRef => ref _seed;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int GetTopologicalRankHint()
@@ -268,16 +280,34 @@ internal sealed class ThreadHandle
         return _topoRank;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int GetClusterIndexHint(out int opCounter)
+    {
+        int op = _ops++;
+        if ((op & 63) == 0)
+        {
+            RefreshProcessorId();
+        }
+
+        opCounter = op;
+        return _clusterIndex;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void RefreshProcessorId() => _topoRank = MapProcessorToTopologicalRank(Thread.GetCurrentProcessorId());
+    private void RefreshProcessorId()
+    {
+        int cpu = Thread.GetCurrentProcessorId();
+        _topoRank = MapProcessorToTopologicalRank(cpu);
+        _clusterIndex = MapProcessorToClusterIndex(cpu);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int NextLocalityEnqueueIndex(int mask, int localMask, int cpuShift)
+    internal static int NextLocalityEnqueueIndex(ref ulong seed, int topoRank, int mask, int localMask, int cpuShift)
     {
-        ulong r = AdvanceSeed(ref _seed);
+        ulong r = AdvanceSeed(ref seed);
         if ((r & 7UL) != 0UL)
         {
-            int clusterBase = ComputeClusterBase(GetTopologicalRankHint(), mask, localMask, cpuShift);
+            int clusterBase = ComputeClusterBase(topoRank, mask, localMask, cpuShift);
             return clusterBase | ((int)(r >> 3) & localMask);
         }
 
@@ -285,59 +315,39 @@ internal sealed class ThreadHandle
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void NextLocalityTwoDistinct(int mask, int localMask, int cpuShift, out int i, out int j)
+    internal static void NextLocalityTwoDistinct(ref ulong seed, int topoRank, int mask, int localMask, int cpuShift, out int i, out int j)
     {
-        ulong r = AdvanceSeed(ref _seed);
-        int clusterBase = ComputeClusterBase(GetTopologicalRankHint(), mask, localMask, cpuShift);
+        ulong r = AdvanceSeed(ref seed);
+        int clusterBase = ComputeClusterBase(topoRank, mask, localMask, cpuShift);
         i = clusterBase | ((int)r & localMask);
         int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
         j = (i + offset) & mask;
     }
 
-    /// <summary>
-    /// Returns a random index in the range <c>[0, mask]</c> using a bitmask.
-    /// </summary>
-    /// <param name="mask">A power-of-two-minus-one mask (<c>2^k - 1</c>) by construction.</param>
-    /// <returns>A random index in <c>[0, mask]</c>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int NextIndex(int mask) => (int)(NextUInt64() & (ulong)mask);
-
-    /// <summary>
-    /// Draws two distinct random indices in the range <c>[0, mask]</c> from a single 64-bit RNG draw
-    /// without rejection loops: the low bits pick <paramref name="i"/> uniformly in <c>[0, mask]</c>,
-    /// and Lemire fast-range mapping over the upper 32 bits picks a non-zero offset in <c>[1, mask]</c>.
-    /// </summary>
-    /// <param name="mask">A power-of-two-minus-one mask (<c>2^k - 1</c>) with <c>mask &gt;= 1</c>.</param>
-    /// <param name="i">The first index.</param>
-    /// <param name="j">The second index, guaranteed distinct from <paramref name="i"/>.</param>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void NextTwoDistinct(int mask, out int i, out int j)
+    internal static void NextTwoDistinct(ref ulong seed, int mask, out int i, out int j)
     {
-        ulong r = NextUInt64();
+        ulong r = AdvanceSeed(ref seed);
         i = (int)r & mask;
         int offset = (int)(((r >> 32) * (uint)mask) >> 32) + 1;
         j = (i + offset) & mask;
     }
 
-    /// <summary>
-    /// Returns a sub-queue index using <i>stickiness</i>: the same sampled index is reused for
-    /// <paramref name="stickiness"/> consecutive calls before a fresh index is drawn. The first
-    /// call of a period samples via <see cref="NextIndex(int)"/> and arms a countdown; subsequent
-    /// calls in the period return the cached index without consuming the RNG.
-    /// </summary>
-    /// <param name="mask">A power-of-two-minus-one mask (<c>2^k - 1</c>) by construction.</param>
-    /// <param name="stickiness">
-    /// The sticky period length <c>s &gt;= 1</c>. <c>s == 1</c> arms a zero-length countdown, so
-    /// every call re-samples, behaviorally identical to <see cref="NextIndex(int)"/>; the residual
-    /// hot-path cost is this method's predicted branch plus the period-refresh field stores.
-    /// </param>
-    /// <returns>The (possibly reused) sticky index in <c>[0, mask]</c>.</returns>
-    /// <remarks>
-    /// The method reuses the cached index only while the period is live
-    /// (<c>_stuckEnqRemaining &gt; 0</c>) and the index was sampled for this mask
-    /// (<c>_stuckEnqMask == mask</c>). A different mask (a different-sized queue on the same thread)
-    /// must sample again in its own range.
-    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int NextLocalityEnqueueIndex(int mask, int localMask, int cpuShift)
+        => NextLocalityEnqueueIndex(ref _seed, GetTopologicalRankHint(), mask, localMask, cpuShift);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NextLocalityTwoDistinct(int mask, int localMask, int cpuShift, out int i, out int j)
+        => NextLocalityTwoDistinct(ref _seed, GetTopologicalRankHint(), mask, localMask, cpuShift, out i, out j);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int NextIndex(int mask) => (int)(NextUInt64() & (ulong)mask);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NextTwoDistinct(int mask, out int i, out int j)
+        => NextTwoDistinct(ref _seed, mask, out i, out j);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int NextStickyIndex(int mask, int stickiness)
     {
@@ -353,26 +363,21 @@ internal sealed class ThreadHandle
         return _stuckEnqIndex;
     }
 
-    /// <summary>
-    /// Draws two distinct sub-queue indices using <i>stickiness</i>: the same sampled pair is
-    /// reused for <paramref name="stickiness"/> consecutive calls before a fresh pair is drawn.
-    /// The first call of a period samples via <see cref="NextTwoDistinct(int, out int, out int)"/>
-    /// and arms a countdown; subsequent calls return the cached pair without consuming the RNG.
-    /// </summary>
-    /// <param name="mask">A power-of-two-minus-one mask (<c>2^k - 1</c>) with <c>mask &gt;= 1</c>.</param>
-    /// <param name="stickiness">
-    /// The sticky period length <c>s &gt;= 1</c>. <c>s == 1</c> re-samples every call, behaviorally
-    /// identical to <see cref="NextTwoDistinct(int, out int, out int)"/>; the residual hot-path cost
-    /// is this method's predicted branch plus the period-refresh field stores.
-    /// </param>
-    /// <param name="i">The first index.</param>
-    /// <param name="j">The second index, distinct from <paramref name="i"/>.</param>
-    /// <remarks>
-    /// The method reuses the cached pair only while the period is live
-    /// (<c>_stuckDeqRemaining &gt; 0</c>) and the pair was sampled for this mask
-    /// (<c>_stuckDeqMask == mask</c>). A different mask (a different-sized queue on the same thread)
-    /// must sample its own pair again.
-    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int NextStickyLocalityEnqueueIndex(int mask, int localMask, int cpuShift, int stickiness)
+    {
+        if (_stuckEnqRemaining > 0 && _stuckEnqMask == mask)
+        {
+            _stuckEnqRemaining--;
+            return _stuckEnqIndex;
+        }
+
+        _stuckEnqIndex = NextLocalityEnqueueIndex(mask, localMask, cpuShift);
+        _stuckEnqMask = mask;
+        _stuckEnqRemaining = stickiness - 1;
+        return _stuckEnqIndex;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void NextStickyPair(int mask, int stickiness, out int i, out int j)
     {
@@ -385,6 +390,24 @@ internal sealed class ThreadHandle
         }
 
         NextTwoDistinct(mask, out i, out j);
+        _stuckDeqI = i;
+        _stuckDeqJ = j;
+        _stuckDeqMask = mask;
+        _stuckDeqRemaining = stickiness - 1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NextStickyLocalityPair(int mask, int localMask, int cpuShift, int stickiness, out int i, out int j)
+    {
+        if (_stuckDeqRemaining > 0 && _stuckDeqMask == mask)
+        {
+            _stuckDeqRemaining--;
+            i = _stuckDeqI;
+            j = _stuckDeqJ;
+            return;
+        }
+
+        NextLocalityTwoDistinct(mask, localMask, cpuShift, out i, out j);
         _stuckDeqI = i;
         _stuckDeqJ = j;
         _stuckDeqMask = mask;
@@ -426,8 +449,7 @@ internal sealed class ThreadHandle
             fallback[c] = new CpuDescriptor(c, 0, 0, 0, c, c);
         }
 
-        (ushort[] map, int logicalCount, int clusterCount) = BuildTopologyTable(fallback);
-        return new TopologyTable(map, logicalCount, clusterCount);
+        return BuildTopology(fallback);
     }
 
     private static TopologyTable? TryReadLinuxSysfsTopology()
@@ -493,8 +515,7 @@ internal sealed class ThreadHandle
                 descriptors.Add(new CpuDescriptor(cpu, cpuToNuma[cpu], socketId, l3Leader, l2Leader, coreId));
             }
 
-            (ushort[] map, int logicalCount, int clusterCount) = BuildTopologyTable(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(descriptors));
-            return new TopologyTable(map, logicalCount, clusterCount);
+            return BuildTopology(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(descriptors));
         }
         catch (IOException)
         {
@@ -608,5 +629,5 @@ internal sealed class ThreadHandle
         return cpus;
     }
 
-    private readonly record struct TopologyTable(ushort[] CpuToTopologicalRank, int LogicalCpuCount, int ClusterCount);
+    private readonly record struct TopologyTable(ushort[] CpuToTopologicalRank, byte[] CpuToClusterIndex, int LogicalCpuCount, int ClusterCount);
 }

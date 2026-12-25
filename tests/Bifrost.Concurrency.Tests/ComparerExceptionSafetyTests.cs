@@ -132,7 +132,7 @@ public class ComparerExceptionSafetyTests
                 var comparer = new InjectedComparer();
                 var queue = ConcurrentPriorityQueue<TElement, TPriority>.Create(new()
                 {
-                    Capacity = bounded ? 160 : null, SubQueueCount = 1, BufferCapacity = bufferCapacity, Comparer = createComparer?.Invoke(comparer),
+                    Capacity = bounded ? 160 : null, StripeCount = 1, BufferCapacity = bufferCapacity, Comparer = createComparer?.Invoke(comparer),
                 });
                 for (int i = 0; i < prefix; i++) Apply(queue, operations[i], i, key => createPriority(key, comparer), createElement);
                 var before = queue.ToArray().OrderBy(x => x.Priority).ToArray();

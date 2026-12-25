@@ -138,7 +138,7 @@ internal sealed class SubQueue<TElement, TPriority>
     internal static bool UseIndirectPayload
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Unsafe.SizeOf<TElement>() > 16;
+        get => Unsafe.SizeOf<TElement>() > 16 || RuntimeHelpers.IsReferenceOrContainsReferences<TElement>();
     }
 
     private readonly ulong[] _topArena;

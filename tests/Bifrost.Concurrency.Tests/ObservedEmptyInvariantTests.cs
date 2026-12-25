@@ -43,7 +43,7 @@ public class ObservedEmptyInvariantTests
                 for (int seed = 0; seed < InvariantRun.SeedCount(4); seed++)
                 {
                     const int attempts = 48;
-                    var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = stripes, BufferCapacity = buffer, Stickiness = 4 });
+                    var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = stripes, BufferCapacity = buffer, Stickiness = 4 });
                     var history = new History();
                     var expected = Enumerable.Range(0, attempts + 1).ToDictionary(x => x, x => x % 3);
                     foreach (var item in expected) queue.Enqueue(item.Key, item.Value);
@@ -96,7 +96,7 @@ public class ObservedEmptyInvariantTests
     {
         foreach (int stripes in new[] { 1, 4, 128 })
         {
-            var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = stripes });
+            var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = stripes });
             var history = new History();
             Check(queue.SubQueuesForTest[stripes - 1].TryLockedPush(73, 7), "prefill", history);
             using var held = new ManualResetEventSlim();
@@ -159,7 +159,7 @@ public class ObservedEmptyInvariantTests
     public async Task Q5ProducerComparerOverlapsConsumerWithoutPermittingFalse()
     {
         using var comparer = new GatedComparer();
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, BufferCapacity = 0, Comparer = comparer });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, BufferCapacity = 0, Comparer = comparer });
         var history = new History();
         queue.Enqueue(1, 1);
         var producer = Task.Factory.StartNew(() =>
@@ -198,7 +198,7 @@ public class ObservedEmptyInvariantTests
     {
         for (int seed = 0; seed < InvariantRun.SeedCount(16); seed++)
         {
-            var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 128 });
+            var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 128 });
             var history = new History();
             Check(queue.SubQueuesForTest[127].TryLockedPush(seed, -seed), "prefill", history);
             using var barrier = new Barrier(2);

@@ -16,16 +16,18 @@ namespace Bifrost.Tests.Concurrency;
 public sealed class LocalityAndSessionTests
 {
     [Test]
-    public async Task LocalityBiasAndWorkerSession_PreserveConservationAndBoundedRankQuality()
+    public async Task LocalityModeEnabledAndWorkerSession_PreserveConservationAndBoundedRankQuality()
     {
         var q = ConcurrentPriorityQueue<int, int>.Create(new()
         {
-            SubQueueCount = 64,
+            StripeCount = 64,
             BufferCapacity = 16,
-            LocalityBias = true,
+            LocalityMode = PriorityQueueLocalityMode.Enabled,
         });
 
-        await Assert.That(q.LocalityBias).IsTrue();
+        await Assert.That(q.LocalityMode).IsEqualTo(PriorityQueueLocalityMode.Enabled);
+        await Assert.That(q.IsLocalityActive).IsTrue();
+        await Assert.That(q.HasTopArena).IsTrue();
 
         const int total = 4096;
         Parallel.For(0, 8, workerId =>
@@ -66,6 +68,135 @@ public sealed class LocalityAndSessionTests
     }
 
     [Test]
+    public async Task ConcurrencyLevelSizing_ComputesFourXPowerOfTwoAndRejectsConflictWithStripeCount()
+    {
+        var q4 = ConcurrentPriorityQueue<int, int>.Create(new() { ConcurrencyLevel = 4 });
+        await Assert.That(q4.StripeCount).IsEqualTo(16);
+        await Assert.That(q4.BufferCapacity).IsEqualTo(8);
+        await Assert.That(q4.LocalityMode).IsEqualTo(PriorityQueueLocalityMode.Auto);
+        await Assert.That(q4.StripeAllocation).IsEqualTo(PriorityQueueStripeAllocation.Eager);
+
+        var q6 = ConcurrentPriorityQueue<int, int>.Create(new() { ConcurrencyLevel = 6 });
+        await Assert.That(q6.StripeCount).IsEqualTo(32);
+
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            ConcurrencyLevel = 4,
+            StripeCount = 16,
+        })).Throws<ArgumentException>();
+
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { ConcurrencyLevel = 0 }))
+            .Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task LocalityModeAuto_ActivatesForMultiClusterAndDecaysForSingleClusterAndClear()
+    {
+        var q = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            StripeCount = 32,
+            LocalityMode = PriorityQueueLocalityMode.Auto,
+        });
+
+        await Assert.That(q.IsLocalityActive).IsFalse();
+
+        q.ObserveProducerClusterForTest(clusterIndex: 0, opCounter: 1);
+        await Assert.That(q.IsLocalityActive).IsFalse();
+
+        q.ObserveProducerClusterForTest(clusterIndex: 1, opCounter: 2);
+        await Assert.That(q.IsLocalityActive).IsTrue();
+
+        q.ObserveProducerClusterForTest(clusterIndex: 0, opCounter: 4096);
+        await Assert.That(q.IsLocalityActive).IsTrue();
+
+        q.ObserveProducerClusterForTest(clusterIndex: 0, opCounter: 8192);
+        await Assert.That(q.IsLocalityActive).IsFalse();
+
+        q.ObserveProducerClusterForTest(clusterIndex: 2, opCounter: 8193);
+        await Assert.That(q.IsLocalityActive).IsTrue();
+
+        q.Clear();
+        await Assert.That(q.IsLocalityActive).IsFalse();
+    }
+
+    [Test]
+    public async Task ReferenceTypePayload_UsesIndirectStorageAndReleasesReferencesOnPop()
+    {
+        var q = ConcurrentPriorityQueue<object, long>.Create(new() { StripeCount = 4 });
+        await Assert.That(q.UsesIndirectPayload).IsTrue();
+
+        var intQueue = ConcurrentPriorityQueue<int, long>.Create(new() { StripeCount = 4 });
+        await Assert.That(intQueue.UsesIndirectPayload).IsFalse();
+
+        WeakReference weak = EnqueueAndPopObject(q);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        await Assert.That(weak.IsAlive).IsFalse();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference EnqueueAndPopObject(ConcurrentPriorityQueue<object, long> q)
+    {
+        var obj = new object();
+        var weak = new WeakReference(obj);
+        q.Enqueue(obj, 1L);
+        q.TryDequeue(out _, out _);
+        return weak;
+    }
+
+    [Test]
+    public async Task WorkerSession_BatchStickyBoundedAndLazyPaths_ConserveAllItems()
+    {
+        var stickyLocal = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            StripeCount = 16,
+            Stickiness = 4,
+            LocalityMode = PriorityQueueLocalityMode.Enabled,
+            Capacity = 128,
+        });
+        var session = stickyLocal.CreateSession();
+        var batch = new (int, int)[64];
+        for (int i = 0; i < batch.Length; i++)
+        {
+            batch[i] = (i, 64 - i);
+        }
+
+        session.EnqueueRange(batch);
+        await Assert.That(stickyLocal.Count).IsEqualTo(64);
+        var drained = new (int, int)[64];
+        int totalPopped = 0;
+        while (totalPopped < 64)
+        {
+            int n = session.TryDequeueRange(drained.AsSpan(totalPopped));
+            await Assert.That(n).IsGreaterThan(0);
+            totalPopped += n;
+        }
+
+        await Assert.That(stickyLocal.IsEmpty).IsTrue();
+
+        var lazy = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            StripeCount = 16,
+            StripeAllocation = PriorityQueueStripeAllocation.Lazy,
+        });
+        await Assert.That(lazy.HasTopArena).IsFalse();
+        var lazySession = lazy.CreateSession();
+        for (int i = 0; i < 100; i++)
+        {
+            lazySession.Enqueue(i, i);
+        }
+
+        int lazyCount = 0;
+        while (lazySession.TryDequeue(out _, out _))
+        {
+            lazyCount++;
+        }
+
+        await Assert.That(lazyCount).IsEqualTo(100);
+    }
+
+    [Test]
     public async Task DefaultUninitializedWorkerSession_ThrowsInvalidOperationException()
     {
         ConcurrentPriorityQueue<int, int>.WorkerSession uninit = default;
@@ -76,7 +207,7 @@ public sealed class LocalityAndSessionTests
     [Test]
     public async Task InternalTrustedRankKeepsZeroAllocationBufferedFastPath()
     {
-        var queue = ConcurrentPriorityQueue<int, TrustedRank>.Create(new() { SubQueueCount = 1, BufferCapacity = 16 });
+        var queue = ConcurrentPriorityQueue<int, TrustedRank>.Create(new() { StripeCount = 1, BufferCapacity = 16 });
         for (int i = 0; i < 256; i++)
         {
             queue.Enqueue(i, new TrustedRank(i));
@@ -102,7 +233,7 @@ public sealed class LocalityAndSessionTests
     [Test]
     public async Task MarkedComparerFailureLeavesHeapIntact()
     {
-        var q = ConcurrentPriorityQueue<int, MarkedRank>.Create(new() { SubQueueCount = 1, BufferCapacity = 0 });
+        var q = ConcurrentPriorityQueue<int, MarkedRank>.Create(new() { StripeCount = 1, BufferCapacity = 0 });
         for (int i = 0; i < 21; i++)
         {
             q.Enqueue(i, new MarkedRank(i, i));
@@ -122,7 +253,7 @@ public sealed class LocalityAndSessionTests
             seen = queue?.ToArray().Length ?? 0;
             return a.CompareTo(b);
         });
-        queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, Comparer = comparer });
+        queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Comparer = comparer });
         queue.Enqueue(1, 1);
         await Task.Run(() => queue.Enqueue(2, 2)).WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(seen).IsEqualTo(1);

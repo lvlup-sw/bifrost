@@ -238,7 +238,7 @@ public class RankErrorTests
     /// <returns>The true rank of every popped element, in the order popped.</returns>
     private static int[] DrainAndMeasureRanks(int subQueueCount, int stickiness)
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount, boundedCapacity: -1, comparer: null, stickiness: stickiness);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = subQueueCount, Stickiness = stickiness, BufferCapacity = 0 });
         int[] priorities = Enumerable.Range(0, Population).ToArray();
         Shuffle(priorities, ShuffleSeed);
         var presence = new BinaryIndexedTree(Population);
