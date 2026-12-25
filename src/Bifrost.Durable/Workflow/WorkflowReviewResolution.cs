@@ -221,6 +221,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         var planned = plan.Transition!;
+        await EnsureKernelActivationRecordedAsync(transactions.DataSource, schema, target.Manifest, cancellationToken);
         string pool = planned.TargetPool ?? ResolveDefaultKernelPool(transactions, activations, targetRun);
         var result = await ControlKernelFor(transactions.DataSource, schema, pool).MigrateRunAsync(
             new WorkflowKernel.RunMigration

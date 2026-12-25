@@ -43,16 +43,17 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
         string dbSource = $"bifrost_srvs_{Guid.NewGuid():N}"[..31];
         string dbTarget = $"bifrost_srvt_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbSource, ct);
-        await CreateDatabaseAsync(baseConn, dbTarget, ct);
-
-        var dsSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbSource }.ConnectionString);
-        var dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
-
+        NpgsqlDataSource? dsSource = null;
+        NpgsqlDataSource? dsTarget = null;
         WebApplication? appA = null;
         WebApplication? appB = null;
         try
         {
+            await CreateDatabaseAsync(baseConn, dbSource, ct);
+            await CreateDatabaseAsync(baseConn, dbTarget, ct);
+            dsSource = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbSource }.ConnectionString);
+            dsTarget = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConn) { Database = dbTarget }.ConnectionString);
+
             foreach (NpgsqlDataSource ds in new[] { dsSource, dsTarget })
             {
                 await using var conn = await ds.OpenConnectionAsync(ct);
@@ -64,11 +65,13 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
             await CrossDomainRelayAndEpochRouting.InitializeBucketAsync(dsSource, "bucket-http-1", "cell-a", ct);
 
-            appB = await StartServerAsync(dsTarget, dsSource, "cell-b", null, ct);
+            byte[] sharedAuth = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+
+            appB = await StartServerAsync(dsTarget, dsSource, "cell-b", null, sharedAuth, ct);
             Uri uriB = new(appB.Urls.First());
 
             var endpoints = new Dictionary<string, string>(StringComparer.Ordinal) { ["cell-b"] = uriB.ToString() };
-            appA = await StartServerAsync(dsSource, dsSource, "cell-a", endpoints, ct);
+            appA = await StartServerAsync(dsSource, dsSource, "cell-a", endpoints, sharedAuth, ct);
             Uri uriA = new(appA.Urls.First());
 
             using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true };
@@ -77,7 +80,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 DefaultRequestVersion = HttpVersion.Version20,
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
-            var relay = new CrossDomainHttpRelayClient(http);
+            var relay = new CrossDomainHttpRelayClient(http, sharedAuth);
 
             Guid runId = Guid.CreateVersion7();
             Guid visitId = Guid.CreateVersion7();
@@ -87,6 +90,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
             CrossDomainInvocationHttpRequest inv = await CrossDomainRelayAndEpochRouting.BeginCrossDomainInvocationAsync(
                 dsSource, "domain-a", "domain-b", runId, visitId, 1, contractDigest, reqJson, ct);
+
+            using (HttpResponseMessage unsignedInv = await http.PostAsJsonAsync(new Uri(uriB, CrossDomainRelayAndEpochRouting.InvocationsRoute), inv, ct))
+            {
+                await Assert.That(unsignedInv.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+            }
 
             (HttpStatusCode s1, CrossDomainInvocationHttpResponse b1) = await relay.RelayInvocationAsync(uriB, inv, ct: ct);
             (HttpStatusCode s2, CrossDomainInvocationHttpResponse b2) = await relay.RelayInvocationAsync(uriB, inv, ct: ct);
@@ -105,6 +113,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
             CrossDomainReplyHttpRequest reply = await CrossDomainRelayAndEpochRouting.CompleteCrossDomainInvocationAsync(
                 dsTarget, inv.InvocationId, repJson, ct);
+
+            using (HttpResponseMessage unsignedReply = await http.PostAsJsonAsync(new Uri(uriA, CrossDomainRelayAndEpochRouting.RepliesRoute), reply, ct))
+            {
+                await Assert.That(unsignedReply.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+            }
 
             (HttpStatusCode r1, CrossDomainReplyHttpResponse rb1) = await relay.RelayReplyAsync(uriA, reply, ct: ct);
             (HttpStatusCode r2, CrossDomainReplyHttpResponse rb2) = await relay.RelayReplyAsync(uriA, reply, ct: ct);
@@ -200,8 +213,16 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await appB.DisposeAsync();
             }
 
-            await dsSource.DisposeAsync();
-            await dsTarget.DisposeAsync();
+            if (dsSource is not null)
+            {
+                await dsSource.DisposeAsync();
+            }
+
+            if (dsTarget is not null)
+            {
+                await dsTarget.DisposeAsync();
+            }
+
             await DropDatabaseAsync(baseConn, dbSource);
             await DropDatabaseAsync(baseConn, dbTarget);
         }
@@ -217,13 +238,15 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         }
 
         string dbName = $"bifrost_r14def_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbName, ct);
-        string connStr = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
-        var ds = NpgsqlDataSource.Create(connStr);
+        NpgsqlDataSource? ds = null;
         WebApplication? app = null;
 
         try
         {
+            await CreateDatabaseAsync(baseConn, dbName, ct);
+            string connStr = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbName }.ConnectionString;
+            ds = NpgsqlDataSource.Create(connStr);
+
             await using (var conn = await ds.OpenConnectionAsync(ct))
             await using (var tx = await conn.BeginTransactionAsync(ct))
             {
@@ -270,6 +293,12 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 DefaultRequestVersion = HttpVersion.Version20,
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
+
+            await Assert.That(
+                CrossDomainHttpRelayClient.CombineEndpointUri(
+                    new Uri("https://gateway.internal/cell-subpath/"),
+                    CrossDomainRelayAndEpochRouting.InvocationsRoute).ToString())
+                .IsEqualTo("https://gateway.internal/cell-subpath/bifrost/v1/domains/invocations");
 
             using HttpResponseMessage dirResp = await client.GetAsync("/bifrost/v1/buckets/bucket-default-1/directory", ct);
             await Assert.That(dirResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -318,6 +347,33 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             var (invStatus, _) = await relayClient.RelayInvocationAsync(client.BaseAddress!, invDto, maxAttempts: 1, ct);
             await Assert.That(invStatus).IsEqualTo(HttpStatusCode.OK);
 
+            var replyDto = await CrossDomainRelayAndEpochRouting.CompleteCrossDomainInvocationAsync(
+                ds,
+                invDto.InvocationId,
+                "{\"reply\":1}",
+                ct);
+            using HttpResponseMessage unauthReplyResp = await client.PostAsJsonAsync(CrossDomainRelayAndEpochRouting.RepliesRoute, replyDto, ct);
+            await Assert.That(unauthReplyResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+            var (replyStatus, _) = await relayClient.RelayReplyAsync(client.BaseAddress!, replyDto, maxAttempts: 1, ct);
+            await Assert.That(replyStatus).IsEqualTo(HttpStatusCode.OK);
+
+            byte[] derivedEscrowKey = System.Security.Cryptography.HMACSHA256.HashData(sharedKey, "bifrost-escrow-auth-v1"u8);
+            Guid tid = Guid.CreateVersion7();
+            using HttpResponseMessage badMacCredit = await client.PostAsJsonAsync(
+                CrossDomainRelayAndEpochRouting.EscrowCreditRoute,
+                new EscrowCreditHttpRequest(tid, "default", "u-bad", "cell-beta", "cell-alpha", 1, Convert.ToBase64String(new byte[32])),
+                ct);
+            await Assert.That(badMacCredit.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+            string wrongTargetMac = CrossDomainRelayAndEpochRouting.SignEscrowCertificateBase64(
+                derivedEscrowKey, tid, "default", "u-wrong", "cell-beta", "cell-other", 1);
+            using HttpResponseMessage wrongTargetCredit = await client.PostAsJsonAsync(
+                CrossDomainRelayAndEpochRouting.EscrowCreditRoute,
+                new EscrowCreditHttpRequest(tid, "default", "u-wrong", "cell-beta", "cell-other", 1, wrongTargetMac),
+                ct);
+            await Assert.That(wrongTargetCredit.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+
             using HttpResponseMessage auditResp = await client.GetAsync("/bifrost/v1/escrow/audit/default", ct);
             await Assert.That(auditResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         }
@@ -328,7 +384,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await app.DisposeAsync();
             }
 
-            await ds.DisposeAsync();
+            if (ds is not null)
+            {
+                await ds.DisposeAsync();
+            }
+
             await DropDatabaseAsync(baseConn, dbName);
         }
     }
@@ -344,19 +404,20 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
         string dbDomA = $"bifrost_xdoma_{Guid.NewGuid():N}"[..31];
         string dbDomB = $"bifrost_xdomb_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbDomA, ct);
-        await CreateDatabaseAsync(baseConn, dbDomB, ct);
-
-        string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomA }.ConnectionString;
-        string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomB }.ConnectionString;
-        var dsA = NpgsqlDataSource.Create(connA);
-        var dsB = NpgsqlDataSource.Create(connB);
-
+        NpgsqlDataSource? dsA = null;
+        NpgsqlDataSource? dsB = null;
         WebApplication? appA = null;
         WebApplication? appB = null;
         WebApplication? workerB = null;
         try
         {
+            await CreateDatabaseAsync(baseConn, dbDomA, ct);
+            await CreateDatabaseAsync(baseConn, dbDomB, ct);
+            string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomA }.ConnectionString;
+            string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbDomB }.ConnectionString;
+            dsA = NpgsqlDataSource.Create(connA);
+            dsB = NpgsqlDataSource.Create(connB);
+
             foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
             {
                 await using var conn = await ds.OpenConnectionAsync(ct);
@@ -368,7 +429,6 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             }
 
             byte[] sharedKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
-            BifrostServerOptions? optsA = null;
             BifrostServerOptions? optsB = null;
             appB = await StartFullBifrostServerAsync(connB, opts =>
             {
@@ -389,7 +449,6 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 opts.CellId = "cell-a";
                 opts.R14RelayPollInterval = TimeSpan.FromMilliseconds(25);
                 opts.PeerDomainEndpoints["domain-b"] = uriB;
-                optsA = opts;
             }, ct);
             Uri uriA = new(appA.Urls.First());
             optsB!.PeerDomainEndpoints["domain-a"] = uriA;
@@ -472,8 +531,16 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await appB.DisposeAsync();
             }
 
-            await dsA.DisposeAsync();
-            await dsB.DisposeAsync();
+            if (dsA is not null)
+            {
+                await dsA.DisposeAsync();
+            }
+
+            if (dsB is not null)
+            {
+                await dsB.DisposeAsync();
+            }
+
             await DropDatabaseAsync(baseConn, dbDomA);
             await DropDatabaseAsync(baseConn, dbDomB);
         }
@@ -490,18 +557,19 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
         string dbCellA = $"bifrost_esca_{Guid.NewGuid():N}"[..31];
         string dbCellB = $"bifrost_escb_{Guid.NewGuid():N}"[..31];
-        await CreateDatabaseAsync(baseConn, dbCellA, ct);
-        await CreateDatabaseAsync(baseConn, dbCellB, ct);
-
-        string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellA }.ConnectionString;
-        string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellB }.ConnectionString;
-        var dsA = NpgsqlDataSource.Create(connA);
-        var dsB = NpgsqlDataSource.Create(connB);
-
+        NpgsqlDataSource? dsA = null;
+        NpgsqlDataSource? dsB = null;
         WebApplication? appA = null;
         WebApplication? appB = null;
         try
         {
+            await CreateDatabaseAsync(baseConn, dbCellA, ct);
+            await CreateDatabaseAsync(baseConn, dbCellB, ct);
+            string connA = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellA }.ConnectionString;
+            string connB = new NpgsqlConnectionStringBuilder(baseConn) { Database = dbCellB }.ConnectionString;
+            dsA = NpgsqlDataSource.Create(connA);
+            dsB = NpgsqlDataSource.Create(connB);
+
             foreach (NpgsqlDataSource ds in new[] { dsA, dsB })
             {
                 await using var conn = await ds.OpenConnectionAsync(ct);
@@ -599,8 +667,16 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 await appB.DisposeAsync();
             }
 
-            await dsA.DisposeAsync();
-            await dsB.DisposeAsync();
+            if (dsA is not null)
+            {
+                await dsA.DisposeAsync();
+            }
+
+            if (dsB is not null)
+            {
+                await dsB.DisposeAsync();
+            }
+
             await DropDatabaseAsync(baseConn, dbCellA);
             await DropDatabaseAsync(baseConn, dbCellB);
         }
@@ -626,9 +702,17 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             configure(opts);
         });
         WebApplication app = builder.Build();
-        app.MapBifrostServer();
-        await app.StartAsync(ct);
-        return app;
+        try
+        {
+            app.MapBifrostServer();
+            await app.StartAsync(ct);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<WebApplication> StartTwoStepWorkerAsync(Uri serverBaseUri, CancellationToken ct)
@@ -737,9 +821,17 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                     });
             });
         WebApplication app = builder.Build();
-        app.MapBifrostHandlerSdk();
-        await app.StartAsync(ct);
-        return app;
+        try
+        {
+            app.MapBifrostHandlerSdk();
+            await app.StartAsync(ct);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     private static HttpClient CreateHttp2TenantClient(Uri baseUri, string tenant)
@@ -798,6 +890,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         NpgsqlDataSource controlDb,
         string localCellId,
         IReadOnlyDictionary<string, string>? cellEndpoints,
+        byte[] authSigningKey,
         CancellationToken ct)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
@@ -806,11 +899,19 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             options.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         });
         WebApplication app = builder.Build();
-        app.UseBucketEpochRouting(controlDb, localCellId, cellEndpoints);
-        app.MapCrossDomainRelayEndpoints(workflowDb);
-        app.MapGet("/bucket-probe", () => Results.Ok(new { cell = localCellId }));
-        await app.StartAsync(ct);
-        return app;
+        try
+        {
+            app.UseBucketEpochRouting(controlDb, localCellId, cellEndpoints);
+            app.MapCrossDomainRelayEndpoints(workflowDb, authSigningKey);
+            app.MapGet("/bucket-probe", () => Results.Ok(new { cell = localCellId }));
+            await app.StartAsync(ct);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task CreateDatabaseAsync(string baseConn, string dbName, CancellationToken ct)

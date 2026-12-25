@@ -132,9 +132,9 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000005_KernelSignalsAndApprovals", "9edfae093eb99d332b3f588901bd5e38f43fbbcb6b5a0461b8f9f7fd743f8735"),
                 ("20261204000006_KernelCompositionAndCompensation", "69d56e37ca52197f0976aaf4f973fc1ecab5facf3700dddd269915ec0583ba2a"),
                 ("20261204000007_KernelEmissionAndDeliveryReceipts", "3765928a7e5c963ac5a79efb1e341a777462f450f1233c40d11acfb542b46a0a"),
-                ("20261217000008_PortableWorkflows", "e25e84d1889c89aaa1cf6adb3099ef2e9fe398386408a88ea16f00ec8fc1e2d3"),
-                ("20261222000009_AdaptiveLaneCursor", "82eb0b4e01bd43f9a0d7671ee9008350b0019319d470840e9ab65af2b1f06971"),
-                ("20261222000010_CrossDomainInvocations", "8385b180e55ba87a16fcc1d867c733d306b34d752354f5648d667f86516a01d0"),
+                ("20261217000008_PortableWorkflows", "6c9dfc3cb9d32186824dc3445237755e565e920a55e03f0da6042efecb68dcd3"),
+                ("20261222000009_AdaptiveLaneCursor", "1dc9c2af152aac5d8e97fb2b774dc5ebe32f3c57d7aabbd6bdb90f2128650e5a"),
+                ("20261222000010_CrossDomainInvocations", "0f5223a53a159a6ae6c66c0668723851f17e7d341478e85d298badb397406f40"),
             ]),
         _ => throw new ArgumentException("Unknown schema store.", nameof(store)),
     };

@@ -252,8 +252,13 @@ public sealed partial class ServerDeploymentRegistryTests
     private static readonly string[] PortableLaneFunctions =
     [
         "advance_leases_v2(",
+        "commit_lane_batch_v1(",
+        "hand_off_lease_compact_v1(",
+        "hand_off_lease_v1(",
         "hand_off_lease_v2(",
+        "hand_off_v1(",
         "hand_off_v2(",
+        "finish_carriers_v1(",
         "finish_carriers_v2(",
         "claim_queued_leases_v2(",
         "hand_off_cross_pool_v1(",
@@ -615,9 +620,26 @@ public sealed partial class ServerDeploymentRegistryTests
 
         await ExecuteAlertSetupAsync(
             connection,
+            "INSERT INTO bifrost_server.workflow_run (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, current_node, format) VALUES ($1, 'portable-flow', 1, 'alert-queue', $2, 'dep-portable-alert', 'sha256:alert', 1, 0, 'Running', 'add', 0)",
+            PortableTenant,
+            Guid.NewGuid());
+        await ExecuteAlertSetupAsync(
+            connection,
             "INSERT INTO bifrost_server.workflow_queue (pool, tenant, workflow_name, workflow_version, scope, invocation_id, queued_at) VALUES ('main', $1, 'portable-flow', 1, 'alert-queue', $2, clock_timestamp() - interval '10 minutes')",
             PortableTenant,
             Guid.NewGuid());
+        await Assert.That(await AlertFiresAsync(connection, rules["WorkflowQueueAge"])).IsTrue();
+
+        await ExecuteAlertSetupAsync(
+            connection,
+            "UPDATE bifrost_server.workflow_run SET status = 'Paused' WHERE tenant = $1 AND scope = 'alert-queue'",
+            PortableTenant);
+        await Assert.That(await AlertFiresAsync(connection, rules["WorkflowQueueAge"])).IsFalse();
+
+        await ExecuteAlertSetupAsync(
+            connection,
+            "UPDATE bifrost_server.workflow_run SET status = 'Running' WHERE tenant = $1 AND scope = 'alert-queue'",
+            PortableTenant);
         await Assert.That(await AlertFiresAsync(connection, rules["WorkflowQueueAge"])).IsTrue();
 
         await ExecuteAlertSetupAsync(
@@ -636,6 +658,19 @@ public sealed partial class ServerDeploymentRegistryTests
             connection,
             "UPDATE bifrost_server.workflow_run SET status = 'Waiting' WHERE tenant = $1 AND scope = 'alert-gate'",
             PortableTenant);
+        await Assert.That(await AlertFiresAsync(connection, rules["OverdueTimers"])).IsTrue();
+
+        await ExecuteAlertSetupAsync(
+            connection,
+            "UPDATE bifrost_server.workflow_approval SET timeout_at = clock_timestamp() + interval '10 minutes' WHERE tenant = $1 AND scope = 'alert-gate' AND status = 'Pending'",
+            PortableTenant);
+        await Assert.That(await AlertFiresAsync(connection, rules["OverdueTimers"])).IsFalse();
+
+        await ExecuteAlertSetupAsync(
+            connection,
+            "INSERT INTO bifrost_server.workflow_signal_cursor (cursor_id, tenant, workflow_name, workflow_version, scope, generation, revision, node_key, signal_name, payload_schema, opened_at, timeout_at, status) VALUES ($2, $1, 'portable-flow', 1, 'alert-gate', 1, (SELECT revision FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'alert-gate'), 'gate', 'sig', 'alert.v1', clock_timestamp() - interval '15 minutes', clock_timestamp() - interval '10 minutes', 'Pending')",
+            PortableTenant,
+            Guid.NewGuid());
         await Assert.That(await AlertFiresAsync(connection, rules["OverdueTimers"])).IsTrue();
 
         await ExecuteAlertSetupAsync(

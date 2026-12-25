@@ -660,6 +660,30 @@ public static class BifrostHandlerSdkRegistration
                     $"TransportVerificationKeys entry '{keyId}' needs a valid key id and a key of at least 32 bytes.");
             }
         }
+
+        if (options.TransportVerificationKeys.Count > 0)
+        {
+            if (options.TransportSigningKey.IsEmpty)
+            {
+                throw new InvalidOperationException(
+                    "TransportVerificationKeys requires TransportSigningKey to be configured.");
+            }
+
+            if (string.IsNullOrWhiteSpace(options.TransportSigningKeyId))
+            {
+                throw new InvalidOperationException(
+                    "TransportVerificationKeys requires TransportSigningKeyId to distinguish the active signing key.");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.TransportSigningKeyId) &&
+            !options.TransportSigningKey.IsEmpty &&
+            options.TransportVerificationKeys.TryGetValue(options.TransportSigningKeyId, out var duplicateKey) &&
+            !duplicateKey.Span.SequenceEqual(options.TransportSigningKey.Span))
+        {
+            throw new InvalidOperationException(
+                $"TransportVerificationKeys entry '{options.TransportSigningKeyId}' conflicts with TransportSigningKey.");
+        }
     }
 
     /// <summary>
@@ -742,10 +766,20 @@ public static class BifrostHandlerSdkRegistration
                 }
             }
 
-            var request = metered
-                ? await JsonSerializer.DeserializeAsync(http.Request.Body, SdkWireJson.StepExecuteRequestV1, http.RequestAborted)
-                : await ReadStepExecuteRequestAsync(http, http.RequestAborted);
-            if (request is null)
+            StepExecuteRequestV1? request;
+            try
+            {
+                request = metered
+                    ? await JsonSerializer.DeserializeAsync(http.Request.Body, SdkWireJson.StepExecuteRequestV1, http.RequestAborted)
+                    : await ReadStepExecuteRequestAsync(http, http.RequestAborted);
+            }
+            catch (JsonException)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (request is null || string.IsNullOrWhiteSpace(request.JobName) || request.JobVersion < 1)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
                 return;
@@ -1009,7 +1043,7 @@ public static class BifrostHandlerSdkRegistration
                 "bifrost.sdk.bindings.evaluate");
 
             var batch = await ReadBindingBatchRequestAsync(http, http.RequestAborted);
-            if (batch is null)
+            if (batch is null || batch.Items is null)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
                 return;
@@ -1821,11 +1855,24 @@ public static class BifrostHandlerSdkRegistration
         if (options.ServerHttpMessageHandlerFactory is not null)
         {
             handler = options.ServerHttpMessageHandlerFactory();
+            for (HttpMessageHandler? current = handler; current is not null; current = (current as DelegatingHandler)?.InnerHandler)
+            {
+                switch (current)
+                {
+                    case SocketsHttpHandler { AllowAutoRedirect: true } custom:
+                        custom.AllowAutoRedirect = false;
+                        break;
+                    case HttpClientHandler { AllowAutoRedirect: true } custom:
+                        custom.AllowAutoRedirect = false;
+                        break;
+                }
+            }
         }
         else
         {
             var sockets = new SocketsHttpHandler
             {
+                AllowAutoRedirect = false,
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
             };
@@ -2340,48 +2387,55 @@ public static class BifrostHandlerSdkRegistration
         HttpContext http,
         CancellationToken cancellationToken)
     {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
+        try
         {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
+            PipeReader reader = http.Request.BodyReader;
+            while (true)
             {
-                if (buffer.IsEmpty)
+                ReadResult read = await reader.ReadAsync(cancellationToken);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (read.IsCompleted)
                 {
-                    reader.AdvanceTo(buffer.End);
-                    return null;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
+                    if (buffer.IsEmpty)
                     {
-                        try
+                        reader.AdvanceTo(buffer.End);
+                        return null;
+                    }
+
+                    if (buffer.IsSingleSegment)
+                    {
+                        ReadOnlySpan<byte> span = buffer.FirstSpan;
+                        if (!span.StartsWith(Utf8Bom))
                         {
-                            return TryReadFastStepExecuteRequest(span, out var fast)
-                                ? fast
-                                : JsonSerializer.Deserialize(span, SdkWireJson.StepExecuteRequestV1);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
+                            try
+                            {
+                                return TryReadFastStepExecuteRequest(span, out var fast)
+                                    ? fast
+                                    : JsonSerializer.Deserialize(span, SdkWireJson.StepExecuteRequestV1);
+                            }
+                            finally
+                            {
+                                reader.AdvanceTo(buffer.End);
+                            }
                         }
                     }
+
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
                 }
 
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
-            }
+                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+                {
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
+                }
 
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
+                reader.AdvanceTo(buffer.Start, buffer.End);
             }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -2389,48 +2443,55 @@ public static class BifrostHandlerSdkRegistration
         HttpContext http,
         CancellationToken cancellationToken)
     {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
+        try
         {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
+            PipeReader reader = http.Request.BodyReader;
+            while (true)
             {
-                if (buffer.IsEmpty)
+                ReadResult read = await reader.ReadAsync(cancellationToken);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (read.IsCompleted)
                 {
-                    reader.AdvanceTo(buffer.End);
-                    return null;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
+                    if (buffer.IsEmpty)
                     {
-                        try
+                        reader.AdvanceTo(buffer.End);
+                        return null;
+                    }
+
+                    if (buffer.IsSingleSegment)
+                    {
+                        ReadOnlySpan<byte> span = buffer.FirstSpan;
+                        if (!span.StartsWith(Utf8Bom))
                         {
-                            return TryReadFastBindingBatchRequest(span, out var fast)
-                                ? fast
-                                : JsonSerializer.Deserialize(span, SdkWireJson.BindingEvaluateBatchRequestV1);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
+                            try
+                            {
+                                return TryReadFastBindingBatchRequest(span, out var fast)
+                                    ? fast
+                                    : JsonSerializer.Deserialize(span, SdkWireJson.BindingEvaluateBatchRequestV1);
+                            }
+                            finally
+                            {
+                                reader.AdvanceTo(buffer.End);
+                            }
                         }
                     }
+
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
                 }
 
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
-            }
+                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+                {
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
+                }
 
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
+                reader.AdvanceTo(buffer.Start, buffer.End);
             }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -3299,46 +3360,53 @@ public static class BifrostHandlerSdkRegistration
         JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
+        try
         {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
+            PipeReader reader = http.Request.BodyReader;
+            while (true)
             {
-                if (buffer.IsEmpty)
+                ReadResult read = await reader.ReadAsync(cancellationToken);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (read.IsCompleted)
                 {
-                    reader.AdvanceTo(buffer.End);
-                    return default;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
+                    if (buffer.IsEmpty)
                     {
-                        try
+                        reader.AdvanceTo(buffer.End);
+                        return default;
+                    }
+
+                    if (buffer.IsSingleSegment)
+                    {
+                        ReadOnlySpan<byte> span = buffer.FirstSpan;
+                        if (!span.StartsWith(Utf8Bom))
                         {
-                            return JsonSerializer.Deserialize(span, typeInfo);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
+                            try
+                            {
+                                return JsonSerializer.Deserialize(span, typeInfo);
+                            }
+                            finally
+                            {
+                                reader.AdvanceTo(buffer.End);
+                            }
                         }
                     }
+
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
                 }
 
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
-            }
+                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+                {
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
+                }
 
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
+                reader.AdvanceTo(buffer.Start, buffer.End);
             }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+        catch (JsonException)
+        {
+            return default;
         }
     }
 
@@ -3347,32 +3415,39 @@ public static class BifrostHandlerSdkRegistration
         JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        Stream rawStream = reader.AsStream();
-        byte[] prefix = new byte[3];
-        int totalRead = 0;
-        while (totalRead < 3)
+        try
         {
-            int n = await rawStream.ReadAsync(prefix.AsMemory(totalRead, 3 - totalRead), cancellationToken);
-            if (n == 0)
+            Stream rawStream = reader.AsStream();
+            byte[] prefix = new byte[3];
+            int totalRead = 0;
+            while (totalRead < 3)
             {
-                break;
+                int n = await rawStream.ReadAsync(prefix.AsMemory(totalRead, 3 - totalRead), cancellationToken);
+                if (n == 0)
+                {
+                    break;
+                }
+
+                totalRead += n;
             }
 
-            totalRead += n;
-        }
+            if (totalRead == 0)
+            {
+                return default;
+            }
 
-        if (totalRead == 0)
+            if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
+            {
+                return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
+            }
+
+            await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
+            return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
+        }
+        catch (JsonException)
         {
             return default;
         }
-
-        if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
-        {
-            return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
-        }
-
-        await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
-        return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
     }
 
     private sealed class PrefixedReadStream(byte[] prefix, int prefixLength, Stream inner) : Stream
