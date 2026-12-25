@@ -222,7 +222,7 @@ public sealed partial class ServerWorkflowRuntime
     /// lease. The run row and the wait then commit together with the other writes of that transaction.
     /// </summary>
     /// <returns>The deadline of the new visit, or null.</returns>
-    private async ValueTask<DateTimeOffset?> RegisterWaitInTransactionAsync(
+    private ValueTask<DateTimeOffset?> RegisterWaitInTransactionAsync(
         NpgsqlTransaction transaction,
         string tenant,
         string workflowName,
@@ -234,48 +234,21 @@ public sealed partial class ServerWorkflowRuntime
         string nodeKey,
         string stateJson,
         string loopsJson,
-        CancellationToken cancellationToken)
-    {
-        await using var cmd = new NpgsqlCommand(WorkflowKernel.RegisterWaitCallSql, transaction.Connection, transaction);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, string.Empty);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, tenant);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, workflowName);
-        AddWaitScalar(cmd, NpgsqlDbType.Integer, workflowVersion);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, scope);
-        AddWaitScalar(cmd, NpgsqlDbType.Bigint, generation);
-        AddWaitScalar(cmd, NpgsqlDbType.Integer, revision);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Smallint, wait.Kind);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, wait.Visit.Value);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, nodeKey);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, stateJson);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, loopsJson);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, string.Empty);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, this.options.DefaultPool);
-        AddWaitScalar(cmd, NpgsqlDbType.Interval, wait.Deadline?.Delay);
-        AddWaitScalar(cmd, NpgsqlDbType.TimestampTz, wait.Deadline?.Instant?.ToUniversalTime());
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, wait.WakeToken?.Value);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.SignalName);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.PayloadSchema);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.RequiredGrant);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, wait.Prompt);
-        AddWaitScalar(cmd, NpgsqlDbType.Boolean, true);
-        AddWaitScalar(cmd, NpgsqlDbType.Boolean, true);
-        new WorkflowKernel.KernelSideArrays().AddTo(cmd);
-        AddWaitScalar(cmd, NpgsqlDbType.Text, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Bigint, null);
-        AddWaitScalar(cmd, NpgsqlDbType.Uuid, null);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || reader.GetInt16(0) != (short)WorkflowKernel.WaitInputCode.Applied)
-        {
-            throw new WorkflowOperatorConflictException(
-                $"The wait of workflow run '{workflowName}@{workflowVersion}/{scope}' at node '{nodeKey}' was not registered, because the run moved.");
-        }
-
-        return await reader.IsDBNullAsync(3, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
-    }
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.RegisterWaitInTransactionAsync(
+            transaction,
+            this.options.DefaultPool,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            generation,
+            revision,
+            wait,
+            nodeKey,
+            stateJson,
+            loopsJson,
+            cancellationToken);
 
     /// <summary>
     /// Gives a run that an operator verb moved to a new generation its wait, inside the transaction of the verb. With
@@ -284,7 +257,7 @@ public sealed partial class ServerWorkflowRuntime
     /// without the flag, the visits of the old generation close and the wait is registered again.
     /// </summary>
     /// <returns>The deadline of the visit, or null.</returns>
-    private async ValueTask<DateTimeOffset?> RebindOrRegisterWaitInTransactionAsync(
+    private ValueTask<DateTimeOffset?> RebindOrRegisterWaitInTransactionAsync(
         NpgsqlTransaction transaction,
         string tenant,
         string workflowName,
@@ -299,88 +272,24 @@ public sealed partial class ServerWorkflowRuntime
         WorkflowKernel.WaitTarget freshWait,
         string stateJson,
         string loopsJson,
-        CancellationToken cancellationToken)
-    {
-        if (keepOpenVisit)
-        {
-            long rebound;
-            DateTimeOffset? due;
-            await using (var rebind = new NpgsqlCommand(
-                """
-                WITH approvals AS (
-                    UPDATE bifrost_server.workflow_approval SET generation = $7, revision = $8
-                    WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-                      AND generation = $5 AND node_key = $6 AND status = 'Pending'
-                    RETURNING timeout_at AS due
-                ), signals AS (
-                    UPDATE bifrost_server.workflow_signal_cursor SET generation = $7, revision = $8
-                    WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-                      AND generation = $5 AND node_key = $6 AND status = 'Pending'
-                    RETURNING timeout_at AS due
-                ), timers AS (
-                    UPDATE bifrost_server.workflow_timer SET generation = $7, revision = $8
-                    WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
-                      AND generation = $5 AND node_key = $6 AND status = 'Pending'
-                    RETURNING due_at AS due
-                ), visits AS (
-                    SELECT due FROM approvals UNION ALL SELECT due FROM signals UNION ALL SELECT due FROM timers
-                )
-                SELECT count(*), min(due) FROM visits
-                """,
-                transaction.Connection,
-                transaction))
-            {
-                rebind.Parameters.AddWithValue(tenant);
-                rebind.Parameters.AddWithValue(workflowName);
-                rebind.Parameters.AddWithValue(workflowVersion);
-                rebind.Parameters.AddWithValue(scope);
-                rebind.Parameters.AddWithValue(priorGeneration);
-                rebind.Parameters.AddWithValue(nodeKey);
-                rebind.Parameters.AddWithValue(newGeneration);
-                rebind.Parameters.AddWithValue(newRevision);
-                await using var reader = await rebind.ExecuteReaderAsync(cancellationToken);
-                await reader.ReadAsync(cancellationToken);
-                rebound = reader.GetInt64(0);
-                due = await reader.IsDBNullAsync(1, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
-            }
-
-            if (rebound > 0)
-            {
-                await using var sync = new NpgsqlCommand(
-                    "SELECT bifrost_server.sync_wait_queue_v1($1, $2, $3, $4, $5, $6, $7, clock_timestamp())",
-                    transaction.Connection,
-                    transaction);
-                sync.Parameters.AddWithValue(runId);
-                sync.Parameters.AddWithValue(tenant);
-                sync.Parameters.AddWithValue(workflowName);
-                sync.Parameters.AddWithValue(workflowVersion);
-                sync.Parameters.AddWithValue(scope);
-                sync.Parameters.AddWithValue(newGeneration);
-                sync.Parameters.AddWithValue(newRevision);
-                await sync.ExecuteNonQueryAsync(cancellationToken);
-                return due;
-            }
-        }
-
-        await using (var close = new NpgsqlCommand(
-            "SELECT bifrost_server.close_visits_v1($1, $2, $3, $4, $5, clock_timestamp())",
-            transaction.Connection,
-            transaction))
-        {
-            close.Parameters.AddWithValue(tenant);
-            close.Parameters.AddWithValue(workflowName);
-            close.Parameters.AddWithValue(workflowVersion);
-            close.Parameters.AddWithValue(scope);
-            close.Parameters.AddWithValue(priorGeneration);
-            await close.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        return await this.RegisterWaitInTransactionAsync(
-            transaction, tenant, workflowName, workflowVersion, scope, newGeneration, newRevision, freshWait, nodeKey, stateJson, loopsJson, cancellationToken);
-    }
-
-    private static void AddWaitScalar(NpgsqlCommand cmd, NpgsqlDbType type, object? value) =>
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.RebindOrRegisterWaitInTransactionAsync(
+            transaction,
+            this.options.DefaultPool,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            runId,
+            priorGeneration,
+            newGeneration,
+            newRevision,
+            nodeKey,
+            keepOpenVisit,
+            freshWait,
+            stateJson,
+            loopsJson,
+            cancellationToken);
 
     /// <summary>
     /// Makes the proposal for a wait input. A run of a published program is planned in process with the shared planner,
@@ -976,85 +885,22 @@ public sealed partial class ServerWorkflowRuntime
     /// Reads, in one statement and with no lock, the signal visit of a waiting run and the stored signals that the
     /// visit can take. A named visit takes the signals of its name. The unnamed visit takes each stored signal.
     /// </summary>
-    private async ValueTask<SignalWait?> ReadSignalWaitAsync(
+    private ValueTask<SignalWait?> ReadSignalWaitAsync(
         string tenant,
         string workflowName,
         int workflowVersion,
         string scope,
         long afterSequence,
-        CancellationToken cancellationToken)
-    {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT wr.generation, wr.revision, wr.current_node, wr.deployment_id, wr.graph_digest,
-                   COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'),
-                   sc.signal_name,
-                   s.deduplication_id, s.signal_name, s.payload::text, COALESCE(s.payload_sha256, ''), s.awakeable_generation, s.signal_sequence
-            FROM bifrost_server.workflow_run AS wr
-            JOIN LATERAL (
-                SELECT c.cursor_id, c.signal_name
-                FROM bifrost_server.workflow_signal_cursor AS c
-                WHERE c.tenant = wr.tenant AND c.workflow_name = wr.workflow_name AND c.workflow_version = wr.workflow_version
-                  AND c.scope = wr.scope AND c.generation = wr.generation AND c.revision = wr.revision AND c.status = 'Pending'
-                ORDER BY c.opened_at DESC
-                LIMIT 1
-            ) AS sc ON TRUE
-            LEFT JOIN LATERAL (
-                SELECT wc.state_envelope, wc.loop_iterations
-                FROM bifrost_server.workflow_checkpoint AS wc
-                WHERE wc.run_id = wr.run_id
-                ORDER BY wc.revision DESC
-                LIMIT 1
-            ) AS cp ON TRUE
-            LEFT JOIN LATERAL (
-                SELECT g.deduplication_id, g.signal_name, g.payload, g.payload_sha256, g.awakeable_generation, g.signal_sequence
-                FROM bifrost_server.workflow_signal AS g
-                WHERE g.tenant = wr.tenant AND g.workflow_name = wr.workflow_name AND g.workflow_version = wr.workflow_version
-                  AND g.scope = wr.scope AND NOT g.consumed AND g.signal_sequence > $6
-                  AND (sc.signal_name = $5 OR g.signal_name = sc.signal_name)
-                ORDER BY g.signal_sequence
-                LIMIT 64
-            ) AS s ON TRUE
-            WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
-              AND wr.status = 'Waiting' AND wr.current_node IS NOT NULL
-            ORDER BY s.signal_sequence
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(UntypedSignalWaitName);
-        cmd.Parameters.AddWithValue(afterSequence);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        SignalWait? wait = null;
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            wait ??= new SignalWait(
-                reader.GetInt64(0),
-                reader.GetInt32(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                reader.GetString(4),
-                reader.GetString(5),
-                reader.GetString(6),
-                reader.GetString(7),
-                []);
-            if (!await reader.IsDBNullAsync(8, cancellationToken))
-            {
-                wait.Signals.Add(new StoredSignal(
-                    reader.GetString(8),
-                    reader.GetString(9),
-                    reader.GetString(10),
-                    reader.GetString(11),
-                    await reader.IsDBNullAsync(12, cancellationToken) ? null : reader.GetInt64(12),
-                    reader.GetInt64(13)));
-            }
-        }
-
-        return wait;
-    }
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.ReadSignalWaitAsync(
+            this.dataSource,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            UntypedSignalWaitName,
+            afterSequence,
+            cancellationToken);
 
     /// <summary>
     /// Decides a server approval. The first exchange returns the snapshot of the waiting run and stores nothing. The
@@ -1287,46 +1133,8 @@ public sealed partial class ServerWorkflowRuntime
     /// <summary>The approval after a decision call, and whether that call stored the decision.</summary>
     private readonly record struct VisitDecision(WorkflowInspectedApproval? Approval, bool CommittedHere);
 
-    private async ValueTask<ApprovalVisit?> ReadApprovalVisitAsync(Guid approvalId, CancellationToken cancellationToken)
-    {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT wa.tenant, wa.workflow_name, wa.workflow_version, wa.scope, wa.generation, wr.run_id, wa.node_key, wa.opened_at,
-                   wa.status, wa.decision_id, wa.actor, wa.decided_at
-            FROM bifrost_server.workflow_approval AS wa
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = wa.tenant
-             AND wr.workflow_name = wa.workflow_name
-             AND wr.workflow_version = wa.workflow_version
-             AND wr.scope = wa.scope
-            WHERE wa.approval_id = $1
-              AND wa.service_schema = ''
-            LIMIT 1
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(approvalId);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        return new ApprovalVisit(
-            approvalId,
-            reader.GetString(0),
-            reader.GetString(1),
-            reader.GetInt32(2),
-            reader.GetString(3),
-            reader.GetInt64(4),
-            reader.GetGuid(5),
-            reader.GetString(6),
-            await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken),
-            reader.GetString(8),
-            await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetGuid(9),
-            await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
-            await reader.IsDBNullAsync(11, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(11, cancellationToken));
-    }
+    private ValueTask<ApprovalVisit?> ReadApprovalVisitAsync(Guid approvalId, CancellationToken cancellationToken) =>
+        ServerWorkflowStore.ReadApprovalVisitAsync(this.dataSource, approvalId, cancellationToken);
 
     /// <summary>
     /// Serves one claimed wake of a waiting run: a sleep, a signal timeout, an approval timeout or a run-ready row.
@@ -1373,34 +1181,20 @@ public sealed partial class ServerWorkflowRuntime
     /// </summary>
     private async ValueTask ContinueSavedDecisionAsync(WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
     {
-        Guid decisionId;
-        string outcome;
-        string? actor;
-        string requiredGrant;
-        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        if (await ServerWorkflowStore.ReadSavedApprovalDecisionAsync(
+                this.dataSource,
+                due.CursorId,
+                due.Run.Generation,
+                due.Revision,
+                cancellationToken) is not { } saved)
         {
-            await using var cmd = new NpgsqlCommand(
-                """
-                SELECT wa.decision_id, wa.status, wa.actor, wa.required_grant
-                FROM bifrost_server.workflow_approval AS wa
-                WHERE wa.approval_id = $1 AND wa.generation = $2 AND wa.revision = $3
-                  AND wa.status IN ('Approved', 'Rejected') AND wa.decision_id IS NOT NULL
-                """,
-                conn);
-            cmd.Parameters.AddWithValue(due.CursorId);
-            cmd.Parameters.AddWithValue(due.Run.Generation);
-            cmd.Parameters.AddWithValue(due.Revision);
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                return;
-            }
-
-            decisionId = reader.GetGuid(0);
-            outcome = reader.GetString(1);
-            actor = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
-            requiredGrant = reader.GetString(3);
+            return;
         }
+
+        Guid decisionId = saved.DecisionId;
+        string outcome = saved.Outcome;
+        string? actor = saved.Actor;
+        string requiredGrant = saved.RequiredGrant;
 
         var (continuation, _) = await this.EvaluateWaitInputAsync(
             due.Tenant,
@@ -1447,9 +1241,9 @@ public sealed partial class ServerWorkflowRuntime
         ContinueSaved,
     }
 
-    private sealed record StoredSignal(string DeliveryId, string Name, string PayloadJson, string PayloadSha256, long? AwakeableGeneration, long Sequence);
+    internal sealed record StoredSignal(string DeliveryId, string Name, string PayloadJson, string PayloadSha256, long? AwakeableGeneration, long Sequence);
 
-    private sealed record SignalWait(
+    internal sealed record SignalWait(
         long Generation,
         int Revision,
         string Node,
@@ -1460,7 +1254,7 @@ public sealed partial class ServerWorkflowRuntime
         string VisitSignalName,
         List<StoredSignal> Signals);
 
-    private sealed record ApprovalVisit(
+    internal sealed record ApprovalVisit(
         Guid ApprovalId,
         string Tenant,
         string WorkflowName,

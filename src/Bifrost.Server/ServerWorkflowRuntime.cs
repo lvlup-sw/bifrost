@@ -65,7 +65,7 @@ public sealed partial class ServerWorkflowRuntime
     private readonly HttpRemoteContinuationBindings remoteBindings;
     private readonly PostgresWorkDispatcher dispatcher;
     private readonly ServerDeploymentRegistry? deploymentRegistry;
-    private readonly ServerDirectClaimSession? directClaimSession;
+    private readonly ServerWorkflowStore.DirectClaimSession? directClaimSession;
     private readonly TimeProvider clock;
     private readonly WorkflowPendingLimits pendingLimits;
     private readonly AllocationLimits allocationLimits;
@@ -120,7 +120,7 @@ public sealed partial class ServerWorkflowRuntime
         HttpRemoteContinuationBindings remoteBindings,
         PostgresWorkDispatcher dispatcher,
         ServerDeploymentRegistry? deploymentRegistry,
-        ServerDirectClaimSession? directClaimSession,
+        ServerWorkflowStore.DirectClaimSession? directClaimSession,
         TimeProvider? clock = null)
         : this(dataSource, options, stepExecutor, remoteBindings, dispatcher, deploymentRegistry, directClaimSession, clock, poolDispatchers: null)
     {
@@ -133,7 +133,7 @@ public sealed partial class ServerWorkflowRuntime
         HttpRemoteContinuationBindings remoteBindings,
         PostgresWorkDispatcher dispatcher,
         ServerDeploymentRegistry? deploymentRegistry,
-        ServerDirectClaimSession? directClaimSession,
+        ServerWorkflowStore.DirectClaimSession? directClaimSession,
         TimeProvider? clock,
         IReadOnlyDictionary<string, PostgresWorkDispatcher>? poolDispatchers)
     {
@@ -232,8 +232,7 @@ public sealed partial class ServerWorkflowRuntime
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         if (expectedSystem is not null)
         {
-            await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_control_system()", connection);
-            if (!string.Equals(await identity.ExecuteScalarAsync(cancellationToken) as string, expectedSystem, StringComparison.Ordinal))
+            if (!string.Equals(await ServerWorkflowStore.ReadSystemIdentifierAsync(connection, cancellationToken), expectedSystem, StringComparison.Ordinal))
                 throw new InvalidOperationException("PostgreSQL workload identity mismatch.");
         }
 
@@ -301,72 +300,14 @@ public sealed partial class ServerWorkflowRuntime
     /// Writes the pool row of one served pool with its capacities and dispatch topology, once. A stored pool with
     /// another topology stops the host.
     /// </summary>
-    private static async Task SeedPoolAsync(
+    private static Task SeedPoolAsync(
         NpgsqlConnection connection,
         string pool,
         int pendingCapacity,
         int tenantPendingCapacity,
         AllocationLimits? limits,
-        CancellationToken cancellationToken)
-    {
-        AllocationLimits poolLimits = limits ?? new AllocationLimits
-        {
-            Pool = 128,
-            PerTenant = 128,
-            FirstInFirstOut = true,
-        };
-        var topology = poolLimits.RelaxedPriority?.Bind();
-        int relaxedVersion = topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion;
-        int relaxedSizingInput = topology?.SizingInput ?? 0;
-        bool relaxedExplicit = topology?.ExplicitSizing ?? false;
-        int relaxedStripes = topology?.StripeCount ?? 0;
-        string? virtualPolicy = string.IsNullOrEmpty(poolLimits.OrderingIdentity) ? null : poolLimits.OrderingIdentity;
-        object fairnessPending = poolLimits.FairnessKey is { } fkPending ? fkPending.Pending : DBNull.Value;
-        object fairnessConcurrency = poolLimits.FairnessKey is { } fkConc ? fkConc.Concurrency : DBNull.Value;
-
-        await using var poolSeed = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.pool
-                (pool, workflow_capacity, workflow_tenant_capacity, virtual_policy, relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes, fairness_pending, fairness_concurrency)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-            ON CONFLICT (pool) DO UPDATE
-            SET workflow_capacity = EXCLUDED.workflow_capacity,
-                workflow_tenant_capacity = EXCLUDED.workflow_tenant_capacity,
-                virtual_policy = EXCLUDED.virtual_policy,
-                relaxed_version = EXCLUDED.relaxed_version,
-                relaxed_sizing_input = EXCLUDED.relaxed_sizing_input,
-                relaxed_explicit = EXCLUDED.relaxed_explicit,
-                relaxed_stripes = EXCLUDED.relaxed_stripes,
-                fairness_pending = EXCLUDED.fairness_pending,
-                fairness_concurrency = EXCLUDED.fairness_concurrency
-            WHERE bifrost_allocation.pool.workflow_capacity IS NULL
-            """,
-            connection);
-        poolSeed.Parameters.AddWithValue(pool);
-        poolSeed.Parameters.AddWithValue(pendingCapacity);
-        poolSeed.Parameters.AddWithValue(tenantPendingCapacity);
-        poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)virtualPolicy ?? DBNull.Value });
-        poolSeed.Parameters.AddWithValue(relaxedVersion);
-        poolSeed.Parameters.AddWithValue(relaxedSizingInput);
-        poolSeed.Parameters.AddWithValue(relaxedExplicit);
-        poolSeed.Parameters.AddWithValue(relaxedStripes);
-        poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessPending });
-        poolSeed.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fairnessConcurrency });
-        if (await poolSeed.ExecuteNonQueryAsync(cancellationToken) == 0)
-        {
-            poolSeed.CommandText = """
-                SELECT (virtual_policy, relaxed_version, relaxed_sizing_input, relaxed_explicit,
-                        relaxed_stripes, fairness_pending, fairness_concurrency)
-                    IS NOT DISTINCT FROM ($4, $5, $6, $7, $8, $9, $10)
-                FROM bifrost_allocation.pool WHERE pool = $1
-                """;
-            if (await poolSeed.ExecuteScalarAsync(cancellationToken) is not true)
-            {
-                throw new InvalidOperationException(
-                    $"Pool '{pool}' has a different stored dispatch topology. Restore the configured limits or use a new pool.");
-            }
-        }
-    }
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.SeedPoolAsync(connection, pool, pendingCapacity, tenantPendingCapacity, limits, cancellationToken);
 
     internal static PostgresWorkDispatcher CreateCommittedPoolDispatcher(
         NpgsqlDataSource dataSource,
@@ -669,41 +610,24 @@ public sealed partial class ServerWorkflowRuntime
         return ids;
     }
 
-    private async ValueTask<bool> IsIdempotentStandaloneJobReplayAsync(
+    private ValueTask<bool> IsIdempotentStandaloneJobReplayAsync(
         string tenant,
         string jobScope,
         Guid invocationId,
         string operationKey,
         byte[] expectedFingerprint,
         string? fairnessKey,
-        CancellationToken cancellationToken)
-    {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM bifrost_allocation.intent
-                WHERE tenant = $1
-                  AND invocation_id = $2
-                  AND scope = $3
-                  AND generation = 1
-                  AND pool = $4
-                  AND operation_key = $5
-                  AND request_fingerprint = $6
-                  AND fairness_key IS NOT DISTINCT FROM $7
-            )
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(invocationId);
-        cmd.Parameters.AddWithValue(jobScope);
-        cmd.Parameters.AddWithValue(this.options.DefaultPool);
-        cmd.Parameters.AddWithValue(operationKey);
-        cmd.Parameters.AddWithValue(expectedFingerprint);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)fairnessKey ?? DBNull.Value });
-        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
-    }
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.IsIdempotentStandaloneJobReplayAsync(
+            this.dataSource,
+            tenant,
+            jobScope,
+            this.options.DefaultPool,
+            invocationId,
+            operationKey,
+            expectedFingerprint,
+            fairnessKey,
+            cancellationToken);
 
     /// <summary>Reads the authoritative PostgreSQL status and result of a standalone job by work or invocation ID.</summary>
     /// <param name="tenant">The authorized tenant.</param>
@@ -716,53 +640,19 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT i.invocation_id,
-                   COALESCE(i.work_id, i.invocation_id),
-                   i.payload,
-                   i.outcome_kind,
-                   COALESCE(
-                       i.result_reference,
-                       (SELECT o.result_reference
-                        FROM bifrost_allocation.outcome AS o
-                        WHERE o.tenant = i.tenant AND o.work_id = i.work_id
-                        ORDER BY o.revision DESC
-                        LIMIT 1)),
-                   COALESCE(
-                       i.outcome_reason,
-                       (SELECT o.reason
-                        FROM bifrost_allocation.outcome AS o
-                        WHERE o.tenant = i.tenant AND o.work_id = i.work_id
-                        ORDER BY o.revision DESC
-                        LIMIT 1)),
-                   i.lease_id,
-                   i.lease_expires_at > clock_timestamp()
-            FROM bifrost_allocation.intent AS i
-            WHERE i.tenant = $1
-              AND (i.invocation_id = $2 OR i.work_id = $2)
-              AND (i.scope LIKE 'job:%' OR i.scope LIKE 'jobs:%')
-              AND i.payload <> ''
-            LIMIT 1
-            """,
-            connection);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(id);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        var row = await ServerWorkflowStore.ReadJobStatusRowAsync(this.dataSource, tenant, id, cancellationToken);
+        if (row is not { } job)
         {
             return null;
         }
 
-        Guid invocationId = reader.GetGuid(0);
-        Guid workId = reader.GetGuid(1);
-        string payloadText = reader.GetString(2);
-        short? outcomeKind = await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetInt16(3);
-        string? resultRef = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4);
-        string? reason = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
-        bool hasLease = !await reader.IsDBNullAsync(6, cancellationToken) && !await reader.IsDBNullAsync(7, cancellationToken) && reader.GetBoolean(7);
+        Guid invocationId = job.InvocationId;
+        Guid workId = job.WorkId;
+        string payloadText = job.PayloadText;
+        short? outcomeKind = job.OutcomeKind;
+        string? resultRef = job.ResultRef;
+        string? reason = job.Reason;
+        bool hasLease = job.HasLease;
 
         var payload = string.IsNullOrWhiteSpace(payloadText)
             ? null
@@ -1113,13 +1003,9 @@ public sealed partial class ServerWorkflowRuntime
             return snapshot;
         }
 
-        await using var command = this.dataSource.CreateCommand("""
-            SELECT operation_key FROM bifrost_server.workflow_run WHERE tenant = $1 AND run_id = $2
-            """);
-        command.Parameters.AddWithValue(tenant);
-        command.Parameters.AddWithValue(snapshot.RunId);
+        string? storedKey = await ServerWorkflowStore.ReadRunOperationKeyAsync(this.dataSource, tenant, snapshot.RunId, cancellationToken);
         string bound = BindStartContent(request with { OperationKey = identity }).OperationKey!;
-        if (!StoredOperationKeyMatches(await command.ExecuteScalarAsync(cancellationToken) as string, bound))
+        if (!StoredOperationKeyMatches(storedKey, bound))
         {
             throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
         }
@@ -1376,30 +1262,15 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT wr.run_id, wr.deployment_id, wr.graph_digest, wr.generation, wr.revision, wr.status, wr.current_node,
-                   COALESCE(cp.state_envelope::text, '{}'), wr.started_at, wr.updated_at, wr.operation_key
-            FROM bifrost_server.workflow_run AS wr
-            LEFT JOIN LATERAL (
-                SELECT wc.state_envelope
-                FROM bifrost_server.workflow_checkpoint AS wc
-                WHERE wc.run_id = wr.run_id
-                ORDER BY wc.revision DESC
-                LIMIT 1
-            ) AS cp ON TRUE
-            WHERE wr.tenant = $1 AND wr.workflow_name = $2 AND wr.workflow_version = $3 AND wr.scope = $4
-            """,
-            connection);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        var row = await ServerWorkflowStore.ReadRunRowAsync(
+            connection,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            cancellationToken);
+        if (row is not { } run)
         {
-            await reader.CloseAsync();
             if (this.TryResolvePeerTargetDomain(scope, out _))
             {
                 return await TryReadCrossDomainForwardedRunOnConnectionAsync(
@@ -1416,41 +1287,30 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        Guid runId = reader.GetGuid(0);
-        string deploymentId = reader.GetString(1);
-        string graphDigest = reader.GetString(2);
-        long generation = reader.GetInt64(3);
-        int revision = reader.GetInt32(4);
-        var status = Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(5), ignoreCase: true);
-        string? currentNode = await reader.IsDBNullAsync(6, cancellationToken) ? null : reader.GetString(6);
-        string stateJson = reader.GetString(7);
-        DateTimeOffset startedAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
-        DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken);
-        if (checkKey &&
-            !StoredOperationKeyMatches(await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10), operationKey))
+        if (checkKey && !StoredOperationKeyMatches(run.OperationKey, operationKey))
         {
             throw new DeploymentConflictException("Workflow scope already belongs to another start request.");
         }
 
-        var envelope = DeserializeStoredStateEnvelope(stateJson)
+        var envelope = DeserializeStoredStateEnvelope(run.StateJson)
             ?? throw new InvalidOperationException("Stored workflow state_envelope could not be deserialized.");
 
         return new ServerWorkflowSnapshot
         {
-            RunId = runId,
+            RunId = run.RunId,
             Tenant = tenant,
             WorkflowName = workflowName,
             WorkflowVersion = workflowVersion,
             Scope = scope,
-            DeploymentId = deploymentId,
-            GraphDigest = graphDigest,
-            Generation = generation,
-            Revision = revision,
-            Status = status,
-            CurrentNode = currentNode,
+            DeploymentId = run.DeploymentId,
+            GraphDigest = run.GraphDigest,
+            Generation = run.Generation,
+            Revision = run.Revision,
+            Status = run.Status,
+            CurrentNode = run.CurrentNode,
             State = envelope,
-            StartedAtUtc = startedAt,
-            UpdatedAtUtc = updatedAt,
+            StartedAtUtc = run.StartedAt,
+            UpdatedAtUtc = run.UpdatedAt,
         };
     }
 
@@ -1465,26 +1325,17 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         Guid sourceRunId = DeriveCrossDomainSourceRunId(tenant, workflowName, workflowVersion, scope);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT state, request_payload::text, reply_payload::text, created_at, COALESCE(reply_applied_at, created_at)
-            FROM bifrost_server.domain_invocation_outbox
-            WHERE source_run_id = $1 AND source_visit_id = $1
-            """,
-            connection);
-        cmd.Parameters.AddWithValue(sourceRunId);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        var row = await ServerWorkflowStore.ReadCrossDomainForwardedRunRowAsync(connection, sourceRunId, cancellationToken);
+        if (row is not { } forwarded)
         {
             return null;
         }
 
-        short state = reader.GetInt16(0);
-        string reqJson = reader.GetString(1);
-        string? replyJson = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
-        DateTimeOffset createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
-        DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken);
+        short state = forwarded.State;
+        string reqJson = forwarded.RequestJson;
+        string? replyJson = forwarded.ReplyJson;
+        DateTimeOffset createdAt = forwarded.CreatedAt;
+        DateTimeOffset updatedAt = forwarded.UpdatedAt;
 
         CrossDomainRelayAndEpochRouting.TryParseWorkflowStartPayload(reqJson, out CrossDomainWorkflowStartPayload? startPayload);
         if (checkKey &&
@@ -2017,21 +1868,13 @@ public sealed partial class ServerWorkflowRuntime
                         return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
                     }
 
-                    await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-                    await using var releaseCmd = new NpgsqlCommand(
-                        """
-                        UPDATE bifrost_allocation.intent
-                        SET lease_id = NULL,
-                            lease_expires_at = NULL,
-                            first_grant_after = $4
-                        WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
-                        """,
-                        conn);
-                    releaseCmd.Parameters.AddWithValue(currentGrant.Tenant);
-                    releaseCmd.Parameters.AddWithValue(currentGrant.WorkId);
-                    releaseCmd.Parameters.AddWithValue(currentLease.LeaseId);
-                    releaseCmd.Parameters.AddWithValue(recheckAt);
-                    await releaseCmd.ExecuteNonQueryAsync(cancellationToken);
+                    await ServerWorkflowStore.YieldIntentLeaseAsync(
+                        this.dataSource,
+                        currentGrant.Tenant,
+                        currentGrant.WorkId,
+                        currentLease.LeaseId,
+                        recheckAt,
+                        cancellationToken);
                     return new AllocationOutcome(AllocationOutcomeKind.None, Reason: stepOutcome.YieldReason);
                 }
 
@@ -2303,65 +2146,17 @@ public sealed partial class ServerWorkflowRuntime
         int maxRuns,
         CancellationToken cancellationToken)
     {
-        var runs = new List<WorkflowInspectedRun>();
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            WITH open_runs AS (
-                SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
-                       COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
-                                 FROM bifrost_server.workflow_checkpoint AS cp
-                                 WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]') AS visited_json,
-                       wr.started_at, wr.updated_at
-                FROM bifrost_server.workflow_run AS wr
-                WHERE wr.workflow_name = $1 AND wr.workflow_version = $2
-                  AND ($4::text IS NULL OR wr.tenant = $4::text)
-                  AND wr.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-            ),
-            closed_runs AS (
-                SELECT wr.run_id, wr.tenant, wr.scope, wr.generation, wr.status, wr.current_node,
-                       COALESCE((SELECT jsonb_agg(cp.node_key ORDER BY cp.revision ASC)::text
-                                 FROM bifrost_server.workflow_checkpoint AS cp
-                                 WHERE cp.run_id = wr.run_id AND cp.node_key IS NOT NULL), '[]') AS visited_json,
-                       wr.started_at, wr.updated_at
-                FROM bifrost_server.workflow_run AS wr
-                WHERE wr.workflow_name = $1 AND wr.workflow_version = $2
-                  AND ($4::text IS NULL OR wr.tenant = $4::text)
-                  AND wr.status NOT IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')
-                ORDER BY wr.updated_at DESC
-                LIMIT GREATEST(0, $3 - (SELECT count(*)::integer FROM open_runs))
-            )
-            SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-            FROM (
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-                FROM open_runs
-                UNION ALL
-                SELECT run_id, tenant, scope, generation, status, current_node, visited_json, started_at, updated_at
-                FROM closed_runs
-            ) AS combined
-            ORDER BY (combined.status IN ('Running', 'Waiting', 'Paused', 'ReviewRequired')) DESC, combined.updated_at DESC
-            """,
-            connection);
-        cmd.Parameters.AddWithValue(workflow.Name);
-        cmd.Parameters.AddWithValue(workflow.Version);
-        cmd.Parameters.AddWithValue(maxRuns);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        var rows = await ServerWorkflowStore.ReadServerInspectedRunRowsAsync(
+            this.dataSource,
+            tenant,
+            workflow,
+            maxRuns,
+            cancellationToken);
+        var runs = new List<WorkflowInspectedRun>(rows.Count);
+        foreach (var row in rows)
         {
-            Guid runId = reader.GetGuid(0);
-            string runTenant = reader.GetString(1);
-            string scope = reader.GetString(2);
-            long generation = reader.GetInt64(3);
-            var status = Enum.Parse<ServerWorkflowRunStatus>(reader.GetString(4), ignoreCase: true);
-            string? currentNode = await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetString(5);
-            string visitedJson = reader.GetString(6);
-            DateTimeOffset startedAt = await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken);
-            DateTimeOffset updatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
-
-            string[] visited = JsonSerializer.Deserialize<string[]>(visitedJson, WireOptions) ?? [];
-            EdgeKind? terminal = status switch
+            string[] visited = JsonSerializer.Deserialize<string[]>(row.VisitedJson, WireOptions) ?? [];
+            EdgeKind? terminal = row.Status switch
             {
                 ServerWorkflowRunStatus.Succeeded => EdgeKind.Success,
                 ServerWorkflowRunStatus.Failed or ServerWorkflowRunStatus.Cancelled => EdgeKind.Failure,
@@ -2369,39 +2164,26 @@ public sealed partial class ServerWorkflowRuntime
             };
 
             runs.Add(new WorkflowInspectedRun(
-                RunId: runId,
+                RunId: row.RunId,
                 Workflow: workflow,
-                Tenant: runTenant,
-                Scope: scope,
-                Generation: generation,
-                NextNode: currentNode,
+                Tenant: row.Tenant,
+                Scope: row.Scope,
+                Generation: row.Generation,
+                NextNode: row.CurrentNode,
                 TerminalOutcome: terminal,
-                StartedAt: startedAt,
-                UpdatedAt: updatedAt,
+                StartedAt: row.StartedAt,
+                UpdatedAt: row.UpdatedAt,
                 VisitedNodes: visited));
         }
 
         return runs;
     }
 
-    private async Task EnsureGenerationScopesAsync(
+    private Task EnsureGenerationScopesAsync(
         string tenant,
         string[] scopes,
-        CancellationToken cancellationToken)
-    {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-            SELECT $1, u.s, 1
-            FROM unnest($2::text[]) AS u(s)
-            ON CONFLICT (tenant, scope) DO NOTHING
-            """,
-            conn);
-        cmd.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = tenant });
-        cmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = scopes });
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
-    }
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.EnsureGenerationScopesAsync(this.dataSource, tenant, scopes, cancellationToken);
 
     /// <summary>
     /// Returns whether a staged dispatch deadline is already in the past. The fused handoff grants a
@@ -2719,47 +2501,21 @@ public sealed partial class ServerWorkflowRuntime
         await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
         {
             string allocatorScope = FormatWorkflowAllocatorScope(workflowName, workflowVersion, scope);
-            await using (var genCmd = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-                VALUES ($1, $2, 1)
-                ON CONFLICT (tenant, scope) DO NOTHING
-                """,
-                connection,
-                tx))
-            {
-                genCmd.Parameters.AddWithValue(tenant);
-                genCmd.Parameters.AddWithValue(allocatorScope);
-                await genCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await ServerWorkflowStore.EnsureGenerationInTransactionAsync(tx, tenant, allocatorScope, cancellationToken);
 
-            await using var insertCmd = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_server.workflow_run (
-                    tenant, workflow_name, workflow_version, scope, run_id,
-                    deployment_id, graph_digest, generation, revision, status, current_node,
-                    operation_key, started_at, updated_at
-                )
-                VALUES (
-                    $1, $2, $3, $4, $5,
-                    $6, $7, 1, 1, $8, $9,
-                    $10, clock_timestamp(), clock_timestamp()
-                )
-                ON CONFLICT (tenant, workflow_name, workflow_version, scope) DO NOTHING
-                """,
-                connection,
-                tx);
-            insertCmd.Parameters.AddWithValue(tenant);
-            insertCmd.Parameters.AddWithValue(workflowName);
-            insertCmd.Parameters.AddWithValue(workflowVersion);
-            insertCmd.Parameters.AddWithValue(scope);
-            insertCmd.Parameters.AddWithValue(runId);
-            insertCmd.Parameters.AddWithValue(binding.DeploymentId);
-            insertCmd.Parameters.AddWithValue(binding.GraphDigest);
-            insertCmd.Parameters.AddWithValue(status.ToString());
-            insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)continuation.NextNode ?? DBNull.Value });
-            insertCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)operationKey ?? DBNull.Value });
-            inserted = await insertCmd.ExecuteNonQueryAsync(cancellationToken) == 1;
+            inserted = await ServerWorkflowStore.InsertNewWorkflowRunInTransactionAsync(
+                tx,
+                tenant,
+                workflowName,
+                workflowVersion,
+                scope,
+                runId,
+                binding.DeploymentId,
+                binding.GraphDigest,
+                status,
+                continuation.NextNode,
+                operationKey,
+                cancellationToken);
 
             if (inserted)
             {
@@ -2794,27 +2550,19 @@ public sealed partial class ServerWorkflowRuntime
 
             if (initialSignal is not null)
             {
-                await using var sigCmd = new NpgsqlCommand(
-                    """
-                    INSERT INTO bifrost_server.workflow_signal AS saved
-                        (tenant, workflow_name, workflow_version, scope, deduplication_id, signal_name, payload, consumed, payload_sha256)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, false, $8)
-                    ON CONFLICT (tenant, workflow_name, workflow_version, scope, deduplication_id) DO UPDATE
-                    SET payload = saved.payload
-                    WHERE saved.payload = EXCLUDED.payload AND saved.signal_name = EXCLUDED.signal_name
-                    """,
-                    connection,
-                    tx);
                 string initialPayload = ToJsonElement(initialSignal.Payload).GetRawText();
-                sigCmd.Parameters.AddWithValue(tenant);
-                sigCmd.Parameters.AddWithValue(workflowName);
-                sigCmd.Parameters.AddWithValue(workflowVersion);
-                sigCmd.Parameters.AddWithValue(scope);
-                sigCmd.Parameters.AddWithValue(initialSignal.DeduplicationId);
-                sigCmd.Parameters.AddWithValue(initialSignal.SignalName);
-                sigCmd.Parameters.AddWithValue(initialPayload);
-                sigCmd.Parameters.AddWithValue(ComputePayloadSha256Hex(initialPayload));
-                if (await sigCmd.ExecuteNonQueryAsync(cancellationToken) != 1)
+                bool signalStored = await ServerWorkflowStore.InsertInitialSignalInTransactionAsync(
+                    tx,
+                    tenant,
+                    workflowName,
+                    workflowVersion,
+                    scope,
+                    initialSignal.DeduplicationId,
+                    initialSignal.SignalName,
+                    initialPayload,
+                    ComputePayloadSha256Hex(initialPayload),
+                    cancellationToken);
+                if (!signalStored)
                 {
                     throw new InvalidOperationException("The signal delivery identity already exists with a different payload or schema.");
                 }
@@ -3033,71 +2781,28 @@ public sealed partial class ServerWorkflowRuntime
         Guid requiredLeaseId,
         CancellationToken cancellationToken)
     {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var quarantineCmd = new NpgsqlCommand(
-            """
-            UPDATE bifrost_server.workflow_run
-            SET status = $5,
-                revision = revision + 1,
-                lease_id = NULL,
-                lease_expires_at = NULL,
-                updated_at = clock_timestamp()
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND generation = $6
-              AND ((active_work_id = $7 AND lease_id = $8 AND lease_expires_at > clock_timestamp())
-                   OR EXISTS (
-                       SELECT 1 FROM bifrost_allocation.intent AS ai
-                       WHERE ai.tenant = $1 AND ai.work_id = $7 AND ai.lease_id = $8
-                         AND ai.outcome_kind IS NULL AND ai.lease_expires_at > clock_timestamp()))
-            """,
-            conn);
-        quarantineCmd.Parameters.AddWithValue(tenant);
-        quarantineCmd.Parameters.AddWithValue(workflowName);
-        quarantineCmd.Parameters.AddWithValue(workflowVersion);
-        quarantineCmd.Parameters.AddWithValue(scope);
-        quarantineCmd.Parameters.AddWithValue(ServerWorkflowRunStatus.ReviewRequired.ToString());
-        quarantineCmd.Parameters.AddWithValue(expectedGeneration);
-        quarantineCmd.Parameters.AddWithValue(requiredWorkId);
-        quarantineCmd.Parameters.AddWithValue(requiredLeaseId);
-        int rows = await quarantineCmd.ExecuteNonQueryAsync(cancellationToken);
+        int rows = await ServerWorkflowStore.QuarantineWorkflowStepLeaseAsync(
+            this.dataSource,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            expectedGeneration,
+            requiredWorkId,
+            requiredLeaseId,
+            cancellationToken);
         if (rows > 0)
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
         }
     }
 
-    private async ValueTask<bool> IsStepLeaseStillActiveAsync(
+    private ValueTask<bool> IsStepLeaseStillActiveAsync(
         string tenant,
         Guid workId,
         Guid leaseId,
-        CancellationToken cancellationToken)
-    {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT EXISTS (
-                SELECT 1 FROM bifrost_server.workflow_run
-                WHERE tenant = $1 AND active_work_id = $2 AND lease_id = $3
-                  AND lease_expires_at > clock_timestamp()
-                UNION ALL
-                SELECT 1
-                FROM bifrost_allocation.intent
-                WHERE tenant = $1
-                  AND work_id = $2
-                  AND lease_id = $3
-                  AND outcome_kind IS NULL
-                  AND lease_expires_at > clock_timestamp()
-            )
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workId);
-        cmd.Parameters.AddWithValue(leaseId);
-        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
-    }
+        CancellationToken cancellationToken) =>
+        ServerWorkflowStore.IsStepLeaseStillActiveAsync(this.dataSource, tenant, workId, leaseId, cancellationToken);
 
     private ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsAsync(
         string tenant,
@@ -3177,39 +2882,16 @@ public sealed partial class ServerWorkflowRuntime
         Guid requiredLeaseId,
         CancellationToken cancellationToken)
     {
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            UPDATE bifrost_server.workflow_run
-            SET status = 'Failed',
-                current_node = NULL,
-                current_effect_scope = NULL,
-                staged_dispatch = NULL,
-                active_work_id = NULL,
-                lease_id = NULL,
-                lease_expires_at = NULL,
-                revision = revision + 1,
-                updated_at = clock_timestamp()
-            WHERE tenant = $1
-              AND workflow_name = $2
-              AND workflow_version = $3
-              AND scope = $4
-              AND generation = $5
-              AND ((active_work_id = $6 AND lease_id = $7 AND lease_expires_at > clock_timestamp())
-                   OR EXISTS (
-                       SELECT 1 FROM bifrost_allocation.intent AS ai
-                       WHERE ai.tenant = $1 AND ai.work_id = $6 AND ai.lease_id = $7
-                         AND ai.outcome_kind IS NULL AND ai.lease_expires_at > clock_timestamp()))
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(workflowName);
-        cmd.Parameters.AddWithValue(workflowVersion);
-        cmd.Parameters.AddWithValue(scope);
-        cmd.Parameters.AddWithValue(expectedGeneration);
-        cmd.Parameters.AddWithValue(requiredWorkId);
-        cmd.Parameters.AddWithValue(requiredLeaseId);
-        int rows = await cmd.ExecuteNonQueryAsync(cancellationToken);
+        int rows = await ServerWorkflowStore.MarkWorkflowFailedAsync(
+            this.dataSource,
+            tenant,
+            workflowName,
+            workflowVersion,
+            scope,
+            expectedGeneration,
+            requiredWorkId,
+            requiredLeaseId,
+            cancellationToken);
         if (rows > 0)
         {
             this.PulseAttachWaiters(tenant, workflowName, workflowVersion, scope);
@@ -3248,35 +2930,17 @@ public sealed partial class ServerWorkflowRuntime
         string? stagedJson = stagedDispatch is not null
             ? JsonSerializer.Serialize(stagedDispatch, WireOptions)
             : null;
-        await using var cmd = new NpgsqlCommand(
-            """
-            WITH upserted AS (
-                INSERT INTO bifrost_server.workflow_checkpoint
-                    (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch)
-                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
-                ON CONFLICT (run_id, revision) DO UPDATE
-                SET generation = EXCLUDED.generation,
-                    node_key = EXCLUDED.node_key,
-                    effect_scope = EXCLUDED.effect_scope,
-                    state_envelope = EXCLUDED.state_envelope,
-                    loop_iterations = EXCLUDED.loop_iterations,
-                    staged_dispatch = EXCLUDED.staged_dispatch
-                RETURNING (staged_dispatch IS NOT NULL) AS has_staged
-            )
-            SELECT CASE WHEN u.has_staged THEN pg_notify('bifrost_pool_wake', 'bifrost_unadmitted_checkpoint') END
-            FROM upserted AS u
-            """,
-            tx.Connection,
-            tx);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(revision);
-        cmd.Parameters.AddWithValue(generation);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)nodeKey ?? DBNull.Value });
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)effectScope ?? DBNull.Value });
-        cmd.Parameters.AddWithValue(stateJson);
-        cmd.Parameters.AddWithValue(loopsJson);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        await ServerWorkflowStore.RecordCheckpointInTransactionAsync(
+            tx,
+            runId,
+            generation,
+            revision,
+            nodeKey,
+            effectScope,
+            stateJson,
+            loopsJson,
+            stagedJson,
+            cancellationToken);
 
         if (stagedDispatch is not null)
         {
@@ -3459,108 +3123,34 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         bool lookupByIntent = !kernelLease && (stub is null || string.IsNullOrWhiteSpace(stub.WorkflowName) || string.IsNullOrWhiteSpace(stub.WorkflowScope));
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            kernelLease
-                ? """
-                  SELECT r.deployment_id, r.graph_digest, r.generation, r.revision, r.current_node, r.current_effect_scope,
-                         COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'), r.staged_dispatch::text,
-                         r.scope, r.workflow_name, r.workflow_version
-                  FROM bifrost_server.workflow_slot AS s
-                  JOIN bifrost_server.workflow_run AS r
-                    ON r.tenant = s.tenant
-                   AND r.workflow_name = s.workflow_name
-                   AND r.workflow_version = s.workflow_version
-                   AND r.scope = s.scope
-                  LEFT JOIN LATERAL (
-                      SELECT wc.state_envelope, wc.loop_iterations
-                      FROM bifrost_server.workflow_checkpoint AS wc
-                      WHERE wc.run_id = r.run_id
-                      ORDER BY wc.revision DESC
-                      LIMIT 1
-                  ) AS cp ON TRUE
-                  WHERE s.tenant = $1
-                    AND s.work_id = $2
-                    AND r.status = 'Running'
-                  """
-                : lookupByIntent
-                    ? """
-                      SELECT r.deployment_id, r.graph_digest, r.generation, r.revision, r.current_node, r.current_effect_scope,
-                             COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'),
-                             COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text),
-                             r.scope, r.workflow_name, r.workflow_version
-                      FROM bifrost_allocation.intent AS i
-                      JOIN bifrost_server.workflow_run AS r
-                        ON r.tenant = i.tenant
-                       AND ('wf:' || r.workflow_name || '@' || r.workflow_version::text || ':' || r.scope) = i.scope
-                       AND r.generation = i.generation
-                      LEFT JOIN LATERAL (
-                          SELECT wc.state_envelope, wc.loop_iterations, wc.staged_dispatch
-                          FROM bifrost_server.workflow_checkpoint AS wc
-                          WHERE wc.run_id = r.run_id
-                          ORDER BY wc.revision DESC
-                          LIMIT 1
-                      ) AS cp ON TRUE
-                      WHERE i.tenant = $1
-                        AND i.work_id = $2
-                        AND r.status = 'Running'
-                      """
-                    : """
-                      SELECT r.deployment_id, r.graph_digest, r.generation, r.revision, r.current_node, r.current_effect_scope,
-                             COALESCE(cp.state_envelope::text, '{}'), COALESCE(cp.loop_iterations::text, '{}'),
-                             COALESCE(r.staged_dispatch::text, cp.staged_dispatch::text),
-                             r.scope, r.workflow_name, r.workflow_version
-                      FROM bifrost_server.workflow_run AS r
-                      LEFT JOIN LATERAL (
-                          SELECT wc.state_envelope, wc.loop_iterations, wc.staged_dispatch
-                          FROM bifrost_server.workflow_checkpoint AS wc
-                          WHERE wc.run_id = r.run_id
-                          ORDER BY wc.revision DESC
-                          LIMIT 1
-                      ) AS cp ON TRUE
-                      WHERE r.tenant = $1
-                        AND r.workflow_name = $2
-                        AND r.workflow_version = $3
-                        AND r.scope = $4
-                        AND r.status = 'Running'
-                      """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        if (kernelLease || lookupByIntent)
-        {
-            cmd.Parameters.AddWithValue(workId);
-        }
-        else
-        {
-            cmd.Parameters.AddWithValue(stub!.WorkflowName!);
-            cmd.Parameters.AddWithValue(stub.EffectiveWorkflowVersion);
-            cmd.Parameters.AddWithValue(stub.WorkflowScope!);
-        }
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        var row = await ServerWorkflowStore.ReadCarrierStepHydrationRowAsync(
+            this.dataSource,
+            tenant,
+            workId,
+            kernelLease,
+            lookupByIntent,
+            stub?.WorkflowName,
+            stub?.EffectiveWorkflowVersion ?? 0,
+            stub?.WorkflowScope,
+            cancellationToken);
+        if (row is not { } hydrated)
         {
             return null;
         }
 
-        string deploymentId = reader.GetString(0);
-        string graphDigest = reader.GetString(1);
-        long generation = reader.GetInt64(2);
-        int revision = reader.GetInt32(3);
-        if (await reader.IsDBNullAsync(4, cancellationToken) || await reader.IsDBNullAsync(8, cancellationToken))
-        {
-            return null;
-        }
-
-        string currentNode = reader.GetString(4);
-        string effectScope = await reader.IsDBNullAsync(5, cancellationToken) ? invocationId.ToString("N") : reader.GetString(5);
-        var state = DeserializeStoredStateEnvelope(reader.GetString(6));
-        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(reader.GetString(7), WireOptions)
+        string deploymentId = hydrated.DeploymentId;
+        string graphDigest = hydrated.GraphDigest;
+        long generation = hydrated.Generation;
+        int revision = hydrated.Revision;
+        string currentNode = hydrated.CurrentNode;
+        string effectScope = hydrated.EffectScope ?? invocationId.ToString("N");
+        var state = DeserializeStoredStateEnvelope(hydrated.StateJson);
+        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(hydrated.LoopsJson, WireOptions)
             ?? new Dictionary<string, int>(StringComparer.Ordinal);
-        var staged = DeserializeStoredStagedDispatch(reader.GetString(8));
-        string resolvedScope = reader.GetString(9);
-        string resolvedWfName = reader.GetString(10);
-        int resolvedWfVer = reader.GetInt32(11);
+        var staged = DeserializeStoredStagedDispatch(hydrated.StagedJson);
+        string resolvedScope = hydrated.Scope;
+        string resolvedWfName = hydrated.WorkflowName;
+        int resolvedWfVer = hydrated.WorkflowVersion;
         if (state is null || staged is null)
         {
             return null;
@@ -4348,34 +3938,6 @@ internal sealed class ServerPostgresInspectionSource(
     NpgsqlDataSource dataSource,
     ServerWorkflowRuntime runtime) : IWorkflowInspectionSource
 {
-    private const string PoolConfigSql = """
-        SELECT p.pool, p.workflow_capacity, p.workflow_tenant_capacity, p.relaxed_stripes
-        FROM bifrost_allocation.pool p;
-        """;
-
-    // A step with a kernel lease has a slot row and no intent row (#533 DR-10); it counts as active work of its pool.
-    private const string PoolSlicesSql = """
-        SELECT w.pool, w.tenant, w.fairness_key,
-               SUM(w.active)::integer, SUM(w.pending)::integer, SUM(w.completed)::bigint, SUM(w.failed)::bigint
-        FROM (
-            SELECT
-                i.pool,
-                i.tenant,
-                COALESCE(i.fairness_key, '(unkeyed)') AS fairness_key,
-                CASE WHEN i.outcome_kind IS NULL AND i.lease_id IS NOT NULL AND i.lease_expires_at > clock_timestamp() THEN 1 ELSE 0 END AS active,
-                CASE WHEN i.outcome_kind IS NULL AND (i.lease_id IS NULL OR i.lease_expires_at <= clock_timestamp()) THEN 1 ELSE 0 END AS pending,
-                CASE WHEN i.outcome_kind = 1 THEN 1::bigint ELSE 0::bigint END AS completed,
-                CASE WHEN i.outcome_kind IN (2, 4, 5) THEN 1::bigint ELSE 0::bigint END AS failed
-            FROM bifrost_allocation.intent i
-            WHERE i.pruned_at IS NULL
-            UNION ALL
-            SELECT s.pool, s.tenant, '(unkeyed)', 1, 0, 0::bigint, 0::bigint
-            FROM bifrost_server.workflow_slot s
-        ) AS w
-        GROUP BY w.pool, w.tenant, w.fairness_key
-        ORDER BY w.pool, w.tenant, w.fairness_key;
-        """;
-
     public ValueTask<IReadOnlyList<WorkflowInspectedRun>> ReadWorkflowRunsAsync(
         VersionedKey workflow,
         int maxRuns,
@@ -4389,43 +3951,8 @@ internal sealed class ServerPostgresInspectionSource(
         CancellationToken cancellationToken = default) =>
         runtime.ReadServerInspectedRunsAsync(tenant, workflow, maxRuns, cancellationToken);
 
-    public async ValueTask<WorkflowInspectedPoolStore> ReadPoolStoreAsync(CancellationToken cancellationToken = default)
-    {
-        var configs = new Dictionary<string, WorkflowInspectedPoolConfig>(StringComparer.Ordinal);
-        var slices = new List<WorkflowInspectedPoolSlice>();
-
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using (var cfgCmd = new NpgsqlCommand(PoolConfigSql, conn))
-        await using (var reader = await cfgCmd.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                string pool = reader.GetString(0);
-                int? cap = await reader.IsDBNullAsync(1, cancellationToken) ? null : reader.GetInt32(1);
-                int? tenantCap = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt32(2);
-                int stripes = reader.GetInt32(3);
-                configs[pool] = new WorkflowInspectedPoolConfig(cap, tenantCap, stripes);
-            }
-        }
-
-        await using (var sliceCmd = new NpgsqlCommand(PoolSlicesSql, conn))
-        await using (var reader = await sliceCmd.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                slices.Add(new WorkflowInspectedPoolSlice(
-                    PoolKey: reader.GetString(0),
-                    Tenant: reader.GetString(1),
-                    FairnessKey: reader.GetString(2),
-                    Active: reader.GetInt32(3),
-                    Pending: reader.GetInt32(4),
-                    Completed: reader.GetInt64(5),
-                    Failed: reader.GetInt64(6)));
-            }
-        }
-
-        return new WorkflowInspectedPoolStore(configs, slices);
-    }
+    public ValueTask<WorkflowInspectedPoolStore> ReadPoolStoreAsync(CancellationToken cancellationToken = default) =>
+        ServerWorkflowStore.ReadPoolStoreAsync(dataSource, cancellationToken);
 
     public ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsAsync(
         bool includeResolved,
@@ -4443,78 +3970,26 @@ internal sealed class ServerPostgresInspectionSource(
         return this.ReadApprovalsCoreAsync(tenant, includeResolved, maxApprovals, cancellationToken);
     }
 
-    private async ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsCoreAsync(
+    private ValueTask<IReadOnlyList<WorkflowInspectedApproval>> ReadApprovalsCoreAsync(
         string? tenant,
         bool includeResolved,
         int maxApprovals,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxApprovals);
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT wa.approval_id, wr.run_id, wa.workflow_name, wa.workflow_version, wa.node_key,
-                   wa.tenant, wa.scope, wa.generation, wa.opened_at, wa.status,
-                   wa.decision_id, wa.actor, wa.decided_at
-            FROM bifrost_server.workflow_approval AS wa
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = wa.tenant
-             AND wr.workflow_name = wa.workflow_name
-             AND wr.workflow_version = wa.workflow_version
-             AND wr.scope = wa.scope
-            WHERE wa.service_schema = ''
-              AND ($1::text IS NULL OR wa.tenant = $1)
-              AND ($2::boolean OR wa.status = 'Pending')
-            ORDER BY wa.opened_at DESC
-            LIMIT $3
-            """,
-            conn);
-        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)tenant ?? DBNull.Value });
-        cmd.Parameters.AddWithValue(includeResolved);
-        cmd.Parameters.AddWithValue(maxApprovals);
-
-        var items = new List<WorkflowInspectedApproval>();
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            items.Add(await ReadInspectedServerApprovalRowAsync(reader, cancellationToken));
-        }
-
-        return items;
+        return ServerWorkflowStore.ReadApprovalsAsync(dataSource, tenant, includeResolved, maxApprovals, cancellationToken);
     }
 
-    public async ValueTask<WorkflowInspectedApproval?> FindApprovalAsync(
+    public ValueTask<WorkflowInspectedApproval?> FindApprovalAsync(
         Guid cursorId,
         CancellationToken cancellationToken = default)
     {
         if (cursorId == Guid.Empty)
         {
-            return null;
+            return ValueTask.FromResult<WorkflowInspectedApproval?>(null);
         }
 
-        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            """
-            SELECT wa.approval_id, wr.run_id, wa.workflow_name, wa.workflow_version, wa.node_key,
-                   wa.tenant, wa.scope, wa.generation, wa.opened_at, wa.status,
-                   wa.decision_id, wa.actor, wa.decided_at
-            FROM bifrost_server.workflow_approval AS wa
-            JOIN bifrost_server.workflow_run AS wr
-              ON wr.tenant = wa.tenant
-             AND wr.workflow_name = wa.workflow_name
-             AND wr.workflow_version = wa.workflow_version
-             AND wr.scope = wa.scope
-            WHERE wa.approval_id = $1
-              AND wa.service_schema = ''
-            LIMIT 1
-            """,
-            conn);
-        cmd.Parameters.AddWithValue(cursorId);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? await ReadInspectedServerApprovalRowAsync(reader, cancellationToken)
-            : null;
+        return ServerWorkflowStore.FindApprovalAsync(dataSource, cursorId, cancellationToken);
     }
 
     public ValueTask<WorkflowInspectedApproval?> DecideApprovalAsync(
@@ -4525,39 +4000,6 @@ internal sealed class ServerPostgresInspectionSource(
         IReadOnlySet<string> grants,
         CancellationToken cancellationToken = default) =>
         runtime.DecideServerApprovalAsync(cursorId, decisionId, actor, approved, grants, cancellationToken);
-
-    private static async Task<WorkflowInspectedApproval> ReadInspectedServerApprovalRowAsync(
-        NpgsqlDataReader reader,
-        CancellationToken cancellationToken)
-    {
-        Guid cursorId = reader.GetGuid(0);
-        Guid runId = reader.GetGuid(1);
-        string wfName = reader.GetString(2);
-        int wfVer = reader.GetInt32(3);
-        string nodeKey = reader.GetString(4);
-        string tenant = reader.GetString(5);
-        string scope = reader.GetString(6);
-        long generation = reader.GetInt64(7);
-        DateTimeOffset openedAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
-        string status = reader.GetString(9);
-        Guid? decisionId = await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetGuid(10);
-        string? actor = await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetString(11);
-        DateTimeOffset? decidedAt = await reader.IsDBNullAsync(12, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken);
-
-        return new WorkflowInspectedApproval(
-            CursorId: cursorId,
-            RunId: runId,
-            Workflow: new Bifrost.Services.VersionedKey(wfName, wfVer),
-            NodeKey: nodeKey,
-            Tenant: tenant,
-            Scope: scope,
-            Generation: generation,
-            OpenedAt: openedAt,
-            Status: status,
-            DecisionId: decisionId,
-            Actor: actor,
-            DecidedAt: decidedAt);
-    }
 }
 
 internal sealed record CompactStoredStateEnvelope
