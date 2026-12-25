@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using System.Diagnostics.Metrics;
+using System.Text.Json;
 using Bifrost.Execution.Portable;
 using Bifrost.Services.Compilation;
 
@@ -17,6 +19,25 @@ public sealed class PortableProgramCacheTests
 {
     private const int Misses = 500;
     private const int Rounds = 200;
+
+    private static readonly AsyncLocal<object?> Marker = new();
+
+    private static (string Instrument, double Threshold) EvictionRule()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "bifrost.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        string path = Path.Combine(directory?.FullName ?? throw new InvalidOperationException("The repository root was not found."), "docs", "operations", "portable-alerts.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var rule = document.RootElement.GetProperty("rules").EnumerateArray()
+            .Single(static item => item.GetProperty("name").GetString() == "ProgramCacheEvictions");
+        string instrument = rule.GetProperty("instrument").GetString()
+            ?? throw new InvalidOperationException("The ProgramCacheEvictions rule has no instrument string.");
+        return (instrument, rule.GetProperty("threshold").GetDouble());
+    }
 
     private static readonly PortableProgramCacheLimits Roomy = new(1L << 30, 1L << 30);
 
@@ -163,6 +184,51 @@ public sealed class PortableProgramCacheTests
         await Assert.That(Has(cache, Key("a", second))).IsTrue();
         await Assert.That(Has(cache, Key("a", third))).IsTrue();
         await Assert.That(Has(cache, Key("b", other))).IsTrue();
+    }
+
+    /// <summary>
+    /// Tests that the alert rule ProgramCacheEvictions has an instrument that moves: two programs that fit add nothing, and
+    /// a third that forces out the oldest adds one. Only a measurement that is recorded in the async flow of the test counts.
+    /// </summary>
+    /// <remarks>Broken control, run by hand: with the counter taken out of the eviction loop, the count stays zero and the test fails.</remarks>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task AnEviction_RaisesTheCounterOfTheAlertRule()
+    {
+        var rule = EvictionRule();
+        await Assert.That(rule.Instrument).IsEqualTo(PortableProgramCache.EvictionsName);
+        long counted = 0;
+        var mine = new object();
+        Marker.Value = mine;
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = static (instrument, meterListener) =>
+        {
+            if (instrument.Name == PortableProgramCache.EvictionsName)
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) =>
+        {
+            if (ReferenceEquals(Marker.Value, mine))
+            {
+                Interlocked.Add(ref counted, value);
+            }
+        });
+        listener.Start();
+
+        var first = Service("e1", 2);
+        long size = SizeOf(first);
+        var cache = new PortableProgramCache(new PortableProgramCacheLimits(size * 10, size * 2));
+        var second = Service("e2", 2);
+        var third = Service("e3", 2);
+        cache.Acquire(Key("a", first), first).Dispose();
+        await Task.Delay(5);
+        cache.Acquire(Key("a", second), second).Dispose();
+        await Assert.That(Interlocked.Read(ref counted)).IsEqualTo(0L);
+
+        cache.Acquire(Key("a", third), third).Dispose();
+        await Assert.That((double)Interlocked.Read(ref counted)).IsGreaterThan(rule.Threshold);
     }
 
     /// <summary>Tests that the bytes of all tenants stay within the limit of the host.</summary>

@@ -643,6 +643,12 @@ public sealed partial class WorkflowCoordinatorTests
             .Dispatch("a-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kcp.rep", KCompReplace, "join"))
             .JoinAll("join", "done", "kdf.merge", Merge, "z-arm", "a-arm")
             .End("done");
+        definition.Workflow("df-review-arm", 1, number)
+            .Fork("split", "z-arm", "r-arm")
+            .Step("z-arm", "kcp.z", ForkZ, "join")
+            .Dispatch("r-arm", work, d => d.Request("kcp.id", KCompIdentity).Deadline("kcp.dl", KCompMaxDeadline).OnSuccess("kdf.arm.review", KCompReplace, "join"))
+            .JoinAll("join", "done", "kcp.merge.mixed", Merge, "z-arm", "r-arm")
+            .End("done");
         var restingFail = definition.Workflow("df-resting-child", 1, number)
             .Subworkflow("inner-call", leaf, "kdf.resting", KcpChildIn, "kcp.child.out", KcpChildOut, next: "child-done")
             .End("child-done");
@@ -836,6 +842,30 @@ public sealed partial class WorkflowCoordinatorTests
             await using var cmd = this.Source.CreateCommand(sql);
             cmd.Parameters.AddWithValue(this.Tenant);
             return await cmd.ExecuteScalarAsync(cancellationToken) as string;
+        }
+
+        public async Task<string> WaitForTextAsync(
+            string description,
+            string sql,
+            Func<string?, bool> predicate,
+            CancellationToken cancellationToken)
+        {
+            using var window = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            window.CancelAfter(TimeSpan.FromSeconds(15));
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(15));
+            while (true)
+            {
+                string? current = await this.TextAsync(sql, window.Token);
+                if (predicate(current))
+                {
+                    return current ?? string.Empty;
+                }
+
+                if (!await timer.WaitForNextTickAsync(window.Token))
+                {
+                    throw new TimeoutException($"Timed out waiting for {description}.");
+                }
+            }
         }
 
         /// <summary>Gives the wait host of the pool and the identity of a run, for a plan that the test makes from a snapshot.</summary>

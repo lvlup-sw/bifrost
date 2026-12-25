@@ -113,7 +113,7 @@ Design: DR-1, DR-2, DR-3, DR-11, DR-13, DR-14.
   Done when: new ids start at `AGWF054`, each has a descriptor with the same severity, title and message, the duplicate check also covers `BF` ids, and *Generators.Tests* passes with no reporting site yet.
 - **1.7 Publish the fixtures.** Risk: medium. After: 1.3.
   Files: `fixtures/service-definition-v4/`, `contracts/Bifrost.Contracts.csproj`, `contracts/package.json`, `contracts/package-lock.json`, `CLAUDE.md`.
-  Done when: each position has a valid and a wrong-type document, a test fails on a position without both, both archives contain the fixtures, and the candidate version is 0.31.0.
+  Done when: each position has a valid and a wrong-type document, a test fails on a position without both, both archives contain the fixtures, and the candidate version is 0.32.0.
 
 - **1.8 Create the SDK package with authoring.** Risk: high. After: 1.7.
   Files: `contracts/sdk/` (new: `package.json`, lockfile, authoring and canonicalizer sources, tests), `scripts/ci/contracts.sh`, `scripts/check-licenses.py`, `tools/conventions/enrollment.json`, `AGENTS.md`, `CLAUDE.md`.
@@ -292,8 +292,8 @@ The second stack applies the convention to the boundaries that v4.2.0 lists as e
 
 1. Run the timed gates of DR-15 on one T2 VM, on the final tree, before the first CI build.
 2. Merge the stack.
-3. Publish `bifrost-contracts` 0.31.0.
-4. Tag v4.2.0. The tag publishes the NuGet packages. If the npm trusted publisher is ready, the tag also publishes `@lvlup-sw/bifrost` 4.2.0; otherwise `@lvlup-sw/bifrost` stays private while the NuGet release proceeds, and the npm publisher workflow is dispatched from the `v4.2.0` commit once the trusted publisher is configured.
+3. Publish `bifrost-contracts` 0.32.0 with the `bifrost-contracts-v0.32.0` tag.
+4. Tag v4.2.0 to publish the NuGet packages. Keep `@lvlup-sw/bifrost` private until the release controller and its pinned image admit the SDK and npm trusts the product workflow. Follow the [SDK packaging steps](../operations/service-release.md#typescript-sdk-packaging) before enabling SDK publication.
 5. Notify basileus, exarchos, valkyrie and dynatoi.
 
 ## Coverage

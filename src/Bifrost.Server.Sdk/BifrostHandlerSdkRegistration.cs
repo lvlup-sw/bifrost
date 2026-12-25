@@ -118,6 +118,32 @@ public sealed class BifrostHandlerSdkOptions
         }
     }
 
+    /// <summary>
+    /// Gets or sets the id of <see cref="TransportSigningKey"/>. Outbound callbacks send it in
+    /// <see cref="BifrostHandlerTransportSecurity.KeyIdHeaderName"/>, and an inbound request that names it is verified with
+    /// <see cref="TransportSigningKey"/>. <see langword="null"/> sends no key id.
+    /// </summary>
+    public string? TransportSigningKeyId
+    {
+        get;
+        set
+        {
+            if (value is not null && !BifrostHandlerTransportSecurity.IsValidKeyId(value))
+            {
+                throw new ArgumentException("A transport key id has 1 to 64 ASCII letters, digits, '.', '_' or '-'.", nameof(value));
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the other HMAC-SHA256 keys, by key id, that verify inbound requests during a key rotation. Add the new key
+    /// here before a peer signs with it, and remove the old key after no peer signs with it. Each key has at least 32 bytes.
+    /// </summary>
+    public IDictionary<string, ReadOnlyMemory<byte>> TransportVerificationKeys { get; } =
+        new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+
     /// <summary>Gets or sets the maximum clock-skew and replay window tolerated for signed transport requests.</summary>
     public TimeSpan SignatureReplayWindow
     {
@@ -180,6 +206,7 @@ public sealed class BifrostHandlerRegistry
     private readonly List<string> serviceDefinitionsJson = [];
     private readonly List<HandlerBindingDescriptorV1> bindingDescriptors = [];
     private readonly List<HandlerWorkflowStartDescriptorV1> workflowStartDescriptors = [];
+    private readonly List<HandlerJobContractV1> jobContracts = [];
     private readonly List<IWorkflowStateUpcaster> upcasters = [];
 
     /// <summary>Registers a typed job handler invoked on <c>POST /bifrost/v1/steps:execute</c>.</summary>
@@ -368,6 +395,21 @@ public sealed class BifrostHandlerRegistry
         return this;
     }
 
+    /// <summary>
+    /// Registers a job contract that this worker was built against, and advertises it in <c>GET /bifrost/v1/discovery</c>
+    /// with the capability <c>portable-jobs.v1</c> (DR-11). A contract for a job that this worker serves states the schemas
+    /// of its handler. A contract for a job that this worker does not serve pins the schemas that its workflows need from
+    /// the deployment that serves the job. The server routes a step only to a deployment that states the same contract.
+    /// </summary>
+    /// <param name="contract">The job key and version, and the id and digest of the request and result schemas.</param>
+    /// <returns>This registry instance for chaining.</returns>
+    public BifrostHandlerRegistry AddJobContract(HandlerJobContractV1 contract)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        this.jobContracts.Add(contract);
+        return this;
+    }
+
     /// <summary>Registers a <c>B3-lite</c> RFC 6901 JSON Pointer hint advertised in <c>GET /bifrost/v1/discovery</c>.</summary>
     /// <param name="bindingId">The portable binding identifier.</param>
     /// <param name="inputSchemas">The ordered portable input schema identifiers.</param>
@@ -477,9 +519,12 @@ public sealed class BifrostHandlerRegistry
                 .ToArray(),
             Bindings = this.bindingDescriptors.ToArray(),
             Upcasters = upcasterChain.ToDiscoveryDescriptors(),
-            Capabilities = enableFusedStepSession ? [FusedStepSessionCapability, ReusableStepSessionCapability] : null,
+            Capabilities = this.BuildCapabilities(enableFusedStepSession),
             WorkflowStarts = this.workflowStartDescriptors.Count > 0 ? this.workflowStartDescriptors.ToArray() : null,
+            JobContracts = this.jobContracts.Count > 0 ? this.jobContracts.ToArray() : null,
         };
+
+    internal const string PortableJobsCapability = "portable-jobs.v1";
 
     internal const string FusedStepSessionCapability = "fused-step-session.v1";
 
@@ -487,6 +532,19 @@ public sealed class BifrostHandlerRegistry
 
     private static string FormatVersionedKey(string name, int version) =>
         string.Create(CultureInfo.InvariantCulture, $"{name}@{version}");
+
+    /// <summary>Lists the transport capabilities, and adds <c>portable-jobs.v1</c> when the worker states a job contract.</summary>
+    private string[]? BuildCapabilities(bool enableFusedStepSession)
+    {
+        if (this.jobContracts.Count == 0)
+        {
+            return enableFusedStepSession ? [FusedStepSessionCapability, ReusableStepSessionCapability] : null;
+        }
+
+        return enableFusedStepSession
+            ? [FusedStepSessionCapability, ReusableStepSessionCapability, PortableJobsCapability]
+            : [PortableJobsCapability];
+    }
 
     internal sealed record RegisteredJobEntry(
         string JobName,
@@ -572,6 +630,8 @@ public static class BifrostHandlerSdkRegistration
             options.AdvertiseBaseUri = parsedAdvertiseUri;
         }
 
+        ValidateTransportOptions(options);
+
         var registry = new BifrostHandlerRegistry();
         configureHandlers?.Invoke(registry);
 
@@ -582,6 +642,48 @@ public static class BifrostHandlerSdkRegistration
             CreateHttp2Client(provider.GetRequiredService<BifrostHandlerSdkOptions>(), provider.GetService<TimeProvider>())));
         services.AddHostedService<HandlerDeploymentSelfRegistrationHostedService>();
         return services;
+    }
+
+    private static void ValidateTransportOptions(BifrostHandlerSdkOptions options)
+    {
+        if (options.TransportSigningKeyId is not null && options.TransportSigningKey.IsEmpty)
+        {
+            throw new InvalidOperationException(
+                "TransportSigningKeyId is set, but TransportSigningKey is missing or empty.");
+        }
+
+        foreach (var (keyId, key) in options.TransportVerificationKeys)
+        {
+            if (!BifrostHandlerTransportSecurity.IsValidKeyId(keyId) || key.Length < 32)
+            {
+                throw new InvalidOperationException(
+                    $"TransportVerificationKeys entry '{keyId}' needs a valid key id and a key of at least 32 bytes.");
+            }
+        }
+
+        if (options.TransportVerificationKeys.Count > 0)
+        {
+            if (options.TransportSigningKey.IsEmpty)
+            {
+                throw new InvalidOperationException(
+                    "TransportVerificationKeys requires TransportSigningKey to be configured.");
+            }
+
+            if (string.IsNullOrWhiteSpace(options.TransportSigningKeyId))
+            {
+                throw new InvalidOperationException(
+                    "TransportVerificationKeys requires TransportSigningKeyId to distinguish the active signing key.");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.TransportSigningKeyId) &&
+            !options.TransportSigningKey.IsEmpty &&
+            options.TransportVerificationKeys.TryGetValue(options.TransportSigningKeyId, out var duplicateKey) &&
+            !duplicateKey.Span.SequenceEqual(options.TransportSigningKey.Span))
+        {
+            throw new InvalidOperationException(
+                $"TransportVerificationKeys entry '{options.TransportSigningKeyId}' conflicts with TransportSigningKey.");
+        }
     }
 
     /// <summary>
@@ -597,6 +699,11 @@ public static class BifrostHandlerSdkRegistration
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+
+        if (endpoints.ServiceProvider.GetService<BifrostHandlerSdkOptions>() is { } registeredOptions)
+        {
+            ValidateTransportOptions(registeredOptions);
+        }
 
         string normalizedPrefix = "/" + prefix.Trim('/');
         var group = endpoints.MapGroup(normalizedPrefix);
@@ -659,10 +766,20 @@ public static class BifrostHandlerSdkRegistration
                 }
             }
 
-            var request = metered
-                ? await JsonSerializer.DeserializeAsync(http.Request.Body, SdkWireJson.StepExecuteRequestV1, http.RequestAborted)
-                : await ReadStepExecuteRequestAsync(http, http.RequestAborted);
-            if (request is null)
+            StepExecuteRequestV1? request;
+            try
+            {
+                request = metered
+                    ? await JsonSerializer.DeserializeAsync(http.Request.Body, SdkWireJson.StepExecuteRequestV1, http.RequestAborted)
+                    : await ReadStepExecuteRequestAsync(http, http.RequestAborted);
+            }
+            catch (JsonException)
+            {
+                http.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (request is null || string.IsNullOrWhiteSpace(request.JobName) || request.JobVersion < 1)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
                 return;
@@ -926,7 +1043,7 @@ public static class BifrostHandlerSdkRegistration
                 "bifrost.sdk.bindings.evaluate");
 
             var batch = await ReadBindingBatchRequestAsync(http, http.RequestAborted);
-            if (batch is null)
+            if (batch is null || batch.Items is null)
             {
                 http.Response.StatusCode = StatusCodes.Status400BadRequest;
                 return;
@@ -1707,15 +1824,22 @@ public static class BifrostHandlerSdkRegistration
 
             string? tsHeader = http.Request.Headers[BifrostHandlerTransportSecurity.TimestampHeaderName].ToString();
             string? sigHeader = http.Request.Headers[BifrostHandlerTransportSecurity.SignatureHeaderName].ToString();
-            bool valid = BifrostHandlerTransportSecurity.TryVerifySignature(
-                options.TransportSigningKey.Span,
-                tsHeader,
-                sigHeader,
-                http.Request.Method,
-                pathAndQuery,
-                bodyBytes,
-                nowUtc,
-                options.SignatureReplayWindow);
+            string? keyIdHeader = http.Request.Headers[BifrostHandlerTransportSecurity.KeyIdHeaderName].ToString();
+            bool valid = BifrostHandlerTransportSecurity.TrySelectVerificationKey(
+                    options.TransportSigningKey,
+                    options.TransportSigningKeyId,
+                    (IReadOnlyDictionary<string, ReadOnlyMemory<byte>>)options.TransportVerificationKeys,
+                    keyIdHeader,
+                    out var verificationKey) &&
+                BifrostHandlerTransportSecurity.TryVerifySignature(
+                    verificationKey.Span,
+                    tsHeader,
+                    sigHeader,
+                    http.Request.Method,
+                    pathAndQuery,
+                    bodyBytes,
+                    nowUtc,
+                    options.SignatureReplayWindow);
             if (!valid)
             {
                 return Results.StatusCode(StatusCodes.Status401Unauthorized);
@@ -1731,11 +1855,24 @@ public static class BifrostHandlerSdkRegistration
         if (options.ServerHttpMessageHandlerFactory is not null)
         {
             handler = options.ServerHttpMessageHandlerFactory();
+            for (HttpMessageHandler? current = handler; current is not null; current = (current as DelegatingHandler)?.InnerHandler)
+            {
+                switch (current)
+                {
+                    case SocketsHttpHandler { AllowAutoRedirect: true } custom:
+                        custom.AllowAutoRedirect = false;
+                        break;
+                    case HttpClientHandler { AllowAutoRedirect: true } custom:
+                        custom.AllowAutoRedirect = false;
+                        break;
+                }
+            }
         }
         else
         {
             var sockets = new SocketsHttpHandler
             {
+                AllowAutoRedirect = false,
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
             };
@@ -1750,7 +1887,10 @@ public static class BifrostHandlerSdkRegistration
 
         if (!options.TransportSigningKey.IsEmpty)
         {
-            handler = new BifrostTransportSigningHandler(handler, options.TransportSigningKey, timeProvider);
+            handler = new BifrostTransportSigningHandler(handler, options.TransportSigningKey, timeProvider)
+            {
+                SigningKeyId = options.TransportSigningKeyId,
+            };
         }
 
         return new HttpClient(handler, disposeHandler: true)
@@ -2247,48 +2387,55 @@ public static class BifrostHandlerSdkRegistration
         HttpContext http,
         CancellationToken cancellationToken)
     {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
+        try
         {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
+            PipeReader reader = http.Request.BodyReader;
+            while (true)
             {
-                if (buffer.IsEmpty)
+                ReadResult read = await reader.ReadAsync(cancellationToken);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (read.IsCompleted)
                 {
-                    reader.AdvanceTo(buffer.End);
-                    return null;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
+                    if (buffer.IsEmpty)
                     {
-                        try
+                        reader.AdvanceTo(buffer.End);
+                        return null;
+                    }
+
+                    if (buffer.IsSingleSegment)
+                    {
+                        ReadOnlySpan<byte> span = buffer.FirstSpan;
+                        if (!span.StartsWith(Utf8Bom))
                         {
-                            return TryReadFastStepExecuteRequest(span, out var fast)
-                                ? fast
-                                : JsonSerializer.Deserialize(span, SdkWireJson.StepExecuteRequestV1);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
+                            try
+                            {
+                                return TryReadFastStepExecuteRequest(span, out var fast)
+                                    ? fast
+                                    : JsonSerializer.Deserialize(span, SdkWireJson.StepExecuteRequestV1);
+                            }
+                            finally
+                            {
+                                reader.AdvanceTo(buffer.End);
+                            }
                         }
                     }
+
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
                 }
 
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
-            }
+                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+                {
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
+                }
 
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.StepExecuteRequestV1, cancellationToken);
+                reader.AdvanceTo(buffer.Start, buffer.End);
             }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -2296,48 +2443,55 @@ public static class BifrostHandlerSdkRegistration
         HttpContext http,
         CancellationToken cancellationToken)
     {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
+        try
         {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
+            PipeReader reader = http.Request.BodyReader;
+            while (true)
             {
-                if (buffer.IsEmpty)
+                ReadResult read = await reader.ReadAsync(cancellationToken);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (read.IsCompleted)
                 {
-                    reader.AdvanceTo(buffer.End);
-                    return null;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
+                    if (buffer.IsEmpty)
                     {
-                        try
+                        reader.AdvanceTo(buffer.End);
+                        return null;
+                    }
+
+                    if (buffer.IsSingleSegment)
+                    {
+                        ReadOnlySpan<byte> span = buffer.FirstSpan;
+                        if (!span.StartsWith(Utf8Bom))
                         {
-                            return TryReadFastBindingBatchRequest(span, out var fast)
-                                ? fast
-                                : JsonSerializer.Deserialize(span, SdkWireJson.BindingEvaluateBatchRequestV1);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
+                            try
+                            {
+                                return TryReadFastBindingBatchRequest(span, out var fast)
+                                    ? fast
+                                    : JsonSerializer.Deserialize(span, SdkWireJson.BindingEvaluateBatchRequestV1);
+                            }
+                            finally
+                            {
+                                reader.AdvanceTo(buffer.End);
+                            }
                         }
                     }
+
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
                 }
 
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
-            }
+                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+                {
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
+                }
 
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, SdkWireJson.BindingEvaluateBatchRequestV1, cancellationToken);
+                reader.AdvanceTo(buffer.Start, buffer.End);
             }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -3206,46 +3360,53 @@ public static class BifrostHandlerSdkRegistration
         JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        PipeReader reader = http.Request.BodyReader;
-        while (true)
+        try
         {
-            ReadResult read = await reader.ReadAsync(cancellationToken);
-            ReadOnlySequence<byte> buffer = read.Buffer;
-            if (read.IsCompleted)
+            PipeReader reader = http.Request.BodyReader;
+            while (true)
             {
-                if (buffer.IsEmpty)
+                ReadResult read = await reader.ReadAsync(cancellationToken);
+                ReadOnlySequence<byte> buffer = read.Buffer;
+                if (read.IsCompleted)
                 {
-                    reader.AdvanceTo(buffer.End);
-                    return default;
-                }
-
-                if (buffer.IsSingleSegment)
-                {
-                    ReadOnlySpan<byte> span = buffer.FirstSpan;
-                    if (!span.StartsWith(Utf8Bom))
+                    if (buffer.IsEmpty)
                     {
-                        try
+                        reader.AdvanceTo(buffer.End);
+                        return default;
+                    }
+
+                    if (buffer.IsSingleSegment)
+                    {
+                        ReadOnlySpan<byte> span = buffer.FirstSpan;
+                        if (!span.StartsWith(Utf8Bom))
                         {
-                            return JsonSerializer.Deserialize(span, typeInfo);
-                        }
-                        finally
-                        {
-                            reader.AdvanceTo(buffer.End);
+                            try
+                            {
+                                return JsonSerializer.Deserialize(span, typeInfo);
+                            }
+                            finally
+                            {
+                                reader.AdvanceTo(buffer.End);
+                            }
                         }
                     }
+
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
                 }
 
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
-            }
+                if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
+                {
+                    reader.AdvanceTo(buffer.Start);
+                    return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
+                }
 
-            if (!buffer.IsSingleSegment || (buffer.Length >= 3 && buffer.FirstSpan.StartsWith(Utf8Bom)))
-            {
-                reader.AdvanceTo(buffer.Start);
-                return await DeserializeStreamWithBomSupportAsync(reader, typeInfo, cancellationToken);
+                reader.AdvanceTo(buffer.Start, buffer.End);
             }
-
-            reader.AdvanceTo(buffer.Start, buffer.End);
+        }
+        catch (JsonException)
+        {
+            return default;
         }
     }
 
@@ -3254,32 +3415,39 @@ public static class BifrostHandlerSdkRegistration
         JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        Stream rawStream = reader.AsStream();
-        byte[] prefix = new byte[3];
-        int totalRead = 0;
-        while (totalRead < 3)
+        try
         {
-            int n = await rawStream.ReadAsync(prefix.AsMemory(totalRead, 3 - totalRead), cancellationToken);
-            if (n == 0)
+            Stream rawStream = reader.AsStream();
+            byte[] prefix = new byte[3];
+            int totalRead = 0;
+            while (totalRead < 3)
             {
-                break;
+                int n = await rawStream.ReadAsync(prefix.AsMemory(totalRead, 3 - totalRead), cancellationToken);
+                if (n == 0)
+                {
+                    break;
+                }
+
+                totalRead += n;
             }
 
-            totalRead += n;
-        }
+            if (totalRead == 0)
+            {
+                return default;
+            }
 
-        if (totalRead == 0)
+            if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
+            {
+                return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
+            }
+
+            await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
+            return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
+        }
+        catch (JsonException)
         {
             return default;
         }
-
-        if (totalRead == 3 && prefix.AsSpan().SequenceEqual(Utf8Bom))
-        {
-            return await JsonSerializer.DeserializeAsync(rawStream, typeInfo, cancellationToken);
-        }
-
-        await using var combined = new PrefixedReadStream(prefix, totalRead, rawStream);
-        return await JsonSerializer.DeserializeAsync(combined, typeInfo, cancellationToken);
     }
 
     private sealed class PrefixedReadStream(byte[] prefix, int prefixLength, Stream inner) : Stream

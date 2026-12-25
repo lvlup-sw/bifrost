@@ -23,7 +23,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
-public sealed class ServerDeploymentRegistryTests
+public sealed partial class ServerDeploymentRegistryTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
     {

@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "description": "Alert rules for portable workflows on Bifrost.Server. A sql rule is a query that returns one number. Run it on the workflow database with the monitoring agent of your choice, for example as a custom query of postgres_exporter. A metric rule reads the sum of one counter over the window. All times come from the clock of the database or from the counters of the host. No rule has a label with a tenant, a lease, a work id or a payload.",
+  "rules": [
+    {
+      "id": "BFA001",
+      "name": "WorkflowQueueAge",
+      "kind": "sql",
+      "query": "SELECT coalesce(max(extract(epoch FROM clock_timestamp() - greatest(q.queued_at, coalesce(q.not_before, q.queued_at)))), 0)::double precision FROM bifrost_server.workflow_queue AS q JOIN bifrost_server.workflow_run AS run ON run.tenant = q.tenant AND run.workflow_name = q.workflow_name AND run.workflow_version = q.workflow_version AND run.scope = q.scope WHERE (q.not_before IS NULL OR q.not_before <= clock_timestamp()) AND run.lease_id IS NULL AND ((q.queue_kind IN (0, 3) AND run.status = 'Running') OR (q.queue_kind NOT IN (0, 3) AND run.status IN ('Running', 'Waiting')))",
+      "fires": "above",
+      "threshold": 60,
+      "unit": "seconds",
+      "for": "2m",
+      "severity": "page",
+      "meaning": "A step or a wake has been ready in a pool queue for more than a minute. The pool has no free place, or no host serves it.",
+      "firstStep": "Check that a server that serves the pool is running, then check the capacity and the busy places of the pool."
+    },
+    {
+      "id": "BFA002",
+      "name": "OverdueTimers",
+      "kind": "sql",
+      "query": "SELECT coalesce(max(extract(epoch FROM clock_timestamp() - due)), 0)::double precision FROM (SELECT timer.due_at AS due FROM bifrost_server.workflow_timer AS timer JOIN bifrost_server.workflow_run AS run ON run.tenant = timer.tenant AND run.workflow_name = timer.workflow_name AND run.workflow_version = timer.workflow_version AND run.scope = timer.scope AND run.generation = timer.generation AND run.revision = timer.revision WHERE timer.status = 'Pending' AND run.status = 'Waiting' UNION ALL SELECT approval.timeout_at AS due FROM bifrost_server.workflow_approval AS approval JOIN bifrost_server.workflow_run AS run ON run.tenant = approval.tenant AND run.workflow_name = approval.workflow_name AND run.workflow_version = approval.workflow_version AND run.scope = approval.scope AND run.generation = approval.generation AND run.revision = approval.revision WHERE approval.status = 'Pending' AND approval.timeout_at IS NOT NULL AND run.status = 'Waiting' UNION ALL SELECT sig.timeout_at AS due FROM bifrost_server.workflow_signal_cursor AS sig JOIN bifrost_server.workflow_run AS run ON run.tenant = sig.tenant AND run.workflow_name = sig.workflow_name AND run.workflow_version = sig.workflow_version AND run.scope = sig.scope AND run.generation = sig.generation AND run.revision = sig.revision WHERE sig.status = 'Pending' AND sig.timeout_at IS NOT NULL AND run.status = 'Waiting') AS waits WHERE due IS NOT NULL",
+      "fires": "above",
+      "threshold": 30,
+      "unit": "seconds",
+      "for": "2m",
+      "severity": "page",
+      "meaning": "A sleep, a signal wait or an approval timeout is more than 30 seconds past its time and no host has woken the run.",
+      "firstStep": "Check that at least one server is running and that its due-wait sweep is not blocked by a lock."
+    },
+    {
+      "id": "BFA003",
+      "name": "MissingPrograms",
+      "kind": "sql",
+      "query": "SELECT count(*)::double precision FROM bifrost_server.workflow_run AS run WHERE run.deployment_id LIKE 'program:%' AND run.status IN ('Running', 'Waiting', 'Paused') AND NOT EXISTS (SELECT 1 FROM bifrost_server.portable_program AS program WHERE program.tenant = run.tenant AND program.graph_digest = run.graph_digest)",
+      "fires": "above",
+      "threshold": 0,
+      "unit": "runs",
+      "for": "1m",
+      "severity": "page",
+      "meaning": "A live run is pinned to a program that the catalog no longer holds. No host can plan its next step, and none writes an outcome for it.",
+      "firstStep": "Publish the program with the same digest again. Publication of the same bytes returns the same digest, and the run goes on."
+    },
+    {
+      "id": "BFA004",
+      "name": "OpenReviews",
+      "kind": "sql",
+      "query": "SELECT count(*)::double precision FROM bifrost_server.workflow_run WHERE status = 'ReviewRequired'",
+      "fires": "above",
+      "threshold": 0,
+      "unit": "runs",
+      "for": "15m",
+      "severity": "ticket",
+      "meaning": "A run is in ReviewRequired and no operator has migrated or abandoned it.",
+      "firstStep": "Read the decision failure of the run. Use workflows:migrate to move it to a fixed program, or workflows:abandon to end it."
+    },
+    {
+      "id": "BFA005",
+      "name": "RelayLag",
+      "kind": "sql",
+      "query": "SELECT coalesce(max(extract(epoch FROM clock_timestamp() - recorded_at)), 0)::double precision FROM bifrost_server.workflow_emission_receipt WHERE relay_state = 0",
+      "fires": "above",
+      "threshold": 60,
+      "unit": "seconds",
+      "for": "5m",
+      "severity": "page",
+      "meaning": "A terminal message has been committed for more than a minute and the relay has not sent it.",
+      "firstStep": "Check that the relay is running and that the broker accepts the message. The relay sends again with the first receipt, so a restart is safe."
+    },
+    {
+      "id": "BFA006",
+      "name": "StaleResults",
+      "kind": "metric",
+      "meter": "Bifrost.Dispatch.PostgreSql",
+      "instrument": "bifrost.workflow.stale_results",
+      "fires": "above",
+      "threshold": 10,
+      "unit": "results",
+      "window": "5m",
+      "severity": "ticket",
+      "meaning": "More than ten callbacks or operator calls in five minutes came with a lease that had expired or had been replaced. A worker is slower than its lease.",
+      "firstStep": "Compare the step time of the worker with StepLeaseDuration. Raise the lease or speed up the worker. A stale result changes nothing in the store."
+    },
+    {
+      "id": "BFA007",
+      "name": "ProgramCacheEvictions",
+      "kind": "metric",
+      "meter": "Bifrost.Dispatch.PostgreSql",
+      "instrument": "bifrost.workflow.program_cache.evictions",
+      "fires": "above",
+      "threshold": 0,
+      "unit": "programs",
+      "window": "10m",
+      "severity": "ticket",
+      "meaning": "The cache of compiled programs removed a program to make room, or could not hold one. The host compiles that program again at its next step.",
+      "firstStep": "Count the active programs of the tenants that publish. Retire the programs that no run uses."
+    }
+  ]
+}

@@ -553,7 +553,10 @@ public sealed partial class BifrostServerTests
         }
     }
 
-    /// <summary>The old response arrives after the new lease finishes but before the host consumes its continuation.</summary>
+    /// <summary>
+    /// The old response arrives after the new lease finishes but before the host consumes its continuation. Each attempt
+    /// sends a continuation context, because the server keeps only a continuation that it asked for (task 5.2).
+    /// </summary>
     [Test]
     public async Task RecoveredWorkflowLeaseCannotConsumeThePreviousAttemptsContinuation()
     {
@@ -623,14 +626,26 @@ public sealed partial class BifrostServerTests
             ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(5),
         };
         var recovered = prior with { AttemptId = Guid.CreateVersion7(), LeaseId = Guid.CreateVersion7() };
+        var context = new StepContinuationContextV1
+        {
+            WorkflowName = "lease-flow",
+            WorkflowVersion = 1,
+            Scope = "scope-1",
+            DeploymentId = "dep-lease",
+            GraphDigest = digest,
+            CurrentNode = "attempt-0",
+            ExpectedRunRevision = 1,
+            CurrentState = MakeStateEnvelope(JsonSerializer.SerializeToElement(0)),
+            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+        };
 
         var current = new HttpStepExecutor.AttemptArtifacts();
         var late = new HttpStepExecutor.AttemptArtifacts();
-        var first = executor.ExecuteCoreInternalAsync(prior, 1, null, null, null, true, late).AsTask();
+        var first = executor.ExecuteCoreInternalAsync(prior, 1, null, context, null, true, late).AsTask();
         try
         {
             await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            await executor.ExecuteCoreInternalAsync(recovered, 2, null, null, null, true, current);
+            await executor.ExecuteCoreInternalAsync(recovered, 2, null, context, null, true, current);
         }
         finally
         {
@@ -639,7 +654,7 @@ public sealed partial class BifrostServerTests
 
         await first;
         var failed = new HttpStepExecutor.AttemptArtifacts();
-        await executor.ExecuteCoreInternalAsync(recovered with { AttemptId = Guid.CreateVersion7() }, 3, null, null, null, true, failed);
+        await executor.ExecuteCoreInternalAsync(recovered with { AttemptId = Guid.CreateVersion7() }, 3, null, context, null, true, failed);
         await Assert.That(failed.Retryable).IsTrue();
         await Assert.That(failed.Continuation).IsNull();
         await Assert.That(current.Retryable).IsFalse();
@@ -1182,14 +1197,16 @@ public sealed partial class BifrostServerTests
     /// holds a place (those, plus the keyed and slow-path work in <c>open_work</c>) stays within the cap.
     /// </para>
     /// <para>
-    /// The test starts three runs for every place in the pool, so most starts are denied a place and go to the
-    /// dispatcher's overflow path: both kernel leases (slot rows) and overflow carriers must appear. Both hosts' dispatchers
-    /// then wake for the same pending rows, which once let a second host run the first step of a run again; a run that
-    /// takes a step twice ends with a revision other than 4, or loops until the timeout.
+    /// The test starts three runs for every place in the pool. Starts denied a place wait in the kernel queue by
+    /// default. With that queue off, both dispatchers wake for the same overflow carriers. A run that takes a
+    /// step twice ends with a revision other than 4 or loops until the timeout.
     /// </para>
     /// </remarks>
+    /// <param name="overflow">Use the dispatcher overflow path instead of the default kernel queue.</param>
     [Test]
-    public async Task TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task TwoHostsOnAFullPoolKeepTheCountersEqualToCarriersPlusSlotsAndNeverPassTheCap(bool overflow)
     {
         Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
         string baseConn = GetBaseConnectionString()!;
@@ -1209,6 +1226,8 @@ public sealed partial class BifrostServerTests
         string pool = hostOne.App.Services.GetRequiredService<BifrostServerOptions>().DefaultPool;
         foreach (var runtime in runtimes)
         {
+            await Assert.That(runtime.QueueDeniedStarts).IsTrue();
+            if (overflow) runtime.QueueDeniedStarts = false;
             runtime.RegisterWorkflowRoute("dep-hot-wf", ServerWorkflowRuntime.EmptyGraphDigest, "hot-three-step", 1);
         }
 
@@ -1216,6 +1235,7 @@ public sealed partial class BifrostServerTests
         int samples = 0;
         int samplesWithSlots = 0;
         int samplesWithCarriers = 0;
+        int samplesWithQueuedStarts = 0;
         int samplesAtTheCap = 0;
         var violations = new List<string>();
         Task sampler = Task.Run(async () =>
@@ -1230,7 +1250,8 @@ public sealed partial class BifrostServerTests
                         WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL AND dispatch_shard IS NULL
                           AND fast_claim AND fairness_key IS NULL),
                        (SELECT count(*)::int FROM bifrost_server.workflow_slot WHERE pool = $1),
-                       (SELECT count(*)::int FROM bifrost_allocation.open_work WHERE pool = $1)
+                       (SELECT count(*)::int FROM bifrost_allocation.open_work WHERE pool = $1),
+                       EXISTS (SELECT 1 FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 0)
                 """,
                 conn);
             cmd.Parameters.AddWithValue(pool);
@@ -1247,6 +1268,7 @@ public sealed partial class BifrostServerTests
                     samples++;
                     samplesWithSlots += slots > 0 ? 1 : 0;
                     samplesWithCarriers += carriers > 0 ? 1 : 0;
+                    samplesWithQueuedStarts += reader.GetBoolean(5) ? 1 : 0;
                     samplesAtTheCap += active + openWork == poolCapacity ? 1 : 0;
                     if (active != carriers + slots || tenantActive != active || active + openWork > poolCapacity)
                     {
@@ -1288,7 +1310,14 @@ public sealed partial class BifrostServerTests
         await Assert.That(samples).IsGreaterThan(20);
         await Assert.That(samplesWithSlots).IsGreaterThan(0).Because("starts that find a free place take a kernel lease");
         await Assert.That(samplesAtTheCap).IsGreaterThan(0).Because("the test must fill the pool to say anything about the cap");
-        await Assert.That(samplesWithCarriers).IsGreaterThan(0).Because("starts that the store denies a place go to the overflow path and run under a carrier");
+        if (overflow)
+        {
+            await Assert.That(samplesWithCarriers).IsGreaterThan(0).Because("overflow starts run under a carrier");
+        }
+        else
+        {
+            await Assert.That(samplesWithQueuedStarts).IsGreaterThan(0).Because("the kernel queues starts when the pool is full");
+        }
 
         await using var finalConn = new NpgsqlConnection(db.ConnectionString);
         await finalConn.OpenAsync();
@@ -1298,7 +1327,8 @@ public sealed partial class BifrostServerTests
                    coalesce((SELECT sum(active_count) FROM bifrost_allocation.pool_tenant_active), 0)::int,
                    (SELECT count(*)::int FROM bifrost_server.workflow_slot),
                    (SELECT count(*)::int FROM bifrost_allocation.intent WHERE outcome_kind IS NULL),
-                   (SELECT count(*)::int FROM bifrost_server.workflow_run WHERE status = 'Succeeded')
+                   (SELECT count(*)::int FROM bifrost_server.workflow_run WHERE status = 'Succeeded'),
+                   (SELECT count(*)::int FROM bifrost_server.workflow_queue)
             """,
             finalConn);
         await using var final = await finalCmd.ExecuteReaderAsync();
@@ -1308,6 +1338,7 @@ public sealed partial class BifrostServerTests
         await Assert.That(final.GetInt32(2)).IsEqualTo(0);
         await Assert.That(final.GetInt32(3)).IsEqualTo(0);
         await Assert.That(final.GetInt32(4)).IsEqualTo(runsPerHost * 2);
+        await Assert.That(final.GetInt32(5)).IsEqualTo(0);
     }
 
     [Test]

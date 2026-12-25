@@ -2907,6 +2907,14 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     /// 14 NotDue: the timer or the parent input is not ready. 15 Invalid: a payload or a proposal that cannot be read.
     /// </para>
     /// <para>
+    /// A signal item whose run row or generation row another session holds is Busy only when the stored signal row cannot
+    /// answer it (U-17). After the clock sample, and with no lock and no write, the function reads the signal row with the
+    /// same delivery id: other content is 8 Conflict, and a consumed signal is 2 Duplicate with its cursor. These are the
+    /// first two answers of the locked path, and they depend only on that row, whose identity and content do not change. So
+    /// a replay of a signal that a busy run consumed gets its receipt, and a changed replay conflicts. A signal that is
+    /// stored and not consumed stays Busy, because its locked answer depends on the run.
+    /// </para>
+    /// <para>
     /// A proposal with the status <c>ReviewRequired</c> is a decision failure: the input is kept (the signal stays
     /// buffered, the decision stays saved), the run moves to review, and the reason is a side record of kind 5. A snapshot
     /// has the status, node, state, loops, staged dispatch, origin, deployment, digest and format of the run, the visit, and
@@ -3324,18 +3332,37 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                         o_code := CASE WHEN EXISTS (
                             SELECT 1 FROM bifrost_allocation.generation AS g WHERE g.tenant = it.tenant AND g.scope = v_gscope)
                             THEN 7 ELSE 10 END;
-                        RETURN NEXT;
-                        CONTINUE;
+                    ELSE
+                        v_gen := v_g_gens[v_at];
                     END IF;
-
-                    v_gen := v_g_gens[v_at];
                 END IF;
 
-                IF array_position(v_r_pos, it.pos) IS NULL THEN
+                IF o_code IS NULL AND array_position(v_r_pos, it.pos) IS NULL THEN
                     o_code := CASE WHEN EXISTS (
                         SELECT 1 FROM bifrost_server.workflow_run AS wr
                         WHERE wr.tenant = it.tenant AND wr.workflow_name = it.wf_name AND wr.workflow_version = it.wf_ver AND wr.scope = it.scope)
                         THEN 7 ELSE 10 END;
+                END IF;
+
+                IF o_code = 7 AND it.kind = 2 THEN
+                    SELECT s.payload_schema, s.payload_sha256, s.cursor_id, s.consumed, s.signal_name
+                    INTO v_sig_schema, v_sig_sha, v_sig_cursor, v_sig_consumed, v_sig_name
+                    FROM bifrost_server.workflow_signal AS s
+                    WHERE s.tenant = it.tenant AND s.workflow_name = it.wf_name AND s.workflow_version = it.wf_ver
+                      AND s.scope = it.scope AND s.deduplication_id = it.input_id;
+                    IF FOUND THEN
+                        IF v_sig_name <> it.input_name
+                           OR (v_sig_schema <> '' AND COALESCE(it.input_schema, '') <> '' AND v_sig_schema <> it.input_schema)
+                           OR (v_sig_sha <> '' AND COALESCE(it.input_sha, '') <> '' AND v_sig_sha <> it.input_sha) THEN
+                            o_code := 8;
+                        ELSIF v_sig_consumed THEN
+                            o_code := 2;
+                            o_visit_id := v_sig_cursor;
+                        END IF;
+                    END IF;
+                END IF;
+
+                IF o_code IS NOT NULL THEN
                     RETURN NEXT;
                     CONTINUE;
                 END IF;
@@ -5815,7 +5842,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
     /// <para>
     /// <c>migrate_run_v1</c> arguments: service schema, run key, expected generation and revision, the target digest,
     /// deployment, format and node, the state that the host made with the adapter, the loops, the adapter digest, the actor,
-    /// the reason, the pool and the invocation id of the continuation. It raises the generation, pins the target program,
+    /// the reason, the pool and the invocation id of the continuation, the recovery epoch, and the staged dispatch of the
+    /// target step that a host that does not plan at claim needs (null for none). It raises the generation, pins the target program,
     /// writes the checkpoint, closes the old visits, moves buffered signals to the new generation, resolves the decision
     /// failures, records an operator event and queues the run. A format 4 target must be published and not retired.
     /// </para>
@@ -5946,7 +5974,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_pool text,
             p_invocation_id uuid,
             p_recovery_installation text DEFAULT NULL,
-            p_recovery_epoch bigint DEFAULT NULL)
+            p_recovery_epoch bigint DEFAULT NULL,
+            p_staged text DEFAULT NULL)
         RETURNS TABLE (o_code smallint, o_generation bigint, o_revision integer, o_now timestamptz)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -5964,6 +5993,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             IF p_state IS NULL OR NOT pg_input_is_valid(p_state, 'jsonb')
                OR NOT pg_input_is_valid(COALESCE(p_loops, '{}'), 'jsonb')
+               OR (p_staged IS NOT NULL AND NOT pg_input_is_valid(p_staged, 'jsonb'))
                OR COALESCE(p_target_node, '') = '' OR COALESCE(p_target_digest, '') = ''
                OR COALESCE(p_pool, '') = '' OR p_invocation_id IS NULL OR COALESCE(p_actor, '') = '' THEN
                 RETURN QUERY SELECT 15::smallint, NULL::bigint, NULL::integer, NULL::timestamptz;
@@ -6020,7 +6050,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
                 status = 'Running',
                 current_node = p_target_node,
                 current_effect_scope = replace(p_invocation_id::text, '-', ''),
-                staged_dispatch = NULL,
+                staged_dispatch = p_staged::jsonb,
                 graph_digest = p_target_digest,
                 deployment_id = COALESCE(NULLIF(p_target_deployment_id, ''), wr.deployment_id),
                 format = p_target_format,
@@ -6034,7 +6064,7 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             INSERT INTO bifrost_server.workflow_checkpoint
                 (run_id, revision, generation, node_key, effect_scope, state_envelope, loop_iterations, staged_dispatch, recorded_at)
             VALUES (k.o_run_id, p_expected_rev + 1, p_expected_gen + 1, p_target_node, replace(p_invocation_id::text, '-', ''),
-                    p_state::jsonb, COALESCE(p_loops, '{}')::jsonb, NULL, k.o_now);
+                    p_state::jsonb, COALESCE(p_loops, '{}')::jsonb, p_staged::jsonb, k.o_now);
 
             UPDATE bifrost_server.workflow_decision_failure AS f
             SET resolved_at = k.o_now, resolution = 'Migrated'
@@ -6180,9 +6210,10 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             INSERT INTO bifrost_server.workflow_operator_event
                 (tenant, workflow_name, workflow_version, scope, action, actor, reason, prior_generation, new_generation, revision,
-                 target_node, target_deployment_id, recorded_at, history_rev)
+                 target_node, target_deployment_id, recorded_at, detail, history_rev)
             VALUES (p_tenant, p_wf_name, p_wf_ver, p_scope, 'abandon', p_actor, p_reason, p_expected_gen, p_expected_gen + 1,
-                    p_expected_rev + 1, NULL, NULL, k.o_now, p_expected_rev);
+                    p_expected_rev + 1, NULL, NULL, k.o_now,
+                    jsonb_build_object('parentReleased', v_settle_kind IN (2, 3)), p_expected_rev);
 
             IF v_settle_kind IN (2, 3) THEN
                 PERFORM bifrost_server.kernel_side_records_v1(
@@ -6505,7 +6536,8 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
             p_activation_id text,
             p_expected_digest text,
             p_actor text,
-            p_workflow_names text[])
+            p_workflow_names text[],
+            p_expected_activation_id text DEFAULT NULL)
         RETURNS TABLE (o_code smallint, o_epoch bigint, o_active_digest text, o_activation_id text, o_conflict_name text, o_owner_schema text, o_owner_key text)
         LANGUAGE plpgsql
         SET enable_seqscan = off
@@ -6547,6 +6579,11 @@ internal sealed class PortableWorkflows : Microsoft.EntityFrameworkCore.Migratio
 
             IF v_current = p_graph_digest AND v_activation = p_activation_id THEN
                 RETURN QUERY SELECT 2::smallint, v_epoch, v_current, v_activation, NULL::text, NULL::text, NULL::text;
+                RETURN;
+            END IF;
+
+            IF p_expected_activation_id IS NOT NULL AND v_activation IS DISTINCT FROM p_expected_activation_id THEN
+                RETURN QUERY SELECT 3::smallint, v_epoch, v_current, v_activation, NULL::text, NULL::text, NULL::text;
                 RETURN;
             END IF;
 

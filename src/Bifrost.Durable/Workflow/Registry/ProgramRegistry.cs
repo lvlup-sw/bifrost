@@ -97,20 +97,33 @@ internal readonly record struct ProgramService(string Schema, string Key);
 /// <param name="ActivationId">The identity of the activation. A run pins it with the digest.</param>
 /// <param name="ExpectedDigest">The program that the caller expects the pointer to name now, or null when the service has no pointer yet.</param>
 /// <param name="WorkflowNames">The workflow names of the program. The service takes them, and a name of another service refuses the activation.</param>
+/// <param name="ExpectedActivationId">The activation id that the caller expects the pointer to hold now, or null when not constrained by activation id.</param>
 internal sealed record ProgramActivation(
-    ProgramService Service, ProgramDigest Digest, string ActivationId, ProgramDigest? ExpectedDigest, ImmutableArray<string> WorkflowNames)
+    ProgramService Service,
+    ProgramDigest Digest,
+    string ActivationId,
+    ProgramDigest? ExpectedDigest,
+    ImmutableArray<string> WorkflowNames,
+    string? ExpectedActivationId = null)
 {
     /// <summary>Makes the command for a compiled program, with the names of its workflows.</summary>
     /// <param name="service">The service.</param>
     /// <param name="program">The compiled program.</param>
     /// <param name="activationId">The identity of the activation.</param>
     /// <param name="expectedDigest">The program that the pointer names now, or null.</param>
+    /// <param name="expectedActivationId">The activation id that the pointer holds now, or null.</param>
     /// <returns>The command.</returns>
-    internal static ProgramActivation For(ProgramService service, CompiledService program, string activationId, ProgramDigest? expectedDigest)
+    internal static ProgramActivation For(
+        ProgramService service,
+        CompiledService program,
+        string activationId,
+        ProgramDigest? expectedDigest,
+        string? expectedActivationId = null)
     {
         ArgumentNullException.ThrowIfNull(program);
         return new(service, ProgramDigest.From(program.Digest), activationId, expectedDigest,
-            [.. program.Graph.Workflows.Select(static workflow => workflow.Key.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
+            [.. program.Graph.Workflows.Select(static workflow => workflow.Key.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            expectedActivationId);
     }
 }
 
@@ -373,8 +386,9 @@ internal sealed record StoredSchemaAdapter(ProgramDigest Digest, byte[] Document
 /// first, and a registry without a policy refuses every write.
 /// </para>
 /// <para>
-/// The registry is the one owner of the registry tables. It sends one plain read, of a stored adapter by its primary
-/// key, because no registry function returns adapters.
+/// The registry is the one owner of the registry tables. It sends two plain reads by primary key: of a stored adapter,
+/// because no registry function returns adapters, and of the owner of a workflow name, which a server start of a
+/// published program needs before it can name the service whose pointer it follows.
 /// </para>
 /// </remarks>
 internal sealed class ProgramRegistry
@@ -383,7 +397,7 @@ internal sealed class ProgramRegistry
         "SELECT o_code, o_epoch, o_stored_bytes, o_proof_status, o_unproved_actions FROM bifrost_server.publish_program_v1($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
 
     private const string ActivateSql =
-        "SELECT o_code, o_epoch, o_active_digest, o_activation_id, o_conflict_name, o_owner_schema, o_owner_key FROM bifrost_server.activate_program_v1($1, $2, $3, $4, $5, $6, $7, $8)";
+        "SELECT o_code, o_epoch, o_active_digest, o_activation_id, o_conflict_name, o_owner_schema, o_owner_key FROM bifrost_server.activate_program_v1($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
     private const string ClaimNamesSql =
         "SELECT o_workflow_name, o_owned, o_owner_schema, o_owner_key FROM bifrost_server.claim_workflow_names_v1($1, $2, $3, $4)";
@@ -399,6 +413,10 @@ internal sealed class ProgramRegistry
     private const string ReadAdapterSql =
         "SELECT a.adapter_digest, a.adapter FROM bifrost_server.portable_schema_adapter AS a " +
         "WHERE a.tenant = $1 AND a.source_digest = $2 AND a.target_digest = $3";
+
+    private const string ReadOwnerSql =
+        "SELECT o.service_schema, o.service_key FROM bifrost_server.portable_workflow_owner AS o " +
+        "WHERE o.tenant = $1 AND o.workflow_name = $2";
 
     private readonly NpgsqlDataSource dataSource;
     private readonly AuthorizeProgramOperation? policy;
@@ -522,6 +540,7 @@ internal sealed class ProgramRegistry
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)activation.ExpectedDigest?.Value ?? DBNull.Value });
         command.Parameters.AddWithValue(principal.ActorId);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = activation.WorkflowNames.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)activation.ExpectedActivationId ?? DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
@@ -725,6 +744,28 @@ internal sealed class ProgramRegistry
         return new StoredSchemaAdapter(ProgramDigest.From((string)row[0]!), (byte[])row[1]!);
     }
 
+    /// <summary>Reads the service that owns a workflow name of a tenant, by the primary key of the owner table.</summary>
+    /// <param name="tenant">The tenant.</param>
+    /// <param name="workflowName">The workflow name.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <returns>The service, or null when no published service owns the name.</returns>
+    internal async ValueTask<ProgramService?> ReadOwnerAsync(string tenant, string workflowName, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workflowName);
+        await using var command = this.dataSource.CreateCommand(ReadOwnerSql);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(workflowName);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        object?[] row = await ReadRowAsync(reader, cancellationToken);
+        return new ProgramService((string)row[0]!, (string)row[1]!);
+    }
+
     /// <summary>Compiles the bytes of a program. Null when they are not a format 4 program whose digest is the hash of the bytes.</summary>
     /// <param name="document">The exact UTF-8 bytes.</param>
     /// <returns>The compiled program, or null.</returns>
@@ -784,7 +825,16 @@ internal sealed class ProgramRegistry
 
     private static InvalidOperationException Missing(string function) => new($"{function} returned no pointer for an applied activation.");
 
-    private async ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, ProgramRegistryOperation operation, CancellationToken cancellationToken)
+    /// <summary>
+    /// Asks the publication policy whether the caller can do an operation for its tenant. A registry without a policy
+    /// answers false. A route asks first when it must read the catalog before the write, so that a refused caller
+    /// learns nothing from the read.
+    /// </summary>
+    /// <param name="principal">The caller.</param>
+    /// <param name="operation">The operation.</param>
+    /// <param name="cancellationToken">A token that cancels the decision.</param>
+    /// <returns>True when the caller can do the operation.</returns>
+    internal async ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, ProgramRegistryOperation operation, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(principal);
         return this.policy is { } authorize

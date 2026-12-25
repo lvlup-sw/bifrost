@@ -233,7 +233,7 @@ internal static class CountGates
         new("pure-nodes", Both, "0 exchanges for each pure node", ServerFrom("5.1", "WorkflowPlanner")),
         new("three-step-same-pool", Both, "4 lane calls, no snapshot read, no allocator row"),
         new("compensable-job", Both, "1 exchange, 2 with an external evidence provider", ServerFrom("5.1", "Compensate")),
-        new("cross-pool-step", Both, "1 exchange with room, 1 and a claim without", ServerFrom("5.5", "EnqueueCrossPoolHandoffAsync")),
+        new("cross-pool-step", Both, "1 exchange with room, 1 and a claim without"),
         new("wait-entry", Both, "1 exchange to enter a wait or buffer an early signal"),
         new("approval-or-signal", Both, "2 exchanges, warm or cold"),
         new("lost-race", Both, "3 exchanges after one lost race"),
@@ -381,7 +381,6 @@ internal static class RecoveryCases
         {
             [("AwaitingParticipants", CountHost.Server)] = new("5.1", "StartChildrenAsync"),
             [("DeliveryPending", CountHost.Server)] = new("5.1", "ClaimEmissionRelaysAsync"),
-            [("OperatorHold", CountHost.Embedded)] = new("4.4", "ResumeKernelRunAsync"),
             [("CarriedStep", CountHost.Server)] = new("5.5", "ClaimCarriedStepsAsync"),
         };
 

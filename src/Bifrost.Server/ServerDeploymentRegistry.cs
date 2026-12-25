@@ -16,8 +16,11 @@ using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -145,6 +148,88 @@ public sealed record ServerDeploymentStatus
     public required IReadOnlyDictionary<string, int> StateSchemaVersions { get; init; }
 }
 
+/// <summary>Why the router found no deployment for a step of a run (DR-11).</summary>
+internal enum JobRouteRefusal
+{
+    /// <summary>The deployment that the run is pinned to does not compile on this host.</summary>
+    DeploymentQuarantined,
+
+    /// <summary>No deployment serves the job.</summary>
+    NoDeployment,
+
+    /// <summary>Deployments serve the job, but none states the contract that the run pins.</summary>
+    ContractMismatch,
+}
+
+/// <summary>
+/// The deployment that serves one step of a run. A closed type: decide with <see cref="Match{T}"/> (U-19). A route
+/// comes only from deployment rows and the pinned contract, never from the default handler address (DR-11, U-15).
+/// </summary>
+internal abstract class JobRoute
+{
+    private JobRoute()
+    {
+    }
+
+    /// <summary>Calls the function of the case. Each case has one function, and none is optional.</summary>
+    /// <typeparam name="T">The type of the answer.</typeparam>
+    /// <param name="routed">The step goes to the deployment, and the flag is true when it is the deployment of the run.</param>
+    /// <param name="unregistered">The run names no stored deployment: the server runs it from its own catalog.</param>
+    /// <param name="refused">No deployment can serve the step.</param>
+    /// <returns>The answer of the function of the case.</returns>
+    internal abstract T Match<T>(Func<string, bool, T> routed, Func<T> unregistered, Func<JobRouteRefusal, T> refused);
+
+    /// <summary>The step goes to one deployment. Each stored deployment keeps one instance for each flag, so a warm route allocates nothing.</summary>
+    internal sealed class Routed(string deploymentId, bool runDeployment) : JobRoute
+    {
+        /// <summary>Gets the deployment that serves the step.</summary>
+        internal string DeploymentId { get; } = deploymentId;
+
+        /// <summary>Gets a value indicating whether the step routes to the run's own pinned deployment.</summary>
+        internal bool IsRunDeployment => runDeployment;
+
+        internal override T Match<T>(Func<string, bool, T> routed, Func<T> unregistered, Func<JobRouteRefusal, T> refused) =>
+            routed(this.DeploymentId, runDeployment);
+    }
+
+    /// <summary>The run names no stored deployment. The host keeps the routing of its own catalog for it.</summary>
+    internal sealed class Unregistered : JobRoute
+    {
+        /// <summary>The one instance.</summary>
+        internal static readonly Unregistered Instance = new();
+
+        private Unregistered()
+        {
+        }
+
+        internal override T Match<T>(Func<string, bool, T> routed, Func<T> unregistered, Func<JobRouteRefusal, T> refused) =>
+            unregistered();
+    }
+
+    /// <summary>No deployment can serve the step. The host writes no business outcome for it.</summary>
+    internal sealed class Refused : JobRoute
+    {
+        /// <summary>The refusal for a run whose deployment is quarantined.</summary>
+        internal static readonly Refused Quarantined = new(JobRouteRefusal.DeploymentQuarantined);
+
+        /// <summary>The refusal for a job that no deployment serves.</summary>
+        internal static readonly Refused NoDeployment = new(JobRouteRefusal.NoDeployment);
+
+        /// <summary>The refusal for a job whose deployments state another contract.</summary>
+        internal static readonly Refused ContractMismatch = new(JobRouteRefusal.ContractMismatch);
+
+        private readonly JobRouteRefusal reason;
+
+        private Refused(JobRouteRefusal reason)
+        {
+            this.reason = reason;
+        }
+
+        internal override T Match<T>(Func<string, bool, T> routed, Func<T> unregistered, Func<JobRouteRefusal, T> refused) =>
+            refused(this.reason);
+    }
+}
+
 /// <summary>
 /// PostgreSQL-backed registry of immutable Handler SDK deployments (<c>B3</c>), performing HTTP/2 worker discovery,
 /// <see cref="ServiceCompiler.CompileJson"/> graph verification, contiguous <c>IWorkflowStateUpcaster</c> chain preflight,
@@ -155,7 +240,14 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private const string TenantFingerprintSql =
         "SELECT (count(*)::bigint << 48) # COALESCE(bit_xor(hashtextextended(deployment_id, CASE WHEN draining THEN 1 ELSE 0 END)), 0) FROM bifrost_server.deployment WHERE tenant = $1";
     private const string DeploymentWakePrefix = "deployment:";
+    private const string PortableJobsCapability = "portable-jobs.v1";
+    private const int NegativeCacheCapacity = 4_096;
     private static readonly TimeSpan SmallPoolFallbackTtl = TimeSpan.FromMilliseconds(100);
+    private static readonly string[] UnfinishedRunStatuses = ["Running", "Waiting", "Paused", "ReviewRequired"];
+    private static readonly Action<ILogger, string, string, string, Exception?> QuarantinedLog = LoggerMessage.Define<string, string, string>(
+        LogLevel.Warning,
+        new EventId(5401, "DeploymentQuarantined"),
+        "Stored deployment '{DeploymentId}' of tenant '{Tenant}' does not compile and is quarantined; it serves no start and no step: {Reason}");
 
     private static JsonSerializerOptions WireOptions => ServerWireJson.Options;
 
@@ -179,6 +271,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly Dictionary<string, long> tenantLocalEpochs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TenantCleanSyncState> tenantCleanSync = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> tenantLastSyncedTicks = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Tenant, string DeploymentId), string> quarantined = new();
+    private readonly Dictionary<(string Tenant, string Key), long> negativeKeys = new();
+    private readonly Dictionary<string, long> tenantSyncGenerations = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Name, int Version), string> versionedKeys = new();
     private readonly SemaphoreSlim syncConnGate = new(1, 1);
     private readonly Lock wakeScopeGate = new();
     private PostgresWakeNotifier.ListenerScope wakeListenerScope;
@@ -190,7 +286,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private long endpointRebuildCount;
     private long databaseSyncQueryCount;
 
+    private ServerProgramPlanner? fallbackPrograms;
+
     internal Func<long> TimestampProvider { get; set; } = Stopwatch.GetTimestamp;
+
+    /// <summary>Gets or sets the logger that reports a quarantined deployment. The server registration sets it.</summary>
+    internal ILogger Logger { get; set; } = NullLogger.Instance;
+
+    /// <summary>Gets the planner of published format 4 programs, or null when not wired by DI.</summary>
+    internal ServerProgramPlanner? Programs { get; init; }
 
     /// <summary>Initializes a new instance of the <see cref="ServerDeploymentRegistry"/> class.</summary>
     /// <param name="dataSource">The PostgreSQL data source.</param>
@@ -262,16 +366,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             bool draining = reader.GetBoolean(7);
             DateTimeOffset registeredAt = await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken);
 
-            var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(manifestJson, WireOptions);
-            if (manifest is null)
-            {
-                continue;
-            }
-
-            var schemaVersions = JsonSerializer.Deserialize<Dictionary<string, int>>(schemasJson, WireOptions)
-                ?? new Dictionary<string, int>(StringComparer.Ordinal);
-            var compiled = CompileAllServices(manifest.ServiceDefinitionsJson, out _);
-            this.ActivateInMemory(tenant, deploymentId, deploymentName, baseUri, graphDigest, manifest, compiled, schemaVersions, draining, registeredAt);
+            this.ActivateStoredOrQuarantine(tenant, deploymentId, deploymentName, baseUri, graphDigest, manifestJson, schemasJson, draining, registeredAt);
             (hydratedTenants ??= new HashSet<string>(StringComparer.Ordinal)).Add(tenant);
         }
 
@@ -308,18 +403,30 @@ public sealed class ServerDeploymentRegistry : IDisposable
         HandlerDiscoveryManifestV1 manifest = await this.FetchDiscoveryManifestAsync(request.BaseUri, cancellationToken);
         ValidateProtocolVersion(manifest);
 
-        if (manifest.ServiceDefinitionsJson is null || manifest.ServiceDefinitionsJson.Count == 0)
+        var jobContracts = ReadJobContracts(manifest);
+        bool hasServices = manifest.ServiceDefinitionsJson is { Count: > 0 };
+        if (!hasServices && jobContracts.Count == 0)
         {
-            throw new DeploymentPreflightException("Handler discovery manifest must advertise at least one portable ServiceDefinition JSON document.");
+            throw new DeploymentPreflightException(
+                $"Handler discovery manifest must advertise at least one portable ServiceDefinition JSON document, or state job contracts with the capability '{PortableJobsCapability}'.");
         }
 
-        var compiledServices = CompileAllServices(manifest.ServiceDefinitionsJson, out string combinedDigest);
+        var compiledServices = CompileAllServices(manifest.ServiceDefinitionsJson ?? [], out string combinedDigest);
+        if (!hasServices)
+        {
+            combinedDigest = DigestOfJobContracts(jobContracts);
+        }
+
         var upcasterMap = ValidateUpcasterGraph(manifest.Upcasters);
         var effectiveSchemas = BuildEffectiveSchemaVersions(compiledServices, manifest.Upcasters, request.StateSchemaVersions);
 
         string deploymentId = !string.IsNullOrWhiteSpace(request.DeploymentId)
             ? request.DeploymentId.Trim()
             : $"dep-{SanitizeIdSegment(manifest.DeploymentName)}-{combinedDigest[..12]}";
+        if (ServerProgramPlanner.IsProgramDeployment(deploymentId))
+        {
+            throw new DeploymentPreflightException($"A deployment id must not start with '{ServerProgramPlanner.DeploymentPrefix}', which names a published program.");
+        }
 
         string normalizedBaseUri = NormalizeBaseUri(request.BaseUri);
         string manifestJson = JsonSerializer.Serialize(manifest, WireOptions);
@@ -344,6 +451,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
 
             await ValidateStateCompatibilityAgainstExistingAsync(tx, tenant, effectiveSchemas, upcasterMap, cancellationToken);
+            await ValidateJobContractsAgainstTenantAsync(tx, tenant, deploymentId, jobContracts, cancellationToken);
 
             await using var existingCmd = new NpgsqlCommand(
                 """
@@ -546,8 +654,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(deploymentId);
 
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
+        var list = new List<ServerDeploymentStatus>(1);
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var cmd = new NpgsqlCommand(
             """
             SELECT d.deployment_id,
                    d.deployment_name,
@@ -574,17 +683,22 @@ public sealed class ServerDeploymentRegistry : IDisposable
             FROM bifrost_server.deployment AS d
             WHERE d.tenant = $1 AND d.deployment_id = $2
             """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-        cmd.Parameters.AddWithValue(deploymentId);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+            conn))
         {
-            return null;
+            cmd.Parameters.AddWithValue(tenant);
+            cmd.Parameters.AddWithValue(deploymentId);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            list.Add(await ReadDeploymentStatusRowAsync(tenant, reader, cancellationToken));
         }
 
-        return await ReadDeploymentStatusRowAsync(tenant, reader, cancellationToken);
+        await this.CompleteStatusesAsync(tenant, list, cancellationToken);
+        return list[0];
     }
 
     /// <summary>Lists all registered deployments and their live drain counters for <paramref name="tenant"/>.</summary>
@@ -598,8 +712,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         var list = new List<ServerDeploymentStatus>();
 
-        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var cmd = new NpgsqlCommand(
             """
             SELECT d.deployment_id,
                    d.deployment_name,
@@ -627,15 +741,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
             WHERE d.tenant = $1
             ORDER BY d.registered_at DESC
             """,
-            conn);
-        cmd.Parameters.AddWithValue(tenant);
-
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+            conn))
         {
-            list.Add(await ReadDeploymentStatusRowAsync(tenant, reader, cancellationToken));
+            cmd.Parameters.AddWithValue(tenant);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                list.Add(await ReadDeploymentStatusRowAsync(tenant, reader, cancellationToken));
+            }
         }
 
+        await this.CompleteStatusesAsync(tenant, list, cancellationToken);
         return list;
     }
 
@@ -743,11 +860,254 @@ public sealed class ServerDeploymentRegistry : IDisposable
             (!this.IsTenantFreshForCachedResolution(tenant) ||
              !this.HasCachedJobTarget(tenant, jobName, jobVersion, deploymentOverride)))
         {
-            await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+            string negativeKey = string.Concat("job\n", this.VersionedKey(jobName, jobVersion), "\n", deploymentOverride);
+            if (!this.IsNegativeEntryFresh(tenant, negativeKey))
+            {
+                await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+                if (!this.HasCachedJobTarget(tenant, jobName, jobVersion, deploymentOverride))
+                {
+                    this.RecordNegativeEntry(tenant, negativeKey);
+                }
+            }
         }
 
         return this.TryResolveJobDeploymentForNewStart(tenant, jobName, jobVersion, deploymentOverride);
     }
+
+    /// <summary>
+    /// Routes one step of a run to the deployment that serves its job (DR-11). A warm route reads only memory and
+    /// allocates nothing. A miss reads the catalog once, and then the miss is cached for as long as the tenant stays
+    /// fresh, so an unknown key does not query at each step.
+    /// </summary>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="runDeploymentId">The deployment that the run is pinned to.</param>
+    /// <param name="jobName">The job of the step.</param>
+    /// <param name="jobVersion">The version of the job.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The route. It never names the default handler address.</returns>
+    internal ValueTask<JobRoute> RouteStepAsync(
+        string tenant,
+        string runDeploymentId,
+        string jobName,
+        int jobVersion,
+        CancellationToken cancellationToken)
+    {
+        string jobKey = this.VersionedKey(jobName, jobVersion);
+        var route = this.RouteStep(tenant, runDeploymentId, jobKey);
+        if (route is JobRoute.Routed { IsRunDeployment: true } || !this.ShouldSyncTenantFromDatabase())
+        {
+            return new ValueTask<JobRoute>(route ?? JobRoute.Unregistered.Instance);
+        }
+
+        if (route is JobRoute.Routed && this.IsTenantFreshForCachedResolution(tenant))
+        {
+            return new ValueTask<JobRoute>(route);
+        }
+
+        return this.RouteStepAfterMissAsync(tenant, runDeploymentId, jobKey, route, cancellationToken);
+    }
+
+    private async ValueTask<JobRoute> RouteStepAfterMissAsync(
+        string tenant,
+        string runDeploymentId,
+        string jobKey,
+        JobRoute? cached,
+        CancellationToken cancellationToken)
+    {
+        string negativeKey = cached is null ? runDeploymentId : string.Concat("step\n", runDeploymentId, "\n", jobKey);
+        if (cached is not JobRoute.Routed && this.IsNegativeEntryFresh(tenant, negativeKey))
+        {
+            return cached ?? JobRoute.Unregistered.Instance;
+        }
+
+        await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+        var route = this.RouteStep(tenant, runDeploymentId, jobKey) ?? JobRoute.Unregistered.Instance;
+        if (route is not JobRoute.Routed)
+        {
+            this.RecordNegativeEntry(tenant, negativeKey);
+        }
+
+        return route;
+    }
+
+    /// <summary>
+    /// Picks the deployment for a step from memory. A run whose deployment states no contract for the job keeps its
+    /// own deployment. Otherwise the run's deployment serves the step when it serves the job, and else the newest
+    /// deployment that serves the job with exactly the pinned contract, one that is not draining first. A draining
+    /// one is used only when no other matches, because it is not safe to retire while such a run can reach it.
+    /// </summary>
+    /// <returns>The route, or <see langword="null"/> when the run names a deployment that this host does not know.</returns>
+    private JobRoute? RouteStep(string tenant, string runDeploymentId, string jobKey)
+    {
+        lock (this.routingGate)
+        {
+            if (this.quarantined.ContainsKey((tenant, runDeploymentId)))
+            {
+                return JobRoute.Refused.Quarantined;
+            }
+
+            if (!this.byId.TryGetValue((tenant, runDeploymentId), out var run))
+            {
+                return null;
+            }
+
+            if (!run.Contracts.TryGetValue(jobKey, out var pinned) || run.ServedJobs.Contains(jobKey))
+            {
+                return run.RunRoute;
+            }
+
+            return this.RouteByContractLocked(tenant, jobKey, pinned);
+        }
+    }
+
+    /// <summary>
+    /// Routes one step of a run of a published program (DR-11). The program pins the contract of each job, so the step
+    /// goes to the newest deployment that serves the job with exactly that contract, one that is not draining first. A
+    /// warm route reads only memory. A miss reads the catalog once and is then cached until the tenant syncs again.
+    /// </summary>
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="jobName">The job of the step.</param>
+    /// <param name="jobVersion">The version of the job.</param>
+    /// <param name="contract">The request and result schemas, with their digests, that the program pins for the job.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The route. It never names the default handler address.</returns>
+    internal ValueTask<JobRoute> RoutePortableStepAsync(
+        string tenant,
+        string jobName,
+        int jobVersion,
+        (string RequestSchemaId, string RequestSchemaDigest, string ResultSchemaId, string ResultSchemaDigest) contract,
+        CancellationToken cancellationToken)
+    {
+        string jobKey = this.VersionedKey(jobName, jobVersion);
+        var pinned = new JobContract(contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest);
+        JobRoute route;
+        lock (this.routingGate)
+        {
+            route = this.RouteByContractLocked(tenant, jobKey, pinned);
+        }
+
+        if (!this.ShouldSyncTenantFromDatabase() || (route is JobRoute.Routed && this.IsTenantFreshForCachedResolution(tenant)))
+        {
+            return new ValueTask<JobRoute>(route);
+        }
+
+        return this.RoutePortableStepAfterMissAsync(tenant, jobKey, pinned, route, cancellationToken);
+    }
+
+    private async ValueTask<JobRoute> RoutePortableStepAfterMissAsync(
+        string tenant,
+        string jobKey,
+        JobContract pinned,
+        JobRoute cached,
+        CancellationToken cancellationToken)
+    {
+        string negativeKey = string.Concat("program\n", jobKey, "\n", pinned.RequestSchemaDigest, "\n", pinned.ResultSchemaDigest);
+        if (cached is not JobRoute.Routed && this.IsNegativeEntryFresh(tenant, negativeKey))
+        {
+            return cached;
+        }
+
+        await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+        JobRoute route;
+        lock (this.routingGate)
+        {
+            route = this.RouteByContractLocked(tenant, jobKey, pinned);
+        }
+
+        if (route is not JobRoute.Routed)
+        {
+            this.RecordNegativeEntry(tenant, negativeKey);
+        }
+
+        return route;
+    }
+
+    /// <summary>Picks the newest deployment that serves a job with exactly the pinned contract. The caller holds the routing gate.</summary>
+    private JobRoute RouteByContractLocked(string tenant, string jobKey, JobContract pinned)
+    {
+        CachedDeployment? bestReady = null;
+        CachedDeployment? bestDraining = null;
+        bool served = false;
+        if (this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
+        {
+            for (int i = candidates.Count - 1; i >= 0; i--)
+            {
+                if (!this.byId.TryGetValue((tenant, candidates[i]), out var candidate) ||
+                    !candidate.ServedJobs.Contains(jobKey))
+                {
+                    continue;
+                }
+
+                served = true;
+                if (!candidate.Contracts.TryGetValue(jobKey, out var stated) || stated != pinned)
+                {
+                    continue;
+                }
+
+                if (!candidate.Draining)
+                {
+                    if (bestReady is null || candidate.RegisteredAt > bestReady.RegisteredAt)
+                    {
+                        bestReady = candidate;
+                    }
+
+                    continue;
+                }
+
+                if (bestDraining is null || candidate.RegisteredAt > bestDraining.RegisteredAt)
+                {
+                    bestDraining = candidate;
+                }
+            }
+        }
+
+        if (bestReady is not null)
+        {
+            return bestReady.OtherRoute;
+        }
+
+        return (JobRoute?)bestDraining?.OtherRoute ?? (served ? JobRoute.Refused.ContractMismatch : JobRoute.Refused.NoDeployment);
+    }
+
+    private bool IsNegativeEntryFresh(string tenant, string key)
+    {
+        if (!this.IsTenantFreshForCachedResolution(tenant))
+        {
+            return false;
+        }
+
+        lock (this.routingGate)
+        {
+            return this.negativeKeys.TryGetValue((tenant, key), out long recordedAt) &&
+                this.tenantSyncGenerations.TryGetValue(tenant, out long generation) &&
+                recordedAt == generation;
+        }
+    }
+
+    /// <summary>
+    /// Caches a miss until the next completed sync of the tenant. The cache holds at most
+    /// <see cref="NegativeCacheCapacity"/> keys and is cleared when it is full.
+    /// </summary>
+    private void RecordNegativeEntry(string tenant, string key)
+    {
+        lock (this.routingGate)
+        {
+            if (!this.tenantSyncGenerations.TryGetValue(tenant, out long generation))
+            {
+                return;
+            }
+
+            if (this.negativeKeys.Count >= NegativeCacheCapacity)
+            {
+                this.negativeKeys.Clear();
+            }
+
+            this.negativeKeys[(tenant, key)] = generation;
+        }
+    }
+
+    private string VersionedKey(string name, int version) =>
+        this.versionedKeys.GetOrAdd((name, version), static key => FormatVersionedKey(key.Name, key.Version));
 
     internal async ValueTask<(string DeploymentId, string GraphDigest, int TargetSchemaVersion)> ValidateMigrationTargetAsync(
         string tenant,
@@ -916,6 +1276,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 xorHash ^= rowHash;
                 lock (this.routingGate)
                 {
+                    if (this.quarantined.ContainsKey((tenant, depId)))
+                    {
+                        continue;
+                    }
+
                     if (this.byId.TryGetValue((tenant, depId), out var cached))
                     {
                         if (draining && !cached.Draining)
@@ -966,16 +1331,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 bool draining = reader.GetBoolean(6);
                 DateTimeOffset registeredAt = await reader.GetFieldValueAsync<DateTimeOffset>(7, CancellationToken.None);
 
-                var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(manifestJson, WireOptions);
-                if (manifest is null)
-                {
-                    continue;
-                }
-
-                var schemaVersions = JsonSerializer.Deserialize<Dictionary<string, int>>(schemasJson, WireOptions)
-                    ?? new Dictionary<string, int>(StringComparer.Ordinal);
-                var compiled = CompileAllServices(manifest.ServiceDefinitionsJson, out _);
-                this.ActivateInMemory(tenant, depId, depName, baseUri, graphDigest, manifest, compiled, schemaVersions, draining, registeredAt);
+                this.ActivateStoredOrQuarantine(tenant, depId, depName, baseUri, graphDigest, manifestJson, schemasJson, draining, registeredAt);
                 loadedCount++;
             }
 
@@ -1118,13 +1474,20 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
             if (this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
             {
+                CachedDeployment? best = null;
                 for (int i = candidates.Count - 1; i >= 0; i--)
                 {
                     string candidateId = candidates[i];
-                    if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining)
+                    if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining &&
+                        (best is null || dep.RegisteredAt > best.RegisteredAt))
                     {
-                        return dep.DeploymentId;
+                        best = dep;
                     }
+                }
+
+                if (best is not null)
+                {
+                    return best.DeploymentId;
                 }
 
                 if (candidates.Count > 0)
@@ -1231,6 +1594,262 @@ public sealed class ServerDeploymentRegistry : IDisposable
         };
     }
 
+    /// <summary>
+    /// Adds the retirement rule of DR-11 to the stored status. A drained deployment with no run and no leased step is still not safe to retire while
+    /// an unfinished run can reach a job that it serves and no other deployment serves that job with the pinned
+    /// contract. The positions of the unfinished runs are read once, and only when a row would be safe to retire.
+    /// </summary>
+    private async Task CompleteStatusesAsync(
+        string tenant,
+        List<ServerDeploymentStatus> statuses,
+        CancellationToken cancellationToken)
+    {
+        if (!statuses.Exists(static status => status.IsSafeToRetire))
+        {
+            return;
+        }
+
+        await this.SyncTenantFromDatabaseAsync(tenant, cancellationToken);
+        var positions = new List<RunPosition>();
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var cmd = new NpgsqlCommand(
+            """
+            SELECT DISTINCT deployment_id, graph_digest, workflow_name, workflow_version, current_node
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND status = ANY($2)
+            """,
+            conn))
+        {
+            cmd.Parameters.AddWithValue(tenant);
+            cmd.Parameters.AddWithValue(UnfinishedRunStatuses);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string wfName = reader.GetString(2);
+                int wfVersion = reader.GetInt32(3);
+                positions.Add(new RunPosition(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    wfName,
+                    wfVersion,
+                    FormatVersionedKey(wfName, wfVersion),
+                    await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetString(4)));
+            }
+        }
+
+        if (positions.Count == 0)
+        {
+            return;
+        }
+
+        Dictionary<(string DeploymentId, string GraphDigest), PinnedProgramContracts?>? programContracts = null;
+        foreach (var position in positions)
+        {
+            if (!ServerProgramPlanner.IsProgramDeployment(position.DeploymentId))
+            {
+                continue;
+            }
+
+            programContracts ??= new();
+            var key = (position.DeploymentId, position.GraphDigest);
+            if (programContracts.ContainsKey(key))
+            {
+                continue;
+            }
+
+            var planner = this.Programs ?? (this.fallbackPrograms ??= new ServerProgramPlanner(new ProgramRegistry(this.dataSource, policy: null)));
+            ServerProgram? program = planner.TryGetPinned(tenant, position.DeploymentId, position.GraphDigest, out var held)
+                ? held
+                : await planner.ResolvePinnedAsync(tenant, position.DeploymentId, position.GraphDigest, cancellationToken);
+            programContracts[key] = program is null ? null : BuildPinnedProgramContracts(program);
+        }
+
+        lock (this.routingGate)
+        {
+            for (int i = 0; i < statuses.Count; i++)
+            {
+                if (statuses[i].IsSafeToRetire && this.BlocksRetirementLocked(tenant, statuses[i].DeploymentId, positions, programContracts))
+                {
+                    statuses[i] = statuses[i] with { IsSafeToRetire = false };
+                }
+            }
+        }
+    }
+
+    private static PinnedProgramContracts BuildPinnedProgramContracts(ServerProgram program)
+    {
+        var contracts = new Dictionary<string, JobContract>(StringComparer.Ordinal);
+        foreach (var job in program.Activation.Coordinator.Jobs)
+        {
+            if (program.JobContract(job.Key.Name, job.Key.Version) is { } jc)
+            {
+                contracts[FormatVersionedKey(job.Key.Name, job.Key.Version)] =
+                    new JobContract(jc.RequestSchemaId, jc.RequestSchemaDigest, jc.ResultSchemaId, jc.ResultSchemaDigest);
+            }
+        }
+
+        return new PinnedProgramContracts(program, contracts);
+    }
+
+    /// <summary>
+    /// Decides whether an unfinished run still needs the deployment: the run can reach a job that the deployment
+    /// serves, the run pins a contract for it, the run's own deployment does not serve it, and no other deployment
+    /// that is not draining serves it with the pinned contract.
+    /// </summary>
+    private bool BlocksRetirementLocked(
+        string tenant,
+        string deploymentId,
+        List<RunPosition> positions,
+        Dictionary<(string DeploymentId, string GraphDigest), PinnedProgramContracts?>? programContracts)
+    {
+        if (!this.byId.TryGetValue((tenant, deploymentId), out var retiring) || retiring.ServedJobs.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var position in positions)
+        {
+            if (string.Equals(position.DeploymentId, deploymentId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (ServerProgramPlanner.IsProgramDeployment(position.DeploymentId))
+            {
+                if (programContracts is null ||
+                    !programContracts.TryGetValue((position.DeploymentId, position.GraphDigest), out var resolvedProgram) ||
+                    resolvedProgram is null)
+                {
+                    return true;
+                }
+
+                if (resolvedProgram.Contracts.Count == 0)
+                {
+                    continue;
+                }
+
+                var table = resolvedProgram.Program.Table(position.WorkflowName, position.WorkflowVersion);
+                foreach (string jobKey in ReachableJobs(table, resolvedProgram.Contracts.Keys, position.Node, isPublishedProgram: true))
+                {
+                    if (retiring.ServedJobs.Contains(jobKey) &&
+                        resolvedProgram.Contracts.TryGetValue(jobKey, out var pinned) &&
+                        retiring.Contracts.TryGetValue(jobKey, out var retiringPinned) &&
+                        retiringPinned == pinned &&
+                        !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, deploymentId))
+                    {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!this.byId.TryGetValue((tenant, position.DeploymentId), out var run) ||
+                run.Contracts.Count == 0)
+            {
+                continue;
+            }
+
+            run.Workflows.TryGetValue(position.WorkflowKey, out var runTable);
+            foreach (string jobKey in ReachableJobs(runTable, run.Contracts.Keys, position.Node, isPublishedProgram: false))
+            {
+                if (retiring.ServedJobs.Contains(jobKey) &&
+                    !run.ServedJobs.Contains(jobKey) &&
+                    run.Contracts.TryGetValue(jobKey, out var pinned) &&
+                    retiring.Contracts.TryGetValue(jobKey, out var retiringPinned) &&
+                    retiringPinned == pinned &&
+                    !this.HasOtherServingDeploymentLocked(tenant, jobKey, pinned, deploymentId))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool HasOtherServingDeploymentLocked(string tenant, string jobKey, JobContract pinned, string excludedDeploymentId)
+    {
+        if (!this.jobDeployments.TryGetValue((tenant, jobKey), out var candidates))
+        {
+            return false;
+        }
+
+        foreach (string candidateId in candidates)
+        {
+            if (!string.Equals(candidateId, excludedDeploymentId, StringComparison.Ordinal) &&
+                this.byId.TryGetValue((tenant, candidateId), out var candidate) &&
+                !candidate.Draining &&
+                candidate.ServedJobs.Contains(jobKey) &&
+                candidate.Contracts.TryGetValue(jobKey, out var stated) &&
+                stated == pinned)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Lists the jobs that a run can still reach from its node: the dispatch of each node on a path from it, and the
+    /// compensation of each node of the workflow, because a rollback can still run it. A node whose job the graph
+    /// does not name (a step that its worker dispatches, or a child workflow), or a position that the graph does not
+    /// know, can reach every job that the run pins, so all of them count.
+    /// </summary>
+    private static IEnumerable<string> ReachableJobs(
+        WorkflowTransitionTable? table,
+        ICollection<string> allPinnedJobs,
+        string? currentNode,
+        bool isPublishedProgram)
+    {
+        if (currentNode is not { } start ||
+            table is null ||
+            !table.Nodes.ContainsKey(start))
+        {
+            return allPinnedJobs;
+        }
+
+        var jobs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in table.Nodes.Values)
+        {
+            if (node.Compensation?.Dispatch is { } compensation)
+            {
+                jobs.Add(FormatVersionedKey(compensation.Job.Name, compensation.Job.Version));
+            }
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>();
+        pending.Push(start);
+        while (pending.TryPop(out string? key))
+        {
+            if (!seen.Add(key) || !table.Nodes.TryGetValue(key, out var node))
+            {
+                continue;
+            }
+
+            if (node.Dispatch is { } dispatch)
+            {
+                jobs.Add(FormatVersionedKey(dispatch.Job.Name, dispatch.Job.Version));
+            }
+            else if (node.Kind == NodeKind.Subworkflow || (!isPublishedProgram && node.Kind == NodeKind.Step))
+            {
+                return allPinnedJobs;
+            }
+
+            foreach (var edge in node.Edges)
+            {
+                if (edge.Target is { } target)
+                {
+                    pending.Push(target);
+                }
+            }
+        }
+
+        return jobs;
+    }
+
     private static void ValidateProtocolVersion(HandlerDiscoveryManifestV1 manifest)
     {
         bool supportsV1 = string.Equals(manifest.ProtocolVersion, "1.0", StringComparison.Ordinal) ||
@@ -1240,6 +1859,181 @@ public sealed class ServerDeploymentRegistry : IDisposable
             throw new DeploymentPreflightException(
                 $"Worker deployment '{manifest.DeploymentName}' protocol '{manifest.ProtocolVersion}' is outside server support window [1.0, 1.0].");
         }
+    }
+
+    /// <summary>
+    /// Reads the job contracts that a manifest states (DR-11). A manifest states them only with the capability
+    /// <c>portable-jobs.v1</c>, states each job once, and gives each digest as 64 lowercase hexadecimal characters.
+    /// </summary>
+    /// <exception cref="DeploymentPreflightException">The manifest breaks one of these rules.</exception>
+    private static Dictionary<string, JobContract> ReadJobContracts(HandlerDiscoveryManifestV1 manifest)
+    {
+        var contracts = new Dictionary<string, JobContract>(StringComparer.Ordinal);
+        if (manifest.JobContracts is not { Count: > 0 } stated)
+        {
+            return contracts;
+        }
+
+        if (manifest.Capabilities is null || !manifest.Capabilities.Contains(PortableJobsCapability, StringComparer.Ordinal))
+        {
+            throw new DeploymentPreflightException(
+                $"Worker deployment '{manifest.DeploymentName}' states job contracts without the capability '{PortableJobsCapability}'.");
+        }
+
+        foreach (var contract in stated)
+        {
+            if (contract is null ||
+                string.IsNullOrWhiteSpace(contract.JobName) ||
+                contract.JobVersion < 1 ||
+                string.IsNullOrWhiteSpace(contract.RequestSchemaId) ||
+                string.IsNullOrWhiteSpace(contract.ResultSchemaId) ||
+                !IsSchemaDigest(contract.RequestSchemaDigest) ||
+                !IsSchemaDigest(contract.ResultSchemaDigest))
+            {
+                throw new DeploymentPreflightException(
+                    $"Worker deployment '{manifest.DeploymentName}' states a job contract without a job key, schema ids, or two digests of 64 lowercase hexadecimal characters.");
+            }
+
+            string jobKey = FormatVersionedKey(contract.JobName, contract.JobVersion);
+            if (!contracts.TryAdd(
+                jobKey,
+                new JobContract(contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest)))
+            {
+                throw new DeploymentPreflightException(
+                    $"Worker deployment '{manifest.DeploymentName}' states the job contract of '{jobKey}' twice.");
+            }
+        }
+
+        return contracts;
+    }
+
+    private static bool IsSchemaDigest(string? text)
+    {
+        if (text is not { Length: 64 })
+        {
+            return false;
+        }
+
+        foreach (char ch in text)
+        {
+            if (!char.IsAsciiDigit(ch) && ch is not (>= 'a' and <= 'f'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Gives the identity of a deployment that states job contracts and no service document: the SHA-256 of its
+    /// contracts in key order, so two such workers with different contracts never share a digest.
+    /// </summary>
+    private static string DigestOfJobContracts(Dictionary<string, JobContract> contracts)
+    {
+        var text = new StringBuilder();
+        foreach (var (jobKey, contract) in contracts.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+        {
+            text.Append(jobKey).Append('\n')
+                .Append(contract.RequestSchemaId).Append('\n').Append(contract.RequestSchemaDigest).Append('\n')
+                .Append(contract.ResultSchemaId).Append('\n').Append(contract.ResultSchemaDigest).Append('\n');
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    /// <summary>
+    /// Compares each job contract of a new deployment with the contracts that the other deployments of the tenant
+    /// state (DR-11). A job key has one contract in a tenant, so a digest that differs fails the registration. It runs
+    /// in the registration transaction, after the tenant lock, so two registrations cannot both pass. A stored row
+    /// that does not read is skipped here: its own host quarantines it.
+    /// </summary>
+    private static async Task ValidateJobContractsAgainstTenantAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        string deploymentId,
+        Dictionary<string, JobContract> contracts,
+        CancellationToken cancellationToken)
+    {
+        if (contracts.Count == 0)
+        {
+            return;
+        }
+
+        await using var cmd = new NpgsqlCommand(
+            """
+            SELECT deployment_id, (manifest -> 'jobContracts')::text
+            FROM bifrost_server.deployment
+            WHERE tenant = $1 AND deployment_id <> $2 AND jsonb_typeof(manifest -> 'jobContracts') = 'array'
+            """,
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(tenant);
+        cmd.Parameters.AddWithValue(deploymentId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            string other = reader.GetString(0);
+            HandlerJobContractV1[]? stated;
+            try
+            {
+                stated = JsonSerializer.Deserialize<HandlerJobContractV1[]>(reader.GetString(1), WireOptions);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            foreach (var theirs in stated ?? [])
+            {
+                string jobKey = FormatVersionedKey(theirs.JobName, theirs.JobVersion);
+                if (contracts.TryGetValue(jobKey, out var mine) &&
+                    mine != new JobContract(theirs.RequestSchemaId, theirs.RequestSchemaDigest, theirs.ResultSchemaId, theirs.ResultSchemaDigest))
+                {
+                    throw new DeploymentPreflightException(
+                        $"The job contract of '{jobKey}' does not match the contract of deployment '{other}': request schema '{mine.RequestSchemaId}' digest {mine.RequestSchemaDigest} against '{theirs.RequestSchemaId}' digest {theirs.RequestSchemaDigest}, result schema '{mine.ResultSchemaId}' digest {mine.ResultSchemaDigest} against '{theirs.ResultSchemaId}' digest {theirs.ResultSchemaDigest}.");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Finds the first node of a worker graph that the server cannot run (DR-12). The server has no delegates for a
+    /// graph that is not a format 4 program, so it runs it with worker continuations and batched binding evaluation,
+    /// which cannot start children or fork arms, undo a job or emit a message at an end. Such a graph is refused at
+    /// registration. Without the refusal its run would stop in <c>Waiting</c> at that node.
+    /// </summary>
+    /// <param name="service">The compiled service.</param>
+    /// <returns>A description of the node, or null when the server can run every node, or the service is a format 4 program.</returns>
+    internal static string? UnservedLegacyNode(CompiledService service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        if (service.Graph.FormatVersion == 4)
+        {
+            return null;
+        }
+
+        foreach (var workflow in service.Graph.Workflows)
+        {
+            foreach (var node in workflow.Nodes)
+            {
+                string? feature = node.Kind switch
+                {
+                    NodeKind.Fork => "a fork",
+                    NodeKind.Join => "a join",
+                    NodeKind.Subworkflow => "a subworkflow",
+                    _ when node.Compensation is not null => "a compensation",
+                    _ when node.Emit is not null => "an emission at an end",
+                    _ => null,
+                };
+                if (feature is not null)
+                {
+                    return $"node '{node.Key}' of workflow '{workflow.Key.Name}@{workflow.Key.Version}' is {feature}.";
+                }
+            }
+        }
+
+        return null;
     }
 
     private static List<CompiledService> CompileAllServices(IReadOnlyList<string> serviceJsons, out string combinedDigest)
@@ -1252,6 +2046,11 @@ public sealed class ServerDeploymentRegistry : IDisposable
             {
                 string diagnostics = string.Join("; ", result.Diagnostics.Select(d => $"{d.Code} at {d.Path}: {d.Message}"));
                 throw new DeploymentPreflightException($"Portable ServiceDefinition[{i}] failed CompileJson validation: {diagnostics}");
+            }
+
+            if (UnservedLegacyNode(result.Service) is { } unserved)
+            {
+                throw new DeploymentPreflightException($"ServiceDefinition[{i}] is a worker graph that the server cannot run: {unserved}");
             }
 
             compiled.Add(result.Service);
@@ -1422,6 +2221,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 $"Worker discovery endpoint '{discoveryUri}' exceeded unary timeout ({this.unaryTimeout}).",
                 ex);
         }
+        catch (HandlerAddressRefusedException refused)
+        {
+            throw new DeploymentPreflightException(refused.Message);
+        }
     }
 
     private static async Task ValidateStateCompatibilityAgainstExistingAsync(
@@ -1511,6 +2314,59 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
     }
 
+    /// <summary>
+    /// Activates one stored deployment. A stored deployment that does not read or compile is quarantined: it serves no
+    /// start and no step, its status reports the reason, and the other deployments and tenants go on (B-9, DR-11).
+    /// </summary>
+    private void ActivateStoredOrQuarantine(
+        string tenant,
+        string deploymentId,
+        string deploymentName,
+        Uri baseUri,
+        string graphDigest,
+        string manifestJson,
+        string schemasJson,
+        bool draining,
+        DateTimeOffset registeredAt)
+    {
+        HandlerDiscoveryManifestV1 manifest;
+        List<CompiledService> compiled;
+        Dictionary<string, int> schemaVersions;
+        try
+        {
+            manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(manifestJson, WireOptions)
+                ?? throw new DeploymentPreflightException("The stored discovery manifest is null.");
+            schemaVersions = JsonSerializer.Deserialize<Dictionary<string, int>>(schemasJson, WireOptions)
+                ?? new Dictionary<string, int>(StringComparer.Ordinal);
+            compiled = CompileAllServices(manifest.ServiceDefinitionsJson ?? [], out _);
+            _ = ReadJobContracts(manifest);
+        }
+        catch (Exception error) when (error is JsonException or DeploymentPreflightException or InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            lock (this.routingGate)
+            {
+                this.quarantined[(tenant, deploymentId)] = error.Message;
+            }
+
+            QuarantinedLog(this.Logger, deploymentId, tenant, error.Message, null);
+            return;
+        }
+
+        this.ActivateInMemory(tenant, deploymentId, deploymentName, baseUri, graphDigest, manifest, compiled, schemaVersions, draining, registeredAt);
+    }
+
+    /// <summary>Gives the reason why this host quarantined a stored deployment, or <see langword="null"/> when it did not.</summary>
+    /// <param name="tenant">The tenant of the deployment.</param>
+    /// <param name="deploymentId">The deployment identifier.</param>
+    /// <returns>The reason, or <see langword="null"/>.</returns>
+    internal string? QuarantineReason(string tenant, string deploymentId)
+    {
+        lock (this.routingGate)
+        {
+            return this.quarantined.TryGetValue((tenant, deploymentId), out string? reason) ? reason : null;
+        }
+    }
+
     private void ActivateInMemory(
         string tenant,
         string deploymentId,
@@ -1549,6 +2405,10 @@ public sealed class ServerDeploymentRegistry : IDisposable
             }
         }
 
+        var contracts = ReadJobContracts(manifest);
+        var servedJobs = manifest.Jobs is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(manifest.Jobs, StringComparer.Ordinal);
         var wfTables = new Dictionary<string, WorkflowTransitionTable>(StringComparer.Ordinal);
         foreach (var service in compiledServices)
         {
@@ -1576,7 +2436,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 wfTables,
                 schemaVersions,
                 draining,
-                registeredAt);
+                registeredAt)
+            {
+                Contracts = contracts,
+                ServedJobs = servedJobs,
+                RunRoute = new JobRoute.Routed(deploymentId, runDeployment: true),
+                OtherRoute = new JobRoute.Routed(deploymentId, runDeployment: false),
+            };
 
             foreach (string wfKey in wfTables.Keys)
             {
@@ -1740,6 +2606,9 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
     private static string GetDeploymentWakeKey(string tenant) => DeploymentWakePrefix + tenant;
 
+    private long GetTenantSyncGenerationLocked(string tenant) =>
+        this.tenantSyncGenerations.TryGetValue(tenant, out long generation) ? generation : 0;
+
     private long GetTenantLocalEpochLocked(string tenant) =>
         this.tenantLocalEpochs.TryGetValue(tenant, out long epoch) ? epoch : 0;
 
@@ -1750,6 +2619,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
         long preSyncWakeEpoch,
         long preSyncLocalEpoch)
     {
+        this.tenantSyncGenerations[tenant] = this.GetTenantSyncGenerationLocked(tenant) + 1;
         if (this.dirtyEndpointTenants.Contains(tenant))
         {
             this.tenantCleanSync.Remove(tenant);
@@ -1933,5 +2803,36 @@ public sealed class ServerDeploymentRegistry : IDisposable
         Dictionary<string, WorkflowTransitionTable> Workflows,
         Dictionary<string, int> StateSchemaVersions,
         bool Draining,
-        DateTimeOffset RegisteredAt);
+        DateTimeOffset RegisteredAt)
+    {
+        /// <summary>Gets the job contract that the deployment states for each <c>name@version</c> key.</summary>
+        public required Dictionary<string, JobContract> Contracts { get; init; }
+
+        /// <summary>Gets the <c>name@version</c> keys of the jobs that the deployment serves.</summary>
+        public required HashSet<string> ServedJobs { get; init; }
+
+        /// <summary>Gets the route to this deployment for a step of one of its own runs.</summary>
+        public required JobRoute.Routed RunRoute { get; init; }
+
+        /// <summary>Gets the route to this deployment for a step of a run of another deployment.</summary>
+        public required JobRoute.Routed OtherRoute { get; init; }
+    }
+
+    /// <summary>The schemas of one job contract. Two contracts match when all four strings are equal (DR-11).</summary>
+    private readonly record struct JobContract(
+        string RequestSchemaId,
+        string RequestSchemaDigest,
+        string ResultSchemaId,
+        string ResultSchemaDigest);
+
+    /// <summary>The position of one unfinished run, which decides the jobs that it can still reach.</summary>
+    private readonly record struct RunPosition(
+        string DeploymentId,
+        string GraphDigest,
+        string WorkflowName,
+        int WorkflowVersion,
+        string WorkflowKey,
+        string? Node);
+
+    private sealed record PinnedProgramContracts(ServerProgram Program, Dictionary<string, JobContract> Contracts);
 }

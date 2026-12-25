@@ -57,6 +57,9 @@ internal sealed record EscrowConservationSnapshot(
 /// </summary>
 internal sealed class CapacityEscrowCoordinator
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ResizeGates =
+        new(StringComparer.Ordinal);
+
     private readonly byte[] authKey;
 
     internal CapacityEscrowCoordinator(byte[] authKey)
@@ -138,6 +141,52 @@ internal sealed class CapacityEscrowCoordinator
         return CryptographicOperations.FixedTimeEquals(expected, authMac);
     }
 
+    internal byte[] SignCrossDomainInvocation(
+        Guid invocationId,
+        string sourceDomain,
+        string targetDomain,
+        Guid sourceRunId,
+        Guid sourceVisitId,
+        long sourceEpoch,
+        string contractDigest,
+        ReadOnlySpan<byte> requestFingerprint)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append("xdom-invoke-v1|")
+            .Append(invocationId.ToString("N")).Append('|');
+        AppendLengthPrefixed(sb, sourceDomain);
+        AppendLengthPrefixed(sb, targetDomain);
+        sb.Append(sourceRunId.ToString("N")).Append('|')
+            .Append(sourceVisitId.ToString("N")).Append('|')
+            .Append(sourceEpoch).Append('|');
+        AppendLengthPrefixed(sb, contractDigest);
+        sb.Append(Convert.ToHexStringLower(requestFingerprint));
+        return HMACSHA256.HashData(this.authKey, Encoding.UTF8.GetBytes(sb.ToString()));
+    }
+
+    internal bool VerifyCrossDomainInvocation(
+        Guid invocationId,
+        string sourceDomain,
+        string targetDomain,
+        Guid sourceRunId,
+        Guid sourceVisitId,
+        long sourceEpoch,
+        string contractDigest,
+        ReadOnlySpan<byte> requestFingerprint,
+        ReadOnlySpan<byte> authMac)
+    {
+        byte[] expected = this.SignCrossDomainInvocation(
+            invocationId,
+            sourceDomain,
+            targetDomain,
+            sourceRunId,
+            sourceVisitId,
+            sourceEpoch,
+            contractDigest,
+            requestFingerprint);
+        return CryptographicOperations.FixedTimeEquals(expected, authMac);
+    }
+
     private static void AppendLengthPrefixed(StringBuilder builder, string value)
     {
         builder.Append(Encoding.UTF8.GetByteCount(value))
@@ -145,9 +194,6 @@ internal sealed class CapacityEscrowCoordinator
             .Append(value)
             .Append('|');
     }
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ResizeGates =
-        new(StringComparer.Ordinal);
 
     internal async Task<(EscrowDebitStatus Status, EscrowTransferCertificate? Certificate)> TryDebitSpareUnitForPeerAsync(
         NpgsqlDataSource sourceCellDb,

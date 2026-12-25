@@ -21,6 +21,8 @@ using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Bifrost.Server;
 
@@ -34,6 +36,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         new Dictionary<string, int>(0, StringComparer.Ordinal).AsReadOnly();
 
     private static readonly MediaTypeHeaderValue JsonContentTypeHeader = new("application/json");
+
+    private static readonly Action<ILogger, string, string, string, Exception?> DiscardedContinuationLog = LoggerMessage.Define<string, string, string>(
+        LogLevel.Warning,
+        new EventId(5402, "WorkerContinuationDiscarded"),
+        "Deployment '{DeploymentId}' of tenant '{Tenant}' returned a continuation for job '{JobName}' that the server did not ask for. The server discarded it and kept the result.");
 
     [ThreadStatic]
     private static Utf8JsonWriter? reusableJsonWriter;
@@ -70,6 +77,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     private long openedSessionCount;
     private long continuedSessionStepCount;
     private long reusedSessionExecutionCount;
+    private long discardedContinuationCount;
+    private TimeProvider sessionClock = TimeProvider.System;
+    private TimeSpan stepSessionMaxAge = BifrostServerOptions.DefaultStepSessionMaxAge;
+    private long stepSessionMaxAgeClockTicks = ComputeExactClockTicks(TimeProvider.System, BifrostServerOptions.DefaultStepSessionMaxAge);
 
     /// <summary>Initializes a new instance of the <see cref="HttpStepExecutor"/> class.</summary>
     /// <param name="httpClient">The HTTP/2 client used to invoke Handler SDK endpoints.</param>
@@ -130,6 +141,72 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
     internal long ReusedSessionExecutionCount => Interlocked.Read(ref this.reusedSessionExecutionCount);
 
+    /// <summary>Gets the number of worker continuations that the server did not ask for and discarded.</summary>
+    internal long DiscardedContinuationCount => Interlocked.Read(ref this.discardedContinuationCount);
+
+    /// <summary>Gets or sets the logger that names each deployment whose worker returns a continuation that it was not asked for.</summary>
+    internal ILogger Logger { get; set; } = NullLogger.Instance;
+
+    /// <summary>
+    /// Gets or sets the clock that measures the age of each step session (DR-15, task 5.3). Only its monotonic time is
+    /// read. Registration sets the clock of the host.
+    /// </summary>
+    internal TimeProvider SessionClock
+    {
+        get => this.sessionClock;
+        set
+        {
+            this.sessionClock = value;
+            this.stepSessionMaxAgeClockTicks = ComputeExactClockTicks(value, this.stepSessionMaxAge);
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the maximum age of a step session. A session whose age is equal to or greater than this value is not
+    /// used for another step: the server closes it at its next command boundary and opens a new one. Registration sets
+    /// <see cref="BifrostServerOptions.StepSessionMaxAge"/>.
+    /// </summary>
+    internal TimeSpan StepSessionMaxAge
+    {
+        get => this.stepSessionMaxAge;
+        set
+        {
+            this.stepSessionMaxAge = value;
+            this.stepSessionMaxAgeClockTicks = ComputeExactClockTicks(this.sessionClock, value);
+        }
+    }
+
+    private static long ComputeExactClockTicks(TimeProvider clock, TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero)
+        {
+            return 0;
+        }
+
+        long freq = clock.TimestampFrequency;
+        if (freq > 0 && freq % TimeSpan.TicksPerSecond == 0)
+        {
+            long scale = freq / TimeSpan.TicksPerSecond;
+            if (duration.Ticks <= long.MaxValue / scale)
+            {
+                return duration.Ticks * scale;
+            }
+        }
+
+        return -1;
+    }
+
+    internal bool IsSessionPastMaxAge(long openedAt)
+    {
+        long threshold = Volatile.Read(ref this.stepSessionMaxAgeClockTicks);
+        if (threshold >= 0)
+        {
+            return this.sessionClock.GetTimestamp() - openedAt >= threshold;
+        }
+
+        return this.sessionClock.GetElapsedTime(openedAt) >= this.stepSessionMaxAge;
+    }
+
     internal bool CanUseReusableStepSession(
         string tenant,
         string? deploymentId) =>
@@ -150,6 +227,37 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         this.endpointResolver is ServerHandlerEndpointRegistry registry &&
         registry.SupportsFusedStepSession(tenant, deploymentId);
 
+    /// <summary>
+    /// Keeps a worker continuation only when the server sent the worker a continuation context for it (DR-12, task 5.2).
+    /// A worker that is given no context, as for each step of a published program, holds no state, so a continuation
+    /// from it is never used. The server discards it, keeps the result, counts the event, logs the deployment (event
+    /// 5402) and adds an event to the activity of the step, so a wrongly built worker is visible.
+    /// </summary>
+    /// <param name="continuation">The continuation that the worker returned, or null.</param>
+    /// <param name="requested">True when the server sent a continuation context with the step.</param>
+    /// <param name="request">The step.</param>
+    /// <param name="deploymentId">The deployment that ran the step.</param>
+    /// <returns>The continuation when the server asked for it, otherwise null.</returns>
+    private SpeculativeContinuationV1? KeepRequestedContinuation(
+        SpeculativeContinuationV1? continuation,
+        bool requested,
+        StepExecutionRequest request,
+        string? deploymentId)
+    {
+        if (continuation is null || requested)
+        {
+            return continuation;
+        }
+
+        string deployment = deploymentId ?? request.ActivationId;
+        Interlocked.Increment(ref this.discardedContinuationCount);
+        Activity.Current?.AddEvent(new ActivityEvent(
+            "bifrost.worker_continuation.discarded",
+            tags: new ActivityTagsCollection { ["bifrost.deployment"] = deployment, ["bifrost.job"] = request.Executable.Job.Name }));
+        DiscardedContinuationLog(this.Logger, deployment, request.Address.Tenant, request.Executable.Job.Name, null);
+        return null;
+    }
+
     private HttpClient SelectHttpClient() =>
         this.httpClients.Length == 1
             ? this.httpClients[0]
@@ -169,11 +277,38 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
     /// </summary>
     internal sealed class AttemptArtifacts
     {
+        private static readonly ConcurrentStack<AttemptArtifacts> Pool = new();
+        private static int pooledCount;
+
         internal SpeculativeContinuationV1? Continuation { get; set; }
 
         internal WorkflowInferenceEvidenceV1? Evidence { get; set; }
 
         internal bool Retryable { get; set; }
+
+        internal static AttemptArtifacts Rent()
+        {
+            if (Pool.TryPop(out var item))
+            {
+                Interlocked.Decrement(ref pooledCount);
+                return item;
+            }
+
+            return new AttemptArtifacts();
+        }
+
+        internal static void Return(AttemptArtifacts item)
+        {
+            item.Reset();
+            if (Interlocked.Increment(ref pooledCount) <= 256)
+            {
+                Pool.Push(item);
+            }
+            else
+            {
+                Interlocked.Decrement(ref pooledCount);
+            }
+        }
 
         internal void Reset()
         {
@@ -295,9 +430,10 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         if (operationPolicy is null && this.InProcessHandler is { } inProcess)
         {
             var (inProcessResult, inProcessContinuation) = inProcess(request, continuationContext, preParsedInput);
+            var kept = this.KeepRequestedContinuation(inProcessContinuation, continuationContext is not null, request, deploymentId);
             if (attempt is not null)
             {
-                attempt.Continuation = inProcessContinuation;
+                attempt.Continuation = kept;
             }
 
             return new StepExecutionOutcome
@@ -641,9 +777,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                 };
                             }
 
+                            var keptContinuation = this.KeepRequestedContinuation(
+                                completed.SpeculativeContinuation, continuationContext is not null, request, deploymentId);
                             if (attempt is not null)
                             {
-                                attempt.Continuation = completed.SpeculativeContinuation;
+                                attempt.Continuation = keptContinuation;
                                 attempt.Evidence = completed.InferenceEvidence;
                                 attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
                             }
@@ -734,6 +872,29 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs one step on a step session: on the session that the run holds, on an idle session of the endpoint, or on a
+    /// new one. When <paramref name="holdForRun"/> is true and the step ends at a clean command boundary of a session
+    /// that is younger than <see cref="StepSessionMaxAge"/>, the session is given back to the run, so that the next
+    /// step of the run uses the same stream (DR-15). Otherwise the session goes back to the pool of its endpoint, or is
+    /// closed when it is too old or not clean.
+    /// </summary>
+    /// <param name="request">The step.</param>
+    /// <param name="attemptNumber">The attempt number.</param>
+    /// <param name="deploymentId">The deployment that runs the step.</param>
+    /// <param name="continuationContext">The continuation context of a legacy step, or null.</param>
+    /// <param name="preParsedInput">The input of the step.</param>
+    /// <param name="checkSuccessInBatch">True when the caller checks the success of the step in its batch.</param>
+    /// <param name="attempt">The artifacts of the attempt.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <param name="hydratePriorMemos">True to send the stored memos with the step.</param>
+    /// <param name="preFormattedEffectScope">The formatted effect scope, or null.</param>
+    /// <param name="reusableSession">True when the deployment serves reusable sessions.</param>
+    /// <param name="heldSession">The session that the run holds from its previous step, or null. It is used only when
+    /// it belongs to the endpoint of <paramref name="deploymentId"/> and can take a command. Otherwise it goes back to
+    /// its pool or is closed.</param>
+    /// <param name="holdForRun">True to give a clean session back to the run after the step.</param>
+    /// <returns>The outcome of the step and the session that the caller now holds, or null.</returns>
     internal async ValueTask<(StepExecutionOutcome Outcome, StepSession? Session)> ExecuteOrOpenSessionAsync(
         StepExecutionRequest request,
         int attemptNumber,
@@ -745,7 +906,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         CancellationToken cancellationToken = default,
         bool hydratePriorMemos = false,
         string? preFormattedEffectScope = null,
-        bool reusableSession = false)
+        bool reusableSession = false,
+        StepSession? heldSession = null,
+        bool holdForRun = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!reusableSession)
@@ -792,7 +955,20 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         EndpointSessionPool? pool = reusableSession
             ? this.sessionPools.GetOrAdd(baseUri, static _ => new EndpointSessionPool())
             : null;
-        if (pool is not null && pool.TryRent(out var pooledSession))
+        StepSession? pooledSession = null;
+        if (heldSession is not null)
+        {
+            if (pool is not null && heldSession.BelongsTo(pool) && heldSession.IsHealthyForCheckout)
+            {
+                pooledSession = heldSession;
+            }
+            else
+            {
+                await heldSession.ReleaseToPoolOrDisposeAsync();
+            }
+        }
+
+        if (pooledSession is not null || (pool is not null && pool.TryRent(out pooledSession)))
         {
             BifrostServerTelemetry.ExtractOutboundTraceContext(activity, out string? pooledTraceparent, out string? pooledTracestate);
             (bool StaleIdleStream, StepExecutionOutcome Outcome, bool KeepOpen) reused;
@@ -822,7 +998,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             if (!reused.StaleIdleStream)
             {
                 Interlocked.Increment(ref this.reusedSessionExecutionCount);
-                if (reused.KeepOpen)
+                if (reused.KeepOpen || (holdForRun && pooledSession.IsHealthyForCheckout))
                 {
                     return (reused.Outcome, pooledSession);
                 }
@@ -834,6 +1010,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             await pooledSession.DisposeAsync();
         }
 
+        long sessionOpenedAt = this.SessionClock.GetTimestamp();
         Uri sessionUri = this.sessionUris.GetOrAdd(baseUri, static b => new Uri(b, "/bifrost/v1/steps:session"));
         var requestPipe = this.RentRequestPipe();
         var duplexContent = new DuplexPipeHttpContent(requestPipe.Reader);
@@ -921,7 +1098,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 responseStream,
                 requestPipe,
                 streamHandle,
-                request.WorkId);
+                request.WorkId,
+                sessionOpenedAt);
 
             var (_, outcome, keepOpen) = await session.ReadCurrentStepFramesAsync(
                 request,
@@ -931,7 +1109,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 allowContinuation: continuationContext is not null,
                 attempt,
                 cancellationToken);
-            if (keepOpen)
+            if (keepOpen || (holdForRun && session.IsHealthyForCheckout))
             {
                 return (outcome, session);
             }
@@ -1101,16 +1279,16 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         IReadOnlyList<HandlerMemoEntryV1>? memoSnapshot,
         bool omitSpeculativeEcho)
     {
-        if (omitSpeculativeEcho &&
-            memoSnapshot is null &&
+        if (memoSnapshot is null &&
             TryWriteFastSessionContinue(
                 bufferWriter,
                 request,
                 effectScope,
                 leaseToken,
                 attemptNumber,
-                continuationContext.CurrentNode,
-                continuationContext.ExpectedRunRevision))
+                continuationContext,
+                preParsedInput,
+                omitSpeculativeEcho))
         {
             Span<byte> fastNl = bufferWriter.GetSpan(1);
             fastNl[0] = (byte)'\n';
@@ -1165,16 +1343,30 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         string effectScope,
         string leaseToken,
         int attemptNumber,
-        string currentNode,
-        int expectedRunRevision)
+        StepContinuationContextV1 continuationContext,
+        JsonElement? preParsedInput,
+        bool omitSpeculativeEcho)
     {
         if (string.IsNullOrWhiteSpace(effectScope) ||
             string.IsNullOrWhiteSpace(leaseToken) ||
             string.IsNullOrWhiteSpace(request.Executable.Job.Name) ||
             string.IsNullOrWhiteSpace(request.OperationKey) ||
-            string.IsNullOrWhiteSpace(currentNode))
+            string.IsNullOrWhiteSpace(continuationContext.CurrentNode))
         {
             return false;
+        }
+
+        JsonElement contStatePayload = default;
+        if (!omitSpeculativeEcho)
+        {
+            if (continuationContext.LoopIterations is null ||
+                continuationContext.CurrentState is not { Encoding: "inline", Digest.Length: >= 71, Payload: JsonElement stateEl } ||
+                string.IsNullOrWhiteSpace(continuationContext.CurrentState.SchemaId))
+            {
+                return false;
+            }
+
+            contStatePayload = stateEl;
         }
 
         Utf8JsonWriter? writer = reusableJsonWriter;
@@ -1208,8 +1400,60 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             writer.WriteNumber("jobVersion"u8, request.Executable.Job.Version);
             writer.WriteString("operationKey"u8, request.OperationKey);
             writer.WriteString("deadlineUtc"u8, request.ExecutionDeadline.UtcDateTime);
-            writer.WriteString("currentNode"u8, currentNode);
-            writer.WriteNumber("expectedRunRevision"u8, expectedRunRevision);
+            writer.WriteString("currentNode"u8, continuationContext.CurrentNode);
+            writer.WriteNumber("expectedRunRevision"u8, continuationContext.ExpectedRunRevision);
+
+            if (!omitSpeculativeEcho)
+            {
+                writer.WritePropertyName("input"u8);
+                if (preParsedInput is { ValueKind: not JsonValueKind.Undefined } existingInput)
+                {
+                    existingInput.WriteTo(writer);
+                }
+                else if (!request.InputUtf8.IsEmpty)
+                {
+                    writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
+                }
+                else
+                {
+                    writer.WriteNullValue();
+                }
+
+                var st = continuationContext.CurrentState!;
+                writer.WritePropertyName("currentState"u8);
+                writer.WriteStartObject();
+                writer.WriteString("schemaId"u8, st.SchemaId);
+                writer.WriteNumber("schemaVersion"u8, st.SchemaVersion);
+                writer.WriteString("digest"u8, st.Digest);
+                writer.WriteString("encoding"u8, "inline"u8);
+                writer.WriteNumber("maxInlineBytes"u8, st.MaxInlineBytes);
+                writer.WritePropertyName("payload"u8);
+                contStatePayload.WriteTo(writer);
+                writer.WriteEndObject();
+
+                writer.WritePropertyName("loopIterations"u8);
+                writer.WriteStartObject();
+                if (continuationContext.LoopIterations!.Count > 0)
+                {
+                    if (continuationContext.LoopIterations is Dictionary<string, int> concreteLoops)
+                    {
+                        foreach (var kv in concreteLoops)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var kv in continuationContext.LoopIterations)
+                        {
+                            writer.WriteNumber(kv.Key, kv.Value);
+                        }
+                    }
+                }
+
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
             writer.Flush();
             return true;
@@ -1279,6 +1523,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         private readonly Pipe requestPipe;
         private readonly ActiveStreamHandle streamHandle;
         private readonly CancellationTokenRegistration streamAbortReg;
+        private readonly long openedAt;
         private string? deploymentId;
         private byte[]? readBuffer;
         private int bufStart;
@@ -1301,7 +1546,8 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             Stream responseStream,
             Pipe requestPipe,
             ActiveStreamHandle streamHandle,
-            Guid initialWorkId)
+            Guid initialWorkId,
+            long openedAt)
         {
             this.owner = owner;
             this.pool = pool;
@@ -1313,6 +1559,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.requestPipe = requestPipe;
             this.streamHandle = streamHandle;
             this.currentWorkId = initialWorkId;
+            this.openedAt = openedAt;
             this.readBuffer = ArrayPool<byte>.Shared.Rent(4096);
             this.streamAbortReg = streamHandle.Cts.Token.Register(
                 static s => ((StepSession)s!).AbortFromStreamCancel(),
@@ -1321,13 +1568,26 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         public string? DeploymentId => this.deploymentId;
 
+        /// <summary>
+        /// Gets a value indicating whether the session has reached its maximum age. The age is read once from the
+        /// monotonic clock of the executor, and an age equal to the maximum is too old, so a session is never used at
+        /// or after its limit.
+        /// </summary>
+        public bool IsPastMaxAge => this.owner.IsSessionPastMaxAge(this.openedAt);
+
         public bool IsHealthyForCheckout =>
             Volatile.Read(ref this.disposed) == 0 &&
             Volatile.Read(ref this.aborted) == 0 &&
             !this.eof &&
             this.atCleanCommandBoundary &&
             this.bufLen == 0 &&
-            !this.streamHandle.Cts.IsCancellationRequested;
+            !this.streamHandle.Cts.IsCancellationRequested &&
+            !this.IsPastMaxAge;
+
+        /// <summary>Gives a value indicating whether the session was opened for the endpoint of <paramref name="endpointPool"/>.</summary>
+        /// <param name="endpointPool">The pool of an endpoint.</param>
+        /// <returns>True when the session goes back to that pool.</returns>
+        public bool BelongsTo(EndpointSessionPool endpointPool) => ReferenceEquals(this.pool, endpointPool);
 
         public async ValueTask<(bool StaleIdleStream, StepExecutionOutcome Outcome, bool KeepOpen)> ExecuteReusedInvocationAsync(
             StepExecutionRequest request,
@@ -1359,7 +1619,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 return (true, default!, false);
             }
 
-            this.owner.activeStreams[this.streamHandle] = 0;
             try
             {
                 using var outerCancelReg = cancellationToken.CanBeCanceled
@@ -1810,9 +2069,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                                     false);
                             }
 
+                            var keptContinuation = this.owner.KeepRequestedContinuation(
+                                completed.SpeculativeContinuation, allowContinuation, request, this.deploymentId);
                             if (attempt is not null)
                             {
-                                attempt.Continuation = completed.SpeculativeContinuation;
+                                attempt.Continuation = keptContinuation;
                                 attempt.Evidence = completed.InferenceEvidence;
                                 attempt.Retryable = completed.Outcome != StepAttemptOutcomeKindV1.Succeeded && completed.Retryable == true;
                             }
@@ -1899,35 +2160,33 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
 
-        public async ValueTask ReleaseToPoolOrDisposeAsync()
+        public ValueTask ReleaseToPoolOrDisposeAsync()
         {
             if (this.pool is null ||
                 Volatile.Read(ref this.owner.executorDisposed) != 0 ||
                 !this.IsHealthyForCheckout)
             {
-                await this.DisposeAsync();
-                return;
+                return this.DisposeAsync();
             }
 
             this.ClearCurrentHeartbeat();
-            this.owner.activeStreams.TryRemove(this.streamHandle, out _);
             this.streamHandle.Deactivate();
             if (this.streamHandle.Cts.IsCancellationRequested || Volatile.Read(ref this.aborted) != 0)
             {
-                await this.DisposeAsync();
-                return;
+                return this.DisposeAsync();
             }
 
             if (!this.pool.TryReturn(this, MaxPooledSessionsPerEndpoint))
             {
-                await this.DisposeAsync();
-                return;
+                return this.DisposeAsync();
             }
 
             if (Volatile.Read(ref this.owner.executorDisposed) != 0)
             {
                 this.pool.DrainAndDisposeAll();
             }
+
+            return ValueTask.CompletedTask;
         }
 
         private static readonly byte[] DrainScratchBuffer = new byte[128];
@@ -2218,6 +2477,9 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
         }
     }
+
+    /// <summary>Gets a value indicating whether the executor is disposed, so that its transport errors are not step outcomes.</summary>
+    internal bool IsDisposed => Volatile.Read(ref this.executorDisposed) != 0;
 
     /// <inheritdoc/>
     public void Dispose()
@@ -3617,7 +3879,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             }
             else if (!request.InputUtf8.IsEmpty)
             {
-                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: false);
+                writer.WriteRawValue(request.InputUtf8.Span, skipInputValidation: true);
             }
             else
             {

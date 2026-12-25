@@ -36,7 +36,13 @@ public sealed partial class ServerWorkflowRuntime
     internal bool AdmitThroughAllocatorOnly
     {
         get => this.kernel.AdmitThroughAllocatorOnly;
-        set => this.kernel.AdmitThroughAllocatorOnly = value;
+        set
+        {
+            foreach (var lane in this.lanes)
+            {
+                lane.Kernel.AdmitThroughAllocatorOnly = value;
+            }
+        }
     }
 
     internal bool QueueDeniedStarts
@@ -51,11 +57,24 @@ public sealed partial class ServerWorkflowRuntime
     /// </summary>
     internal long KernelLaneBusyRetryCount => this.kernel.BusyRetryCount;
 
+    /// <summary>
+    /// Registers the limits of a pool with the kernel of the default lane. When the pool is a served lane, that lane takes
+    /// the same limits, so that its queued drain, its wait inputs and the hand-offs into it reserve under the one set of
+    /// limits that the kernel admits with (U-14). Before, a lane kept the limits of its dispatcher, and a drain under load
+    /// could admit a third run of a tenant whose limit was two.
+    /// </summary>
     internal void RegisterKernelPool(
         string pool,
         WorkflowPendingLimits? pendingLimits = null,
-        AllocationLimits? allocationLimits = null) =>
+        AllocationLimits? allocationLimits = null)
+    {
         this.kernel.RegisterPool(pool, pendingLimits, allocationLimits);
+        if (pendingLimits is { } pending && allocationLimits is { } allocation &&
+            Array.Find(this.lanes, lane => string.Equals(lane.Name, pool, StringComparison.Ordinal)) is { } served)
+        {
+            served.UseLimits(pending, allocation);
+        }
+    }
 
     private static WorkflowKernel.Run DescribeRun(DispatchedGrantPayload payload) =>
         new(payload.WorkflowName!, payload.EffectiveWorkflowVersion, payload.WorkflowScope!,
@@ -65,10 +84,97 @@ public sealed partial class ServerWorkflowRuntime
 
     internal static int ServerRoundCouplingMinimumStarts { get; set; } = 32;
 
-    /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
-    private sealed class ServerKernel(ServerWorkflowRuntime runtime) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
+    internal void AttachBucketDirectoryCache(BucketEpochDirectoryCache directoryCache)
     {
-        private readonly DispatcherKernelWorkerPool workerPool = new(runtime.dispatcher);
+        ArgumentNullException.ThrowIfNull(directoryCache);
+        for (int i = 0; i < this.lanes.Length; i++)
+        {
+            this.lanes[i].Kernel.AttachAmbientBucketDirectoryCache(directoryCache, this.options.CellId);
+            this.lanes[i].Kernel.DefaultExecutionDomain = this.options.DomainId;
+        }
+    }
+
+    internal void NotifyCrossDomainAttachWaiter(string tenant, string workflowName, int workflowVersion, string scope)
+    {
+        if (this.attachWaiters.TryRemove((tenant, workflowName, workflowVersion, scope), out var waiter))
+        {
+            waiter.TrySetResult(true);
+        }
+    }
+
+    /// <summary>
+    /// One pool that the server serves (DR-12): its name, its dispatcher, its kernel with its own lanes, and its limits.
+    /// The default pool is one lane, and each pool of <see cref="BifrostServerOptions.AdditionalPools"/> is one more.
+    /// </summary>
+    private sealed class ServerPoolLane
+    {
+        internal ServerPoolLane(
+            ServerWorkflowRuntime runtime,
+            string name,
+            PostgresWorkDispatcher dispatcher,
+            WorkflowPendingLimits pendingLimits,
+            AllocationLimits allocationLimits)
+        {
+            this.Name = name;
+            this.Dispatcher = dispatcher;
+            this.limits = new LaneLimits(pendingLimits, allocationLimits);
+            this.Kernel = new ServerKernel(runtime, this)
+            {
+                QueueDeniedStarts = SupportsKernelStartQueue(allocationLimits),
+                LocalCellId = runtime.options.CellId,
+            };
+        }
+
+        private LaneLimits limits;
+
+        /// <summary>Gets the name of the pool.</summary>
+        internal string Name { get; }
+
+        /// <summary>Gets the dispatcher of the pool. It runs the steps whose leases the pool grants.</summary>
+        internal PostgresWorkDispatcher Dispatcher { get; }
+
+        /// <summary>Gets the kernel of the pool. Its lanes start, hand off and finish the steps of the pool.</summary>
+        internal ServerKernel Kernel { get; }
+
+        /// <summary>Gets the pending limits of the pool.</summary>
+        internal WorkflowPendingLimits PendingLimits => this.limits.Pending;
+
+        /// <summary>Gets the allocation limits of the pool.</summary>
+        internal AllocationLimits AllocationLimits => this.limits.Allocation;
+
+        /// <summary>Replaces both limits of the pool at once, so that no reader sees one old and one new limit.</summary>
+        internal void UseLimits(WorkflowPendingLimits pending, AllocationLimits allocation)
+        {
+            Volatile.Write(ref this.limits, new LaneLimits(pending, allocation));
+            this.Kernel.QueueDeniedStarts = SupportsKernelStartQueue(allocation);
+        }
+
+        private static bool SupportsKernelStartQueue(AllocationLimits allocation) =>
+            allocation.RelaxedPriority is null &&
+            allocation.FairnessKey is null &&
+            allocation.MaximumAdmissionWindow is null &&
+            allocation.Capacity is null;
+
+        /// <summary>Gets the options of a wait input whose successor runs in this pool, with the limits of this pool.</summary>
+        internal WorkflowKernel.WaitInputBatchOptions WaitInputOptions(bool waitForLock = false)
+        {
+            var current = Volatile.Read(ref this.limits);
+            return new()
+            {
+                Pool = this.Name,
+                PendingLimits = current.Pending,
+                AllocationLimits = current.Allocation,
+                WaitForLock = waitForLock,
+            };
+        }
+
+        private sealed record LaneLimits(WorkflowPendingLimits Pending, AllocationLimits Allocation);
+    }
+
+    /// <summary>Keep wire formats, resident payloads and notifications on the server side of the store.</summary>
+    private sealed class ServerKernel(ServerWorkflowRuntime runtime, ServerPoolLane lane) : WorkflowKernel<DispatchedGrantPayload, ServerWorkflowSnapshot>
+    {
+        private readonly DispatcherKernelWorkerPool workerPool = new(lane.Dispatcher);
 
         protected override int EffectiveLowDepthBypassThreshold =>
             LaneRoundMinimumStarts == 4 ? ServerLowDepthBypassThreshold : LaneRoundMinimumStarts;
@@ -80,17 +186,17 @@ public sealed partial class ServerWorkflowRuntime
 
         protected override NpgsqlDataSource DataSource => runtime.dataSource;
 
-        protected override string DefaultPool => runtime.options.DefaultPool;
+        protected override string DefaultPool => lane.Name;
 
         protected override TimeSpan StepLeaseDuration => runtime.options.StepLeaseDuration;
 
         protected override IKernelWorkerPool WorkerPool => this.workerPool;
 
         protected override WorkflowPendingLimits PendingLimits =>
-            this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : runtime.pendingLimits;
+            this.TryGetRegisteredPoolLimits(this.DefaultPool, out var pending, out _) ? pending : lane.PendingLimits;
 
         protected override AllocationLimits AllocationLimits =>
-            this.TryGetRegisteredPoolLimits(this.DefaultPool, out _, out var alloc) ? alloc : runtime.allocationLimits;
+            this.TryGetRegisteredPoolLimits(this.DefaultPool, out _, out var alloc) ? alloc : lane.AllocationLimits;
 
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) =>
             ServerWorkflowRuntime.SerializeCarrierStubPayload(workflowName, workflowVersion);
@@ -113,6 +219,10 @@ public sealed partial class ServerWorkflowRuntime
             string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
             runtime.QueryWorkflowStateAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
 
+        protected override ValueTask<ServerWorkflowSnapshot?> QueryExistingStartAsync(
+            string tenant, Run run, string? operationKey, CancellationToken cancellationToken) =>
+            runtime.QueryStartedRunAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope, operationKey, cancellationToken);
+
         protected override ValueTask<ServerWorkflowSnapshot?> DrainBufferedSignalsAsync(
             string tenant, string workflowName, int workflowVersion, string scope, CancellationToken cancellationToken) =>
             runtime.DrainBufferedSignalsAsync(tenant, workflowName, workflowVersion, scope, cancellationToken);
@@ -122,8 +232,7 @@ public sealed partial class ServerWorkflowRuntime
 
         protected override void OnTimedWaitScheduled(string pool, DateTimeOffset wakeAtUtc)
         {
-            _ = pool;
-            runtime.ArmLocalWakeTimer(wakeAtUtc, notifyPeers: true);
+            runtime.ArmLocalWakeTimer(wakeAtUtc, notifyPeers: true, pool);
         }
 
         protected override async ValueTask<(NpgsqlConnection Connection, bool Rented)> OpenWorkflowBatchConnectionAsync()
@@ -150,7 +259,9 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
-    /// The transition of a server run for the kernel lanes. A lane commits a dispatch or the end of a run. A wait never
+    /// The proposal of a server run: the one path for both kinds of program (DR-12). A worker graph gives its
+    /// continuation, and a published program gives the plan of the shared planner, with the status of an end that is
+    /// not a success and the evidence of a failed decision. A lane commits a dispatch or the end of a run. A wait never
     /// goes through a lane: it commits with its visit through <c>register_wait_v1</c> or <c>apply_wait_inputs_v1</c>,
     /// so this type gives a lane no wake time and no sleep ticket.
     /// </summary>
@@ -161,6 +272,7 @@ public sealed partial class ServerWorkflowRuntime
         private readonly ValidatedStateEnvelope validatedState;
         private readonly ServerWorkflowRunStatus resolvedStatus;
         private readonly IReadOnlyDictionary<string, int> snappedLoops;
+        private readonly IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords;
         private string? cachedStateJson;
         private string? cachedLoopsJson;
         private string? cachedStagedJson;
@@ -168,14 +280,53 @@ public sealed partial class ServerWorkflowRuntime
         public ServerTransition(
             ServerWorkflowRuntime runtime,
             SpeculativeContinuationV1 continuation,
-            ValidatedStateEnvelope validatedState)
+            ValidatedStateEnvelope validatedState,
+            ServerWorkflowRunStatus? status = null,
+            WorkflowKernel.DecisionFailure? failure = null,
+            IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords = null)
         {
             this.runtime = runtime;
             this.continuation = continuation;
             this.validatedState = validatedState;
-            this.resolvedStatus = DetermineStatusFromContinuation(continuation);
+            this.resolvedStatus = status ?? DetermineStatusFromContinuation(continuation);
             this.snappedLoops = SnapshotLoopIterations(continuation.LoopIterations);
+            this.Failure = failure;
+            this.sideRecords = sideRecords;
+            this.SleepDelay = SleepDelayFromMs(continuation.SleepDurationMs);
         }
+
+        /// <summary>Gets the checked state of the transition.</summary>
+        internal ValidatedStateEnvelope ValidatedState => this.validatedState;
+
+        /// <summary>
+        /// Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program
+        /// sets it from the pool that the program states for the job (DR-12).
+        /// </summary>
+        internal string? Pool { get; init; }
+
+        /// <summary>
+        /// Gets or sets the served pool whose timers hold a wait that the transition enters, or null for the default
+        /// pool. A run of a published program waits in the pool of the step that it leaves (DR-12).
+        /// </summary>
+        internal string? WaitPool { get; set; }
+
+        /// <summary>Gets the full sleep duration of a sleep wait, without clamping to <see cref="int.MaxValue"/> milliseconds.</summary>
+        internal TimeSpan? SleepDelay { get; init; }
+
+        /// <summary>Gets the continuation that the transition commits.</summary>
+        internal SpeculativeContinuationV1 Continuation => this.continuation;
+
+        /// <summary>Gets the status of the run after the transition.</summary>
+        internal ServerWorkflowRunStatus RunStatus => this.resolvedStatus;
+
+        /// <summary>
+        /// Gets the evidence of a decision that failed (DR-5), or null. Its side record is one of <see cref="SideRecords"/>,
+        /// and a wait input that goes to review carries it in its successor.
+        /// </summary>
+        internal WorkflowKernel.DecisionFailure? Failure { get; }
+
+        /// <inheritdoc/>
+        internal override IReadOnlyList<WorkflowKernel.KernelSideRecord>? SideRecords => this.sideRecords;
 
         internal override int ExpectedRunRevision => this.continuation.ExpectedRunRevision;
 
@@ -256,7 +407,7 @@ public sealed partial class ServerWorkflowRuntime
                 Scope: FormatWorkflowAllocatorScope(run.WorkflowName, run.WorkflowVersion, run.Scope),
                 Generation: run.Generation,
                 InvocationId: invocationId,
-                Pool: this.runtime.options.DefaultPool,
+                Pool: this.Pool ?? this.runtime.options.DefaultPool,
                 OperationKey: operationKey,
                 Payload: JsonSerializer.Serialize(compact, WireOptions),
                 Deadline: deadline)

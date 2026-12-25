@@ -55,7 +55,7 @@ internal static class Program
                 foreach (var item in profile.Value.EnumerateArray())
                 {
                     var id = item.GetProperty("id").GetString()!;
-                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == "@lvlup-sw/bifrost-contracts",
+                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == Release.Program.ContractsPackage,
                         "The release roster contains a package outside the Bifrost family.");
                     var kind = item.GetProperty("kind").GetString()!;
                     var path = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
@@ -76,6 +76,11 @@ internal static class Program
                 string[] options = ["--profile", profile.Name, "--tag", tag, "--directory", temp.FullName, "--commit", Revision];
                 Require(Release.Program.Main(["record", .. options]) == 0, "Record failed.");
                 Require(Release.Program.Main(["verify", .. options]) == 0, "Certified archives failed verification.");
+                if (profile.Name == "product")
+                {
+                    VerifySdkArchiveGate(temp, options);
+                }
+
                 SurvivorChecks.Verify(profile.Name, tag, temp);
                 Require(Release.Program.Main(["record", .. options]) == 1, "Record overwrote a certified manifest.");
                 using (var archive = ZipFile.Open(first!, ZipArchiveMode.Update))
@@ -96,6 +101,7 @@ internal static class Program
         }
 
         VerifyInspectorLicenseGate();
+        VerifySdkProbe();
         Require(Release.Program.Main(["version", "product", "contracts-v1.2.3"]) == 1, "Accepted foreign tag.");
         Require(Release.Program.Main(["version", "bifrost-contracts", "bifrost-contracts-v1.2.3-01"]) == 1, "Accepted leading-zero prerelease.");
     }
@@ -271,13 +277,75 @@ internal static class Program
         return (("file", "LICENSE"), ("LICENSE", "# Business Source License 1.1\n"));
     }
 
-    private static string WriteNpm(DirectoryInfo folder, string id)
+    private static object NpmManifest(string id, string sdkDependency, bool isPrivate)
+    {
+        var baseManifest = new Dictionary<string, object>
+        {
+            ["name"] = id,
+            ["version"] = Version,
+            ["license"] = "Apache-2.0",
+            ["repository"] = new { url = Repository },
+        };
+        if (id == Release.Program.SdkPackage)
+        {
+            baseManifest["dependencies"] = new Dictionary<string, string> { [Release.Program.ContractsPackage] = sdkDependency };
+            if (isPrivate)
+            {
+                baseManifest["private"] = true;
+            }
+        }
+
+        return baseManifest;
+    }
+
+    /// <summary>
+    /// The SDK is verified in staging at the product version with the exact contracts dependency. The certified
+    /// product contains only NuGet archives, so adding the SDK to its handoff must still fail.
+    /// </summary>
+    private static void VerifySdkArchiveGate(DirectoryInfo staging, string[] options)
+    {
+        string[] verify = ["verify-sdk", "v" + Version, "0.32.0", staging.FullName];
+        Require(Release.Program.Main(verify) == 1, "A missing SDK passed the offline check.");
+        var path = WriteNpm(staging, Release.Program.SdkPackage, "0.32.0");
+        try
+        {
+            Require(Release.Program.Main(verify) == 0, "The staged SDK failed offline verification.");
+            Require(Release.Program.Main(["verify", .. options]) == 1, "A product handoff with an extra SDK passed verification.");
+            foreach (var (dependency, isPrivate) in new (string, bool)[]
+            {
+                ("0.32.0", true), ("0.31.0", false), ("^0.32.0", false), ("latest", false), ("file:..", false), ("0.32", false),
+            })
+            {
+                WriteNpm(staging, Release.Program.SdkPackage, dependency, isPrivate);
+                Require(Release.Program.Main(verify) == 1, $"An SDK archive with dependency {dependency} and private {isPrivate} passed verification.");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        Require(Release.Program.Main(["verify", .. options]) == 0, "The original product handoff failed verification.");
+    }
+
+    /// <summary>The registry probe requests tokens only for certified packages. Check the SDK exchange address offline.</summary>
+    private static void VerifySdkProbe()
+    {
+        Require(Release.Program.NpmPackages("product").Count == 0, "The product probe must leave the staged SDK private.");
+        Require(Release.Program.NpmPackages("bifrost-contracts").SequenceEqual([Release.Program.ContractsPackage]), "The contracts probe lost its package.");
+        Require(Release.Program.NpmExchange(Release.Program.SdkPackage).AbsoluteUri
+            == "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@lvlup-sw%2fbifrost", "The SDK exchange address differs.");
+        Require(Release.Program.NpmExchange(Release.Program.ContractsPackage).AbsoluteUri.EndsWith("@lvlup-sw%2fbifrost-contracts", StringComparison.Ordinal),
+            "The contracts exchange address differs.");
+    }
+
+    private static string WriteNpm(DirectoryInfo folder, string id, string? sdkDependency = null, bool isPrivate = false)
     {
         var path = Path.Combine(folder.FullName, id.TrimStart('@').Replace('/', '-') + "-" + Version + ".tgz");
         using var output = File.Create(path);
         using var gzip = new GZipStream(output, CompressionLevel.Optimal);
         using var tar = new TarWriter(gzip);
-        Write("package/package.json", JsonSerializer.Serialize(new { name = id, version = Version, license = "Apache-2.0", repository = new { url = Repository } }));
+        Write("package/package.json", JsonSerializer.Serialize(NpmManifest(id, sdkDependency ?? "0.31.0", isPrivate)));
         Write("package/schemas/contracts.json", "{}");
         return path;
 

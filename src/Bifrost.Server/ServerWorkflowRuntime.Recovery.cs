@@ -12,6 +12,7 @@ using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Services;
 using Npgsql;
 
 namespace Bifrost.Server;
@@ -456,31 +457,44 @@ public sealed partial class ServerWorkflowRuntime
     internal Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken) =>
         this.RecoverInFlightWorkflowsAsync(cancellationToken, pageSize: 64);
 
+    private long lastIdleQueueDrainTicks = Stopwatch.GetTimestamp();
+
     internal async Task RecoverInFlightWorkflowsAsync(CancellationToken cancellationToken, int pageSize)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int effectivePageSize = Math.Max(1, pageSize);
         bool explicitSweep = !cancellationToken.CanBeCanceled;
-        if (explicitSweep || this.kernel.HasPotentialQueuedWaiters || Stopwatch.GetElapsedTime(this.lastWaitScanTicks) >= TimeSpan.FromSeconds(1))
+        if (explicitSweep || this.AnyLaneHasQueuedWaiters() || Stopwatch.GetElapsedTime(this.lastWaitScanTicks) >= TimeSpan.FromSeconds(1))
         {
             this.lastWaitScanTicks = Stopwatch.GetTimestamp();
             await this.DrainDueTimedWaitsAsync(cancellationToken, refreshHorizon: true);
         }
 
-        await this.RecoverKernelLeasesAsync(cancellationToken, effectivePageSize);
-        if (this.kernel.QueueDeniedStarts || this.kernel.HasPotentialQueuedWaiters)
+        TimeSpan idleQueueInterval = TimeSpan.FromMilliseconds(
+            Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds * 0.5, 100.0, 2500.0));
+        bool idleQueueDue = Stopwatch.GetElapsedTime(Volatile.Read(ref this.lastIdleQueueDrainTicks)) >= idleQueueInterval;
+        if (idleQueueDue)
         {
-            await this.DrainQueuedKernelRunsAsync(cancellationToken);
+            Volatile.Write(ref this.lastIdleQueueDrainTicks, Stopwatch.GetTimestamp());
+        }
+
+        foreach (var lane in this.lanes)
+        {
+            await this.RecoverKernelLeasesAsync(lane, cancellationToken, effectivePageSize);
+            if (lane.Kernel.HasPotentialQueuedWaiters || (lane.Kernel.QueueDeniedStarts && (explicitSweep || idleQueueDue)))
+            {
+                await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
+            }
         }
 
         var candidates = new List<RecoverableWorkflowCandidate>();
         HashSet<(string Tenant, string Name, int Version, string Scope)>? seenRunKeys = null;
         TimeSpan checkpointGrace = TimeSpan.FromMilliseconds(Math.Clamp(this.options.StepLeaseDuration.TotalMilliseconds, 250.0, 2000.0));
-        string[] pools = [.. this.kernel.GetRegisteredPools()];
+        string[] pools = this.RecoverablePools();
 
         var wakeNotifier = PostgresWakeNotifier.SharedFor(this.dataSource);
         long currentNonFusedEpoch = Volatile.Read(ref this.nonFusedCheckpointWriteEpoch)
-            + this.kernel.NonFusedCheckpointWriteCount
+            + this.LaneNonFusedCheckpointWrites()
             + NonFusedStagedCheckpointEpoch
             + wakeNotifier.ReadEpoch(UnadmittedCheckpointWakeKey);
         long previouslyScannedEpoch = Volatile.Read(ref this.scannedNonFusedCheckpointEpoch);
@@ -695,11 +709,12 @@ public sealed partial class ServerWorkflowRuntime
     /// permit, because a permit first gives the run a carrier lease; this path therefore needs no quarantine test.
     /// A run row that has no step to run gets no resident payload: its grant finds none and gives the pool place
     /// back. The attempt count of the store seeds the count in memory, and the executor adds one for the attempt it
-    /// starts.
+    /// starts. Each served pool takes over the leases of its own steps, with its own kernel, and runs them in its own
+    /// lanes (DR-12).
     /// </remarks>
-    private async Task RecoverKernelLeasesAsync(CancellationToken cancellationToken, int pageSize)
+    private async Task RecoverKernelLeasesAsync(ServerPoolLane lane, CancellationToken cancellationToken, int pageSize)
     {
-        _ = await this.kernel.ClaimExpiredLeasesAsync(
+        _ = await lane.Kernel.ClaimExpiredLeasesAsync(
             cancellationToken,
             pageSize,
             onClaimed: step =>
@@ -707,18 +722,48 @@ public sealed partial class ServerWorkflowRuntime
                 var grant = step.Grant;
                 grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: true);
                 Guid leaseId = grant.Lease!.LeaseId;
-                this.StartRecoveredGrantTask(leaseId, grant, leaseId, cancellationToken);
+                this.StartRecoveredGrantTask(leaseId, grant, leaseId, cancellationToken, lane);
             });
     }
 
-    private async Task DrainQueuedKernelRunsAsync(CancellationToken cancellationToken)
+    /// <summary>Gets the number of checkpoints that the lanes of all served pools wrote with no fused dispatch.</summary>
+    private long LaneNonFusedCheckpointWrites()
+    {
+        long total = 0;
+        foreach (var lane in this.lanes)
+        {
+            total += lane.Kernel.NonFusedCheckpointWriteCount;
+        }
+
+        return total;
+    }
+
+    /// <summary>Tells if a served pool may have a queued step or start that waits for a place.</summary>
+    private bool AnyLaneHasQueuedWaiters()
+    {
+        foreach (var lane in this.lanes)
+        {
+            if (lane.Kernel.HasPotentialQueuedWaiters)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Claims the queued steps of one served pool, up to the free places of its dispatcher, with the limits of that pool,
+    /// and runs them on its dispatcher (DR-12).
+    /// </summary>
+    private async Task DrainQueuedKernelRunsAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
         if (this.AdmitThroughAllocatorOnly)
         {
             return;
         }
 
-        int freeSlots = this.dispatcher.AvailableDirectSlots;
+        int freeSlots = lane.Dispatcher.AvailableDirectSlots;
         if (freeSlots == 0)
         {
             return;
@@ -729,7 +774,7 @@ public sealed partial class ServerWorkflowRuntime
         int claimLimit = freeSlots < 0 ? 64 : Math.Min(64, freeSlots);
         if (freeSlots > 0)
         {
-            reserved = this.dispatcher.TryReserveDirectSlots(claimLimit, out reservedRunToken);
+            reserved = lane.Dispatcher.TryReserveDirectSlots(claimLimit, out reservedRunToken);
             if (reserved <= 0)
             {
                 return;
@@ -741,24 +786,24 @@ public sealed partial class ServerWorkflowRuntime
         int used = 0;
         try
         {
-            var claimed = await this.kernel.ClaimQueuedLeasesAsync(
-                this.pendingLimits,
-                this.allocationLimits,
+            var claimed = await lane.Kernel.ClaimQueuedLeasesAsync(
+                lane.PendingLimits,
+                lane.AllocationLimits,
                 claimLimit,
                 cancellationToken);
-            this.kernel.RecordQueuedStartsClaimed(claimed.Count);
+            lane.Kernel.RecordQueuedStartsClaimed(claimed.Count);
             foreach (var step in claimed)
             {
                 step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
                 if (reservedRunToken is not null && used < reserved)
                 {
                     used++;
-                    _ = this.dispatcher.TryDispatchReservedDirectGrant(reservedRunToken, step.Grant);
+                    _ = lane.Dispatcher.TryDispatchReservedDirectGrant(reservedRunToken, step.Grant);
                     continue;
                 }
 
                 Guid leaseId = step.Grant.Lease!.LeaseId;
-                this.StartRecoveredGrantTask(leaseId, step.Grant, leaseId, cancellationToken);
+                this.StartRecoveredGrantTask(leaseId, step.Grant, leaseId, cancellationToken, lane);
             }
         }
         finally
@@ -766,7 +811,7 @@ public sealed partial class ServerWorkflowRuntime
             int unused = reserved - used;
             if (unused > 0 && reservedRunToken is not null)
             {
-                this.dispatcher.ReleaseReservedDirectSlots(reservedRunToken, unused);
+                lane.Dispatcher.ReleaseReservedDirectSlots(reservedRunToken, unused);
             }
         }
     }
@@ -805,10 +850,13 @@ public sealed partial class ServerWorkflowRuntime
                 do
                 {
                     Interlocked.Exchange(ref this.pendingTimedResweep, 0);
-                    await this.DrainDueSleepsCoreAsync(cancellationToken);
-                    if (this.kernel.QueueDeniedStarts || this.kernel.HasPotentialQueuedWaiters)
+                    foreach (var lane in this.lanes)
                     {
-                        await this.DrainQueuedKernelRunsAsync(cancellationToken);
+                        await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
+                        if (lane.Kernel.HasPotentialQueuedWaiters)
+                        {
+                            await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
+                        }
                     }
 
                     if (refreshHorizon && !Volatile.Read(ref this.timersDisposed))
@@ -842,14 +890,15 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
-    /// Claims the due wakes of the default pool and serves each one. A claim is its own commit, so no lock is held
-    /// while a worker evaluates, and each timer input commits with the successor of its run.
+    /// Claims the due wakes of one served pool and serves each one. A claim is its own commit, so no lock is held
+    /// while a worker evaluates, and each timer input commits with the successor of its run. Each pool claims only its
+    /// own timed waits (DR-12).
     /// </summary>
-    private async Task DrainDueSleepsCoreAsync(CancellationToken cancellationToken)
+    private async Task DrainDueSleepsCoreAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            var dueWaits = await this.kernel.ClaimDueWaitsAsync(this.options.DefaultPool, 64, cancellationToken);
+            var dueWaits = await lane.Kernel.ClaimDueWaitsAsync(lane.Name, 64, cancellationToken);
             if (dueWaits.Count == 0)
             {
                 break;
@@ -867,16 +916,27 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    /// <summary>Arms the one wake timer of the host at the earliest due wake of the served pools.</summary>
     private async Task RefreshServerTimedWakeHorizonAsync(CancellationToken cancellationToken)
     {
-        var earliest = await this.kernel.ReadEarliestDueWakeAsync(this.options.DefaultPool, cancellationToken);
+        DateTimeOffset? earliest = null;
+        foreach (var lane in this.lanes)
+        {
+            if (await lane.Kernel.ReadEarliestDueWakeAsync(lane.Name, cancellationToken) is not { } laneDue)
+            {
+                lane.Kernel.ClearPotentialTimedWaits();
+                continue;
+            }
+
+            lane.Kernel.RecordTimedWaitParked();
+            earliest = earliest is { } known && known <= laneDue ? known : laneDue;
+        }
+
         if (earliest is not { } dueAt)
         {
-            this.kernel.ClearPotentialTimedWaits();
             return;
         }
 
-        this.kernel.RecordTimedWaitParked();
         DateTimeOffset now = this.clock.GetUtcNow();
         DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(15) : dueAt;
         this.ArmLocalWakeTimer(target, notifyPeers: false);
@@ -886,7 +946,8 @@ public sealed partial class ServerWorkflowRuntime
         Guid taskKey,
         AllocatedWorkGrant grant,
         Guid initialLeaseId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ServerPoolLane? lane = null)
     {
         Task? workerTask = null;
         var pending = new Task<Task>(
@@ -894,7 +955,7 @@ public sealed partial class ServerWorkflowRuntime
             {
                 try
                 {
-                    await this.RunRecoveredGrantAsync(grant, initialLeaseId, cancellationToken);
+                    await this.RunRecoveredGrantAsync(lane ?? this.defaultLane, grant, initialLeaseId, cancellationToken);
                 }
                 finally
                 {
@@ -1247,10 +1308,24 @@ public sealed partial class ServerWorkflowRuntime
             RecoveredAttempt = recoveredAttempt,
         };
 
-        this.StartRecoveredGrantTask(workId, grant, newLeaseId, cancellationToken);
+        this.StartRecoveredGrantTask(workId, grant, newLeaseId, cancellationToken, this.LaneOf(candidate.IntentPool));
+    }
+
+    /// <summary>
+    /// Gives the pools whose expired and unadmitted work the recovery sweep of this host scans: the pools of the default
+    /// kernel and every other pool that this host serves (DR-12, task 5.5). Work in a served pool is run in the lane of
+    /// that pool, so a step that a stopped peer held in an extra pool has a recovery path on each standby.
+    /// </summary>
+    private string[] RecoverablePools()
+    {
+        var registered = this.kernel.GetRegisteredPools();
+        return this.lanes.Length == 1
+            ? [.. registered]
+            : [.. registered.Concat(this.ServedPools).Distinct(StringComparer.Ordinal)];
     }
 
     private async Task RunRecoveredGrantAsync(
+        ServerPoolLane lane,
         AllocatedWorkGrant grant,
         Guid initialLeaseId,
         CancellationToken cancellationToken)
@@ -1258,7 +1333,7 @@ public sealed partial class ServerWorkflowRuntime
         AllocationOutcome outcome;
         try
         {
-            outcome = await this.ExecuteDispatchedGrantAsync(grant, cancellationToken, fromDispatcherWorker: false);
+            outcome = await this.ExecuteLaneGrantAsync(lane, grant, cancellationToken, fromDispatcherWorker: false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1405,7 +1480,7 @@ public sealed partial class ServerWorkflowRuntime
             }
             else
             {
-                string[] registeredPools = [.. this.kernel.GetRegisteredPools()];
+                string[] registeredPools = this.RecoverablePools();
                 existsCmd.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, TypedValue = registeredPools });
             }
 
@@ -1539,4 +1614,412 @@ public sealed partial class ServerWorkflowRuntime
         string? CheckpointStateJson,
         string? CheckpointLoopsJson,
         string? CheckpointStagedJson);
+    private const int AdoptionPageSize = 64;
+
+    private const string AdoptionReasonPrefix = "Adoption: ";
+
+    /// <summary>
+    /// Reads one page of the server runs that wait with no visit: the <c>Waiting</c> rows that a 4.1.0 server wrote. A
+    /// run of this release always commits its wait with a visit, a timer, a join barrier or a child link at the same
+    /// generation and revision, so it never appears here. The page is in key order after the key of the last row. The
+    /// planner is pinned, as for the other recovery scans, so the scan reads the run table through its key and never
+    /// scans it in full.
+    /// </summary>
+    private const string ScanUnadoptedWaitsSql = """
+        SELECT wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope, wr.deployment_id, wr.graph_digest, wr.generation,
+               wr.revision, wr.current_node, wr.updated_at, cp.state_envelope::text, cp.loop_iterations::text
+        FROM bifrost_server.workflow_run AS wr
+        LEFT JOIN bifrost_server.workflow_checkpoint AS cp ON cp.run_id = wr.run_id AND cp.revision = wr.revision
+        WHERE wr.status = 'Waiting'
+          AND wr.service_schema = ''
+          AND wr.lease_id IS NULL
+          AND (wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope) > ($1, $2, $3, $4)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_signal_cursor AS v
+              WHERE v.tenant = wr.tenant AND v.workflow_name = wr.workflow_name AND v.workflow_version = wr.workflow_version
+                AND v.scope = wr.scope AND v.generation = wr.generation AND v.revision = wr.revision)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_approval AS v
+              WHERE v.tenant = wr.tenant AND v.workflow_name = wr.workflow_name AND v.workflow_version = wr.workflow_version
+                AND v.scope = wr.scope AND v.generation = wr.generation AND v.revision = wr.revision)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_timer AS v
+              WHERE v.tenant = wr.tenant AND v.workflow_name = wr.workflow_name AND v.workflow_version = wr.workflow_version
+                AND v.scope = wr.scope AND v.generation = wr.generation AND v.revision = wr.revision)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_join_barrier AS b
+              WHERE b.parent_run_id = wr.run_id AND b.generation = wr.generation AND b.parent_revision = wr.revision)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_child_link AS l
+              WHERE l.parent_run_id = wr.run_id AND l.parent_generation = wr.generation AND l.parent_revision = wr.revision)
+        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+        LIMIT $5
+        """;
+
+    /// <summary>
+    /// Reads the server runs that wait on the unnamed signal wait and have a stored signal that no input consumed. The
+    /// function of a named wait stages a run-ready row for such a signal; the unnamed wait has no name to match.
+    /// </summary>
+    private const string ScanUnnamedWaitsWithSignalsSql = """
+        SELECT DISTINCT sc.tenant, sc.workflow_name, sc.workflow_version, sc.scope
+        FROM bifrost_server.workflow_signal_cursor AS sc
+        JOIN bifrost_server.workflow_run AS wr
+          ON wr.tenant = sc.tenant AND wr.workflow_name = sc.workflow_name AND wr.workflow_version = sc.workflow_version
+         AND wr.scope = sc.scope AND wr.generation = sc.generation AND wr.revision = sc.revision
+        WHERE sc.status = 'Pending'
+          AND sc.signal_name = $1
+          AND sc.service_schema = ''
+          AND wr.status = 'Waiting'
+          AND EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_signal AS s
+              WHERE s.tenant = sc.tenant AND s.workflow_name = sc.workflow_name AND s.workflow_version = sc.workflow_version
+                AND s.scope = sc.scope AND NOT s.consumed)
+        """;
+
+    /// <summary>
+    /// Gets or sets a probe that runs after each run that the adoption committed, with the number of runs adopted so far
+    /// in this pass. A test stops the host there, as a host that is killed between two commits.
+    /// </summary>
+    internal Func<int, CancellationToken, ValueTask>? AfterRunAdoptedProbe { get; set; }
+
+    /// <summary>
+    /// Adopts the server runs that a 4.1.0 server left in <c>Waiting</c> with no visit, once, at the start of the host
+    /// (DR-10). The host starts no run and applies no input before this ends, because a run that is not adopted has no
+    /// recovery binding (U-12).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each run is adopted in its own commit through <c>register_wait_v1</c>, with the generation and the revision that
+    /// the scan read and no claim. The new visit, or the reason of the move to review, is the marker of the adoption: the
+    /// scan does not find the run again, and a host that read the same run first makes the second call stale, so it
+    /// writes nothing. A host that stops in the middle leaves each run adopted or not adopted, and the next start goes on.
+    /// </para>
+    /// <para>
+    /// A signal wait or an approval of the node table gets its visit. Its deadline is the authored timeout after
+    /// <c>updated_at</c>, the time of the transition into the wait, so the timeout does not start again. A sleep of
+    /// the node table with a fixed duration counts that duration from the same time. Any other sleep gets its duration
+    /// from the pinned worker, as a resume asks it, and counts from the same time. A worker graph with no
+    /// node table gets the unnamed signal wait, as its new runs do, when its worker says that the node is not a sleep.
+    /// A run whose worker does not answer, or whose node the server cannot run for a legacy graph, moves to
+    /// <c>ReviewRequired</c> with the reason.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of runs that got a visit, a sleep and a review.</returns>
+    internal async Task<ServerAdoptionReport> AdoptReleasedRunsAsync(CancellationToken cancellationToken)
+    {
+        var report = default(ServerAdoptionReport);
+        (string Tenant, string Name, int Version, string Scope) after = (string.Empty, string.Empty, int.MinValue, string.Empty);
+        while (true)
+        {
+            var page = await this.ReadUnadoptedPageAsync(after, cancellationToken);
+            foreach (var run in page)
+            {
+                after = (run.Tenant, run.Run.WorkflowName, run.Run.WorkflowVersion, run.Run.Scope);
+                short? adopted = await this.AdoptRunAsync(run, cancellationToken);
+                if (adopted is not { } kind)
+                {
+                    continue;
+                }
+
+                report = report.Add(kind);
+                if (this.AfterRunAdoptedProbe is { } probe)
+                {
+                    await probe(report.Total, cancellationToken);
+                }
+            }
+
+            if (page.Count < AdoptionPageSize)
+            {
+                return report;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Offers the stored signals of each server run that waits on the unnamed signal wait, after the host has started.
+    /// An adopted run of a worker graph with no node table can have a signal that a 4.1.0 server stored, and only an
+    /// offer of the stored signals moves it. It runs once for each start, not as a standing scan.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of runs that got an offer.</returns>
+    internal async Task<int> OfferSignalsOfUnnamedWaitsAsync(CancellationToken cancellationToken)
+    {
+        var runs = new List<(string Tenant, string Name, int Version, string Scope)>();
+        await using (var conn = await this.dataSource.OpenConnectionAsync(cancellationToken))
+        await using (var cmd = new PlannerPinnedCommand(ScanUnnamedWaitsWithSignalsSql, conn))
+        {
+            cmd.Parameters.AddWithValue(UntypedSignalWaitName);
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                runs.Add((reader.GetString(0), reader.GetString(1), reader.GetInt32(2), reader.GetString(3)));
+            }
+        }
+
+        foreach (var (tenant, name, version, scope) in runs)
+        {
+            await this.OfferStoredSignalsAsync(tenant, name, version, scope, cancellationToken);
+        }
+
+        return runs.Count;
+    }
+
+    private async Task<List<UnadoptedWait>> ReadUnadoptedPageAsync(
+        (string Tenant, string Name, int Version, string Scope) after,
+        CancellationToken cancellationToken)
+    {
+        var page = new List<UnadoptedWait>(AdoptionPageSize);
+        await using var conn = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var cmd = new PlannerPinnedCommand(ScanUnadoptedWaitsSql, conn);
+        cmd.Parameters.AddWithValue(after.Tenant);
+        cmd.Parameters.AddWithValue(after.Name);
+        cmd.Parameters.AddWithValue(after.Version);
+        cmd.Parameters.AddWithValue(after.Scope);
+        cmd.Parameters.AddWithValue(AdoptionPageSize);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            page.Add(new UnadoptedWait(
+                reader.GetString(0),
+                new WorkflowKernel.Run(reader.GetString(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetInt64(6)),
+                reader.GetInt32(7),
+                await reader.IsDBNullAsync(8, cancellationToken) ? null : reader.GetString(8),
+                await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken),
+                await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
+                await reader.IsDBNullAsync(11, cancellationToken) ? "{}" : reader.GetString(11)));
+        }
+
+        return page;
+    }
+
+    /// <summary>
+    /// Adopts one run: it decides the wait and commits it with the generation and the revision of the scan.
+    /// </summary>
+    /// <returns>The wait kind that was committed, or null when the run moved and nothing was written.</returns>
+    private async Task<short?> AdoptRunAsync(UnadoptedWait unadopted, CancellationToken cancellationToken)
+    {
+        var run = unadopted.Run;
+        string node = unadopted.Node ?? string.Empty;
+        WorkflowKernel.WaitTarget wait = unadopted.Node is null || unadopted.StateJson is null
+            ? Review(node, "the run has no node or no checkpoint at its revision.")
+            : await this.DecideAdoptedWaitAsync(unadopted, unadopted.Node, unadopted.StateJson, cancellationToken);
+        var result = await this.kernel.RegisterWaitAsync(
+            new WorkflowKernel.WaitRegistration
+            {
+                Run = KeyOf(unadopted.Tenant, run.WorkflowName, run.WorkflowVersion, run.Scope),
+                Generation = WorkflowKernel.RunGeneration.From(run.Generation),
+                Revision = WorkflowKernel.RunRevision.From(unadopted.Revision),
+                Claim = null,
+                Wait = wait,
+                Node = node.Length == 0 ? "adoption" : node,
+                StateJson = unadopted.StateJson ?? "{}",
+                LoopsJson = unadopted.LoopsJson,
+                Pool = this.options.DefaultPool,
+            },
+            cancellationToken);
+        return result.Match<short?>(
+            applied: _ => wait.Kind,
+            stale: static _ => null,
+            busy: static _ => null,
+            notFound: static _ => null,
+            superseded: static _ => null,
+            terminal: static _ => null,
+            invalid: static invalid => Refuse<short?>(invalid.Reason));
+
+        static WorkflowKernel.WaitTarget Review(string node, string reason) =>
+            WorkflowKernel.WaitTarget.Review(
+                WorkflowKernel.VisitId.From(Guid.CreateVersion7()),
+                WorkflowKernel.DecisionFailure.Of(AdoptionReasonPrefix + reason, WorkflowKernel.DecisionInputKind.Position, node, "adoption"));
+    }
+
+    /// <summary>
+    /// Decides the wait of an adopted run from the node table of its pinned deployment and, for a sleep or a graph with
+    /// no table, from its worker. Each deadline counts from the time of the transition into the wait.
+    /// </summary>
+    private async ValueTask<WorkflowKernel.WaitTarget> DecideAdoptedWaitAsync(
+        UnadoptedWait unadopted,
+        string node,
+        string stateJson,
+        CancellationToken cancellationToken)
+    {
+        var run = unadopted.Run;
+        var visit = WorkflowKernel.VisitId.From(Guid.CreateVersion7());
+        var publishedProgram = await this.ResolveProgramAsync(
+            unadopted.Tenant,
+            run.DeploymentId,
+            run.GraphDigest,
+            cancellationToken);
+        var binding = publishedProgram is not null
+            ? new RegisteredWorkflowBinding(run.DeploymentId, run.GraphDigest, publishedProgram.Table(run.WorkflowName, run.WorkflowVersion))
+            : await this.ReadWorkflowBindingAsync(unadopted.Tenant, run.WorkflowName, run.WorkflowVersion, run.DeploymentId, cancellationToken);
+        NodeDefinition? authored = binding.Table is { } table && table.Nodes.TryGetValue(node, out var found) ? found : null;
+        WorkflowKernel.WaitDeadline? timeout = authored?.Timeout is { } authoredTimeout
+            ? WorkflowKernel.WaitDeadline.At(unadopted.EnteredAt + ClampDelay(authoredTimeout))
+            : null;
+        WorkflowKernel.WakeToken? token = timeout is null ? null : WorkflowKernel.WakeToken.From(Guid.CreateVersion7());
+        switch (authored?.Kind)
+        {
+            case NodeKind.Approval:
+                return WorkflowKernel.WaitTarget.Approval(visit, token, authored.ApprovalGrant, prompt: null, timeout);
+            case NodeKind.Signal when authored.Signal is { } signal:
+                return WorkflowKernel.WaitTarget.Signal(visit, signal.SignalName, token, signal.PayloadSchema, timeout);
+            case NodeKind.Sleep when timeout is { } authoredSleep:
+                return WorkflowKernel.WaitTarget.Sleep(visit, authoredSleep);
+            case null or NodeKind.Sleep:
+                break;
+            default:
+                return Failed(node, $"the node '{node}' is a {authored.Kind} node, and a legacy graph cannot wait there on this server.");
+        }
+
+        if (publishedProgram is not null && authored?.Kind == NodeKind.Sleep)
+        {
+            var storedState = DeserializeStoredStateEnvelope(stateJson);
+            if (storedState is null)
+            {
+                return Failed(node, "the checkpoint of the run has no state.");
+            }
+
+            try
+            {
+                var programRun = publishedProgram.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+                TimeSpan? programSleep = publishedProgram.TryEvaluateSleepDuration(
+                    programRun,
+                    node,
+                    UnwrapOrSerializeJsonElement(storedState.Payload),
+                    unadopted.EnteredAt);
+                if (programSleep is { } evaluatedDuration)
+                {
+                    return WorkflowKernel.WaitTarget.Sleep(
+                        visit,
+                        WorkflowKernel.WaitDeadline.At(unadopted.EnteredAt + ClampDelay(evaluatedDuration)));
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException or FormatException)
+            {
+                return Failed(node, $"the program failed to evaluate the sleep '{node}': {ex.Message}");
+            }
+
+            return Failed(node, $"the program gave no duration for the sleep '{node}'.");
+        }
+
+        var (sleep, failure) = await this.AskSleepDurationAsync(unadopted, node, stateJson, cancellationToken);
+        if (failure is not null)
+        {
+            return Failed(node, failure);
+        }
+
+        if (sleep is { } duration)
+        {
+            return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.At(unadopted.EnteredAt + ClampDelay(duration)));
+        }
+
+        return authored is null
+            ? WorkflowKernel.WaitTarget.Signal(visit, UntypedSignalWaitName, wakeToken: null)
+            : Failed(node, $"the worker gave no duration for the sleep '{node}'.");
+
+        static WorkflowKernel.WaitTarget Failed(string node, string reason) =>
+            WorkflowKernel.WaitTarget.Review(
+                WorkflowKernel.VisitId.From(Guid.CreateVersion7()),
+                WorkflowKernel.DecisionFailure.Of(AdoptionReasonPrefix + reason, WorkflowKernel.DecisionInputKind.Position, node, "adoption"));
+    }
+
+    /// <summary>
+    /// Asks the pinned worker of an adopted run for the duration of the sleep at its node, with the
+    /// <c>upcast_and_prepare</c> item that a resume sends. The answer is a duration when the worker keeps the run at the
+    /// node with no dispatch and a sleep duration, no duration when it keeps the run there with none, and a failure when
+    /// the worker does not answer, refuses, or moves the run.
+    /// </summary>
+    private async ValueTask<(TimeSpan? Sleep, string? Failure)> AskSleepDurationAsync(
+        UnadoptedWait unadopted,
+        string node,
+        string stateJson,
+        CancellationToken cancellationToken)
+    {
+        var run = unadopted.Run;
+        var state = DeserializeStoredStateEnvelope(stateJson);
+        if (state is null)
+        {
+            return (null, "the checkpoint of the run has no state.");
+        }
+
+        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(unadopted.LoopsJson, WireOptions)
+            ?? new Dictionary<string, int>(StringComparer.Ordinal);
+        BindingEvaluateResultV1 answer;
+        try
+        {
+            answer = await this.remoteBindings.EvaluateItemAsync(
+                unadopted.Tenant,
+                run.DeploymentId,
+                run.GraphDigest,
+                new BindingEvaluateItemV1
+                {
+                    ItemId = Guid.CreateVersion7().ToString("N"),
+                    EvaluateKind = BindingEvaluateKindV1.UpcastAndPrepare,
+                    WorkflowName = run.WorkflowName,
+                    WorkflowVersion = run.WorkflowVersion,
+                    CurrentNode = node,
+                    ExpectedRunRevision = unadopted.Revision,
+                    CurrentState = state,
+                    Arguments = [],
+                    LoopIterations = loops,
+                    EvaluatedAtUtc = this.clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
+                },
+                cancellationToken);
+        }
+        catch (Exception error) when (error is HttpRequestException or TimeoutException or InvalidOperationException or JsonException
+                                          || (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return (null, $"the worker of deployment '{run.DeploymentId}' is not available: {error.GetType().Name}.");
+        }
+
+        if (!answer.Succeeded || answer.Continuation is not { } continuation)
+        {
+            return (null, $"the worker of deployment '{run.DeploymentId}' did not answer for the node '{node}' ({answer.ErrorCode}).");
+        }
+
+        if (continuation.NextDispatch is not null || !string.Equals(continuation.NextNode, node, StringComparison.Ordinal))
+        {
+            return (null, $"the worker of deployment '{run.DeploymentId}' moved the run from the node '{node}'.");
+        }
+
+        return (continuation.SleepDurationMs is { } ms ? TimeSpan.FromMilliseconds(Math.Max(0, ms)) : null, null);
+    }
+
+    /// <summary>One server run that waits with no visit, as the adoption scan read it.</summary>
+    /// <param name="Tenant">The tenant.</param>
+    /// <param name="Run">The run, with its pinned deployment and generation.</param>
+    /// <param name="Revision">The revision that the scan read.</param>
+    /// <param name="Node">The node of the wait.</param>
+    /// <param name="EnteredAt">The time of the transition into the wait.</param>
+    /// <param name="StateJson">The state of the checkpoint at the revision.</param>
+    /// <param name="LoopsJson">The loop counters of the checkpoint.</param>
+    private sealed record UnadoptedWait(
+        string Tenant,
+        WorkflowKernel.Run Run,
+        int Revision,
+        string? Node,
+        DateTimeOffset EnteredAt,
+        string? StateJson,
+        string LoopsJson);
+}
+
+/// <summary>The counts of one adoption pass: runs that got a visit, a sleep, or a review.</summary>
+/// <param name="Visits">The runs that got a signal wait or an approval.</param>
+/// <param name="Sleeps">The runs that got a sleep with a wake time from their worker.</param>
+/// <param name="Reviews">The runs that moved to review with a reason.</param>
+internal readonly record struct ServerAdoptionReport(int Visits, int Sleeps, int Reviews)
+{
+    /// <summary>Gets the number of runs that this pass adopted.</summary>
+    internal int Total => this.Visits + this.Sleeps + this.Reviews;
+
+    /// <summary>Counts one adopted run of the given wait kind.</summary>
+    /// <param name="kind">The wait kind that the store committed.</param>
+    /// <returns>The new counts.</returns>
+    internal ServerAdoptionReport Add(short kind) => kind switch
+    {
+        WorkflowKernel.WaitKindSleep => this with { Sleeps = this.Sleeps + 1 },
+        WorkflowKernel.WaitKindReview => this with { Reviews = this.Reviews + 1 },
+        _ => this with { Visits = this.Visits + 1 },
+    };
 }

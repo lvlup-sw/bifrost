@@ -7,6 +7,7 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -21,6 +22,7 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed class BifrostServerOptions
 {
+    private readonly Dictionary<string, int> additionalPools = new(StringComparer.Ordinal);
     private byte[] leaseSigningKey = [];
     private byte[] handlerTransportSigningKey = [];
     private TimeSpan handlerSignatureReplayWindow = TimeSpan.FromMinutes(5);
@@ -29,10 +31,18 @@ public sealed class BifrostServerOptions
     private int maxBindingBatchSize = 128;
     private TimeSpan stepLeaseDuration = TimeSpan.FromSeconds(30);
     private TimeSpan attachPollInterval = TimeSpan.FromMilliseconds(20);
+    private TimeSpan stepSessionMaxAge = DefaultStepSessionMaxAge;
     private string defaultPool = "default";
     private int defaultPoolCapacity = 128;
     private string tenantClaimType = "tenant";
     private string tenantHeaderName = "X-Bifrost-Tenant";
+    private string cellId = Environment.MachineName;
+    private string domainId = "default";
+    private byte[] escrowAuthKey = [];
+    private TimeSpan r14RelayPollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>The default of <see cref="StepSessionMaxAge"/>.</summary>
+    internal static readonly TimeSpan DefaultStepSessionMaxAge = TimeSpan.FromMinutes(5);
 
     /// <summary>Initializes a new instance of the <see cref="BifrostServerOptions"/> class.</summary>
     public BifrostServerOptions()
@@ -123,6 +133,22 @@ public sealed class BifrostServerOptions
         }
     }
 
+    /// <summary>
+    /// Gets or sets the maximum age of a reusable HTTP/2 step session. A run keeps its session from step to step, and a
+    /// session goes back to the pool of its endpoint when the run changes deployment or stops. A session that has
+    /// reached this age is not used for another step: the server closes it at its next command boundary and opens a new
+    /// one, so connections move to new workers over time. The default is 5 minutes, and the minimum is 1 second.
+    /// </summary>
+    public TimeSpan StepSessionMaxAge
+    {
+        get => this.stepSessionMaxAge;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.FromSeconds(1), nameof(value));
+            this.stepSessionMaxAge = value;
+        }
+    }
+
     /// <summary>Gets or sets the fallback PostgreSQL cursor check cadence for durable <c>attach</c> waiters.</summary>
     public TimeSpan AttachPollInterval
     {
@@ -154,6 +180,34 @@ public sealed class BifrostServerOptions
             ArgumentOutOfRangeException.ThrowIfLessThan(value, 1, nameof(value));
             this.defaultPoolCapacity = value;
         }
+    }
+
+    /// <summary>
+    /// Gets the pools that the server serves in addition to <see cref="DefaultPool"/>, with the capacity of each (DR-12).
+    /// Each pool has its own dispatcher, lanes, limits and timed waits. A step of a published program runs in the pool
+    /// that the program states for its job when the server serves that pool, and in <see cref="DefaultPool"/> when not.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> AdditionalPools => this.additionalPools;
+
+    /// <summary>
+    /// Serves one more pool with its own capacity (DR-12). The pool gets its own dispatcher, lanes, limits and timed
+    /// waits. A step whose next step is in another pool hands its run to that pool in one commit.
+    /// </summary>
+    /// <param name="pool">The name of the pool. It must not be the name of <see cref="DefaultPool"/>, and it is added once.</param>
+    /// <param name="capacity">The number of steps that the pool runs at the same time, at least 1.</param>
+    /// <returns>These options.</returns>
+    /// <exception cref="ArgumentException">The name is empty or already added.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The capacity is less than 1.</exception>
+    public BifrostServerOptions AddPool(string pool, int capacity)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        if (!this.additionalPools.TryAdd(pool, capacity))
+        {
+            throw new ArgumentException($"The pool '{pool}' is already added.", nameof(pool));
+        }
+
+        return this;
     }
 
     /// <summary>Gets or sets the claim type inspected on authenticated <c>ClaimsPrincipal</c> callers for tenant isolation.</summary>
@@ -194,6 +248,29 @@ public sealed class BifrostServerOptions
     /// <summary>Gets or sets an optional ASP.NET Core authorization policy name applied to <c>MapBifrostServer</c> ingress and operator routes.</summary>
     public string? AuthorizationPolicy { get; set; }
 
+    /// <summary>
+    /// Gets or sets the ASP.NET Core authorization policy of the program routes: publish, activate and retire
+    /// (DR-9). The default is <see langword="null"/>, and then each program route refuses every caller with 403: the
+    /// routes fail closed. <see cref="AuthorizationPolicy"/> does not apply to the program routes, so a caller that can
+    /// only start runs cannot publish. The policy gets the name of the operation (<c>Publish</c>, <c>Activate</c> or
+    /// <c>Retire</c>) as its resource.
+    /// </summary>
+    public string? ProgramAuthorizationPolicy { get; set; }
+
+    /// <summary>
+    /// Gets or sets the ASP.NET Core authorization policy of the approval route (DR-12). When it is
+    /// <see langword="null"/>, the route uses <see cref="AuthorizationPolicy"/>. The route always needs an
+    /// authenticated caller: the actor and the grants of the decision come from the principal, and the approval
+    /// grant of the node is checked against the <c>grant</c> claims.
+    /// </summary>
+    public string? ApprovalAuthorizationPolicy { get; set; }
+
+    /// <summary>
+    /// Gets or sets the ASP.NET Core authorization policy of the operator routes: pause, resume and restart (DR-12).
+    /// When it is <see langword="null"/>, the routes use <see cref="AuthorizationPolicy"/>.
+    /// </summary>
+    public string? OperatorAuthorizationPolicy { get; set; }
+
     internal bool UsedInsecureDevelopmentDefaults { get; private set; }
 
     /// <summary>
@@ -218,13 +295,15 @@ public sealed class BifrostServerOptions
 
     internal ReadOnlyMemory<byte> ResolveOrGenerateEphemeralKey()
     {
-        if (this.leaseSigningKey.Length >= 32)
+        byte[] existing = Volatile.Read(ref this.leaseSigningKey);
+        if (existing.Length >= 32)
         {
-            return this.leaseSigningKey;
+            return existing;
         }
 
-        this.leaseSigningKey = RandomNumberGenerator.GetBytes(32);
-        return this.leaseSigningKey;
+        byte[] candidate = RandomNumberGenerator.GetBytes(32);
+        byte[] prior = Interlocked.CompareExchange(ref this.leaseSigningKey, candidate, existing);
+        return prior.Length >= 32 ? prior : Volatile.Read(ref this.leaseSigningKey);
     }
 
     /// <summary>
@@ -244,6 +323,66 @@ public sealed class BifrostServerOptions
             this.handlerTransportSigningKey = value.ToArray();
         }
     }
+
+    /// <summary>
+    /// Gets or sets the id of <see cref="HandlerTransportSigningKey"/>. Outbound requests send it in
+    /// <see cref="Sdk.BifrostHandlerTransportSecurity.KeyIdHeaderName"/>, and an inbound callback that names it is verified
+    /// with <see cref="HandlerTransportSigningKey"/>. <see langword="null"/> sends no key id.
+    /// </summary>
+    public string? HandlerTransportSigningKeyId
+    {
+        get;
+        set
+        {
+            if (value is not null && !Sdk.BifrostHandlerTransportSecurity.IsValidKeyId(value))
+            {
+                throw new ArgumentException("A transport key id has 1 to 64 ASCII letters, digits, '.', '_' or '-'.", nameof(value));
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the other HMAC-SHA256 keys, by key id, that verify inbound handler callbacks during a key rotation. Add the
+    /// new key here before a worker signs with it, and remove the old key after no worker signs with it. Each key has at
+    /// least 32 bytes.
+    /// </summary>
+    public IDictionary<string, ReadOnlyMemory<byte>> HandlerTransportVerificationKeys { get; } =
+        new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Gets the operator allowlist of Handler SDK worker addresses. Each entry is an absolute <c>http</c> or <c>https</c>
+    /// origin, for example <c>https://orders-worker:8443</c>. The server refuses a request to an address whose scheme, host
+    /// and port match no entry, and it makes no network call for it. Outside the Development environment the list must
+    /// not be empty, or the server does not start. In Development an empty list allows every address.
+    /// </summary>
+    public ISet<string> AllowedHandlerAddresses { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gets or sets the one tenant that this server serves. When it is set, the server refuses every request whose
+    /// authorized tenant is another tenant. Outside the Development environment a server without mutual TLS must set it,
+    /// or the server does not start.
+    /// </summary>
+    public string? SingleTenant
+    {
+        get;
+        set
+        {
+            if (value is not null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets the root certificates that the server trusts for the TLS certificates of Handler SDK workers. When the
+    /// collection is not empty, a worker certificate must chain to one of these roots, and the system roots are not used.
+    /// </summary>
+    public X509Certificate2Collection HandlerTrustedRootCertificates { get; } = [];
 
     /// <summary>Gets or sets the maximum clock-skew and replay window tolerated for signed handler callbacks.</summary>
     public TimeSpan HandlerSignatureReplayWindow
@@ -270,6 +409,166 @@ public sealed class BifrostServerOptions
 
     /// <summary>Gets or sets an optional custom HTTP message handler factory used by server-to-handler HTTP/2 clients (for example, in-memory test servers or custom mTLS certificates).</summary>
     public Func<HttpMessageHandler>? HandlerHttpMessageHandlerFactory { get; set; }
+
+    /// <summary>Gets or sets the cell identifier advertised by this server for bucket ownership fencing and capacity escrow transfers.</summary>
+    public string CellId
+    {
+        get => this.cellId;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.cellId = value;
+        }
+    }
+
+    /// <summary>Gets or sets the logical execution domain served by this host for automatic cross-domain workflow routing (defaults to <c>"default"</c>).</summary>
+    public string DomainId
+    {
+        get => this.domainId;
+        set
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            this.domainId = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the optional 16+-byte HMAC-SHA256 authentication key used to sign and verify cross-cell
+    /// capacity escrow transfer certificates. When unset, a deterministic subkey is derived from <see cref="LeaseSigningKey"/>.
+    /// </summary>
+    public ReadOnlyMemory<byte> EscrowAuthKey
+    {
+        get => this.escrowAuthKey;
+        set
+        {
+            if (value.Length > 0 && value.Length < 16)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "EscrowAuthKey must be empty or at least 16 bytes.");
+            }
+
+            this.escrowAuthKey = value.ToArray();
+        }
+    }
+
+    /// <summary>Gets the map of remote peer domain names to base URIs used by the default HTTP/2 cross-domain relay.</summary>
+    public IDictionary<string, Uri> PeerDomainEndpoints { get; } = new Dictionary<string, Uri>(StringComparer.Ordinal);
+
+    /// <summary>Gets the map of remote peer cell IDs to base URIs used for bucket-epoch redirects and capacity escrow transfers.</summary>
+    public IDictionary<string, Uri> PeerCellEndpoints { get; } = new Dictionary<string, Uri>(StringComparer.Ordinal);
+
+    /// <summary>Gets or sets a value indicating whether default R14 background relay services (cross-domain outbox/replies and escrow transfers) run on this host. Defaults to <see langword="true"/>.</summary>
+    public bool EnableBackgroundR14Relays { get; set; } = true;
+
+    /// <summary>Gets or sets the poll interval used by default R14 background relay services when peer endpoints are configured.</summary>
+    public TimeSpan R14RelayPollInterval
+    {
+        get => this.r14RelayPollInterval;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero, nameof(value));
+            this.r14RelayPollInterval = value;
+        }
+    }
+
+    internal Func<HttpMessageHandler>? R14RelayHttpMessageHandlerFactory { get; set; }
+
+    /// <summary>
+    /// Gets a value indicating whether mutual TLS is configured in both directions: the server presents
+    /// <see cref="HandlerClientCertificate"/> to workers, and callbacks must present a client certificate.
+    /// </summary>
+    internal bool UsesMutualTls => this.HandlerClientCertificate is not null && this.RequireHandlerClientCertificate;
+}
+
+/// <summary>
+/// The operator allowlist of worker addresses, read once from <see cref="BifrostServerOptions.AllowedHandlerAddresses"/>.
+/// An unrestricted list allows every address; it exists only in the Development environment with an empty list.
+/// </summary>
+internal sealed class HandlerAddressAllowlist
+{
+    private readonly FrozenSet<(string Scheme, string Host, int Port)> origins;
+
+    private HandlerAddressAllowlist(FrozenSet<(string Scheme, string Host, int Port)> origins, bool unrestricted)
+    {
+        this.origins = origins;
+        this.IsUnrestricted = unrestricted;
+    }
+
+    /// <summary>Gets a value indicating whether every address is allowed.</summary>
+    internal bool IsUnrestricted { get; }
+
+    /// <summary>
+    /// Reads the allowlist of <paramref name="options"/>. An empty list is unrestricted only in Development; outside
+    /// Development it allows no address. A malformed entry throws <see cref="ArgumentException"/>.
+    /// </summary>
+    /// <param name="options">The server options.</param>
+    /// <param name="isDevelopment">Whether the host runs in the Development environment.</param>
+    /// <returns>The allowlist.</returns>
+    internal static HandlerAddressAllowlist Create(BifrostServerOptions options, bool isDevelopment)
+    {
+        var entries = new HashSet<(string Scheme, string Host, int Port)>(OriginComparer.Instance);
+        foreach (string entry in options.AllowedHandlerAddresses)
+        {
+            if (!Uri.TryCreate(entry, UriKind.Absolute, out Uri? uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(uri.UserInfo) ||
+                uri.AbsolutePath != "/" ||
+                !string.IsNullOrEmpty(uri.Query) ||
+                !string.IsNullOrEmpty(uri.Fragment))
+            {
+                throw new ArgumentException(
+                    $"AllowedHandlerAddresses entry '{entry}' is not an absolute http or https origin such as 'https://worker:8443'.",
+                    nameof(options));
+            }
+
+            entries.Add((uri.Scheme, uri.Host, uri.Port));
+        }
+
+        return new HandlerAddressAllowlist(entries.ToFrozenSet(OriginComparer.Instance), isDevelopment && entries.Count == 0);
+    }
+
+    /// <summary>Gets a value indicating whether a request to <paramref name="uri"/> is allowed.</summary>
+    /// <param name="uri">The absolute request address.</param>
+    /// <returns><see langword="true"/> when the list is unrestricted or an entry has the scheme, host and port of the address.</returns>
+    internal bool Allows(Uri? uri) =>
+        this.IsUnrestricted ||
+        (uri is { IsAbsoluteUri: true } && this.origins.Contains((uri.Scheme, uri.Host, uri.Port)));
+
+    private sealed class OriginComparer : IEqualityComparer<(string Scheme, string Host, int Port)>
+    {
+        internal static readonly OriginComparer Instance = new();
+
+        public bool Equals((string Scheme, string Host, int Port) x, (string Scheme, string Host, int Port) y) =>
+            x.Port == y.Port &&
+            string.Equals(x.Scheme, y.Scheme, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Host, y.Host, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Scheme, string Host, int Port) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Scheme),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Host),
+                obj.Port);
+    }
+}
+
+/// <summary>
+/// The outermost handler of every server-to-worker HTTP client. It refuses a request to an address outside the operator
+/// allowlist before any inner handler runs, so the refused request opens no connection and sends nothing.
+/// </summary>
+internal sealed class HandlerAddressGuardHandler(HttpMessageHandler innerHandler, HandlerAddressAllowlist allowlist)
+    : DelegatingHandler(innerHandler)
+{
+    /// <inheritdoc />
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        allowlist.Allows(request.RequestUri)
+            ? base.SendAsync(request, cancellationToken)
+            : Task.FromException<HttpResponseMessage>(new HandlerAddressRefusedException(request.RequestUri));
+}
+
+/// <summary>A request to a worker address that is outside the operator allowlist. The server sent nothing.</summary>
+internal sealed class HandlerAddressRefusedException(Uri? address)
+    : HttpRequestException(
+        $"The worker address '{address?.GetLeftPart(UriPartial.Authority) ?? "(none)"}' is not in BifrostServerOptions.AllowedHandlerAddresses. No request was sent.")
+{
 }
 
 /// <summary>Resolves the HTTP/2 base URI of the Handler SDK worker serving a deployment or catalog job for a tenant.</summary>

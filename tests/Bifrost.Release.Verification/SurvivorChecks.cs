@@ -21,12 +21,19 @@ internal static class SurvivorChecks
         Reject(() => Release.Program.Probe(fixture, profile));
         Reject(() => Release.Program.Handoff(fixture, profile, "unused"));
         fixture.Legacy = false;
-        if (profile != "product")
+        fixture.ForeignIssuer = true;
+        int requestsBeforeForeign = fixture.Requests;
+        if (profile == "product")
         {
-            fixture.ForeignIssuer = true;
-            Reject(() => Release.Program.Probe(fixture, profile));
-            fixture.ForeignIssuer = false;
+            Release.Program.Probe(fixture, profile);
         }
+        else
+        {
+            Reject(() => Release.Program.Probe(fixture, profile));
+        }
+
+        if (fixture.Requests != requestsBeforeForeign) throw new InvalidDataException("Foreign-issuer probe sent a request.");
+        fixture.ForeignIssuer = false;
 
         fixture.TagMode = true;
         var scratch = Directory.CreateTempSubdirectory();
@@ -230,7 +237,7 @@ internal static class SurvivorChecks
             if (uri.Host == "issuer.actions.githubusercontent.com" && bearer == "runner" && !post && !redirect
                 && Uri.UnescapeDataString(uri.Query).Contains("audience=npm:registry.npmjs.org", StringComparison.Ordinal)) return "{\"value\":\"issued\"}"u8.ToArray();
             if (uri.Host == "registry.npmjs.org" && bearer == "issued" && post && !redirect
-                && Uri.UnescapeDataString(uri.AbsolutePath).EndsWith("@lvlup-sw/" + profile, StringComparison.Ordinal)) return "{\"token\":\"approved\"}"u8.ToArray();
+                && Uri.UnescapeDataString(uri.AbsolutePath).EndsWith(profile == "product" ? "@lvlup-sw/bifrost" : "@lvlup-sw/" + profile, StringComparison.Ordinal)) return "{\"token\":\"approved\"}"u8.ToArray();
             if (uri.Host == "api.buildkite.com" && bearer == "reader")
             {
                 var path = uri.Segments.Select(s => s.Trim('/')).ToArray();

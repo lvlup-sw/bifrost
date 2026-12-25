@@ -198,7 +198,8 @@ def check_tgz(path: Path, roster: set[str]) -> None:
 
 def check_packages(directory: Path) -> None:
     nuget = roster_ids("nuget")
-    npm = roster_ids("npm")
+    # Apply the same archive checks to the SDK while the product pack stages it for offline verification.
+    npm = roster_ids("npm") | {"@lvlup-sw/bifrost"}
     expected = bundled_files()
     archives = sorted(directory.glob("*.nupkg")) + sorted(directory.glob("*.tgz"))
     if not archives:

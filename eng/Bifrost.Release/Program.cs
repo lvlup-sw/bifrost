@@ -39,6 +39,9 @@ internal static partial class Program
                     Console.WriteLine(released ? "Release made public." : "Release was already public.");
                     WriteStepOutput("released", released ? "true" : "false");
                     return 0;
+                case ["verify-sdk", var sdkTag, var contractsVersion, var staging]:
+                    VerifySdk(staging, Version("product", sdkTag), contractsVersion);
+                    return 0;
                 case ["verify-offline", var offlineProfile, var bundle]:
                     var scratch = Path.Combine(Path.GetTempPath(), "bifrost-offline-" + Guid.NewGuid().ToString("N"));
                     try
@@ -88,7 +91,7 @@ internal static partial class Program
                     Console.WriteLine(Digest(snapshot));
                     return 0;
                 default:
-                    Console.Error.WriteLine("Usage: bifrost-release record|verify --profile PROFILE --tag TAG --commit SHA --directory DIR | verify-offline PROFILE DIR");
+                    Console.Error.WriteLine("Usage: bifrost-release record|verify --profile PROFILE --tag TAG --commit SHA --directory DIR | verify-offline PROFILE DIR | verify-sdk TAG CONTRACTS_VERSION DIR");
                     return 2;
             }
         }
@@ -145,7 +148,7 @@ internal static partial class Program
             var kind = item.GetProperty("kind").GetString()!;
             var file = kind switch
             {
-                "npm" => $"{id.TrimStart('@').Replace('/', '-')}-{version}.tgz",
+                "npm" => NpmArchiveName(id, version),
                 "nuget" => $"{id}.{version}.nupkg",
                 "symbols" => $"{id}.{version}.snupkg",
                 _ => throw new InvalidDataException("Unknown archive kind."),
@@ -291,7 +294,20 @@ internal static partial class Program
         Require(reader.ReadToEnd().Contains(expectedMarker, StringComparison.OrdinalIgnoreCase), $"Embedded {expectedFile} in {id} lacks '{expectedMarker}'.");
     }
 
-    private static void CheckNpm(Stream input, string id, string version, Dictionary<string, string>? schemas)
+    /// <summary>Use the same npm archive name in staging and in a release record.</summary>
+    private static string NpmArchiveName(string id, string version) => $"{id.TrimStart('@').Replace('/', '-')}-{version}.tgz";
+
+    /// <summary>Check the staged SDK against the product tag and the contracts of this tree before selecting release files.</summary>
+    private static void VerifySdk(string staging, string version, string contractsVersion)
+    {
+        var archive = new FileInfo(Path.Combine(staging, NpmArchiveName(SdkPackage, version)));
+        Require(archive.Exists && archive.LinkTarget is null && archive.Length is > 0 and <= ArchiveLimit, $"Invalid SDK archive {archive.Name}.");
+        using var input = archive.OpenRead();
+        CheckNpm(input, SdkPackage, version, schemas: null, expectedContracts: contractsVersion);
+        Console.WriteLine($"Verified {archive.Name} against {ContractsPackage} {contractsVersion} offline.");
+    }
+
+    private static void CheckNpm(Stream input, string id, string version, Dictionary<string, string>? schemas, string? expectedContracts = null)
     {
         using var decompressed = new GZipStream(input, CompressionMode.Decompress);
         using var tar = new TarReader(decompressed);
@@ -314,6 +330,11 @@ internal static partial class Program
                 Require(pkg.GetProperty("name").GetString() == id && pkg.GetProperty("version").GetString() == version
                     && pkg.GetProperty("license").GetString() == "Apache-2.0" && ValidRepository(repo?.StartsWith("git+", StringComparison.Ordinal) == true ? repo[4..] : repo),
                     "Wrong embedded npm identity.");
+                if (id == SdkPackage)
+                {
+                    CheckSdkManifest(pkg, expectedContracts);
+                }
+
                 found = true;
             }
             else
@@ -323,6 +344,24 @@ internal static partial class Program
         }
 
         Require(found, "Missing package.json.");
+    }
+
+    internal const string SdkPackage = "@lvlup-sw/bifrost";
+
+    internal const string ContractsPackage = "@lvlup-sw/bifrost-contracts";
+
+    /// <summary>
+    /// The SDK archive is publishable and stands on its own: it is not private, and it needs the contracts package
+    /// at one exact released version, not a range, a tag or a link to a folder of the source tree.
+    /// </summary>
+    private static void CheckSdkManifest(JsonElement manifest, string? expectedContracts)
+    {
+        Require(!manifest.TryGetProperty("private", out var isPrivate) || isPrivate.ValueKind == JsonValueKind.False, "The SDK archive is private.");
+        Require(manifest.TryGetProperty("dependencies", out var dependencies) && dependencies.TryGetProperty(ContractsPackage, out var contracts)
+            && contracts.ValueKind == JsonValueKind.String && NormalizedVersion().IsMatch(contracts.GetString()!),
+            "The SDK archive must depend on one exact version of " + ContractsPackage + ".");
+        Require(expectedContracts is null || dependencies.GetProperty(ContractsPackage).GetString() == expectedContracts,
+            "The SDK archive depends on a different contracts version from this tree.");
     }
 
     private static bool ValidRepository(string? value) => value == ReleaseContract.RepositoryUrl || value == ReleaseContract.RepositoryUrl + ".git";

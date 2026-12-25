@@ -10,6 +10,7 @@ using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Services;
 using Npgsql;
@@ -44,6 +45,13 @@ public sealed partial class ServerWorkflowRuntime
     private const int WaitRaceLimit = 8;
 
     private const int ApprovalEvaluationLimit = 3;
+
+    /// <summary>
+    /// How many times a decision is sent again to a run that another transaction holds. A busy run is not a lost race:
+    /// the holder commits in milliseconds, so the decision waits with a short pause that doubles to 8 ms, for about two
+    /// seconds at most, and then reads what the holder stored.
+    /// </summary>
+    private const int ApprovalBusyLimit = 256;
 
     private static readonly TimeSpan LongestWaitDelay = TimeSpan.FromDays(36_500);
 
@@ -80,16 +88,19 @@ public sealed partial class ServerWorkflowRuntime
         }
     }
 
+    private static TimeSpan? SleepDelayFromMs(int? sleepDurationMs) =>
+        sleepDurationMs is { } ms ? TimeSpan.FromMilliseconds(Math.Max(0, ms)) : null;
+
     /// <summary>
-    /// Describes the wait at <paramref name="nodeKey"/>: a sleep when the worker gave a duration, an approval or a
+    /// Describes the wait at <paramref name="nodeKey"/>: a sleep when the planner or worker gave a duration, an approval or a
     /// named signal wait when the node table of the graph says so, and the unnamed signal wait in each other case.
     /// </summary>
-    private static WorkflowKernel.WaitTarget DescribeWait(RegisteredWorkflowBinding? binding, string nodeKey, int? sleepDurationMs)
+    private static WorkflowKernel.WaitTarget DescribeWait(RegisteredWorkflowBinding? binding, string nodeKey, TimeSpan? sleepDelay)
     {
         var visit = WorkflowKernel.VisitId.From(Guid.CreateVersion7());
-        if (sleepDurationMs is { } sleepMs)
+        if (sleepDelay is { } delay)
         {
-            return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.After(ClampDelay(TimeSpan.FromMilliseconds(Math.Max(0, sleepMs)))));
+            return WorkflowKernel.WaitTarget.Sleep(visit, WorkflowKernel.WaitDeadline.After(ClampDelay(delay)));
         }
 
         if (binding?.Table is { } table && table.Nodes.TryGetValue(nodeKey, out var node))
@@ -116,18 +127,29 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>Describes a wait of a run. It reads the node table of the pinned deployment only when the wait is not a sleep.</summary>
+    /// <remarks>A run of a published program takes the node table of its pinned program, with no read when the host holds it.</remarks>
     private async ValueTask<WorkflowKernel.WaitTarget> DescribeWaitAsync(
         string tenant,
         WorkflowKernel.Run run,
         string nodeKey,
-        int? sleepDurationMs,
-        CancellationToken cancellationToken) =>
-        sleepDurationMs is null
-            ? DescribeWait(
-                await this.ReadWorkflowBindingAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.DeploymentId, cancellationToken),
-                nodeKey,
-                sleepDurationMs)
-            : DescribeWait(null, nodeKey, sleepDurationMs);
+        TimeSpan? sleepDelay,
+        CancellationToken cancellationToken)
+    {
+        if (sleepDelay is not null)
+        {
+            return DescribeWait(null, nodeKey, sleepDelay);
+        }
+
+        if (await this.ResolveProgramAsync(tenant, run.DeploymentId, run.GraphDigest, cancellationToken) is { } program)
+        {
+            return DescribeWait(new RegisteredWorkflowBinding(run.DeploymentId, run.GraphDigest, program.Table(run.WorkflowName, run.WorkflowVersion)), nodeKey, null);
+        }
+
+        return DescribeWait(
+            await this.ReadWorkflowBindingAsync(tenant, run.WorkflowName, run.WorkflowVersion, run.DeploymentId, cancellationToken),
+            nodeKey,
+            sleepDelay);
+    }
 
     private static TimeSpan ClampDelay(TimeSpan delay) =>
         delay < TimeSpan.Zero ? TimeSpan.Zero : delay > LongestWaitDelay ? LongestWaitDelay : delay;
@@ -143,10 +165,11 @@ public sealed partial class ServerWorkflowRuntime
         int expectedRevision,
         SpeculativeContinuationV1 continuation,
         WorkflowKernel.StepLeaseClaim? claim,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ServerTransition? planned = null)
     {
-        var transition = this.ValidatedTransition(continuation);
-        var wait = await this.DescribeWaitAsync(tenant, run, continuation.NextNode!, continuation.SleepDurationMs, cancellationToken);
+        var transition = planned ?? this.ValidatedTransition(continuation);
+        var wait = await this.DescribeWaitAsync(tenant, run, continuation.NextNode!, transition.SleepDelay, cancellationToken);
         var result = await this.kernel.RegisterWaitAsync(
             new WorkflowKernel.WaitRegistration
             {
@@ -158,7 +181,7 @@ public sealed partial class ServerWorkflowRuntime
                 Node = continuation.NextNode!,
                 StateJson = transition.StateJson,
                 LoopsJson = transition.LoopsJson,
-                Pool = this.options.DefaultPool,
+                Pool = transition.WaitPool ?? this.options.DefaultPool,
             },
             cancellationToken);
         var (registered, signalStored) = result.Match(
@@ -360,11 +383,22 @@ public sealed partial class ServerWorkflowRuntime
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = type, Value = value ?? DBNull.Value });
 
     /// <summary>
-    /// Asks the worker of a legacy graph for the continuation of a wait input. No transaction of this host is open
-    /// during the call, so the run row, the visit row and the signal rows are not locked.
+    /// Makes the proposal for a wait input. A run of a published program is planned in process with the shared planner,
+    /// and its signal payload is admitted against the pinned schema first (DR-5, DR-12). A legacy graph asks its worker.
+    /// No transaction of this host is open during the call, so the run row, the visit row and the signal rows are not locked.
     /// </summary>
-    /// <returns>The continuation, or null with a flag that tells if the worker refused the input for good.</returns>
-    private async ValueTask<(SpeculativeContinuationV1? Continuation, bool Refused)> EvaluateWaitInputAsync(
+    /// <param name="tenant">The tenant of the run.</param>
+    /// <param name="run">The run.</param>
+    /// <param name="revision">The revision of the snapshot.</param>
+    /// <param name="nodeKey">The node of the wait.</param>
+    /// <param name="stateJson">The stored state envelope.</param>
+    /// <param name="loopsJson">The stored loop counters.</param>
+    /// <param name="kind">The kind of the input.</param>
+    /// <param name="arguments">The arguments of the input, as a worker reads them.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <param name="inputIdentity">The identity of the input, such as the delivery id of a signal, or null.</param>
+    /// <returns>The proposal, or null with a flag that tells if the input is refused for good.</returns>
+    private async ValueTask<(ServerTransition? Transition, bool Refused)> EvaluateWaitInputAsync(
         string tenant,
         WorkflowKernel.Run run,
         int revision,
@@ -373,12 +407,18 @@ public sealed partial class ServerWorkflowRuntime
         string? loopsJson,
         BindingEvaluateKindV1 kind,
         object[] arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? inputIdentity = null)
     {
         var state = DeserializeStoredStateEnvelope(stateJson);
         if (state is null)
         {
             return (null, false);
+        }
+
+        if (ServerProgramPlanner.IsProgramDeployment(run.DeploymentId))
+        {
+            return await this.EvaluatePortableWaitInputAsync(tenant, run, revision, nodeKey, state, loopsJson, kind, arguments, inputIdentity, cancellationToken);
         }
 
         if (this.BeforeWaitEvaluationProbe is { } probe)
@@ -406,40 +446,42 @@ public sealed partial class ServerWorkflowRuntime
                 EvaluatedAtUtc = this.clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture),
             },
             cancellationToken);
-        if (evaluated.Succeeded && evaluated.Continuation is { } continuation && this.TryPrepareStateEnvelope(continuation.NextState, out _, out _))
+        if (evaluated.Succeeded && evaluated.Continuation is { } continuation && this.TryPrepareStateEnvelope(continuation.NextState, out var validated, out _))
         {
-            return (continuation, false);
+            return (new ServerTransition(this, continuation, validated), false);
         }
 
         return (null, evaluated.ErrorCode is "InvalidSignal" or "RejectedSignal");
     }
 
     /// <summary>
-    /// Makes the proposal for a continuation that the worker returned. For a dispatch it reserves a place of this
-    /// host when the pool can take the step directly, so the function can grant the lease in the commit of the input.
+    /// Makes the wait proposal for a decided transition. For a dispatch it reserves a place of this host when the pool
+    /// can take the step directly, so the function can grant the lease in the commit of the input. A transition that ends
+    /// the run in failure or goes to review commits that end with its evidence.
     /// </summary>
     private async ValueTask<DecidedSuccessor> DecideSuccessorAsync(
         string tenant,
         WorkflowKernel.Run run,
         int expectedRevision,
-        SpeculativeContinuationV1 continuation,
+        ServerTransition transition,
         CancellationToken cancellationToken)
     {
-        var transition = this.ValidatedTransition(continuation);
-        var decided = new DecidedSuccessor(tenant, run, expectedRevision, continuation, transition);
+        var continuation = transition.Continuation;
+        var decided = new DecidedSuccessor(tenant, run, expectedRevision, continuation, transition, this.LaneOf(transition.Pool));
         WorkflowKernel.WaitSuccessor successor;
         if (transition.HasDispatch && transition.NextNode is { } dispatchNode)
         {
-            bool kernelQueueCompatible = this.allocationLimits.RelaxedPriority is null && this.allocationLimits.FairnessKey is null;
+            var lane = decided.Lane;
+            bool kernelQueueCompatible = lane.AllocationLimits.RelaxedPriority is null && lane.AllocationLimits.FairnessKey is null;
             decided.CanUseKernelQueue = transition.CanDirect && !this.AdmitThroughAllocatorOnly && kernelQueueCompatible &&
                 !IsStagedDeadlinePassed(continuation.NextDispatch!, this.clock.GetUtcNow());
-            if (decided.CanUseKernelQueue && this.dispatcher.AvailableDirectSlots > 0)
+            if (decided.CanUseKernelQueue && lane.Dispatcher.AvailableDirectSlots > 0)
             {
-                decided.Reserved = this.dispatcher.TryReserveDirectSlots(1, out object? token);
+                decided.Reserved = lane.Dispatcher.TryReserveDirectSlots(1, out object? token);
                 decided.ReservedToken = token;
             }
 
-            bool allowDirect = decided.CanUseKernelQueue && (decided.Reserved > 0 || this.dispatcher.AvailableDirectSlots < 0);
+            bool allowDirect = decided.CanUseKernelQueue && (decided.Reserved > 0 || lane.Dispatcher.AvailableDirectSlots < 0);
             successor = WorkflowKernel.WaitSuccessor.Dispatch(
                 dispatchNode,
                 WorkflowKernel.InvocationId.From(decided.InvocationId),
@@ -448,17 +490,23 @@ public sealed partial class ServerWorkflowRuntime
                     : null,
                 decided.EffectScope,
                 transition.StagedJson,
-                pool: null,
+                pool: ReferenceEquals(lane, this.defaultLane) ? null : lane.Name,
                 queueInKernel: decided.CanUseKernelQueue);
         }
         else if (transition.NextNode is { } waitNode)
         {
-            decided.NextWait = await this.DescribeWaitAsync(tenant, run, waitNode, continuation.SleepDurationMs, cancellationToken);
+            decided.NextWait = await this.DescribeWaitAsync(tenant, run, waitNode, transition.SleepDelay, cancellationToken);
             successor = WorkflowKernel.WaitSuccessor.WaitAt(waitNode, decided.NextWait);
         }
         else
         {
-            successor = WorkflowKernel.WaitSuccessor.FinishSucceeded();
+            successor = transition.RunStatus switch
+            {
+                ServerWorkflowRunStatus.ReviewRequired when transition.Failure is { } failure => WorkflowKernel.WaitSuccessor.Review(failure),
+                ServerWorkflowRunStatus.Failed => WorkflowKernel.WaitSuccessor.Finish(WorkflowKernel.RunEnd.Failed),
+                ServerWorkflowRunStatus.Cancelled => WorkflowKernel.WaitSuccessor.Finish(WorkflowKernel.RunEnd.Cancelled),
+                _ => WorkflowKernel.WaitSuccessor.FinishSucceeded(),
+            };
         }
 
         decided.Proposal = new WorkflowKernel.WaitProposal(WorkflowKernel.RunRevision.From(expectedRevision), successor, transition.StateJson)
@@ -507,11 +555,11 @@ public sealed partial class ServerWorkflowRuntime
                     if (decided.Reserved > 0 && decided.ReservedToken is { } token)
                     {
                         usedReservedPlace = true;
-                        _ = this.dispatcher.TryDispatchReservedDirectGrant(token, grant);
+                        _ = decided.Lane.Dispatcher.TryDispatchReservedDirectGrant(token, grant);
                     }
                     else
                     {
-                        this.StartRecoveredGrantTask(decided.LeaseId, grant, decided.LeaseId, this.RuntimeStopToken());
+                        this.StartRecoveredGrantTask(decided.LeaseId, grant, decided.LeaseId, this.RuntimeStopToken(), decided.Lane);
                     }
                 }
                 else if (!decided.CanUseKernelQueue)
@@ -530,11 +578,13 @@ public sealed partial class ServerWorkflowRuntime
                         decided.Continuation.NextState,
                         decided.Continuation.LoopIterations,
                         decided.Continuation.NextDispatch!,
-                        cancellationToken);
+                        cancellationToken,
+                        pool: decided.Lane.Name);
                 }
                 else
                 {
-                    this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true);
+                    decided.Lane.Kernel.RecordQueuedWaiterAdded();
+                    this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, decided.Lane.Name);
                 }
 
                 return false;
@@ -552,7 +602,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             if (decided.Reserved > 0 && !usedReservedPlace && decided.ReservedToken is { } unused)
             {
-                this.dispatcher.ReleaseReservedDirectSlots(unused, decided.Reserved);
+                decided.Lane.Dispatcher.ReleaseReservedDirectSlots(unused, decided.Reserved);
             }
         }
     }
@@ -567,7 +617,7 @@ public sealed partial class ServerWorkflowRuntime
         WorkflowKernel.Run run,
         int expectedRevision,
         WorkflowKernel.WaitInput input,
-        SpeculativeContinuationV1 continuation,
+        ServerTransition continuation,
         CancellationToken cancellationToken)
     {
         var decided = await this.DecideSuccessorAsync(tenant, run, expectedRevision, continuation, cancellationToken);
@@ -577,7 +627,7 @@ public sealed partial class ServerWorkflowRuntime
         {
             for (int attempt = 0; attempt < WaitRaceLimit; attempt++)
             {
-                result = (await this.kernel.ApplyWaitInputsAsync([input.WithProposal(decided.Proposal)], this.WaitInputOptions(), cancellationToken))[0];
+                result = (await this.kernel.ApplyWaitInputsAsync([input.WithProposal(decided.Proposal)], decided.Lane.WaitInputOptions(), cancellationToken))[0];
                 if (result.Code != WorkflowKernel.WaitInputCode.Busy)
                 {
                     break;
@@ -641,6 +691,7 @@ public sealed partial class ServerWorkflowRuntime
         bool notTaken = false;
         bool refusedForGood = false;
         bool offer = false;
+        string? refusedAtDelivery = null;
         try
         {
             try
@@ -665,11 +716,15 @@ public sealed partial class ServerWorkflowRuntime
                             snapshot.LoopsJson,
                             BindingEvaluateKindV1.SignalDelivered,
                             [SignalArgument(signal.SignalName, payloadText)],
-                            token);
+                            token,
+                            signal.DeduplicationId);
                         if (continuation is null)
                         {
                             notTaken = true;
                             refusedForGood = refused;
+                            refusedAtDelivery = refused && ServerProgramPlanner.IsProgramDeployment(snapshot.DeploymentId)
+                                ? $"The signal payload does not fit the schema that the program of '{workflowName}@{workflowVersion}/{scope}' pins, and nothing was stored."
+                                : null;
                             throw new InvalidOperationException("The worker did not take the signal.");
                         }
 
@@ -677,10 +732,16 @@ public sealed partial class ServerWorkflowRuntime
                         return last.Proposal;
                     },
                     this.WaitInputOptions(),
-                    cancellationToken);
+                    cancellationToken,
+                    proposalOptions: () => last?.Lane.WaitInputOptions());
             }
             catch (InvalidOperationException) when (notTaken)
             {
+                if (refusedAtDelivery is not null)
+                {
+                    throw new InvalidOperationException(refusedAtDelivery);
+                }
+
                 delivered = (await this.kernel.ApplyWaitInputsAsync([input.StoreRequest()], this.WaitInputOptions(waitForLock: true), cancellationToken))[0];
             }
         }
@@ -848,7 +909,8 @@ public sealed partial class ServerWorkflowRuntime
                 wait.LoopsJson,
                 BindingEvaluateKindV1.SignalDelivered,
                 [SignalArgument(next.Name, next.PayloadJson)],
-                cancellationToken);
+                cancellationToken,
+                next.DeliveryId);
             if (continuation is null)
             {
                 if (refused)
@@ -1008,16 +1070,102 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken)
     {
         var visit = await this.ReadApprovalVisitAsync(approvalId, cancellationToken);
-        if (visit is null)
+        return visit is null
+            ? null
+            : (await this.DecideVisitThroughKernelAsync(visit, decisionId, actor, approved, grants, cancellationToken)).Approval;
+    }
+
+    /// <summary>
+    /// Decides an approval for the authenticated tenant of the approval route (DR-12). The route reads the visit once.
+    /// A visit of another tenant is not found, so the route does not show that it exists. A decision that the visit
+    /// already holds is replayed when it has the same decision id, outcome and actor, and is a conflict otherwise
+    /// (U-17). A pending visit is decided through the kernel, as <see cref="DecideServerApprovalAsync"/> does, with
+    /// no second read of the visit.
+    /// </summary>
+    /// <param name="tenant">The tenant of the authenticated caller.</param>
+    /// <param name="approvalId">The approval.</param>
+    /// <param name="decisionId">The identity of the decision, chosen by the caller.</param>
+    /// <param name="actor">The actor of the authenticated caller.</param>
+    /// <param name="approved">True to approve, false to reject.</param>
+    /// <param name="grants">The grants of the authenticated caller.</param>
+    /// <param name="cancellationToken">A token that cancels the call.</param>
+    /// <returns>The closed outcome of the decision.</returns>
+    internal async ValueTask<ServerApprovalDecision> DecideTenantApprovalAsync(
+        string tenant,
+        Guid approvalId,
+        Guid decisionId,
+        string actor,
+        bool approved,
+        IReadOnlySet<string> grants,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        ArgumentNullException.ThrowIfNull(grants);
+        if (approvalId == Guid.Empty || decisionId == Guid.Empty)
         {
-            return null;
+            return ServerApprovalDecision.NotFound();
         }
 
+        var visit = await this.ReadApprovalVisitAsync(approvalId, cancellationToken);
+        if (visit is null || !string.Equals(visit.Tenant, tenant, StringComparison.Ordinal))
+        {
+            return ServerApprovalDecision.NotFound();
+        }
+
+        string outcome = approved ? nameof(WorkflowKernel.ApprovalOutcome.Approved) : nameof(WorkflowKernel.ApprovalOutcome.Rejected);
+        if (visit.SavedDecisionId is { } savedDecision)
+        {
+            var saved = visit.Saved();
+            return savedDecision == decisionId && IsDecision(saved, decisionId, outcome, actor)
+                ? ServerApprovalDecision.Replayed(saved)
+                : ServerApprovalDecision.Conflict(saved);
+        }
+
+        VisitDecision decided;
+        try
+        {
+            decided = await this.DecideVisitThroughKernelAsync(visit, decisionId, actor, approved, grants, cancellationToken);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return ServerApprovalDecision.Forbidden();
+        }
+
+        if (decided.Approval is not { } approval || !IsDecision(approval, decisionId, outcome, actor))
+        {
+            return ServerApprovalDecision.Conflict(decided.Approval);
+        }
+
+        return decided.CommittedHere ? ServerApprovalDecision.Committed(approval) : ServerApprovalDecision.Replayed(approval);
+    }
+
+    private static bool IsDecision(WorkflowInspectedApproval approval, Guid decisionId, string outcome, string actor) =>
+        approval.DecisionId == decisionId
+        && string.Equals(approval.Status, outcome, StringComparison.Ordinal)
+        && string.Equals(approval.Actor, actor, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Decides a visit that the caller has read, as <see cref="DecideApprovalThroughKernelAsync"/> describes. The result
+    /// tells whether this call stored the decision. A call that finds the decision already stored, by a request that
+    /// raced it, did not: its answer is the first receipt, as a duplicate (U-17).
+    /// </summary>
+    private async ValueTask<VisitDecision> DecideVisitThroughKernelAsync(
+        ApprovalVisit visit,
+        Guid decisionId,
+        string actor,
+        bool approved,
+        IReadOnlySet<string> grants,
+        CancellationToken cancellationToken)
+    {
+        Guid approvalId = visit.ApprovalId;
         var key = KeyOf(visit.Tenant, visit.WorkflowName, visit.WorkflowVersion, visit.Scope);
         string[] held = [.. grants];
         var outcome = approved ? WorkflowKernel.ApprovalOutcome.Approved : WorkflowKernel.ApprovalOutcome.Rejected;
         var input = WorkflowKernel.WaitInput.Approval(
             key, WorkflowKernel.VisitId.From(approvalId), WorkflowKernel.DecisionId.From(decisionId), outcome, actor, expectedGeneration: null, held);
+        int busy = 0;
+        TimeSpan pause = TimeSpan.FromMilliseconds(1);
         for (int attempt = 0; attempt < WaitRaceLimit; attempt++)
         {
             var first = (await this.kernel.ApplyWaitInputsAsync([input], this.WaitInputOptions(), cancellationToken))[0];
@@ -1039,17 +1187,26 @@ public sealed partial class ServerWorkflowRuntime
                 invalid: static invalid => Refuse<(ApprovalStep, WorkflowKernel.WaitSnapshot?, WorkflowKernel.WaitSavedDecision?)>(invalid.Reason));
             if (step.Step == ApprovalStep.Gone)
             {
-                return null;
+                return new VisitDecision(null, CommittedHere: false);
             }
 
             if (step.Step == ApprovalStep.Done)
             {
-                return visit.Decided(approved ? "Approved" : "Rejected", decisionId, actor, first.Facts.Now);
+                return new VisitDecision(visit.Decided(approved ? "Approved" : "Rejected", decisionId, actor, first.Facts.Now), CommittedHere: true);
             }
 
             if (step.Step == ApprovalStep.Saved)
             {
-                return (await this.ReadApprovalVisitAsync(approvalId, cancellationToken))?.Saved();
+                return new VisitDecision((await this.ReadApprovalVisitAsync(approvalId, cancellationToken))?.Saved(), CommittedHere: false);
+            }
+
+            if (step.Step == ApprovalStep.Again && busy < ApprovalBusyLimit)
+            {
+                busy++;
+                attempt--;
+                await Task.Delay(pause, cancellationToken);
+                pause = pause < TimeSpan.FromMilliseconds(8) ? pause * 2 : pause;
+                continue;
             }
 
             if (step.Step == ApprovalStep.Again || step.Snapshot is not { } snapshot)
@@ -1064,7 +1221,7 @@ public sealed partial class ServerWorkflowRuntime
             string appliedActor = saved?.Actor ?? actor;
             var run = new WorkflowKernel.Run(
                 visit.WorkflowName, visit.WorkflowVersion, visit.Scope, snapshot.DeploymentId, snapshot.GraphDigest, snapshot.Generation.Value);
-            SpeculativeContinuationV1? continuation = null;
+            ServerTransition? continuation = null;
             for (int evaluation = 0; evaluation < ApprovalEvaluationLimit && continuation is null; evaluation++)
             {
                 (continuation, _) = await this.EvaluateWaitInputAsync(
@@ -1104,7 +1261,7 @@ public sealed partial class ServerWorkflowRuntime
                     await this.OfferStoredSignalsAsync(visit.Tenant, visit.WorkflowName, visit.WorkflowVersion, visit.Scope, cancellationToken);
                 }
 
-                return visit.Decided(outcomeText, appliedDecision, appliedActor, second.Facts.Now);
+                return new VisitDecision(visit.Decided(outcomeText, appliedDecision, appliedActor, second.Facts.Now), CommittedHere: saved is null);
             }
 
             if (second.Code is WorkflowKernel.WaitInputCode.Forbidden)
@@ -1114,18 +1271,21 @@ public sealed partial class ServerWorkflowRuntime
 
             if (second.Code is WorkflowKernel.WaitInputCode.Conflict or WorkflowKernel.WaitInputCode.Duplicate)
             {
-                return (await this.ReadApprovalVisitAsync(approvalId, cancellationToken))?.Saved();
+                return new VisitDecision((await this.ReadApprovalVisitAsync(approvalId, cancellationToken))?.Saved(), CommittedHere: false);
             }
 
             if (second.Code is WorkflowKernel.WaitInputCode.Expired or WorkflowKernel.WaitInputCode.Superseded
                 or WorkflowKernel.WaitInputCode.NotFound or WorkflowKernel.WaitInputCode.Terminal)
             {
-                return null;
+                return new VisitDecision(null, CommittedHere: false);
             }
         }
 
         throw new InvalidOperationException("The approval decision lost each race for the run and is not stored. Send it again.");
     }
+
+    /// <summary>The approval after a decision call, and whether that call stored the decision.</summary>
+    private readonly record struct VisitDecision(WorkflowInspectedApproval? Approval, bool CommittedHere);
 
     private async ValueTask<ApprovalVisit?> ReadApprovalVisitAsync(Guid approvalId, CancellationToken cancellationToken)
     {
@@ -1192,7 +1352,7 @@ public sealed partial class ServerWorkflowRuntime
             _ => (BindingEvaluateKindV1.SleepWake, WorkflowKernel.TimerInput.Sleep, Array.Empty<object>()),
         };
         var (continuation, _) = await this.EvaluateWaitInputAsync(
-            due.Tenant, due.Run, due.Revision, due.CurrentNode, due.StateJson, due.LoopsJson, evaluateKind, arguments, cancellationToken);
+            due.Tenant, due.Run, due.Revision, due.CurrentNode, due.StateJson, due.LoopsJson, evaluateKind, arguments, cancellationToken, due.CursorId.ToString("D"));
         if (continuation is null)
         {
             return;
@@ -1351,9 +1511,13 @@ public sealed partial class ServerWorkflowRuntime
         WorkflowKernel.Run run,
         int expectedRevision,
         SpeculativeContinuationV1 continuation,
-        ServerTransition transition)
+        ServerTransition transition,
+        ServerPoolLane lane)
     {
         internal string Tenant { get; } = tenant;
+
+        /// <summary>Gets the lane of the pool of the next dispatch: its dispatcher takes a reserved place, and its limits admit the step.</summary>
+        internal ServerPoolLane Lane { get; } = lane;
 
         internal WorkflowKernel.Run Run { get; } = run;
 
@@ -1382,5 +1546,104 @@ public sealed partial class ServerWorkflowRuntime
         internal WorkflowKernel.WaitTarget? NextWait { get; set; }
 
         internal WorkflowKernel.WaitProposal Proposal { get; set; } = null!;
+    }
+}
+
+/// <summary>
+/// The outcome of a decision on the approval route (DR-12, U-17). A closed type: decide with <see cref="Match{T}"/>
+/// (U-19). Each case carries only the data that its answer needs.
+/// </summary>
+internal abstract class ServerApprovalDecision
+{
+    private ServerApprovalDecision()
+    {
+    }
+
+    /// <summary>Makes the case for a decision that this call committed.</summary>
+    /// <param name="approval">The decided approval.</param>
+    /// <returns>The case.</returns>
+    internal static ServerApprovalDecision Committed(WorkflowInspectedApproval approval) => new CommittedCase(approval);
+
+    /// <summary>Makes the case for the exact repeat of a decision that is already committed.</summary>
+    /// <param name="approval">The approval with the first decision.</param>
+    /// <returns>The case.</returns>
+    internal static ServerApprovalDecision Replayed(WorkflowInspectedApproval approval) => new ReplayedCase(approval);
+
+    /// <summary>Makes the case for a decision that another decision, a timeout or a pause already replaced.</summary>
+    /// <param name="approval">The approval as it is stored, or null when the visit is gone.</param>
+    /// <returns>The case.</returns>
+    internal static ServerApprovalDecision Conflict(WorkflowInspectedApproval? approval) => new ConflictCase(approval);
+
+    /// <summary>Makes the case for an approval that does not exist for the tenant of the caller.</summary>
+    /// <returns>The case.</returns>
+    internal static ServerApprovalDecision NotFound() => new NotFoundCase();
+
+    /// <summary>Makes the case for a caller that does not hold the approval grant of the node.</summary>
+    /// <returns>The case.</returns>
+    internal static ServerApprovalDecision Forbidden() => new ForbiddenCase();
+
+    /// <summary>Calls the function of the case. Each case has one function, and none is optional.</summary>
+    /// <typeparam name="T">The type of the answer.</typeparam>
+    /// <param name="committed">The function for a decision that this call committed.</param>
+    /// <param name="replayed">The function for the exact repeat of a committed decision.</param>
+    /// <param name="conflict">The function for a decision that something else replaced.</param>
+    /// <param name="notFound">The function for an approval that the tenant does not have.</param>
+    /// <param name="forbidden">The function for a caller without the grant.</param>
+    /// <returns>The answer of the function of the case.</returns>
+    internal abstract T Match<T>(
+        Func<WorkflowInspectedApproval, T> committed,
+        Func<WorkflowInspectedApproval, T> replayed,
+        Func<WorkflowInspectedApproval?, T> conflict,
+        Func<T> notFound,
+        Func<T> forbidden);
+
+    private sealed class CommittedCase(WorkflowInspectedApproval approval) : ServerApprovalDecision
+    {
+        internal override T Match<T>(
+            Func<WorkflowInspectedApproval, T> committed,
+            Func<WorkflowInspectedApproval, T> replayed,
+            Func<WorkflowInspectedApproval?, T> conflict,
+            Func<T> notFound,
+            Func<T> forbidden) => committed(approval);
+    }
+
+    private sealed class ReplayedCase(WorkflowInspectedApproval approval) : ServerApprovalDecision
+    {
+        internal override T Match<T>(
+            Func<WorkflowInspectedApproval, T> committed,
+            Func<WorkflowInspectedApproval, T> replayed,
+            Func<WorkflowInspectedApproval?, T> conflict,
+            Func<T> notFound,
+            Func<T> forbidden) => replayed(approval);
+    }
+
+    private sealed class ConflictCase(WorkflowInspectedApproval? approval) : ServerApprovalDecision
+    {
+        internal override T Match<T>(
+            Func<WorkflowInspectedApproval, T> committed,
+            Func<WorkflowInspectedApproval, T> replayed,
+            Func<WorkflowInspectedApproval?, T> conflict,
+            Func<T> notFound,
+            Func<T> forbidden) => conflict(approval);
+    }
+
+    private sealed class NotFoundCase : ServerApprovalDecision
+    {
+        internal override T Match<T>(
+            Func<WorkflowInspectedApproval, T> committed,
+            Func<WorkflowInspectedApproval, T> replayed,
+            Func<WorkflowInspectedApproval?, T> conflict,
+            Func<T> notFound,
+            Func<T> forbidden) => notFound();
+    }
+
+    private sealed class ForbiddenCase : ServerApprovalDecision
+    {
+        internal override T Match<T>(
+            Func<WorkflowInspectedApproval, T> committed,
+            Func<WorkflowInspectedApproval, T> replayed,
+            Func<WorkflowInspectedApproval?, T> conflict,
+            Func<T> notFound,
+            Func<T> forbidden) => forbidden();
     }
 }

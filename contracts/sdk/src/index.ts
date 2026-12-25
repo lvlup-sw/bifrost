@@ -74,3 +74,36 @@ export {
   type WorkflowOptions,
   type WorkflowStep,
 } from "./authoring.js";
+export {
+  BifrostClient,
+  BifrostRequestError,
+  isSettled,
+  matchDisposition,
+  matchRunStatus,
+  type ClientOptions,
+  type DispositionHandlers,
+  type PublishedProgram,
+  type RunStatusHandlers,
+} from "./client.js";
+export {
+  AttemptCancelledError,
+  AttemptEndedError,
+  BifrostWorker,
+  createWorker,
+  DeadlineExceededError,
+  EffectQuarantinedError,
+  LeaseLostError,
+  portableJobsCapability,
+  reusableSessionCapability,
+  type AttemptContext,
+  type MemoOptions,
+  type WorkerCounters,
+  type WorkerJob,
+  type WorkerOptions,
+} from "./worker.js";
+export {
+  defaultMaxInboundBytes,
+  RequestBodyTooLargeError,
+  transportSignature,
+  type TransportKeys,
+} from "./transport.js";
