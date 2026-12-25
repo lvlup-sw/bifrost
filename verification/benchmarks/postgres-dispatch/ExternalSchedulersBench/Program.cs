@@ -102,7 +102,7 @@ internal static class Program
             : [64, 2048, 20000];
         string? outputPath = args.Length > 3 ? args[3] : null;
 
-        string monitorConn = $"{pgHost};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{pgHost};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
         await DropStaleBenchDatabasesAsync(monitorConn);
 
         string[] allModes =
@@ -229,7 +229,7 @@ internal static class Program
         {
             string app = hangfire ? "hangfire-worker" : "tickerq-worker";
             string workerConn = $"{pgHost};Database={dbName};Application Name={app};Maximum Pool Size=128";
-            string harnessConn = $"{pgHost};Database={dbName};Application Name={HarnessTag}";
+            string harnessConn = $"{pgHost};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
 
             string runOut = await RunSubprocessAsync(
                 selfExe,
@@ -931,6 +931,9 @@ internal static class Program
             await flush.ExecuteNonQueryAsync();
         }
 
+        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         string sql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -940,7 +943,7 @@ internal static class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                (SELECT wal_sync::bigint FROM pg_stat_wal)
+                {walSyncExpr}
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("db", dbName);

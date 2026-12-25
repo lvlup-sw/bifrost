@@ -341,7 +341,12 @@ func taggedLine(output, prefix string) (string, error) {
 }
 
 func dbURL(baseURL, dbName, application string) string {
-	return fmt.Sprintf("%s/%s?application_name=%s", strings.TrimRight(baseURL, "/"), dbName, application)
+	url := fmt.Sprintf("%s/%s?application_name=%s", strings.TrimRight(baseURL, "/"), dbName, application)
+	if application == harnessTag {
+		// PG 18+ strips SQL comments from pg_stat_statements.query, so disable tracking on harness sessions directly.
+		url += "&options=-c%20pg_stat_statements.track%3Dnone"
+	}
+	return url
 }
 
 // workerPoolConns matches the Maximum Pool Size the .NET arms' worker connections use.
@@ -616,6 +621,12 @@ func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counte
 	if _, err := monitor.Exec(ctx, "SELECT pg_stat_force_next_flush()"); err != nil {
 		return counters{}, err
 	}
+	var verNum int
+	_ = monitor.QueryRow(ctx, commentPrefix+"SELECT current_setting('server_version_num')::int").Scan(&verNum)
+	walSyncExpr := "(SELECT wal_sync::bigint FROM pg_stat_wal)"
+	if verNum >= 180000 {
+		walSyncExpr = "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+	}
 	var c counters
 	err := monitor.QueryRow(ctx, `
 		SELECT
@@ -626,7 +637,7 @@ func readCounters(ctx context.Context, monitor *pgx.Conn, dbName string) (counte
 		    (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
 		     WHERE d.datname = $1 AND s.query NOT LIKE '%`+harnessTag+`%'),
 		    (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = $1),
-		    (SELECT wal_sync::bigint FROM pg_stat_wal)`, dbName).
+		    `+walSyncExpr, dbName).
 		Scan(&c.statements, &c.walBytes, &c.dbMs, &c.commits, &c.walSyncs)
 	return c, err
 }

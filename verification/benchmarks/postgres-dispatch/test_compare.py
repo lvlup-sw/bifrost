@@ -421,6 +421,34 @@ class ParityInvariants(unittest.TestCase):
         inngest_src = (self.HERE / "InngestBench/bench.mjs").read_text(encoding="utf-8")
         self.assertIn("client.send(", inngest_src)
 
+    def test_postgres_runners_support_pg18_plus_wal_sync(self):
+        for rel in (
+            "BifrostBench/Program.cs",
+            "BifrostWorkflowBench/Program.cs",
+            "BifrostServerBench/Program.cs",
+            "ExternalSchedulersBench/Program.cs",
+            "DbosBench/main.go",
+            "compare.py",
+        ):
+            text = (self.HERE / rel).read_text(encoding="utf-8")
+            self.assertIn("pg_stat_io", text, f"{rel} must fall back to pg_stat_io on PostgreSQL 18+")
+
+    def test_postgres_runners_disable_pg_stat_statements_on_harness(self):
+        for rel in (
+            "BifrostBench/Program.cs",
+            "BifrostBench/Latency.cs",
+            "BifrostWorkflowBench/Program.cs",
+            "BifrostServerBench/Program.cs",
+            "ExternalSchedulersBench/Program.cs",
+            "DbosBench/main.go",
+        ):
+            text = (self.HERE / rel).read_text(encoding="utf-8")
+            self.assertIn(
+                "pg_stat_statements.track",
+                text,
+                f"{rel} must disable pg_stat_statements.track on harness connections so PG 18+ comment stripping does not leak harness queries",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

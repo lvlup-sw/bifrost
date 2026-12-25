@@ -199,7 +199,7 @@ def start_store(engine: str, cpus: str, args: list[str]) -> tuple[str, str, Path
         if engine == "docker" and os.getuid() != 0:
             mount += ["--user", f"{os.getuid()}:{os.getgid()}"]
     try:
-        cid, mode = start_pinned_container(engine, cpus, args, mount)
+        cid, mode = start_pinned_container(engine, cpus, ["-e", "PGDATA=/var/lib/postgresql/data", *args], mount)
         return cid, mode, directory
     except BaseException:
         remove_store_mount(engine, directory)
@@ -715,7 +715,11 @@ def main() -> None:
     parser.add_argument("--block-cooldown-seconds", type=float, default=0.0, help="Idle seconds before each block so consumer NVMe volatile-cache flush budgets recover equally for every engine.")
     parser.add_argument("--allow-unverified-barrier", action="store_true",
                         help="Diagnostic only: allow workflow arms that fail the sequential step durability barrier probe.")
+    global POSTGRES_IMAGE
+    parser.add_argument("--pg-image", default=POSTGRES_IMAGE,
+                        help=f"PostgreSQL container image (default {POSTGRES_IMAGE}; supports PostgreSQL 16–19).")
     args = parser.parse_args()
+    POSTGRES_IMAGE = args.pg_image
     inngest_modes = [] if args.inngest_modes == "none" else args.inngest_modes.split(",")
     if len(set(inngest_modes)) != len(inngest_modes) or set(inngest_modes) - {"inngest-live", "inngest-workflow", "inngest-latency"}:
         parser.error("Select distinct inngest-live,inngest-workflow,inngest-latency modes or none")
@@ -1069,6 +1073,14 @@ def parse_cpuset(spec: str) -> set[int]:
     return cpus
 
 
+def wal_sync_count(pg: "Postgres") -> int:
+    """Cumulative WAL fsyncs across PostgreSQL 16-17 (pg_stat_wal.wal_sync) and 18+ (pg_stat_io)."""
+    ver_num = int(pg.psql("SELECT current_setting('server_version_num')::int").strip())
+    if ver_num >= 180000:
+        return int(pg.psql("SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal'").strip())
+    return int(pg.psql("SELECT wal_sync::bigint FROM pg_stat_wal").strip())
+
+
 def store_cpu_ns(pg: "Postgres") -> int:
     """The PostgreSQL container's CPU in nanoseconds, or -1 when its cgroup counter cannot be read."""
     text = pg.psql(STORE_CPU_SQL)
@@ -1112,11 +1124,11 @@ def run_warp_round(pg: Postgres, dotnet: str, warp_dir: Path, out: Path, depths_
                 # the count includes Warp's own seeding, a handful of transactions.
                 # Store CPU is read the same way, so it is an upper bound that includes Warp's seeding. Worker CPU is
                 # left out: around the whole process it is mostly .NET start-up.
-                syncs_before = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip())
+                syncs_before = wal_sync_count(pg)
                 store_before = store_cpu_ns(pg)
                 subprocess.run(cmd, check=True, env=env)
                 store_after = store_cpu_ns(pg)
-                syncs = int(pg.psql("SELECT wal_sync FROM pg_stat_wal").strip()) - syncs_before
+                syncs = wal_sync_count(pg) - syncs_before
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.syncs").write_text(str(syncs), encoding="utf-8")
                 store = store_after - store_before if store_before >= 0 and store_after >= 0 else -1
                 (warp_out / f"{arm}_{label}_{size}_r{rnd}.cpu").write_text(str(store), encoding="utf-8")

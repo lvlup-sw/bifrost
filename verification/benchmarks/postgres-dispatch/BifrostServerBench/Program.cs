@@ -89,7 +89,7 @@ internal static partial class Program
             ? args[2].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray()
             : [64, 2048, 20000];
         string? outputPath = args.Length > 3 ? args[3] : null;
-        string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{host};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
 
         if (string.Equals(mode, "barrier-probe", StringComparison.OrdinalIgnoreCase))
         {
@@ -167,7 +167,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null, keyed);
             await using var server = await StartServerAsync(serverConn, pendingCapacity: DrainWarmupJobs + jobs + 1024, keyed);
@@ -246,7 +246,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             long step1DurableCount = -1;
             workflowStepBarrierCheck = async node =>
@@ -308,7 +308,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             await using var worker = await StartSdkWorkerAsync(onJobHandlerEnter: null);
             await using var server = await StartServerAsync(serverConn, pendingCapacity: (WorkflowWarmupRuns + runs) * WorkflowSteps + 1024);
@@ -394,7 +394,7 @@ internal static partial class Program
         try
         {
             string serverConn = $"{host};Database={dbName};Application Name=bifrost-server";
-            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Pooling=false";
+            string harnessConn = $"{host};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none;Pooling=false";
 
             long[] handlerNs = new long[plan.TotalJobs];
             await using var worker = await StartSdkWorkerAsync(idx =>
@@ -1313,6 +1313,9 @@ internal static partial class Program
             await flush.ExecuteNonQueryAsync();
         }
 
+        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         string sql = $"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -1322,7 +1325,7 @@ internal static partial class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                (SELECT wal_sync::bigint FROM pg_stat_wal)
+                {walSyncExpr}
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("db", dbName);

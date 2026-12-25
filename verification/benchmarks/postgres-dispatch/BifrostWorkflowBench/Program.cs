@@ -73,12 +73,12 @@ internal static class Program
     private static async Task RunBarrierProbeAsync(string hostConn)
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_probe_{Environment.TickCount64}");
-        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
         await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
-            string probeConn = $"{hostConn};Database={dbName};Application Name={HarnessTag}";
+            string probeConn = $"{hostConn};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
             var graph = BenchFlow.CompiledService;
             string digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location)));
             var bindings = new BenchFlowContinuationBindings(BenchJson.Default.Options).Activate(graph.Coordinator, digest);
@@ -181,11 +181,12 @@ internal static class Program
     private static async Task<string> RunCellAsync(string hostConn, int runs)
     {
         string dbName = string.Create(CultureInfo.InvariantCulture, $"bwf_{runs}_{Environment.TickCount64}");
-        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag}";
+        string monitorConn = $"{hostConn};Database=postgres;Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
         await ExecAsync(monitorConn, $"CREATE DATABASE {dbName}");
         try
         {
             string connection = $"{hostConn};Database={dbName};Application Name=bifrost-worker";
+            string harnessConn = $"{hostConn};Database={dbName};Application Name={HarnessTag};Options=-c pg_stat_statements.track=none";
             var graph = BenchFlow.CompiledService;
             string digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location)));
             var bindings = new BenchFlowContinuationBindings(BenchJson.Default.Options).Activate(graph.Coordinator, digest);
@@ -234,29 +235,29 @@ internal static class Program
             try
             {
                 await StartRunsAsync(app.Services, "warm", WarmupRuns);
-                await WaitForSuccessAsync(connection, WarmupRuns, TimeSpan.FromMinutes(2));
-                await ExecAsync(connection, "VACUUM ANALYZE");
+                await WaitForSuccessAsync(harnessConn, WarmupRuns, TimeSpan.FromMinutes(2));
+                await ExecAsync(harnessConn, "VACUUM ANALYZE");
                 await Task.Delay(TimeSpan.FromMilliseconds(1200));
                 await ExecAsync(monitorConn, "CHECKPOINT");
                 await ExecAsync(monitorConn, "SELECT pg_stat_statements_reset()");
                 var before = await ReadCountersAsync(monitorConn, dbName);
-                var walStart = await BenchWal.PositionAsync(connection);
+                var walStart = await BenchWal.PositionAsync(harnessConn);
                 var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
                 long start = Stopwatch.GetTimestamp();
                 await StartRunsAsync(app.Services, "run", runs);
                 await Console.Error.WriteLineAsync(string.Create(CultureInfo.InvariantCulture, $"starts accepted after {Stopwatch.GetElapsedTime(start).TotalSeconds:F2}s"));
-                long completed = await WaitForSuccessAsync(connection, WarmupRuns + runs, TimeSpan.FromMinutes(30));
+                long completed = await WaitForSuccessAsync(harnessConn, WarmupRuns + runs, TimeSpan.FromMinutes(30));
                 double seconds = Stopwatch.GetElapsedTime(start).TotalSeconds;
                 var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
-                var walEnd = await BenchWal.PositionAsync(connection);
+                var walEnd = await BenchWal.PositionAsync(harnessConn);
                 var after = await ReadCountersAsync(monitorConn, dbName);
                 await TraceStatementsAsync(monitorConn, dbName, $"embedded/{runs}");
-                await BenchWal.ReportAsync(connection, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
-                await WorkflowCensus.VerifyAsync(connection, WarmupRuns + runs, Steps, embedded: !UseWorkflowKernel);
+                await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
+                await WorkflowCensus.VerifyAsync(harnessConn, WarmupRuns + runs, Steps, embedded: !UseWorkflowKernel);
                 if (UseWorkflowKernel)
                 {
-                    long documents = await ScalarAsync(connection, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
+                    long documents = await ScalarAsync(harnessConn, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
                     if (documents != 0)
                     {
                         throw new InvalidOperationException($"Kernel runs wrote {documents} fallback workflow run records.");
@@ -428,6 +429,9 @@ internal static class Program
             await flush.ExecuteNonQueryAsync();
         }
 
+        string walSyncExpr = conn.PostgreSqlVersion.Major >= 18
+            ? "(SELECT coalesce(sum(fsyncs), 0)::bigint FROM pg_stat_io WHERE object = 'wal')"
+            : "(SELECT wal_sync::bigint FROM pg_stat_wal)";
         await using var cmd = new NpgsqlCommand($"""
             SELECT
                 (SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
@@ -437,7 +441,7 @@ internal static class Program
                 (SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
                  WHERE d.datname = @db AND s.query NOT LIKE '%{HarnessTag}%'),
                 (SELECT xact_commit::bigint FROM pg_stat_database WHERE datname = @db),
-                (SELECT wal_sync::bigint FROM pg_stat_wal)
+                {walSyncExpr}
             """, conn);
         cmd.Parameters.AddWithValue("db", dbName);
         await using var r = await cmd.ExecuteReaderAsync();
