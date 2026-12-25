@@ -460,7 +460,7 @@ public static class RoleArtifacts
                 Batch = job.Batch,
                 OperationDependencies = job.OperationDependencies,
                 StandaloneRetry = job.StandaloneRetry,
-                ResultSchema = job.ResultSchema,
+                ResultSchema = IsPortable(graph) ? job.ResultSchema : null,
             };
         }
 
