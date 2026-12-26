@@ -239,13 +239,6 @@ public static class DurableWorkflowRegistration
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
-        if (roles.Any(role => role.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher))
-        {
-            services.TryAddSingleton<EmbeddedWorkflowKernelService>();
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
-                provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
-        }
-
         return services;
     }
 
@@ -462,6 +455,9 @@ public static class DurableWorkflowRegistration
         if (activation.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher)
         {
             DurableSchemaPreflight.Register(services, "workflow");
+            services.TryAddSingleton<EmbeddedWorkflowKernelService>();
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
+                provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
         }
 
         if (activation.Role == ServiceRole.Coordinator)
