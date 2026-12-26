@@ -612,7 +612,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-ksf-" + Guid.NewGuid().ToString("N")[..8];
         string scopeKey = "scope-ksf-1";
         string poolName = "sigpool-" + Guid.NewGuid().ToString("N")[..8];
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
 
         var prepareEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -697,7 +697,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-kst-" + Guid.NewGuid().ToString("N")[..8];
         string scopeKey = "scope-kst-1";
         string poolName = "sigwait-" + Guid.NewGuid().ToString("N")[..8];
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
 
         using var host = BuildSignalApprovalHost(
@@ -770,7 +770,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-kap-" + Guid.NewGuid().ToString("N")[..8];
         string scopeKey = "scope-kap-1";
         string poolName = "apppool-" + Guid.NewGuid().ToString("N")[..8];
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
 
         using var host = BuildSignalApprovalHost(
@@ -901,7 +901,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant = "tenant-ksa-" + Guid.NewGuid().ToString("N")[..8];
         string scopeKey = "scope-ksa-1";
         string poolName = "startapp-" + Guid.NewGuid().ToString("N")[..8];
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = new NpgsqlDataSourceBuilder(baseConn).ApplyBifrostDefaults().Build();
 
         using var host = BuildSignalApprovalHost(
@@ -1038,22 +1038,23 @@ public sealed partial class WorkflowCoordinatorTests
         CancellationToken ct)
     {
         var wf = new VersionedKey(workflowKey, 1);
-        while (!ct.IsCancellationRequested)
-        {
-            var list = await inspection.ReadWorkflowRunsForTenantAsync(tenant, wf, 32, ct);
-            foreach (var item in list)
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                if (string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
-                    string.Equals(item.NextNode, expectedNode, StringComparison.Ordinal))
+                var list = await inspection.ReadWorkflowRunsForTenantAsync(tenant, wf, 32, token);
+                foreach (var item in list)
                 {
-                    return;
+                    if (string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
+                        string.Equals(item.NextNode, expectedNode, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
                 }
-            }
 
-            await Task.Delay(15, ct);
-        }
-
-        ct.ThrowIfCancellationRequested();
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
     }
 
     private static async Task<WorkflowInspectedApproval> WaitForPendingApprovalAsync(
@@ -1062,23 +1063,26 @@ public sealed partial class WorkflowCoordinatorTests
         string scopeKey,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
-        {
-            var approvals = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: false, maxApprovals: 32, ct);
-            foreach (var item in approvals)
+        WorkflowInspectedApproval? found = null;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                if (string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
-                    string.Equals(item.Status, "Pending", StringComparison.Ordinal))
+                var approvals = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: false, maxApprovals: 32, token);
+                foreach (var item in approvals)
                 {
-                    return item;
+                    if (string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
+                        string.Equals(item.Status, "Pending", StringComparison.Ordinal))
+                    {
+                        found = item;
+                        return true;
+                    }
                 }
-            }
 
-            await Task.Delay(15, ct);
-        }
-
-        ct.ThrowIfCancellationRequested();
-        throw new InvalidOperationException("Approval ticket did not appear before deadline.");
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return found ?? throw new InvalidOperationException("Approval ticket did not appear before deadline.");
     }
 
     private static async Task<long> CountTenantAllocatorIntentsAsync(
@@ -1091,7 +1095,7 @@ public sealed partial class WorkflowCoordinatorTests
             "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1",
             conn);
         cmd.Parameters.AddWithValue(tenant);
-        return (long)(await cmd.ExecuteScalarAsync(ct))!;
+        return (long)((await cmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private sealed record ThreeSignalFifoObservation(

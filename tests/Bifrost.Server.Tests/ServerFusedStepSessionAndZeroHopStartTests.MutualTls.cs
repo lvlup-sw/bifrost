@@ -184,7 +184,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         try
         {
             app.MapBifrostServer();
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
         catch

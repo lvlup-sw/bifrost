@@ -27,6 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel]
     public Task ProductionLogsExcludeDebugNoise() => VerifyLogsAsync(false);
 
+    [Bifrost.Conventions.LockWaitTimingControl]
     private static async Task VerifyLogsAsync(bool enrich)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
@@ -94,7 +95,7 @@ public sealed partial class WorkflowCoordinatorTests
                 Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token, actor: principal.ActorId);
             var admission = await host.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: token);
             await Assert.That(admission.Status).IsEqualTo(AdmissionStatus.Accepted);
-            return (await host.Supervisor.ClaimAsync(intent.Address, admission.Receipt!.WorkId, token))!;
+            return (await host.Supervisor.ClaimAsync(intent.Address, (admission.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, token)) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         async Task ExecuteAsync(SupervisedClaim claim)
@@ -102,7 +103,7 @@ public sealed partial class WorkflowCoordinatorTests
             string tenant = claim.Address.Tenant;
             for (int i = 0; i < 2; i++)
             {
-                var launch = (await host.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
+                var launch = (await host.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
                 launches.TryAdd(launch, tenant);
                 await ReadLaunchWhenClosedAsync(host, claim, launch, token);
                 await Task.Delay(180, token);

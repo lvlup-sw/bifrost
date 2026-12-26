@@ -17,6 +17,7 @@ namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 // so these SKIP unless BIFROST_PG_TEST_CONN names a reachable database.
 // INV-2: raw Npgsql only.
 // ---------------------------------------------------------------------------
+[Bifrost.Conventions.LockWaitTimingControl]
 public class TemporalExcludeNpgsqlTests
 {
     // First assertion: Person p1 employed by Company c1, valid from 2026-01-01,

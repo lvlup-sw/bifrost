@@ -286,7 +286,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         app.MapBifrostServer();
         try
         {
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         }
         catch
         {
@@ -306,7 +306,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         try
         {
             map(app);
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
         catch
@@ -346,7 +346,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         try
         {
             app.MapBifrostHandlerSdk();
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
         catch

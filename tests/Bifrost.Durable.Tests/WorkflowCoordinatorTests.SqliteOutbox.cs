@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             builder.Services.AddSingleton(stop);
             builder.Services.AddSingleton(audit);
-            builder.Services.AddSingleton(fixture.EffectFreeReruns!);
+            builder.Services.AddSingleton(fixture.EffectFreeReruns ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         var scopeSearch = fixture.RemoteWorkSearch;
@@ -116,7 +116,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         try
         {
-            await app.StartAsync(ct);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
             return app;
         }
         catch
@@ -128,15 +128,21 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<string> WaitForProducerReceiptAsync(string sqlite, CancellationToken ct)
     {
-        while (true)
-        {
-            if (await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM Documents", ct) is string workId)
+        string? found = null;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return workId;
-            }
+                if (await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM Documents", token) is string workId)
+                {
+                    found = workId;
+                    return true;
+                }
 
-            await Task.Delay(50, ct);
-        }
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return found!;
     }
 
     private static async Task<object?> ReadProducerSqliteAsync(string sqlite, string sql, CancellationToken ct)
@@ -182,7 +188,7 @@ public sealed partial class WorkflowCoordinatorTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             int call = Interlocked.Increment(ref this.calls);
-            this.Requests.Enqueue((request.RequestUri!.AbsolutePath, await request.Content!.ReadAsByteArrayAsync(ct)));
+            this.Requests.Enqueue(((request.RequestUri ?? throw new InvalidOperationException("Expected non-null value.")).AbsolutePath, await (request.Content ?? throw new InvalidOperationException("Expected non-null value.")).ReadAsByteArrayAsync(ct)));
             var reply = await base.SendAsync(request, ct);
             if (call is 1 or 2)
             {

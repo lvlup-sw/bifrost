@@ -419,7 +419,7 @@ public sealed partial class TransportTests
         app.MapBifrostJobHttp(options => options.MaxBodyBytes = maxBodyBytes);
         try
         {
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return app;
         }
         catch

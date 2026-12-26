@@ -196,19 +196,22 @@ public sealed partial class WorkflowCoordinatorTests
             using var waitDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             waitDeadline.CancelAfter(TimeSpan.FromSeconds(5));
             bool blocked = false;
-            while (!waitDeadline.IsCancellationRequested)
-            {
-                await using var lockCheck = fixture.Database.CreateCommand(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
-                lockCheck.Parameters.AddWithValue(pid);
-                if (await lockCheck.ExecuteScalarAsync(waitDeadline.Token) is true)
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token =>
                 {
-                    blocked = true;
-                    break;
-                }
+                    await using var lockCheck = fixture.Database.CreateCommand(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
+                    lockCheck.Parameters.AddWithValue(pid);
+                    if (await lockCheck.ExecuteScalarAsync(token) is true)
+                    {
+                        blocked = true;
+                        return true;
+                    }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(10), waitDeadline.Token);
-            }
+                    return false;
+                },
+                TimeSpan.FromSeconds(5),
+                waitDeadline.Token);
 
             await Assert.That(blocked).IsTrue();
             await Assert.That(grantTask.IsCompleted).IsFalse();
@@ -239,17 +242,23 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<WorkflowSupervisorLaunch> ReadClosedRetryAsync(
         Fixture fixture, SupervisedClaim claim, Guid launchId, CancellationToken ct)
     {
-        while (true)
-        {
-            await fixture.Supervisor.AdvanceAsync(claim, ct);
-            var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
-            if (launch.Phase == SupervisorLaunchPhase.Closed)
+        WorkflowSupervisorLaunch? closed = null;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return launch;
-            }
+                await fixture.Supervisor.AdvanceAsync(claim, token);
+                var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, token))!;
+                if (launch.Phase == SupervisorLaunchPhase.Closed)
+                {
+                    closed = launch;
+                    return true;
+                }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-        }
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return closed!;
     }
 
     private static async Task MakeRetryDueAsync(Fixture fixture, Guid launchId, CancellationToken ct, TimeSpan? ago = null)
@@ -281,11 +290,14 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<SupervisorDisposition> AdvanceUntilSettledAsync(Fixture fixture, SupervisedClaim claim, CancellationToken ct)
     {
         var disposition = SupervisorDisposition.Waiting;
-        while (disposition == SupervisorDisposition.Waiting)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-            disposition = (await fixture.Supervisor.AdvanceAsync(claim, ct)).Disposition;
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
+            {
+                disposition = (await fixture.Supervisor.AdvanceAsync(claim, token)).Disposition;
+                return disposition != SupervisorDisposition.Waiting;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
 
         return disposition;
     }

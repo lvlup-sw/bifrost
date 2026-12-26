@@ -30,7 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var token = timeout.Token;
-        var root = Environment.GetEnvironmentVariable("BIFROST_BROWSER_ARM")!;
+        var root = Environment.GetEnvironmentVariable("BIFROST_BROWSER_ARM") ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"))
         {
             Pooling = true, MaxAutoPrepare = 100,
@@ -75,14 +75,17 @@ public sealed partial class WorkflowCoordinatorTests
         });
         app.MapBifrostOperations(store);
         app.MapBifrostInspector();
-        await app.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, token);
         for (int i = 0; i < 100; i++) await DispatchAsync();
         await File.WriteAllTextAsync(root + ".url", app.Urls.Single(), token);
         int expected = 100;
         for (int i = 0; i < 6; i++)
         {
             string prefix = root + "-" + i;
-            while (!File.Exists(prefix + ".start")) await Task.Delay(25, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(File.Exists(prefix + ".start")),
+                TimeSpan.FromMinutes(2),
+                token);
             long start = Stopwatch.GetTimestamp();
             int completed = 0;
             do
@@ -96,7 +99,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (capture is not null)
             {
                 await using var check = source.CreateCommand("SELECT count(*) FROM bifrost_diagnostics.receipt WHERE kind='duration' AND tenant='bench'");
-                await Assert.That((long)(await check.ExecuteScalarAsync(token))!).IsEqualTo((long)expected);
+                await Assert.That((long)((await check.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo((long)expected);
             }
 
             await File.WriteAllTextAsync(prefix + ".dispatch", JsonSerializer.Serialize(new
@@ -113,7 +116,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var tx = await db.BeginTransactionAsync(token);
             await allocator.RecordIntentAsync(tx, request, token);
             var admitted = await allocator.AdmitAsync(tx, request, new() { Pool = 8, PerTenant = 8 }, token);
-            var lease = (await allocator.ClaimAsync(tx, "bench", admitted.Receipt!.WorkId, TimeSpan.FromMinutes(1), token))!;
+            var lease = (await allocator.ClaimAsync(tx, "bench", (admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, TimeSpan.FromMinutes(1), token)) ?? throw new InvalidOperationException("Expected non-null value.");
             if (capture is not null)
             {
                 await capture(allocator, tx, lease, id, startedAt, token);

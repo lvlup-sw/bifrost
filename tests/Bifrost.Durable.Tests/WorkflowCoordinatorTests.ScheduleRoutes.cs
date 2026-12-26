@@ -61,10 +61,10 @@ public sealed partial class WorkflowCoordinatorTests
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
         await Assert.That(await journal.RegisterAsync(registration, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         var trigger = await journal.TriggerAsync(schedule, new(1, 0), "routes", DateTimeOffset.UtcNow, ct);
-        while ((await journal.ReadOccurrenceAsync(schedule, trigger.OccurrenceId!, ct))!.Status != WorkflowOccurrenceStatus.Delivered)
-        {
-            await Task.Delay(20, ct);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => (await journal.ReadOccurrenceAsync(schedule, trigger.OccurrenceId!, token))!.Status == WorkflowOccurrenceStatus.Delivered,
+            TimeSpan.FromMinutes(1),
+            ct);
 
         var visit = (await fixture.ReadVisitAsync(OccurrenceInvocation(trigger.OccurrenceId!)))!;
         await Assert.That(visit.Route.Pool).IsEqualTo(pool);

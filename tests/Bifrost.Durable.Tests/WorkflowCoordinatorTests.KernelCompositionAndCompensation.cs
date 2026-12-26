@@ -130,7 +130,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = timeout.Token;
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "krr" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "rerun-pool-" + prefix;
@@ -230,7 +230,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool childFails,
         CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "ksub" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "sub-pool-" + prefix;
@@ -286,7 +286,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "kfc" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "fc-pool-" + prefix;
@@ -431,7 +431,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool twoHosts,
         CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "kfk" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "fork-pool-" + prefix;
@@ -537,7 +537,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "kcmp" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "comp-pool-" + prefix;
@@ -608,7 +608,7 @@ public sealed partial class WorkflowCoordinatorTests
         CompiledService service,
         CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "kopr" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "opr-pool-" + prefix;
@@ -695,7 +695,7 @@ public sealed partial class WorkflowCoordinatorTests
         CompiledService service,
         CancellationToken ct)
     {
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         string prefix = "kcrsh" + Guid.NewGuid().ToString("N")[..11];
         string tenant = "tenant-" + prefix;
         string poolName = "crash-pool-" + prefix;
@@ -1086,7 +1086,7 @@ public sealed partial class WorkflowCoordinatorTests
             "kfc.dl" => JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(5)),
             "kfc.rep" => args[1],
             "kfc.select" => JsonSerializer.SerializeToElement(SelectFourItems(args[0].GetInt32())),
-            "kfc.fold" => Json(FoldFourItems(args[0].GetInt32(), args[1].Deserialize<ChildCompletion<int>>()!)),
+            "kfc.fold" => Json(FoldFourItems(args[0].GetInt32(), args[1].Deserialize<ChildCompletion<int>>() ?? throw new InvalidOperationException("Expected non-null value."))),
             _ => throw new InvalidOperationException(binding.Id),
         };
 
@@ -1272,19 +1272,22 @@ public sealed partial class WorkflowCoordinatorTests
         WorkflowRunIdentity parentIdentity,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
-        {
-            var sel = await history.ReadChildSelectionAsync(parentIdentity, null, ct);
-            if (sel is not null && sel.Children.Length >= 2)
+        WorkflowChildSelection? found = null;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return sel;
-            }
+                var sel = await history.ReadChildSelectionAsync(parentIdentity, null, token);
+                if (sel is not null && sel.Children.Length >= 2)
+                {
+                    found = sel;
+                    return true;
+                }
 
-            await Task.Delay(15, ct);
-        }
-
-        ct.ThrowIfCancellationRequested();
-        throw new InvalidOperationException("Child selection did not materialize.");
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return found ?? throw new InvalidOperationException("Child selection did not materialize.");
     }
 
     private static async Task WaitForSelectionChainWinnersAsync(
@@ -1294,31 +1297,27 @@ public sealed partial class WorkflowCoordinatorTests
         int expectedWinners,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
-        {
-            int winners = 0;
-            Guid? cursor = firstWaitId;
-            while (cursor is { } id)
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                var sel = await history.ReadChildSelectionAsync(parentIdentity, id, ct);
-                if (sel?.Winner is null)
+                int winners = 0;
+                Guid? cursor = firstWaitId;
+                while (cursor is { } id)
                 {
-                    break;
+                    var sel = await history.ReadChildSelectionAsync(parentIdentity, id, token);
+                    if (sel?.Winner is null)
+                    {
+                        break;
+                    }
+
+                    winners++;
+                    cursor = sel.Successor;
                 }
 
-                winners++;
-                cursor = sel.Successor;
-            }
-
-            if (winners >= expectedWinners)
-            {
-                return;
-            }
-
-            await Task.Delay(15, ct);
-        }
-
-        ct.ThrowIfCancellationRequested();
+                return winners >= expectedWinners;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
     }
 
     private static async Task WaitForKernelRunStatusAsync(
@@ -1329,24 +1328,20 @@ public sealed partial class WorkflowCoordinatorTests
         string expectedStatus,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
-        {
-            await using var conn = await source.OpenConnectionAsync(ct);
-            await using var cmd = new NpgsqlCommand(
-                "SELECT status FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND scope = $3",
-                conn);
-            cmd.Parameters.AddWithValue(serviceSchema);
-            cmd.Parameters.AddWithValue(tenant);
-            cmd.Parameters.AddWithValue(scope);
-            if (await cmd.ExecuteScalarAsync(ct) is string st && string.Equals(st, expectedStatus, StringComparison.Ordinal))
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return;
-            }
-
-            await Task.Delay(15, ct);
-        }
-
-        ct.ThrowIfCancellationRequested();
+                await using var conn = await source.OpenConnectionAsync(token);
+                await using var cmd = new NpgsqlCommand(
+                    "SELECT status FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND scope = $3",
+                    conn);
+                cmd.Parameters.AddWithValue(serviceSchema);
+                cmd.Parameters.AddWithValue(tenant);
+                cmd.Parameters.AddWithValue(scope);
+                return await cmd.ExecuteScalarAsync(token) is string st && string.Equals(st, expectedStatus, StringComparison.Ordinal);
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
     }
 
     private static async Task<(Guid InvocationId, Guid WorkId)> ReadKernelStagedInvocationAsync(

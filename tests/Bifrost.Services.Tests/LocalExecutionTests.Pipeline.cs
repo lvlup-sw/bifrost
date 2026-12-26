@@ -108,7 +108,7 @@ public sealed partial class LocalExecutionTests
         var definition = Service.Create("snapshot");
         definition.Job("copy", 1, new Schema<int>("int"), new Schema<JsonElement>("json"))
             .In(definition.Pool("shared")).Handler("copy");
-        var graph = ServiceCompiler.Compile(definition.Build()).Service!;
+        var graph = ServiceCompiler.Compile(definition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var handle = graph.JobsFor(ServiceRole.Worker).ResolveJob(new("copy", 1), new Schema<int>("int"), new Schema<JsonElement>("json"));
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
@@ -134,8 +134,8 @@ public sealed partial class LocalExecutionTests
         await host.StopAsync();
         var first = await client.GetResultAsync(accepted.Ticket);
         var replay = await client.GetResultAsync(accepted.Ticket);
-        await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
-        await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
+        await Assert.That((first ?? throw new InvalidOperationException("Expected non-null value.")).Value.GetInt32()).IsEqualTo(42);
+        await Assert.That((replay ?? throw new InvalidOperationException("Expected non-null value.")).Value.GetInt32()).IsEqualTo(42);
     }
 
     private sealed class SnapshotWorker(JsonDocument document) : IJobHandler<int, JsonElement>
@@ -152,7 +152,7 @@ public sealed partial class LocalExecutionTests
         definition.Job("work", 1, new Schema<int>("int"), new Schema<int>("int"))
             .In(pool)
             .Handler("work");
-        var graph = ServiceCompiler.Compile(definition.Build()).Service!;
+        var graph = ServiceCompiler.Compile(definition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var declaredPool = graph.Dispatcher.Pools.Single();
 
         await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 1)).IsEqualTo(1);
@@ -203,7 +203,7 @@ public sealed partial class LocalExecutionTests
         await using var scope = host.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
-        using var stream = dispatcher.GetPoolObserver("shared")!.SubscribeWork("tenant");
+        using var stream = (dispatcher.GetPoolObserver("shared") ?? throw new InvalidOperationException("Expected non-null value.")).SubscribeWork("tenant");
         var accepted = (JobStartResult<string>.Accepted)await client.StartJobAsync(handle, "value", "stable-delivery");
         await Assert.That(await client.StartJobAsync(handle, "value", "stable-delivery")).IsEqualTo(accepted with { Replayed = true });
         await host.StopAsync();
@@ -265,7 +265,7 @@ public sealed partial class LocalExecutionTests
 
                 if (input == "cancel")
                 {
-                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                 }
 
                 return input;
@@ -273,7 +273,7 @@ public sealed partial class LocalExecutionTests
         using var host = builder.Build();
         await host.StartAsync();
         var local = host.Services.GetRequiredService<LocalDispatcher>();
-        var observer = local.GetPoolObserver("shared")!;
+        var observer = local.GetPoolObserver("shared") ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             var held = local.TryDispatch(typed, Request("tenant", "timeout", clock));
@@ -282,7 +282,7 @@ public sealed partial class LocalExecutionTests
             clock.Advance(TimeSpan.FromSeconds(1));
             await cancelled.Task.WaitAsync(Timeout);
             await Assert.That(calls).IsEqualTo(1);
-            await Assert.That(queued.Ticket!.Completion.IsCompleted).IsFalse();
+            await Assert.That((queued.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.IsCompleted).IsFalse();
             exit.TrySetResult();
             await Assert.ThrowsAsync<TimeoutException>(() => held.Ticket!.Completion.WaitAsync(Timeout));
             await Completion(queued);
@@ -525,10 +525,10 @@ public sealed partial class LocalExecutionTests
         try
         {
             await Completion(local.TryDispatch(fixture.First, Request("tenant", "first", clock)));
-            var first = local.ReadPoolWorkers("shared")!.Workers.Single();
+            var first = (local.ReadPoolWorkers("shared") ?? throw new InvalidOperationException("Expected non-null value.")).Workers.Single();
             await Assert.That(first.Completed).IsEqualTo(1L);
             var failure = local.TryDispatch(fixture.First, Request("tenant", "private-failure", clock));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => failure.Ticket!.Completion.WaitAsync(Timeout));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => (failure.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout));
             var held = local.TryDispatch(fixture.First, Request("tenant", "held", clock));
             await entered.Task.WaitAsync(Timeout);
             await Assert.That(local.TryRetirePoolWorker("shared", Guid.Empty)).IsFalse();
@@ -565,7 +565,7 @@ public sealed partial class LocalExecutionTests
         var service = Service.Create("retry-proof");
         var declaration = service.Job("one", 1, ValueSchema, ValueSchema).In(service.Pool("shared"))
             .Handler("run.one").Recovery(JobRecovery.Idempotent);
-        return (ServiceCompiler.Compile(service.Build()).Service!, new(new("retry-proof", "one", 1), ValueSchema.Id, ValueSchema.Id),
+        return (ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value."), new(new("retry-proof", "one", 1), ValueSchema.Id, ValueSchema.Id),
             TypedJob<string, string>.From(declaration));
     }
 

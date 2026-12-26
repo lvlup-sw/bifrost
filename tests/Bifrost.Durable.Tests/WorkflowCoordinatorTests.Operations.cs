@@ -53,10 +53,10 @@ public sealed partial class WorkflowCoordinatorTests
         var first = await ObserveOperationAsync(fixture.Supervisor, claim, timeout.Token);
         await Assert.That(first.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         await Assert.That(sends).IsEqualTo(1);
-        claim = await ReclaimDeferredAsync(fixture, fixture.Supervisor, claim, first.LaunchId!.Value);
+        claim = await ReclaimDeferredAsync(fixture, fixture.Supervisor, claim, first.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         var next = await ObserveOperationAsync(fixture.Supervisor, claim, timeout.Token);
         await Assert.That(next.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(runs).IsEqualTo(2);
         await Assert.That(sends).IsEqualTo(1);
@@ -81,12 +81,12 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture);
         var first = await ObserveOperationAsync(fixture.Supervisor, claim, timeout.Token);
         await Assert.That(first.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
         await using var scope = fixture.OpenEffectScope();
         var host = scope.ServiceProvider;
-        var id = first.LaunchId!.Value;
-        var held = (await host.GetBifrostOperationAsync(claim.Address, id, "send"))!;
+        var id = first.LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
+        var held = (await host.GetBifrostOperationAsync(claim.Address, id, "send")) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(held.Holding).IsTrue();
         await Assert.That(held.Reason).IsEqualTo("review");
         await Assert.That(await host.GetBifrostOperationAsync(claim.Address with { Tenant = "other" }, id, "send")).IsNull();
@@ -98,12 +98,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(sends).IsEqualTo(1);
         await host.ReconcileBifrostOperationAsync(claim.Address, id, "send", held.Grant, "proof", Json(17));
         await host.ReconcileBifrostOperationAsync(claim.Address, id, "send", held.Grant, "proof", Json(17));
-        await Assert.That((await host.GetBifrostOperationAsync(claim.Address, id, "send"))!.Holding).IsFalse();
+        await Assert.That(((await host.GetBifrostOperationAsync(claim.Address, id, "send")) ?? throw new InvalidOperationException("Expected non-null value.")).Holding).IsFalse();
         await Assert.That(() => host.ReconcileBifrostOperationAsync(claim.Address, id, "send", held.Grant, "proof", Json(18)))
             .Throws<InvalidOperationException>();
     }
 
     [Test]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task OperationTwoWorkersShareOneBucketWhileAnotherKeyProgresses()
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
@@ -193,7 +194,7 @@ public sealed partial class WorkflowCoordinatorTests
                 if (outcome.Disposition == SupervisorDisposition.Committed) return;
                 if (outcome.Disposition == SupervisorDisposition.Throttled) continue;
                 await Assert.That(outcome.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
-                var saved = await fixture.ReadSupervisorLaunchAsync(outcome.LaunchId!.Value);
+                var saved = await fixture.ReadSupervisorLaunchAsync(outcome.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
                 var retryAt = saved.GetProperty("RetryAt").GetDateTimeOffset();
                 var now = await DatabaseNowAsync(fixture);
                 while (now < retryAt)

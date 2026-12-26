@@ -787,24 +787,27 @@ public sealed partial class WorkflowCoordinatorTests
         int expectedMin,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
-        {
-            await using var conn = await source.OpenConnectionAsync(ct);
-            await using var cmd = new NpgsqlCommand(
-                "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 3",
-                conn);
-            cmd.Parameters.AddWithValue(pool);
-            long count = (long)(await cmd.ExecuteScalarAsync(ct))!;
-            if (count >= expectedMin)
+        long found = 0;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return count;
-            }
+                await using var conn = await source.OpenConnectionAsync(token);
+                await using var cmd = new NpgsqlCommand(
+                    "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool = $1 AND queue_kind = 3",
+                    conn);
+                cmd.Parameters.AddWithValue(pool);
+                long count = (long)(await cmd.ExecuteScalarAsync(token))!;
+                if (count >= expectedMin)
+                {
+                    found = count;
+                    return true;
+                }
 
-            await Task.Delay(15, ct);
-        }
-
-        ct.ThrowIfCancellationRequested();
-        return 0;
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return found;
     }
 
     private static async Task<int> ReadPoolActiveCountAsync(

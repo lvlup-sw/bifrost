@@ -39,7 +39,8 @@ public sealed partial class NdjsonStreamingTests
         var definition = Service.Create("ndjson-proof");
         var schema = new Schema<NdjsonPayload>("ndjson.payload");
         var job = definition.Job("process", 1, schema, schema).In(definition.Pool("shared")).Handler("ndjson.copy");
-        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(definition.Build()).Service
+            ?? throw new InvalidOperationException("Expected compiled service.");
         var typed = TypedJob<NdjsonPayload, NdjsonPayload>.From(job);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(typed, "ndjson.copy", (_, value, _) => ValueTask.FromResult(value)).Build();
@@ -65,7 +66,7 @@ public sealed partial class NdjsonStreamingTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
 
         var local = app.Services.GetRequiredService<LocalDispatcher>();
         local.SetPoolConcurrencyTarget("shared", 0);
@@ -89,7 +90,7 @@ public sealed partial class NdjsonStreamingTests
         await Assert.That(await CollectAsync(client.StreamPoolAsync(poolQuery))).IsEmpty();
         await Assert.That(await CollectAsync(client.StreamScopeAsync(scopeQuery))).IsEmpty();
         var emptyJsonPage = await client.SearchPoolAsync(poolQuery);
-        await Assert.That(emptyJsonPage!.Items).IsEmpty();
+        await Assert.That((emptyJsonPage ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
 
         var first = Dispatch("first", "scope-a", 7);
         var singleNdjson = await CollectAsync(client.StreamPoolAsync(poolQuery));
@@ -100,11 +101,11 @@ public sealed partial class NdjsonStreamingTests
         var second = Dispatch("second", "scope-a", 7, WorkflowWorkClass.Interactive);
         var third = Dispatch("third", "scope-a", 7);
 
-        var jsonPoolPage = (await client.SearchPoolAsync(poolQuery))!;
+        var jsonPoolPage = (await client.SearchPoolAsync(poolQuery)) ?? throw new InvalidOperationException("Expected non-null value.");
         var ndjsonPoolItems = await CollectAsync(client.StreamPoolAsync(poolQuery));
         await Assert.That(ndjsonPoolItems).IsEquivalentTo(jsonPoolPage.Items);
 
-        var jsonScopePage = (await client.SearchScopeAsync(scopeQuery))!;
+        var jsonScopePage = (await client.SearchScopeAsync(scopeQuery)) ?? throw new InvalidOperationException("Expected non-null value.");
         var ndjsonScopeItems = await CollectAsync(client.StreamScopeAsync(scopeQuery));
         await Assert.That(ndjsonScopeItems).IsEquivalentTo(jsonScopePage.Items);
 
@@ -163,7 +164,7 @@ public sealed partial class NdjsonStreamingTests
                 Scope = scope,
                 Generation = generation,
             };
-            return local.TryDispatchRetained(typed, req, NdjsonTestJsonContext.Default.NdjsonPayload).Ticket!.WorkId;
+            return (local.TryDispatchRetained(typed, req, NdjsonTestJsonContext.Default.NdjsonPayload).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
         }
     }
 
@@ -186,7 +187,7 @@ public sealed partial class NdjsonStreamingTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostArchivedWork();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
 
         using var http = CreateHttpClient(app, "tenant-a");
         var client = new BifrostClient(http);
@@ -194,7 +195,7 @@ public sealed partial class NdjsonStreamingTests
 
         discovery.Items = [];
         await Assert.That(await CollectAsync(client.StreamArchivedWorkAsync(query))).IsEmpty();
-        await Assert.That((await client.SearchArchivedWorkAsync(query))!.Items).IsEmpty();
+        await Assert.That(((await client.SearchArchivedWorkAsync(query)) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
 
         var item1 = new ArchivedWorkSummaryV1(Guid.NewGuid().ToString("D"), BaseInstant.AddMinutes(-1), 0, 2, 4, "import");
         discovery.Items = [item1];

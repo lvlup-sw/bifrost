@@ -84,7 +84,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "248")]
     public async Task MetricDimensionsStayBounded()
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         using var metrics = new ExecutionDiagnostics(source, ["orders", "reports"], _ => { });
         var observed = new ConcurrentDictionary<string, long>();
         using var listener = new MeterListener
@@ -96,7 +96,7 @@ public sealed partial class WorkflowCoordinatorTests
         };
         listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
         {
-            var label = tags.Length == 1 && tags[0].Key == "service" ? (string)tags[0].Value! : "unexpected";
+            var label = tags.Length == 1 && tags[0].Key == "service" ? (string)(tags[0].Value ?? throw new InvalidOperationException("Expected non-null value.")) : "unexpected";
             observed.AddOrUpdate(label, value, (_, count) => count + value);
         });
         listener.Start();
@@ -121,6 +121,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [NotInParallel]
     [Property("Consumer", "249")]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task LogicalDurationCountsOnce()
     {
         await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
@@ -145,11 +146,11 @@ public sealed partial class WorkflowCoordinatorTests
         var run = host.NewRun();
         var clock = DateTimeOffset.UtcNow.AddMinutes(-3);
         var inputs = WorkflowActivationInputs.Capture(clock, JsonSerializer.SerializeToElement(clock.AddMinutes(10)));
-        var intent = (await host.Coordinator.StartAsync(run, Json(2), inputs))!;
+        var intent = (await host.Coordinator.StartAsync(run, Json(2), inputs)) ?? throw new InvalidOperationException("Expected non-null value.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var claim = await ClaimSupervisedAsync(host, intent, timeout.Token);
         var work = claim.WorkId;
-        var original = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var original = (await host.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.Wait(original);
         await Assert.That((await host.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         runner.FailWith(original, RunCustomAction(original), false);
@@ -158,13 +159,13 @@ public sealed partial class WorkflowCoordinatorTests
         var successor = host.NewSupervisor(runner, limits);
         runner.VerifyAuthority = successor.VerifyLaunchAuthorityAsync;
         await Task.Delay(200);
-        var takeover = (await successor.ClaimAsync(intent.Address, work))!;
+        var takeover = (await successor.ClaimAsync(intent.Address, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         var retry = (await successor.AdvanceAsync(takeover)).LaunchId!.Value;
         await Assert.That(retry).IsNotEqualTo(original);
         runner.Succeed(retry, 27);
         await Assert.That((await successor.AdvanceAsync(takeover)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        var document = (await host.ReadRunAsync(run))!;
-        var finish = (await host.FindOutcomeAsync(run.Tenant, work, 1))!.RecordedAt;
+        var document = (await host.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var finish = ((await host.FindOutcomeAsync(run.Tenant, work, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).RecordedAt;
         await first.ReportDurationAsync(run.Tenant, document.Id, document.Inputs.CapturedAt, finish);
         await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
         using var peer = new ExecutionDiagnostics(reopened, [], _ => { });
@@ -229,7 +230,7 @@ public sealed partial class WorkflowCoordinatorTests
         for (int i = 0; i < 3; i++)
         {
             var claim = await StartSupervisedAsync(host, token: timeout.Token);
-            var launch = (await host.Supervisor.AdvanceAsync(claim, timeout.Token)).LaunchId!.Value;
+            var launch = (await host.Supervisor.AdvanceAsync(claim, timeout.Token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
             await ReadLaunchWhenClosedAsync(host, claim, launch, timeout.Token);
         }
 
@@ -274,7 +275,7 @@ public sealed partial class ScheduleJournalTests
             var now = start.AddSeconds(index);
             var wake = (await journal.ReadDueAsync(schedule.Scope.Service, now, 1)).Single();
             await journal.ReconcileAsync(wake, now);
-            var claim = (await journal.ClaimAsync(schedule.Scope.Service, now, Lease))!;
+            var claim = (await journal.ClaimAsync(schedule.Scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(ids.Add(claim.Occurrence.Id)).IsTrue();
             await deliver(new Guid(Convert.FromHexString(claim.Occurrence.Id.AsSpan(0, 32))), index);
             await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now);

@@ -16,8 +16,8 @@ public sealed partial class WorkflowCoordinatorTests
     [PostgresDispatchBenchmark.DispatchBenchmarkRequested]
     public async Task DrainHostedGrantNext()
     {
-        int jobs = int.Parse(Environment.GetEnvironmentVariable("BENCH_JOBS")!);
-        string output = Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV")!;
+        int jobs = int.Parse(Environment.GetEnvironmentVariable("BENCH_JOBS") ?? throw new InvalidOperationException("Expected non-null value."));
+        string output = Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV") ?? throw new InvalidOperationException("Expected non-null value.");
         string? stage = Environment.GetEnvironmentVariable("BENCH_HOST_STAGE");
         if (stage is not (null or "seed" or "drain")) throw new InvalidOperationException("Unknown hosted benchmark stage");
         using var timeout = new CancellationTokenSource(TimeSpan.FromHours(2));
@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await using var producer = await Start(false);
                 for (int i = 0; i < count; i++)
                 {
-                    var intent = (await producer.Coordinator.StartAsync(producer.NewRun("tenant"), Json(i), inputs))!;
+                    var intent = (await producer.Coordinator.StartAsync(producer.NewRun("tenant"), Json(i), inputs)) ?? throw new InvalidOperationException("Expected non-null value.");
                     visits.Add(intent.InvocationId, intent.Address);
                 }
             }
@@ -86,7 +86,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 if (ready.Count > 4) throw new InvalidOperationException("Pool cap exceeded");
-                if (ready.Count == 0) await Task.Delay(5, timeout.Token);
+                if (ready.Count == 0) await Task.Delay(TimeSpan.FromMilliseconds(5), TimeProvider.System, timeout.Token);
                 await Task.WhenAll(ready.Select(async item =>
                 {
                     var lease = await consumer.ClaimAsync("tenant", item.Work) ?? throw new InvalidOperationException("Missing lease");

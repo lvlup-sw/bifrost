@@ -12,6 +12,7 @@ namespace Bifrost.Scenarios.GettingStarted;
 
 #region local-declare
 [Service("documents")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public static partial class Documents
 {
     public static Pool Renders { get; } = new("renders");
@@ -54,6 +55,7 @@ internal static class LocalJobs
         return builder.Build();
     }
 
+    [Bifrost.Conventions.LockWaitTimingControl]
     internal static async Task<JobObservation<Pdf>?> SubmitAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();

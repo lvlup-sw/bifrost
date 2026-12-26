@@ -13,6 +13,7 @@ namespace Bifrost.Tests.Selection;
 /// belief state for Thompson Sampling agent selection.
 /// </summary>
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public class AgentBeliefTests
 {
     // =============================================================================

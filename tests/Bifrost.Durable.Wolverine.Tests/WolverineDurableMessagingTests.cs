@@ -246,7 +246,8 @@ public sealed class WolverineDurableMessagingTests
                 .Deadline("req.dl", ProjectDeadline)
                 .OnSuccess("req.red", ReduceOutput, "done"))
             .End("done", "emit.event", terminalSchema, 1, ProjectEvent);
-        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service
+            ?? throw new InvalidOperationException("Expected compiled service.");
 
         string prefix = "wlvpkg" + Guid.NewGuid().ToString("N")[..14];
         var schemas = new DurableWorkflowSchemas
@@ -399,7 +400,7 @@ public sealed class WolverineDurableMessagingTests
                     SELECT (jsonb_populate_record(i, jsonb_build_object('received_at', $2::text, 'status', 'Incoming'))).*
                     FROM "{schemas.Messages}".wolverine_incoming_envelopes i WHERE id = $1
                     """;
-                duplicate.Parameters.AddWithValue(original.Destination!.ToString());
+                duplicate.Parameters.AddWithValue((original.Destination ?? throw new InvalidOperationException("Expected non-null value.")).ToString());
                 await Assert.That(await duplicate.ExecuteNonQueryAsync()).IsEqualTo(1);
                 var delivery = new DurableMessageEnvelope(original.Id, original.Destination, NativeEnvelope: original);
                 await inbox.MarkHandledAsync(conn, tx, delivery, DateTimeOffset.UtcNow.AddMinutes(5));
@@ -541,7 +542,7 @@ public sealed class WolverineDurableMessagingTests
                 "req.dl" => context.Facts,
                 "req.red" => args[1],
                 "emit.event" => JsonSerializer.SerializeToElement(
-                    ProjectEvent(args[0].GetInt32(), args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!),
+                    ProjectEvent(args[0].GetInt32(), args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value.")),
                     JsonSerializerOptions.Web),
                 _ => throw new InvalidOperationException($"Unexpected binding '{binding.Id}'."),
             };

@@ -242,7 +242,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await next(http);
         });
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 

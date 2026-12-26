@@ -93,7 +93,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(sealedItem!.FlushReason).IsEqualTo("Deadline");
         await Assert.That(sealedItem.BatchId).IsEqualTo(scheduled.BatchId);
         await Assert.That(await DatabaseNowAsync(host)).IsLessThan(cutoffs[3]);
-        while (await DatabaseNowAsync(host) < cutoffs[3]) await Task.Delay(25, ct);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => await DatabaseNowAsync(host) >= cutoffs[3],
+            TimeSpan.FromMinutes(1),
+            ct);
         await Assert.That(await store.FlushBatchesAsync(4, ct)).IsEqualTo(1);
         foreach (var id in new[] { first, second, urgent })
         {

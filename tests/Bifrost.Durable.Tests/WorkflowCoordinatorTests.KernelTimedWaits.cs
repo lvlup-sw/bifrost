@@ -221,7 +221,7 @@ public sealed partial class WorkflowCoordinatorTests
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         int computeCallsHost1 = 0;
         int computeCallsHost2 = 0;
-        Guid cooldownTicket;
+        Guid cooldownTicket = Guid.Empty;
 
         try
         {
@@ -257,38 +257,40 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await using (var probeConn = await source.OpenConnectionAsync(ct))
                 {
-                    while (true)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        await using var cmd = new NpgsqlCommand(
-                            """
-                            SELECT wq.invocation_id
-                            FROM bifrost_server.workflow_run AS wr
-                            JOIN bifrost_server.workflow_queue AS wq
-                              ON wq.tenant = wr.tenant
-                             AND wq.workflow_name = wr.workflow_name
-                             AND wq.workflow_version = wr.workflow_version
-                             AND wq.scope = wr.scope
-                            WHERE wr.tenant = $1
-                              AND wr.workflow_name = $2
-                              AND wr.workflow_version = $3
-                              AND wr.scope = $4
-                              AND wr.status = 'Waiting' AND wr.current_node = 'cooldown-sleep'
-                              AND wq.queue_kind = 2
-                            """,
-                            probeConn);
-                        cmd.Parameters.AddWithValue(tenant);
-                        cmd.Parameters.AddWithValue(receipt.Workflow);
-                        cmd.Parameters.AddWithValue(receipt.Version);
-                        cmd.Parameters.AddWithValue(receipt.Scope);
-                        if (await cmd.ExecuteScalarAsync(ct) is Guid ticket)
+                    await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                        async token =>
                         {
-                            cooldownTicket = ticket;
-                            break;
-                        }
+                            await using var cmd = new NpgsqlCommand(
+                                """
+                                SELECT wq.invocation_id
+                                FROM bifrost_server.workflow_run AS wr
+                                JOIN bifrost_server.workflow_queue AS wq
+                                  ON wq.tenant = wr.tenant
+                                 AND wq.workflow_name = wr.workflow_name
+                                 AND wq.workflow_version = wr.workflow_version
+                                 AND wq.scope = wr.scope
+                                WHERE wr.tenant = $1
+                                  AND wr.workflow_name = $2
+                                  AND wr.workflow_version = $3
+                                  AND wr.scope = $4
+                                  AND wr.status = 'Waiting' AND wr.current_node = 'cooldown-sleep'
+                                  AND wq.queue_kind = 2
+                                """,
+                                probeConn);
+                            cmd.Parameters.AddWithValue(tenant);
+                            cmd.Parameters.AddWithValue(receipt.Workflow);
+                            cmd.Parameters.AddWithValue(receipt.Version);
+                            cmd.Parameters.AddWithValue(receipt.Scope);
+                            if (await cmd.ExecuteScalarAsync(token) is Guid ticket)
+                            {
+                                cooldownTicket = ticket;
+                                return true;
+                            }
 
-                        await Task.Delay(15, ct);
-                    }
+                            return false;
+                        },
+                        TimeSpan.FromMinutes(1),
+                        ct);
                 }
 
                 await host1.StopAsync(ct);
@@ -454,32 +456,29 @@ public sealed partial class WorkflowCoordinatorTests
         CancellationToken ct)
     {
         await using var conn = await source.OpenConnectionAsync(ct);
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            await using var cmd = new NpgsqlCommand(
-                """
-                SELECT count(*)
-                FROM bifrost_server.workflow_queue
-                WHERE tenant = $1
-                  AND workflow_name = $2
-                  AND workflow_version = $3
-                  AND scope = $4
-                  AND queue_kind = $5
-                """,
-                conn);
-            cmd.Parameters.AddWithValue(tenant);
-            cmd.Parameters.AddWithValue(receipt.Workflow);
-            cmd.Parameters.AddWithValue(receipt.Version);
-            cmd.Parameters.AddWithValue(receipt.Scope);
-            cmd.Parameters.AddWithValue(expectedQueueKind);
-            if ((long)(await cmd.ExecuteScalarAsync(ct))! > 0)
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return;
-            }
-
-            await Task.Delay(10, ct);
-        }
+                await using var cmd = new NpgsqlCommand(
+                    """
+                    SELECT count(*)
+                    FROM bifrost_server.workflow_queue
+                    WHERE tenant = $1
+                      AND workflow_name = $2
+                      AND workflow_version = $3
+                      AND scope = $4
+                      AND queue_kind = $5
+                    """,
+                    conn);
+                cmd.Parameters.AddWithValue(tenant);
+                cmd.Parameters.AddWithValue(receipt.Workflow);
+                cmd.Parameters.AddWithValue(receipt.Version);
+                cmd.Parameters.AddWithValue(receipt.Scope);
+                cmd.Parameters.AddWithValue(expectedQueueKind);
+                return (long)(await cmd.ExecuteScalarAsync(token))! > 0;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
     }
 
     private static async Task<TimedRetrySlotArmObservation> RunTimedRetrySlotReleaseArmAsync(

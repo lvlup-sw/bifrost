@@ -24,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
         var disposition = await AdvanceWhileWaitingAsync(fixture, claim, ct);
 
         await Assert.That(disposition).IsEqualTo(SupervisorDisposition.Committed);
-        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
         await Assert.That(outcome.Outcome.Reason).IsEqualTo("description is not valid JSON");
         await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
@@ -43,7 +43,7 @@ public sealed partial class WorkflowCoordinatorTests
                 throw new InvalidOperationException("provider unavailable");
             });
         var claim = await StartSupervisedAsync(fixture);
-        var first = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        var first = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
 
         var launch = await ReadLaunchWhenClosedAsync(fixture, claim, first, ct);
 
@@ -59,12 +59,12 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), supervisedRetry: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.FailFinally(launch, "repositories unknown");
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
 
-        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
         await Assert.That(outcome.Outcome.Reason).IsEqualTo("repositories unknown");
         await Assert.That(runner.StartCount).IsEqualTo(1);
@@ -77,7 +77,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), supervisedRetry: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.FailFinally(launch, "catalog says the KPI does not exist");
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.Stop(launch);
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
 
-        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
         await Assert.That(outcome.Outcome.Reason).IsEqualTo("catalog says the KPI does not exist");
         await Assert.That(runner.StartCount).IsEqualTo(1);
@@ -98,12 +98,12 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), supervisedRetry: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.FailFinally(launch, "repositories unknown");
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
 
-        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
     }
 
@@ -120,11 +120,14 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<SupervisorDisposition> AdvanceWhileWaitingAsync(Fixture fixture, SupervisedClaim claim, CancellationToken ct)
     {
         var disposition = SupervisorDisposition.Waiting;
-        while (disposition == SupervisorDisposition.Waiting)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-            disposition = (await fixture.Supervisor.AdvanceAsync(claim, ct)).Disposition;
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
+            {
+                disposition = (await fixture.Supervisor.AdvanceAsync(claim, token)).Disposition;
+                return disposition != SupervisorDisposition.Waiting;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
 
         return disposition;
     }
@@ -132,17 +135,24 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<WorkflowSupervisorLaunch> ReadLaunchWhenClosedAsync(
         Fixture fixture, SupervisedClaim claim, Guid launchId, CancellationToken ct)
     {
-        while (true)
-        {
-            await fixture.Supervisor.AdvanceAsync(claim, ct);
-            var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
-            if (launch.Phase == SupervisorLaunchPhase.Closed)
+        WorkflowSupervisorLaunch? closed = null;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return launch;
-            }
+                await fixture.Supervisor.AdvanceAsync(claim, token);
+                var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, token))
+                    ?? throw new InvalidOperationException("Expected non-null value.");
+                if (launch.Phase == SupervisorLaunchPhase.Closed)
+                {
+                    closed = launch;
+                    return true;
+                }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-        }
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return closed ?? throw new InvalidOperationException("Expected closed launch.");
     }
 
     private sealed partial class SupervisorRunner

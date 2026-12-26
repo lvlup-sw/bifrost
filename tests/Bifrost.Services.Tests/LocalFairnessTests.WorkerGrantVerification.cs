@@ -3,6 +3,7 @@ using Bifrost.Services;
 
 namespace Bifrost.Services.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class LocalFairnessTests
 {
     [Test]
@@ -71,7 +72,7 @@ public sealed partial class LocalFairnessTests
             release.TrySetResult();
         }
 
-        await Task.WhenAll(accepted.Select(a => a.Ticket!.Completion.WaitAsync(ct))).WaitAsync(ct);
+        await Task.WhenAll(accepted.Select(a => (a.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct))).WaitAsync(ct);
         await Assert.That(dispatcher.ReadTenantPending("documents", "A")).IsEqualTo(0);
         await Assert.That(dispatcher.ReadTenantPending("documents", "B")).IsEqualTo(0);
 
@@ -426,7 +427,7 @@ public sealed partial class LocalFairnessTests
                     int id = preloadIdx++;
                     var adm = dispatcher.TryDispatch(job, new(tenantName, Guid.NewGuid(), new($"pre-{id}"), deadline, new Turn(keyName, id, false)));
                     await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    preloadTasks[id] = adm.Ticket!.Completion;
+                    preloadTasks[id] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
                 }
             }
         }

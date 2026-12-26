@@ -244,18 +244,18 @@ public sealed partial class WorkflowCoordinatorTests
             using var allowLeaseCancellation = new ManualResetEventSlim();
             using var gate = oldGeneration.Token.Register(() => allowLeaseCancellation.Wait(ct));
             release.Release();
-            while (oldPool.BusyRetryCount == retriesBefore)
-            {
-                await Task.Delay(5, ct);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(oldPool.BusyRetryCount != retriesBefore),
+                TimeSpan.FromSeconds(30),
+                ct);
 
             var stopping = first.StopAsync(CancellationToken.None);
             try
             {
-                while (await CountWaitingSessionsAsync(observer, firstApplication, ct) == 0)
-                {
-                    await Task.Delay(5, ct);
-                }
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token => await CountWaitingSessionsAsync(observer, firstApplication, token) > 0,
+                    TimeSpan.FromSeconds(30),
+                    ct);
 
                 await Assert.That(oldGeneration.Token.IsCancellationRequested).IsTrue();
             }
@@ -340,10 +340,10 @@ public sealed partial class WorkflowCoordinatorTests
             JOIN bifrost_server.workflow_run AS wr ON wr.run_id = l.parent_run_id
             WHERE wr.tenant = $1 AND wr.scope = '{parent.Receipt.Scope}' AND l.terminal_outcome = 'Completed'
             """;
-        while (await bench.CountAsync(members, ct) < 2)
-        {
-            await Task.Delay(15, ct);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => await bench.CountAsync(members, token) >= 2,
+            TimeSpan.FromMinutes(1),
+            ct);
 
         await Assert.That(await ReadRunStatusAsync(bench.Source, bench.Tenant, parent.Receipt.Scope, ct)).IsEqualTo("ReviewRequired");
     }

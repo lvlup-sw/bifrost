@@ -72,15 +72,17 @@ public class DockerWorkerIsolationBackendTests
         {
             using var budget = new CancellationTokenSource(CallBudget);
             await backend.StartAsync(launch, Allow, budget.Token);
-            IsolatedWorkerObservation done;
-            do
-            {
-                await Task.Delay(100, budget.Token);
-                done = await backend.LookupAsync(launch.Request.LaunchId, budget.Token);
-            }
-            while (done.State == IsolatedWorkerState.Running);
+            IsolatedWorkerObservation? done = null;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async ct =>
+                {
+                    done = await backend.LookupAsync(launch.Request.LaunchId, ct);
+                    return done.State != IsolatedWorkerState.Running;
+                },
+                CallBudget,
+                budget.Token);
 
-            await Assert.That(done.State).IsEqualTo(IsolatedWorkerState.Succeeded);
+            await Assert.That(done!.State).IsEqualTo(IsolatedWorkerState.Succeeded);
             var verifier = new FileWorkerArtifactVerifier(options.ArtifactDirectory);
             await Assert.That(await verifier.VerifyAsync(launch.Request, done.Artifact!, done.Result, budget.Token)).IsTrue();
             var other = JsonSerializer.SerializeToElement(new { echo = "other" });

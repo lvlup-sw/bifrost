@@ -38,7 +38,7 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
-                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 var results = new List<BindingEvaluateResultV1>(batch.Items.Count);
                 foreach (var item in batch.Items)
                 {
@@ -51,7 +51,7 @@ public sealed partial class BifrostServerTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "await-capture",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -160,7 +160,7 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
-                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 var results = new List<BindingEvaluateResultV1>(batch.Items.Count);
                 foreach (var item in batch.Items)
                 {
@@ -441,7 +441,7 @@ public sealed partial class BifrostServerTests
         app.UseAuthorization();
         app.MapBifrostServer();
         app.MapBifrostInspector("/bifrost");
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 

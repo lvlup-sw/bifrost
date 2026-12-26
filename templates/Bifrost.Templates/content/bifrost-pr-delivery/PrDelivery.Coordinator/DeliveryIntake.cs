@@ -192,7 +192,7 @@ public sealed class DeliveryIntake(NpgsqlDataSource database, IServiceScopeFacto
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken) && reader.GetString(1) == request.Base)
             {
-                registered = (reader.GetInt64(0), reader.GetFieldValue<DateTimeOffset>(2));
+                registered = (reader.GetInt64(0), await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken));
             }
         }
 

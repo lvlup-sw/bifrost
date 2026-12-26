@@ -64,7 +64,8 @@ public sealed partial class TransportTests
         var output = new Schema<string>("exports.output.v1");
         var older = service.Job(VersionOne.Job, 1, input, output).In(pool).Handler("exports.v1");
         var newer = service.Job(VersionOne.Job, 2, input, output).In(pool).Handler("exports.v2");
-        var dispatcher = ServiceCompiler.Compile(service.Build()).Service!.Dispatcher;
+        var dispatcher = (ServiceCompiler.Compile(service.Build()).Service
+            ?? throw new InvalidOperationException("Expected compiled service.")).Dispatcher;
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(dispatcher, older.Key, TransportTestJsonContext.Default.ExportInput, (principal, _) => principal.ActorId == "producer")
             .AddBifrostHttpJob(dispatcher, newer.Key, TransportTestJsonContext.Default.ExportInput, (principal, _) => principal.ActorId == "producer");
@@ -75,7 +76,7 @@ public sealed partial class TransportTests
         app.MapBifrostJobHttp();
         try
         {
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return app;
         }
         catch

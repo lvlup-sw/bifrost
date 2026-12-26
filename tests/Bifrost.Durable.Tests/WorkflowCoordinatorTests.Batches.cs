@@ -99,10 +99,12 @@ public sealed partial class WorkflowCoordinatorTests
         foreach (var delivery in deliveries)
         {
             var id = Guid.Parse(delivery.Receipt.WorkId);
-            JobResultV1? result;
-            while ((result = await store.GetResultAsync(caller, handle.Key, id, token)) is null)
-                await Task.Delay(25, token);
-            await Assert.That(result.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+            JobResultV1? result = null;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async ct => (result = await store.GetResultAsync(caller, handle.Key, id, ct)) is not null,
+                TimeSpan.FromMinutes(1),
+                token);
+            await Assert.That(result!.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
             results.Add(result.Result.GetInt32());
         }
 
@@ -134,7 +136,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddBifrostJobHttp();
         await using var app = builder.Build();
         app.MapBifrostJobHttp();
-        await app.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, token);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
         var client = new JobClient(new BifrostClient(http), FixtureFairnessJson.Default.Options);

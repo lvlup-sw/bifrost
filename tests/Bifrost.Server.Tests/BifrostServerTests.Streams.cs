@@ -19,6 +19,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class BifrostServerTests
 {
     /// <summary>
@@ -91,7 +92,7 @@ public sealed partial class BifrostServerTests
                 case "throw":
                     throw new InvalidOperationException("Injected handler failure after a heartbeat.");
                 default:
-                    await Task.Delay(Timeout.InfiniteTimeSpan, http.RequestAborted);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(http.RequestAborted);
                     break;
             }
 
@@ -215,7 +216,7 @@ public sealed partial class BifrostServerTests
                 var completed = new StepCompletedFrameV1
                 {
                     Outcome = StepAttemptOutcomeKindV1.Succeeded,
-                    Result = JsonSerializer.SerializeToElement(new { echo = req!.OperationKey, pad = mode == "fragmented-multisegment" ? largePadding : "ok" }, WireOptions),
+                    Result = JsonSerializer.SerializeToElement(new { echo = (req ?? throw new InvalidOperationException("Expected non-null value.")).OperationKey, pad = mode == "fragmented-multisegment" ? largePadding : "ok" }, WireOptions),
                     ResultSchemaId = "bifrost.json",
                 };
 
@@ -307,7 +308,7 @@ public sealed partial class BifrostServerTests
 
         await Assert.That(executor.TryGetLatestHeartbeat(workId, out _)).IsFalse();
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(Bifrost.Durable.Allocation.AllocationOutcomeKind.Succeeded);
-        await Assert.That(outcome.Result!.Value.GetProperty("echo").GetString()).IsEqualTo("op-" + mode);
+        await Assert.That((outcome.Result ?? throw new InvalidOperationException("Expected non-null value.")).Value.GetProperty("echo").GetString()).IsEqualTo("op-" + mode);
         if (mode == "fragmented-multisegment")
         {
             await Assert.That(outcome.Result.Value.GetProperty("pad").GetString()).IsEqualTo(largePadding);

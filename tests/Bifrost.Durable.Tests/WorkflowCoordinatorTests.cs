@@ -363,7 +363,7 @@ public sealed partial class WorkflowCoordinatorTests
                 connection);
             query.Parameters.AddWithValue(documentSchema);
             query.Parameters.AddWithValue(launchId);
-            using var document = JsonDocument.Parse((string)(await query.ExecuteScalarAsync())!);
+            using var document = JsonDocument.Parse((string)((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
             return document.RootElement.Clone();
         }
 
@@ -448,7 +448,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2", connection);
             command.Parameters.AddWithValue(run.Tenant);
             command.Parameters.AddWithValue(run.Scope);
-            return (long)(await command.ExecuteScalarAsync())!;
+            return (long)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load, CancellationToken token = default)
@@ -458,15 +458,21 @@ public sealed partial class WorkflowCoordinatorTests
             timeout.CancelAfter(limit);
             try
             {
-                while (true)
-                {
-                    if (await load().WaitAsync(timeout.Token) is { } id)
+                Guid? found = null;
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async ct =>
                     {
-                        return id;
-                    }
+                        if (await load().WaitAsync(ct) is { } id)
+                        {
+                            found = id;
+                            return true;
+                        }
 
-                    await Task.Delay(50, timeout.Token);
-                }
+                        return false;
+                    },
+                    TimeSpan.FromMinutes(1),
+                    timeout.Token);
+                return found!.Value;
             }
             catch (OperationCanceledException exception) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
             {
@@ -827,10 +833,10 @@ public sealed partial class WorkflowCoordinatorTests
             return binding.Id switch
             {
                 "probe.authorize" => JsonSerializer.SerializeToElement(TerminalEmissionProbe.Authorize(args[0].GetString()!,
-                    args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
+                    args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."))),
                 "probe.close" => JsonSerializer.SerializeToElement(TerminalEmissionProbe.Close(args[0].GetString()!,
-                    args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
-                "probe.assess" => JsonSerializer.SerializeToElement(Assess(args[0].GetInt32(), args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
+                    args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."))),
+                "probe.assess" => JsonSerializer.SerializeToElement(Assess(args[0].GetInt32(), args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."))),
                 "durable.request" => args[0],
                 "durable.positive" => JsonSerializer.SerializeToElement(IsPositive(args[0].GetInt32())),
                 "durable.child.input" => Json(ChildInput(args[0].GetInt32())),
@@ -904,8 +910,8 @@ public sealed partial class WorkflowCoordinatorTests
                 checkpoint.Moment == TransactionMoment.AfterWrite &&
                 checkpoint.Write == this.holdWrite)
             {
-                var reachedTcs = this.reached!;
-                var releaseTcs = this.release!;
+                var reachedTcs = this.reached ?? throw new InvalidOperationException("Expected non-null value.");
+                var releaseTcs = this.release ?? throw new InvalidOperationException("Expected non-null value.");
                 this.holdTransaction = null;
                 this.holdWrite = null;
                 reachedTcs.TrySetResult();
@@ -950,7 +956,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var grant = new NpgsqlCommand(sql, tx.Connection, tx);
             grant.Parameters.AddWithValue(principal.TenantId);
             grant.Parameters.AddWithValue(principal.ActorId);
-            grant.Parameters.AddWithValue(effect.WorkId!.Value);
+            grant.Parameters.AddWithValue(effect.WorkId ?? throw new InvalidOperationException("Expected non-null value."));
             grant.Parameters.AddWithValue(effect.Id);
             return await grant.ExecuteScalarAsync(ct) is true;
         }

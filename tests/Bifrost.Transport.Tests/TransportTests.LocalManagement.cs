@@ -50,7 +50,7 @@ public sealed partial class TransportTests
         app.MapBifrostWorkActionAudit();
         app.MapBifrostEffectFreeReruns();
         app.MapBifrostWorkRerunLineage();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         var local = app.Services.GetRequiredService<LocalDispatcher>();
         local.SetPoolConcurrencyTarget("shared", 0);
         var start = DateTimeOffset.UtcNow.AddSeconds(-1);

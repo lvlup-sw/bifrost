@@ -140,7 +140,7 @@ public sealed class ScheduleExecutionTests
         var cadence = CadenceDefinition.Every(period, 1, minimumSpacing);
         var spec = Spec(anchor, cadence);
         var individual = ScheduleOccurrenceCalculator.Initialize(spec);
-        var plan = ScheduleOccurrenceCalculator.Reconcile(individual, individual.NextAt!.Value);
+        var plan = ScheduleOccurrenceCalculator.Reconcile(individual, individual.NextAt ?? throw new InvalidOperationException("Expected non-null value."));
         var first = plan.Occurrences.Single();
         await Assert.That(first.NominalAt).IsEqualTo(anchor + period);
         await Assert.That(first.Id).IsEqualTo(ScheduleOccurrenceCalculator.OccurrenceId(spec.Scope, 1, first.NominalAt));
@@ -224,7 +224,7 @@ public sealed class ScheduleExecutionTests
         var job = builder.Job("report", 1, input, input).In(pool).Handler("report.worker");
         var now = new DateTimeOffset(2028, 1, 1, 12, 0, 0, TimeSpan.Zero);
         builder.Schedule("daily", 1, job, CadenceDefinition.Once(now)).Input("report.request", Project);
-        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var typedJob = TypedJob<string, string>.From(job);
         var completed = new TaskCompletionSource<(string Input, string Operation)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typedJob, "report.worker",
@@ -274,7 +274,7 @@ public sealed class ScheduleExecutionTests
         var now = new DateTimeOffset(2028, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var due = now.AddHours(1);
         builder.Schedule("daily", 1, job, CadenceDefinition.Once(due)).Input("report.request", Project);
-        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var typedJob = TypedJob<string, string>.From(job);
         var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -302,23 +302,23 @@ public sealed class ScheduleExecutionTests
             TimeSpan.Zero, TimeSpan.FromMinutes(1)) { RejectOnFull = true });
         var triggered = await operations.TriggerAsync(scope, new(1, 0), "request", now);
         await Assert.That(triggered.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
-        var id = triggered.OccurrenceId!;
+        var id = triggered.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await operations.TriggerAsync(scope, new(1, 0), "request", now.AddMinutes(1)))
             .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id));
-        await Assert.That((await operations.ReadScheduleAsync(scope))!.NextAt).IsEqualTo(due);
+        await Assert.That(((await operations.ReadScheduleAsync(scope)) ?? throw new InvalidOperationException("Expected non-null value.")).NextAt).IsEqualTo(due);
         await Assert.That(await operations.ReadOccurrenceAsync(scope with { Tenant = "other" }, id)).IsNull();
         await host.StartAsync();
         try
         {
             await Assert.That(await completed.Task.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)))).IsEqualTo(id);
-            var receipt = (await operations.ReadOccurrenceAsync(scope, id))!;
+            var receipt = (await operations.ReadOccurrenceAsync(scope, id)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
             await Assert.That(receipt.WorkId).IsNotNull();
 
             var paused = await operations.ChangeLifecycleAsync(scope, new(1, 0), ScheduleControl.Pause);
             await Assert.That(paused.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
-            await Assert.That(paused.State!.Wake).IsNull();
-            await Assert.That((await operations.ReadOccurrenceAsync(scope, id))!.WorkId).IsEqualTo(receipt.WorkId);
+            await Assert.That((paused.State ?? throw new InvalidOperationException("Expected non-null value.")).Wake).IsNull();
+            await Assert.That(((await operations.ReadOccurrenceAsync(scope, id)) ?? throw new InvalidOperationException("Expected non-null value.")).WorkId).IsEqualTo(receipt.WorkId);
             var resumed = await operations.ChangeLifecycleAsync(scope, new(1, paused.State!.Revision), ScheduleControl.Resume);
             await Assert.That(resumed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
             await Assert.That(resumed.State!.NextAt).IsEqualTo(due);
@@ -328,12 +328,12 @@ public sealed class ScheduleExecutionTests
             var second = await operations.TriggerAsync(scope, new(1, resumed.State!.Revision), "while-full", now);
             var health = host.Services.GetRequiredService<LocalScheduleHealth>();
             using var limit = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
-            while (health.Read().RecentOffers < 2)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(10), limit.Token);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(health.Read().RecentOffers >= 2),
+                TestTiming.Deadline(TimeSpan.FromSeconds(5)),
+                limit.Token);
 
-            var refused = (await operations.ReadOccurrenceAsync(scope, second.OccurrenceId!, limit.Token))!;
+            var refused = (await operations.ReadOccurrenceAsync(scope, second.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."), limit.Token)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
             await Assert.That(refused.Reason).IsEqualTo("Full");
             await Assert.That(refused.WorkId).IsNull();
@@ -356,7 +356,7 @@ public sealed class ScheduleExecutionTests
         var initial = (await journal.ReadSchedulesAsync(spec.Scope.Service, spec.Scope.Tenant)).Single();
         var pause = await journal.ChangeLifecycleAsync(spec.Scope, new(1, 0), ScheduleControl.Pause);
         await Assert.That(pause.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
-        await Assert.That(pause.State!.NextAt).IsEqualTo(now);
+        await Assert.That((pause.State ?? throw new InvalidOperationException("Expected non-null value.")).NextAt).IsEqualTo(now);
         await Assert.That(pause.State!.Wake).IsNull();
         var manual = await journal.TriggerAsync(spec.Scope, new(1, pause.State!.Revision), "paused", now);
         await Assert.That(manual.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
@@ -367,7 +367,7 @@ public sealed class ScheduleExecutionTests
         await Assert.That((await journal.ChangeLifecycleAsync(spec.Scope, new(1, resume.State!.Revision), ScheduleControl.Remove)).Outcome)
             .IsEqualTo(ScheduleControlOutcome.Updated);
         await Assert.That(await journal.ReadScheduleAsync(spec.Scope)).IsNull();
-        await Assert.That((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId!))!.Status)
+        await Assert.That(((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."))) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Pending);
     }
 
@@ -390,10 +390,10 @@ public sealed class ScheduleExecutionTests
         var initial = reader.Current;
         await Assert.That(initial.Items.Single().Change).IsEqualTo(LocalScheduleChange.Registered);
         var manual = await journal.TriggerAsync(spec.Scope, new(1, 0), "generation-one", now, ct);
-        var claimed = (await journal.ClaimAsync(spec.Scope.Service, now, TimeSpan.FromMinutes(1), ct))!;
+        var claimed = (await journal.ClaimAsync(spec.Scope.Service, now, TimeSpan.FromMinutes(1), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var paused = await journal.ChangeLifecycleAsync(spec.Scope, new(1, 0), ScheduleControl.Pause, ct);
-        var resumed = await journal.ChangeLifecycleAsync(spec.Scope, new(1, paused.State!.Revision), ScheduleControl.Resume, ct);
-        var removed = await journal.ChangeLifecycleAsync(spec.Scope, new(1, resumed.State!.Revision), ScheduleControl.Remove, ct);
+        var resumed = await journal.ChangeLifecycleAsync(spec.Scope, new(1, (paused.State ?? throw new InvalidOperationException("Expected non-null value.")).Revision), ScheduleControl.Resume, ct);
+        var removed = await journal.ChangeLifecycleAsync(spec.Scope, new(1, (resumed.State ?? throw new InvalidOperationException("Expected non-null value.")).Revision), ScheduleControl.Remove, ct);
         await Assert.That(removed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
         var changes = log.Read(spec.Scope, initial.Through);
         await Assert.That(changes.LostHistory).IsFalse();
@@ -403,7 +403,7 @@ public sealed class ScheduleExecutionTests
         var replacement = spec with { Definition = spec.Definition with { Generation = 2, Cadence = CadenceDefinition.Every(TimeSpan.FromHours(2)) } };
         await Assert.That(await journal.RegisterAsync(replacement, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         await Assert.That(await journal.SettleAsync(claimed, ScheduleSettlement.Delivered, now, cancellationToken: ct)).IsFalse();
-        await Assert.That((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId!, ct))!.Status)
+        await Assert.That(((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."), ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Superseded);
         await Assert.That((await journal.ReadScheduleAsync(spec.Scope, ct))!.Schedule.Definition.Generation).IsEqualTo(2L);
         var expired = log.Read(spec.Scope);
@@ -519,7 +519,7 @@ public sealed class ScheduleExecutionTests
         var first = (await journal.ReadDueAsync(service, now.AddMinutes(1), 1)).Single();
         now = first.DueAt;
         await journal.ReconcileAsync(first, now);
-        var claim = (await journal.ClaimAsync(service, now, lease))!;
+        var claim = (await journal.ClaimAsync(service, now, lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         var execution = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         journal.OfferLocal(claim, now, lease, occurrence =>
         {

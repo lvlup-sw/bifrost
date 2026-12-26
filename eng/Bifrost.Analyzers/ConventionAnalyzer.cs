@@ -138,7 +138,7 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
             {
                 active = true;
                 blockVsthrd = true;
-                TestDeterminismRule.Register(start, determinism, symbols, reporter, ruleProblems);
+                TestDeterminismRule.Register(start, determinism, symbols, reporter, configuration.RepositoryRoot, ruleProblems);
             }
 
             if (configuration.ActiveFor(BfiCatalog.Bfi014, project) is { } nullForgiving)

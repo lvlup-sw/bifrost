@@ -21,6 +21,7 @@ namespace Bifrost.Infrastructure.Tests.ExecutionLedgers;
 /// for high-performance caching scenarios with bounded capacity.
 /// </remarks>
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class StepExecutionLedgerBitFasterTests
 {
     // =========================================================================

@@ -490,18 +490,24 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<string> WaitForChildScopeAsync(CompositionBench bench, string workflow, CancellationToken cancellationToken)
     {
-        while (true)
-        {
-            await using var cmd = bench.Source.CreateCommand("SELECT scope FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = $2");
-            cmd.Parameters.AddWithValue(bench.Tenant);
-            cmd.Parameters.AddWithValue(workflow);
-            if (await cmd.ExecuteScalarAsync(cancellationToken) is string scope)
+        string? found = null;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async ct =>
             {
-                return scope;
-            }
+                await using var cmd = bench.Source.CreateCommand("SELECT scope FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = $2");
+                cmd.Parameters.AddWithValue(bench.Tenant);
+                cmd.Parameters.AddWithValue(workflow);
+                if (await cmd.ExecuteScalarAsync(ct) is string scope)
+                {
+                    found = scope;
+                    return true;
+                }
 
-            await Task.Delay(15, cancellationToken);
-        }
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            cancellationToken);
+        return found!;
     }
 
     private static WorkflowKernel.RunSnapshot ForkSnapshot(
@@ -512,7 +518,7 @@ public sealed partial class WorkflowCoordinatorTests
             "Waiting",
             forkNode,
             null,
-            identity.ActivationId!,
+            identity.ActivationId ?? throw new InvalidOperationException("Expected non-null value."),
             identity.GraphDigest,
             0,
             stateJson,
@@ -716,10 +722,10 @@ public sealed partial class WorkflowCoordinatorTests
             "kcp.z" => Json(ForkZ(args[0].GetInt32())),
             "kcp.merge.mixed" => Json(Merge(args[0].GetInt32(), JoinedArms(args[1]))),
             "kcp.merge.sum" => Json(KcpSum(args[0].GetInt32(), JoinedArms(args[1]))),
-            "kcp.undo" => Json(KcpUndo(args[0].GetInt32(), args[1].Deserialize<CompensationContext>(JsonSerializerOptions.Web)!)),
+            "kcp.undo" => Json(KcpUndo(args[0].GetInt32(), args[1].Deserialize<CompensationContext>(JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."))),
             "kcp.select" => JsonSerializer.SerializeToElement(KcpSelect(args[0].GetInt32())),
             "kcp.select.pair" => JsonSerializer.SerializeToElement(KcpSelectPair(args[0].GetInt32())),
-            "kcp.fold" => Json(KcpFold(args[0].GetInt32(), args[1].Deserialize<ChildCompletion<int>>()!)),
+            "kcp.fold" => Json(KcpFold(args[0].GetInt32(), args[1].Deserialize<ChildCompletion<int>>() ?? throw new InvalidOperationException("Expected non-null value."))),
             _ => throw new InvalidOperationException(binding.Id),
         };
 
@@ -985,18 +991,16 @@ public sealed partial class WorkflowCoordinatorTests
 
                 gate.TrySetResult(true);
                 await using var probe = await source.OpenConnectionAsync(ct);
-                long ended = 0;
-                while (ended < 2)
-                {
-                    await using var count = new NpgsqlCommand(
-                        "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope LIKE 'bifrost-child:%' AND status = 'Succeeded'", probe);
-                    count.Parameters.AddWithValue(tenant);
-                    ended = (long)(await count.ExecuteScalarAsync(ct))!;
-                    if (ended < 2)
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token =>
                     {
-                        await Task.Delay(10, ct);
-                    }
-                }
+                        await using var count = new NpgsqlCommand(
+                            "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope LIKE 'bifrost-child:%' AND status = 'Succeeded'", probe);
+                        count.Parameters.AddWithValue(tenant);
+                        return (long)(await count.ExecuteScalarAsync(token))! >= 2;
+                    },
+                    TimeSpan.FromMinutes(1),
+                    ct);
 
                 await using (var facts = new NpgsqlCommand(
                     """

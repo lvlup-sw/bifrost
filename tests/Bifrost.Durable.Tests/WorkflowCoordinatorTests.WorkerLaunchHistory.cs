@@ -45,25 +45,25 @@ public sealed partial class WorkflowCoordinatorTests
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
         await using var app = builder.Build();
         app.MapBifrostJobHttp();
-        await app.StartAsync(ct);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
 
         using var http = Authenticated("producer-fixture");
         using var wrongActor = Authenticated("other-actor-fixture");
         using var wrongTenant = Authenticated("other-tenant-fixture");
         var client = new BifrostClient(http);
         var claim = await StartSupervisedAsync(fixture);
-        var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
+        var visit = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent;
         var job = ToWire(visit).Job;
         var workId = claim.WorkId;
 
         fixture.Fault.Cut(ExecutionTransaction.Admit, "supervisor-launch-reserved");
         await Assert.ThrowsAsync<FixtureFault>(() => supervisor.AdvanceAsync(claim, ct));
-        var empty = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct))!;
+        var empty = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(empty.Entries).IsEmpty();
         await Assert.That(runner.StartCount).IsEqualTo(0);
 
-        var first = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
-        var active = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct))!.Entries.Single();
+        var first = (await supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
+        var active = ((await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Entries.Single();
         await Assert.That(active.State).IsEqualTo(JobWorkerLaunchStateV1.Reserved);
         await Assert.That(active.ReservedAt.HasValue).IsTrue();
         await Assert.That(active.ClosedAt).IsNull();
@@ -75,25 +75,25 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(waiting.Outcome).IsEqualTo(OutcomeKindV1.Failed);
         await Assert.That(waiting.ClosedAt.HasValue).IsTrue();
         await Assert.That(waiting.RetryAt.HasValue).IsTrue();
-        await Assert.That((await client.FindAttemptHistoryV2ByWorkIdAsync(job, workId, cancellationToken: ct))!.Entries.Single().Kind)
+        await Assert.That(((await client.FindAttemptHistoryV2ByWorkIdAsync(job, workId, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Entries.Single().Kind)
             .IsEqualTo(JobAttemptEventKindV2.Claimed);
 
-        var second = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        var second = (await supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.Fail(second);
         await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        var page = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, limit: 1, cancellationToken: ct))!;
+        var page = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, limit: 1, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(page.Receipt).IsEqualTo(empty.Receipt);
         await Assert.That(page.Entries.Single()).IsEqualTo(waiting);
         await Assert.That(page.NextAfter).IsEqualTo(1L);
         var last = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, after: page.NextAfter!.Value,
-            limit: 1, cancellationToken: ct))!;
+            limit: 1, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(last.Entries.Single().LaunchId).IsEqualTo(second.ToString("N"));
         await Assert.That(last.Entries.Single().Number).IsEqualTo(2L);
         await Assert.That(last.Entries.Single().RetryAt).IsNull();
         await Assert.That(last.NextAfter).IsNull();
 
         await Assert.That(await fixture.RemoveSupervisorLaunchTimestampsAsync(first)).IsTrue();
-        var historical = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, limit: 1, cancellationToken: ct))!.Entries.Single();
+        var historical = ((await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, limit: 1, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Entries.Single();
         await Assert.That(historical).IsEqualTo(waiting with { ReservedAt = null, ClosedAt = null });
         foreach (var denied in new[] { wrongActor, wrongTenant })
         {

@@ -38,13 +38,13 @@ public sealed partial class WorkflowCoordinatorTests
             started.Add(await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs));
         }
 
-        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         await Assert.That(claims.Count).IsEqualTo(3);
         await Assert.That(claims.Select(claim => claim.Address).ToHashSet().SetEquals(started.Select(intent => intent.Address))).IsTrue();
         foreach (var claim in claims)
         {
-            var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!;
+            var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(visit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingOutcome);
             await Assert.That(visit.Visit.WorkId).IsEqualTo(claim.WorkId);
             await Assert.That(visit.WakeAt).IsNull();
@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
             started.Add(await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs));
         }
 
-        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(claims.Count).IsEqualTo(2);
         var waiting = started.Single(intent => claims.All(claim => claim.Address != intent.Address));
 
@@ -104,9 +104,9 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Admit, "workflow-batch-link");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default));
         await Assert.That(await fixture.FindReceiptAsync(first)).IsNull();
-        await Assert.That((await fixture.ReadVisitAsync(first.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
+        await Assert.That(((await fixture.ReadVisitAsync(first.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
 
-        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default))!;
+        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(claims.Count).IsEqualTo(2);
     }
 
@@ -134,7 +134,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 }, externalWork: _ => new(TimeSpan.FromMinutes(2)));
         var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
 
-        var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        var visit = (await fixture.ReadVisitAsync(intent.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(visit.CapacityRetry).IsFalse();
         await Assert.That(visit.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
         await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))
@@ -150,12 +150,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         foreach (var intent in started)
         {
-            var visit = (await fixture.ReadVisitAsync(intent!.InvocationId))!;
+            var visit = (await fixture.ReadVisitAsync((intent ?? throw new InvalidOperationException("Expected non-null value.")).InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(visit.CapacityRetry).IsTrue();
             await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
         }
 
-        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 16, default))!.Count)
+        await Assert.That(((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 16, default)) ?? throw new InvalidOperationException("Expected non-null value.")).Count)
             .IsEqualTo(4);
     }
 
@@ -189,7 +189,7 @@ public sealed partial class WorkflowCoordinatorTests
         var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
 
         await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
-        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
+        await Assert.That(((await fixture.ReadVisitAsync(intent.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
     }
 
     /// <remarks>
@@ -231,13 +231,15 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
-        while (true)
-        {
-            var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, roles, BatchLease, 4, timeout.Token);
-            await Assert.That(emptyAfterDrain?.Count).IsEqualTo(0);
-            if (await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool) is 0L) break;
-            await Task.Delay(50, timeout.Token);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async ct =>
+            {
+                var emptyAfterDrain = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, roles, BatchLease, 4, ct);
+                await Assert.That(emptyAfterDrain?.Count).IsEqualTo(0);
+                return await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool) is 0L;
+            },
+            TestTiming.Deadline(TimeSpan.FromSeconds(5)),
+            timeout.Token);
 
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(0L);
 

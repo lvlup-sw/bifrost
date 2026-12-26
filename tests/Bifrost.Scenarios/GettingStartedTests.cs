@@ -83,7 +83,7 @@ public sealed class GettingStartedTests
         await using var app = RemoteJobs.BuildHost(new FakeRenderer(), builder => builder.Services
             .AddAuthentication(BearerTenant.Name)
             .AddScheme<AuthenticationSchemeOptions, BearerTenant>(BearerTenant.Name, _ => { }));
-        await app.StartAsync(timeout.Token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, timeout.Token);
         using var allowed = Connect(app, "tenant-a");
         using var other = Connect(app, "tenant-b");
 
@@ -107,7 +107,7 @@ public sealed class GettingStartedTests
         builder.Services.AddBifrostJobHttp();
         await using var app = builder.Build();
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => app.StartAsync());
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app));
 
         await Assert.That(failure!.Message).Contains("IJobStartPolicy");
     }
@@ -140,7 +140,7 @@ public sealed class GettingStartedTests
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         await using var app = GettingStarted.Inspector.Build(builder);
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
         using var response = await http.GetAsync("/bifrost/");

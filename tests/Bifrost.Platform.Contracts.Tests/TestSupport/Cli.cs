@@ -62,7 +62,7 @@ internal static class Cli
             }
         };
 
-        process.Start();
+        Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(process);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         await process.WaitForExitAsync();

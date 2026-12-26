@@ -66,6 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
     // never-issued visit under the old digest and left the occurrence pending; after the rebind and once capacity
     // exists, the next delivery issues the same occurrence under the new digest with its pinned payload.
     [Test]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task ADeferredScheduledVisitIsDeliveredUnderTheReboundDigestOnceCapacityExists()
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));

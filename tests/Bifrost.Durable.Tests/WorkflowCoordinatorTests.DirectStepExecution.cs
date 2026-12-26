@@ -175,10 +175,10 @@ public sealed partial class WorkflowCoordinatorTests
             await using var waiting = fixture.Database.CreateCommand(
                 "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
             waiting.Parameters.AddWithValue(blocker.ProcessID);
-            while (await waiting.ExecuteScalarAsync(timeout.Token) is not true)
-            {
-                await Task.Delay(10, timeout.Token);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async ct => await waiting.ExecuteScalarAsync(ct) is true,
+                TimeSpan.FromSeconds(30),
+                timeout.Token);
 
             await using var peer = new NpgsqlCommand(
                 """

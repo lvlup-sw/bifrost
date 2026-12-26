@@ -143,7 +143,7 @@ public sealed partial class WorkflowCoordinatorTests
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("flow.seed", number, FixtureFairnessJson.Default.Int32, SeedFlow)], []);
         var policy = new ProducerPolicy { Allowed = false };
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
         await using var fixture = await Fixture.StartAsync(service: compiled, customBindings: InvokeScheduledBindings, configureProducer: services =>
         {
@@ -167,7 +167,7 @@ public sealed partial class WorkflowCoordinatorTests
         var spec = new WorkflowSchedule(schedule, declared, compiled.Digest, now);
         await journal.RegisterAsync(spec, ct);
         var triggered = await journal.TriggerAsync(schedule, new(1, 0), "first", now, ct);
-        var claim = (await journal.ClaimAsync(schedule.Service, now, TimeSpan.FromMinutes(1), ct))!;
+        var claim = (await journal.ClaimAsync(schedule.Service, now, TimeSpan.FromMinutes(1), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await bindings.DeliverAsync(journal, claim, now, TimeSpan.FromSeconds(1), ct);
         var repeated = await journal.TriggerAsync(schedule, new(1, 0), "first", now, ct);
         await Assert.That(repeated.OccurrenceId).IsEqualTo(triggered.OccurrenceId);
@@ -214,8 +214,8 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
         var run = fixture.NewRun();
-        var issued = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool))!.Value;
+        var issued = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
+        var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool)) ?? throw new InvalidOperationException("Expected non-null value.");
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var launch = await supervisor.AdvanceAsync(grant.Claim);
@@ -265,7 +265,7 @@ public sealed partial class WorkflowCoordinatorTests
             await next(context);
         });
         host.MapBifrostOperations(store);
-        await host.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         return host;
     }
 
@@ -273,7 +273,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
-        return (await fixture.ReadRunAsync(run))!;
+        return (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
     }
 
     private static async Task<List<WorkflowRunDocument>> SeedRunsAsync(Fixture fixture, NpgsqlDataSource database,

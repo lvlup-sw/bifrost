@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
 
         var run = fixture.NewRun();
-        var pendingVisit = (await fixture.StageDispatchAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var pendingVisit = (await fixture.StageDispatchAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var request = ToWire(pendingVisit);
         var job = request.Job;
 
@@ -62,7 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
         app.MapBifrostJobHttp();
         app.MapBifrostWorkActionAudit();
         app.MapBifrostWorkStop();
-        await app.StartAsync(ct);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
 
         using var producerHttp = Authenticated("producer-fixture");
         using var operatorHttp = Authenticated("other-actor-fixture");
@@ -93,9 +93,9 @@ public sealed partial class WorkflowCoordinatorTests
         var cancelled = duplicatePair[0];
         await Assert.That(duplicatePair[1]).IsEqualTo(cancelled);
         await Assert.That(cancelled.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
-        await Assert.That(cancelled.Audit!.Receipt).IsEqualTo(receipt);
+        await Assert.That((cancelled.Audit ?? throw new InvalidOperationException("Expected non-null value.")).Receipt).IsEqualTo(receipt);
         await Assert.That(cancelled.Audit.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
-        await Assert.That((await producer.FindStatusByWorkIdAsync(job, pending, ct))!.State).IsEqualTo(JobStateV1.Cancelled);
+        await Assert.That(((await producer.FindStatusByWorkIdAsync(job, pending, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(JobStateV1.Cancelled);
         await Assert.That(await fixture.ClaimAsync(run.Tenant, pending)).IsNull();
         await Assert.That(await op.RequestStopAsync(pendingTarget, reason, ct)).IsEqualTo(cancelled);
         await Assert.That((await op.RequestStopAsync(pendingTarget, "Different reason.", ct)).Status)
@@ -105,7 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
         var active = await StartSupervisedAsync(fixture);
         var launched = await supervisor.AdvanceAsync(active, ct);
         var claim = new WorkflowEffectClaim(active.Address, active.WorkId, active.LeaseId);
-        var effect = (await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("operator-stop"), ct)).Case!;
+        var effect = (await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("operator-stop"), ct)).Case ?? throw new InvalidOperationException("Expected non-null value.");
         var applied = await fixture.Effects.ObserveAsync(claim, effect.Id, effect.Revision, Applied(effect), ct);
         await Assert.That(applied.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
         var activeDecision = Guid.NewGuid();
@@ -113,7 +113,7 @@ public sealed partial class WorkflowCoordinatorTests
         var activeTarget = new WorkDecisionTarget { Job = job, WorkId = active.WorkId, DecisionId = activeDecision };
         fixture.Fault.Cut(ExecutionTransaction.Outcome, "work-stop");
         await Assert.ThrowsAsync<HttpRequestException>(() => op.RequestStopAsync(activeTarget, reason, ct));
-        await Assert.That((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct))!.State).IsEqualTo(JobStateV1.Running);
+        await Assert.That(((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(JobStateV1.Running);
         await Assert.That(await audit.GetActionAuditAsync(activeTarget, ct)).IsNull();
         var stopped = await op.RequestStopAsync(activeTarget, reason, ct);
         await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
@@ -126,13 +126,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(late.Status).IsEqualTo(OutcomeStatus.Stale);
         await Assert.That((await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("after-stop"), ct)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
-        await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(launched.LaunchId!.Value, ct)).IsTrue();
+        await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(launched.LaunchId ?? throw new InvalidOperationException("Expected non-null value."), ct)).IsTrue();
         await Assert.That(await supervisor.SweepRetiredAsync(1, ct)).IsEqualTo(1);
         await Assert.That(await supervisor.SweepRetiredAsync(1, ct)).IsEqualTo(0);
-        var retained = (await fixture.Effects.FindAsync(active.Address, effect.Id, ct))!;
+        var retained = (await fixture.Effects.FindAsync(active.Address, effect.Id, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(retained.Observation).IsEqualTo(Applied(effect));
         await Assert.That(retained.ReplayUntil).IsEqualTo(effect.ReplayUntil);
-        await Assert.That((await fixture.ReadVisitAsync(active.Address.InvocationId))!.StopDecisionId).IsEqualTo(activeDecision);
+        await Assert.That(((await fixture.ReadVisitAsync(active.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).StopDecisionId).IsEqualTo(activeDecision);
         await Assert.That(await op.RequestStopAsync(activeTarget, reason, ct)).IsEqualTo(stopped);
 
         var expired = await StartSupervisedAsync(fixture);
@@ -147,8 +147,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await supervisor.AdvanceAsync(succeeded, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That((await op.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = succeeded.WorkId, DecisionId = Guid.NewGuid() }, reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        await Assert.That((await producer.FindStatusByWorkIdAsync(job, succeeded.WorkId, ct))!.State).IsEqualTo(JobStateV1.Succeeded);
-        var otherVisit = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        await Assert.That(((await producer.FindStatusByWorkIdAsync(job, succeeded.WorkId, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(JobStateV1.Succeeded);
+        var otherVisit = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var other = await producer.SubmitAsync(ToWire(otherVisit), ct);
         var otherWork = Guid.ParseExact(other.WorkId, "N");
         var plainCancellation = new AllocationDecision(Guid.NewGuid(), 0, "different-actor", "An ordinary allocator decision.",

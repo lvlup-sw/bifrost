@@ -21,6 +21,7 @@ namespace Bifrost.Server.Tests;
 /// requests sent in parallel give one effect, the first receipt for each identical request and a conflict for each
 /// changed one.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ServerDeploymentRegistryTests
 {
     private const string RaceTenant = PortableTenant;

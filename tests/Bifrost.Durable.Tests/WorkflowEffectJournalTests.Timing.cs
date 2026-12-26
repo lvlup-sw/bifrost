@@ -26,10 +26,10 @@ public sealed partial class WorkflowCoordinatorTests
                 return await journal.ClaimSharedAsync(actor, command.Queue, accepted.CommandId, TimeSpan.FromMinutes(5));
             }));
             await using var read = fixture.Database.CreateCommand("SELECT clock_timestamp()");
-            var before = (DateTime)(await read.ExecuteScalarAsync())!;
+            var before = (DateTime)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             scheduled = await Task.WhenAll(owners.Select(owner => journal.FailSharedAsync(
                 actor, command.Queue, owner, SharedCommandFailure.ConfirmedNotApplied, TimeSpan.Zero)));
-            var after = (DateTime)(await read.ExecuteScalarAsync())!;
+            var after = (DateTime)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(after - before).IsLessThan(window / 100);
             await Assert.That(scheduled.All(r => r.Attempts == 1 && r.Status == SharedCommandStatus.Ready &&
                 r.EligibleAt >= before && r.EligibleAt < after + window)).IsTrue();
@@ -45,6 +45,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [Property("Consumer", "300")]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task DeploymentPolicyIsPinned()
     {
         var actor = CommandPrincipal();
@@ -60,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var run = fixture.NewRun();
             var intent = await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
-            await Assert.That(intent!.Run.GraphDigest).IsEqualTo(service.Digest);
+            await Assert.That((intent ?? throw new InvalidOperationException("Expected non-null value.")).Run.GraphDigest).IsEqualTo(service.Digest);
             var accepted = await fixture.Effects.SubmitSharedAsync(actor, first.Resolve(job), payload);
             var owner = await fixture.Effects.ClaimSharedAsync(actor, job.Queue, accepted.CommandId, TimeSpan.FromMinutes(1));
             pinned = await fixture.Effects.FailSharedAsync(actor, job.Queue, owner, SharedCommandFailure.ConfirmedNotApplied, TimeSpan.Zero);
@@ -71,7 +72,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var restart = await Fixture.StartAsync(effects: true, connectionString: CommandConnection,
             service: service, coordinatorArtifact: Digest("v2"));
         var next = await restart.Coordinator.StartAsync(restart.NewRun(), Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
-        await Assert.That(next!.Run.GraphDigest).IsEqualTo(service.Digest);
+        await Assert.That((next ?? throw new InvalidOperationException("Expected non-null value.")).Run.GraphDigest).IsEqualTo(service.Digest);
         var journal = restart.Effects;
         var original = await journal.SubmitSharedAsync(actor, replacement.Resolve(job), payload);
         await Assert.That(original).IsEqualTo(pinned);
@@ -117,7 +118,7 @@ public sealed partial class WorkflowCoordinatorTests
         var payload = "same"u8.ToArray();
         var journal = fixture.Effects;
         await using var read = fixture.Database.CreateCommand("SELECT clock_timestamp()");
-        var now = new DateTimeOffset((DateTime)(await read.ExecuteScalarAsync())!);
+        var now = new DateTimeOffset((DateTime)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
         var expired = await journal.SubmitSharedAsync(actor, policy.Resolve(job, latestStart: now), payload);
         var denied = await journal.ClaimSharedAsync(actor, job.Queue, expired.CommandId, TimeSpan.FromMinutes(1));
         await Assert.That(denied.StopReason).IsEqualTo("expired");
