@@ -413,16 +413,39 @@ public class SubQueueEdgeTests
     {
         var defaultSubQueue = new SubQueue<int, int>(comparer: null, index: 0, occupancy: new ulong[1]);
         await Assert.That(defaultSubQueue.BufferCapacityForTest).IsEqualTo(0);
+
         var defaultQueue = new ConcurrentPriorityQueue<int, int>();
-        foreach (var sq in defaultQueue.SubQueuesForTest)
+        int defaultMaterialized = defaultQueue.MaterializedStripeCountForTest;
+        SubQueue<int, int>[] defaultStripes = defaultQueue.SubQueuesForTest;
+        await Assert.That(defaultMaterialized).IsGreaterThanOrEqualTo(4);
+        for (int i = 0; i < defaultStripes.Length; i++)
         {
-            await Assert.That(sq.BufferCapacityForTest).IsEqualTo(8);
+            if (i < defaultMaterialized)
+            {
+                await Assert.That(defaultStripes[i]).IsNotNull();
+                await Assert.That(defaultStripes[i].BufferCapacityForTest).IsEqualTo(8);
+            }
+            else
+            {
+                await Assert.That(defaultStripes[i]).IsNull();
+            }
         }
 
         var bufferedQueue = ConcurrentPriorityQueue<int, int>.Create(new() { BufferCapacity = 16 });
-        foreach (var sq in bufferedQueue.SubQueuesForTest)
+        int bufferedMaterialized = bufferedQueue.MaterializedStripeCountForTest;
+        SubQueue<int, int>[] bufferedStripes = bufferedQueue.SubQueuesForTest;
+        await Assert.That(bufferedMaterialized).IsGreaterThanOrEqualTo(4);
+        for (int i = 0; i < bufferedStripes.Length; i++)
         {
-            await Assert.That(sq.BufferCapacityForTest).IsEqualTo(16);
+            if (i < bufferedMaterialized)
+            {
+                await Assert.That(bufferedStripes[i]).IsNotNull();
+                await Assert.That(bufferedStripes[i].BufferCapacityForTest).IsEqualTo(16);
+            }
+            else
+            {
+                await Assert.That(bufferedStripes[i]).IsNull();
+            }
         }
     }
 

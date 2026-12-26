@@ -350,6 +350,8 @@ public class StickinessTests
         const int totalItems = workerCount * itemsPerWorker;
         var seen = new int[totalItems];
         int remaining = totalItems;
+        int faulted = 0;
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
 
         Task[] tasks = new Task[workerCount];
         for (int w = 0; w < workerCount; w++)
@@ -357,21 +359,38 @@ public class StickinessTests
             int workerId = w;
             tasks[w] = Task.Run(() =>
             {
-                var session = q.CreateSession();
-                int start = workerId * itemsPerWorker;
-                for (int i = 0; i < itemsPerWorker; i++)
+                try
                 {
-                    int id = start + i;
-                    if ((workerId & 1) == 0)
+                    var session = q.CreateSession();
+                    int start = workerId * itemsPerWorker;
+                    for (int i = 0; i < itemsPerWorker; i++)
                     {
-                        session.Enqueue(id, id ^ 0x3FF);
-                    }
-                    else
-                    {
-                        q.Enqueue(id, id ^ 0x3FF);
+                        int id = start + i;
+                        if ((workerId & 1) == 0)
+                        {
+                            session.Enqueue(id, id ^ 0x3FF);
+                        }
+                        else
+                        {
+                            q.Enqueue(id, id ^ 0x3FF);
+                        }
+
+                        if ((i & 1) == 1)
+                        {
+                            bool got = (workerId & 1) == 0
+                                ? session.TryDequeue(out int popped, out _)
+                                : q.TryDequeue(out popped, out _);
+                            if (got)
+                            {
+                                Interlocked.Increment(ref seen[popped]);
+                                Interlocked.Decrement(ref remaining);
+                            }
+                        }
                     }
 
-                    if ((i & 1) == 1)
+                    while (Volatile.Read(ref remaining) > 0
+                        && Volatile.Read(ref faulted) == 0
+                        && !watchdog.IsCancellationRequested)
                     {
                         bool got = (workerId & 1) == 0
                             ? session.TryDequeue(out int popped, out _)
@@ -381,28 +400,22 @@ public class StickinessTests
                             Interlocked.Increment(ref seen[popped]);
                             Interlocked.Decrement(ref remaining);
                         }
+                        else
+                        {
+                            Thread.Yield();
+                        }
                     }
                 }
-
-                while (Volatile.Read(ref remaining) > 0)
+                catch
                 {
-                    bool got = (workerId & 1) == 0
-                        ? session.TryDequeue(out int popped, out _)
-                        : q.TryDequeue(out popped, out _);
-                    if (got)
-                    {
-                        Interlocked.Increment(ref seen[popped]);
-                        Interlocked.Decrement(ref remaining);
-                    }
-                    else
-                    {
-                        Thread.Yield();
-                    }
+                    Volatile.Write(ref faulted, 1);
+                    throw;
                 }
             });
         }
 
-        await Task.WhenAll(tasks);
+        await Task.WhenAll(tasks).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(35)));
+        await Assert.That(watchdog.IsCancellationRequested).IsFalse();
         await Assert.That(q.IsEmpty).IsTrue();
         for (int i = 0; i < totalItems; i++)
         {

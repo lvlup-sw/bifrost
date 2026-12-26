@@ -43,24 +43,20 @@ public static class OntologyServiceCollectionExtensions
         var options = new OntologyOptions();
         configure(options);
 
-        var graphBuilder = new OntologyGraphBuilder().WithOptions(options);
-
-        foreach (var domain in options.Domains)
-        {
-            graphBuilder.AddDomain(domain);
-        }
-
-        graphBuilder.AddWorkflowMetadata(options.WorkflowMetadata);
+        var domains = options.Domains.ToArray();
+        var workflowMetadata = options.WorkflowMetadata.ToArray();
 
         if (options.SourceFactories.Count == 0)
         {
-            var graph = graphBuilder.Build();
+            var graph = CreateGraphBuilder(options, domains, workflowMetadata).Build();
             services.AddSingleton(graph);
         }
         else
         {
             var factories = options.SourceFactories.ToArray();
-            services.AddSingleton(_ => new DeferredOntologyGraphHolder(graphBuilder, factories));
+            services.AddSingleton(_ => new DeferredOntologyGraphHolder(
+                () => CreateGraphBuilder(options, domains, workflowMetadata),
+                factories));
             services.AddSingleton<OntologyGraph>(sp => sp.GetRequiredService<DeferredOntologyGraphHolder>().GetInitializedGraph());
         }
 
@@ -122,13 +118,27 @@ public static class OntologyServiceCollectionExtensions
         return Task.FromResult(services.GetRequiredService<OntologyGraph>());
     }
 
+    private static OntologyGraphBuilder CreateGraphBuilder(
+        OntologyOptions options,
+        DomainOntology[] domains,
+        Extensions.WorkflowMetadataBuilder[] workflowMetadata)
+    {
+        var graphBuilder = new OntologyGraphBuilder().WithOptions(options);
+        foreach (var domain in domains)
+        {
+            graphBuilder.AddDomain(domain);
+        }
+
+        graphBuilder.AddWorkflowMetadata(workflowMetadata);
+        return graphBuilder;
+    }
+
     private sealed class DeferredOntologyGraphHolder(
-        OntologyGraphBuilder templateBuilder,
+        Func<OntologyGraphBuilder> builderFactory,
         Func<IOntologySource>[] sourceFactories) : IDisposable
     {
         private readonly SemaphoreSlim gate = new(1, 1);
         private OntologyGraph? initializedGraph;
-        private bool sourcesAdded;
 
         public OntologyGraph GetInitializedGraph() =>
             Volatile.Read(ref this.initializedGraph)
@@ -151,19 +161,15 @@ public static class OntologyServiceCollectionExtensions
                     return cached;
                 }
 
-                if (!this.sourcesAdded)
+                var builder = builderFactory();
+                var sources = new IOntologySource[sourceFactories.Length];
+                for (var i = 0; i < sourceFactories.Length; i++)
                 {
-                    var sources = new IOntologySource[sourceFactories.Length];
-                    for (var i = 0; i < sourceFactories.Length; i++)
-                    {
-                        sources[i] = sourceFactories[i]();
-                    }
-
-                    templateBuilder.AddSources(sources);
-                    this.sourcesAdded = true;
+                    sources[i] = sourceFactories[i]();
                 }
 
-                var built = await templateBuilder.BuildAsync(cancellationToken);
+                builder.AddSources(sources);
+                var built = await builder.BuildAsync(cancellationToken);
                 Volatile.Write(ref this.initializedGraph, built);
                 return built;
             }
