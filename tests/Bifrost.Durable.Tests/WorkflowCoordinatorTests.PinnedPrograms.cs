@@ -26,6 +26,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// graph of version 1.
     /// </summary>
     /// <remarks>
+    /// The counted data source is separate from the host's pool. Check its schema at startup, as the host does,
+    /// without loading the run. Both the signal probe and the decision must use this source.
     /// The two versions differ after the signal: version 1 goes to its dispatch, version 2 ends the run. A host that took
     /// its current activation in place of the pinned one ends the run, and the test fails. The test reads the committed
     /// checkpoint of the signal, which stays in the store when the host runs the next step at once: version 1 records it at
@@ -73,12 +75,15 @@ public sealed partial class WorkflowCoordinatorTests
             await using var second = await PinnedProgramHostAsync(v2, schema, retained: FixtureActivation(v1, WaitProtocolBinding), retainedService: v1);
             var counted = await CountedCoordinatorAsync(second);
             await using var countedSource = counted.Source;
+            await Assert.That(await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(
+                countedSource.DataSource, CancellationToken.None)).IsTrue();
             long before = countedSource.Exchanges;
             var delivered = await counted.Coordinator.DeliverSignalAsync(run, signal, Json(7), "caller");
             long exchanges = countedSource.Exchanges - before;
 
             await Assert.That(delivered.Status).IsEqualTo(DurableSignalDeliveryStatus.Consumed);
-            await Assert.That(exchanges).IsEqualTo(2L);
+            await Assert.That(exchanges).IsEqualTo(2L).Because(string.Join('\n', countedSource.Log.Skip((int)before)));
+            await Assert.That(countedSource.Count("apply_wait_inputs_v1(")).IsEqualTo(2L);
             await Assert.That(delivered.NextIntent?.Node).IsEqualTo("work");
             var resumed = (await second.ReadRunOrKernelAsync(run))!;
             await Assert.That(resumed.Run.GraphDigest).IsEqualTo(v1.Digest);
