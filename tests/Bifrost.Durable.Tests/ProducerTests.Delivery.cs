@@ -54,7 +54,7 @@ public sealed partial class ProducerTests
         await Assert.That(await receiver.MessageCountAsync(missing)).IsEqualTo(1u);
         await using var audit = source.CreateCommand("SELECT actor || '/' || reason FROM bifrost_producer.release WHERE delivery_id = $1");
         audit.Parameters.AddWithValue(poison);
-        await Assert.That((string)(await audit.ExecuteScalarAsync())!).IsEqualTo("operator/queue restored");
+        await Assert.That((string)((await audit.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo("operator/queue restored");
         await receiver.QueueDeleteAsync(queue);
         await receiver.QueueDeleteAsync(missing);
         await host.StopAsync();
@@ -85,7 +85,7 @@ public sealed partial class ProducerTests
                 await EnqueueAsync(Store(red), "red", queue, replica, "red");
                 await EnqueueAsync(new ProducerStore("blue", blue, typeof(Orders)), "blue", queue, replica, "blue");
             });
-            await api.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(api);
             using var client = new HttpClient { BaseAddress = new Uri(api.Urls.Single()) };
             using var response = await client.PostAsync(new Uri("/orders", UriKind.Relative), null);
             response.EnsureSuccessStatusCode();
@@ -122,16 +122,16 @@ public sealed partial class ProducerTests
     private static async Task<string> StatesAsync(NpgsqlDataSource source)
     {
         await using var read = source.CreateCommand("SELECT string_agg(state, ',' ORDER BY sequence) FROM bifrost_producer.delivery");
-        return (string)(await read.ExecuteScalarAsync())!;
+        return (string)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<long> AttemptsAsync(NpgsqlDataSource source)
     {
         await using var read = source.CreateCommand("SELECT sum(attempts) FROM bifrost_producer.delivery");
-        return (long)(await read.ExecuteScalarAsync())!;
+        return (long)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
-    private static Uri BrokerAddress => new(Environment.GetEnvironmentVariable("BIFROST_RABBITMQ_TEST_URI")!);
+    private static Uri BrokerAddress => new(Environment.GetEnvironmentVariable("BIFROST_RABBITMQ_TEST_URI") ?? throw new InvalidOperationException("Expected non-null value."));
 
     private static Task<IConnection> BrokerAsync() => new ConnectionFactory { Uri = BrokerAddress }.CreateConnectionAsync();
 

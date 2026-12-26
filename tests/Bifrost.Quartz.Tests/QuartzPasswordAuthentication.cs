@@ -24,7 +24,7 @@ internal static class QuartzPasswordAuthentication
         var name = $"bifrost_quartz_pw_{Guid.NewGuid():N}";
         await using var connection = new NpgsqlConnection(bootstrap);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"CREATE DATABASE {name}", connection);
+        await using var command = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
         return new OwnedDatabase(bootstrap, name);
     }

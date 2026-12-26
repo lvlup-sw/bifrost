@@ -24,6 +24,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Sdk.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class BifrostHandlerSdkRemediationTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
@@ -163,7 +164,7 @@ public sealed class BifrostHandlerSdkRemediationTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = item.CurrentNode,
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -227,12 +228,12 @@ public sealed class BifrostHandlerSdkRemediationTests
         await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(
             await resp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(batch.Results.Count).IsEqualTo(3);
 
         var upcastRes = batch.Results.Single(r => r.ItemId == "item-upcast-v2");
         await Assert.That(upcastRes.Succeeded).IsTrue();
-        await Assert.That(upcastRes.Continuation!.NextState.SchemaVersion).IsEqualTo(2);
+        await Assert.That((upcastRes.Continuation ?? throw new InvalidOperationException("Expected non-null value.")).NextState.SchemaVersion).IsEqualTo(2);
         await Assert.That(observedAdjustedTargetVersion).IsEqualTo(2);
         JsonElement upcastPayload = upcastRes.Continuation.NextState.Payload is JsonElement upEl
             ? upEl
@@ -325,7 +326,7 @@ public sealed class BifrostHandlerSdkRemediationTests
             registry => registry.AddPortableServiceJson(portableJson));
         workerApp.Services.GetRequiredService<BifrostHandlerSdkOptions>().AdvertiseBaseUri = probeListener.BaseUri;
 
-        await workerApp.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(workerApp);
         try
         {
             var registry = serverApp.App.Services.GetRequiredService<ServerDeploymentRegistry>();
@@ -352,7 +353,7 @@ public sealed class BifrostHandlerSdkRemediationTests
     }
 
     private static string BuildMinimalPortableServiceJson() =>
-        ServiceCompiler.Compile(new ServiceDefinition(
+        (ServiceCompiler.Compile(new ServiceDefinition(
             ServiceKey: "self-reg-svc",
             FormatVersion: ServiceCompiler.FormatVersion,
             Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 16, 16, 1, 16)],
@@ -378,7 +379,7 @@ public sealed class BifrostHandlerSdkRemediationTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!.PortableJson;
+        }).Service ?? throw new InvalidOperationException("Expected compiled service.")).PortableJson;
 
     private static StepExecuteRequestV1 BuildStepExecuteRequest(string jobName, SampleInput input) =>
         new()
@@ -424,7 +425,7 @@ public sealed class BifrostHandlerSdkRemediationTests
         });
         var app = builder.Build();
         mapEndpoints(app);
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -441,7 +442,7 @@ public sealed class BifrostHandlerSdkRemediationTests
         builder.Services.AddBifrostHandlerSdk(configureOptions, configureHandlers);
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -460,7 +461,7 @@ public sealed class BifrostHandlerSdkRemediationTests
         });
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -470,7 +471,7 @@ public sealed class BifrostHandlerSdkRemediationTests
         await using (var conn = new NpgsqlConnection(baseConn))
         {
             await conn.OpenAsync();
-            await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+            await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
             await cmd.ExecuteNonQueryAsync();
         }
 

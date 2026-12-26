@@ -30,6 +30,7 @@ internal static class RuntimeObservations
         Save("pacing", frames);
     }
 
+    [Bifrost.Conventions.LockWaitTimingControl]
     internal static async Task CaptureBarrierAsync(
         NpgsqlDataSource source, string tenant, TaskCompletionSource<bool>[] releases, CancellationToken token)
     {
@@ -129,7 +130,7 @@ public sealed partial class PostgresAllocatorTests
         async Task ObserveAsync()
         {
             var status = await InTransactionAsync(connection, tx => PostgresAllocator.ReadCapacityAsync(tx, pool, tenant));
-            frames.Add([(int)status!.Revision, status.Ceiling, (int)status.Allocated, (int)status.Waiting]);
+            frames.Add([(int)(status ?? throw new InvalidOperationException("Expected non-null value.")).Revision, status.Ceiling, (int)status.Allocated, (int)status.Waiting]);
         }
 
         var limits = Policy(1, 2);
@@ -149,7 +150,7 @@ public sealed partial class PostgresAllocatorTests
             });
 
             Task<bool> ResizeAsync() => InTransactionAsync(connection,
-                tx => PostgresAllocator.TryChangeCapacityAsync(tx, pool, limits.Capacity!.Revision, next));
+                tx => PostgresAllocator.TryChangeCapacityAsync(tx, pool, (limits.Capacity ?? throw new InvalidOperationException("Expected non-null value.")).Revision, next));
             await Assert.That(await ResizeAsync()).IsFalse();
             await ObserveAsync();
             for (int remaining = 3; remaining > 0;)
@@ -158,7 +159,7 @@ public sealed partial class PostgresAllocatorTests
                 await Assert.That(grants.Count).IsGreaterThan(0);
                 await Assert.That(await ResizeAsync()).IsFalse();
                 await ObserveAsync();
-                var done = grants.Select(g => new AllocationCompletionItem(tenant, g.WorkId, g.Lease!.LeaseId, Success)).ToArray();
+                var done = grants.Select(g => new AllocationCompletionItem(tenant, g.WorkId, (g.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success)).ToArray();
                 await InTransactionAsync(connection, tx => this.allocator.CompleteBatchAsync(tx, done));
                 remaining -= grants.Count;
                 await ObserveAsync();
@@ -194,13 +195,13 @@ public sealed partial class PostgresAllocatorTests
         for (int i = 0; i < 9; i++)
         {
             var grant = await InTransactionAsync(connection, tx => this.allocator.GrantNextWorkflowAsync(tx, pool, limits, AuthorizeNative, default));
-            var receipt = grant.Result.Receipt!;
-            string tenant = grant.Address!.Tenant;
+            var receipt = grant.Result.Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+            string tenant = (grant.Address ?? throw new InvalidOperationException("Expected non-null value.")).Tenant;
             int active = await OccupiedAsync(connection, pool);
             await InTransactionAsync(connection, async tx =>
             {
                 var lease = await this.allocator.ClaimAsync(tx, tenant, receipt.WorkId, TimeSpan.FromMinutes(1));
-                return await this.allocator.CompleteAsync(tx, tenant, receipt.WorkId, lease!.LeaseId, Success);
+                return await this.allocator.CompleteAsync(tx, tenant, receipt.WorkId, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success);
             });
             turns.Add([Array.IndexOf(tenants, tenant), active, await OccupiedAsync(connection, pool)]);
         }

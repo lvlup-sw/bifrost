@@ -22,6 +22,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
@@ -407,7 +408,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             })))
         {
             await Assert.That(failJobResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
-            faultId = JsonSerializer.Deserialize<ServerJobStatusReceipt>(await failJobResp.Content.ReadAsStringAsync(), WireOptions)!.InvocationId;
+            faultId = (JsonSerializer.Deserialize<ServerJobStatusReceipt>(await failJobResp.Content.ReadAsStringAsync(), WireOptions) ?? throw new InvalidOperationException("Expected non-null value.")).InvocationId;
         }
 
         using var retryTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -419,12 +420,12 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             statusResponse.EnsureSuccessStatusCode();
             receipt = JsonSerializer.Deserialize<ServerJobStatusReceipt>(
                 await statusResponse.Content.ReadAsStringAsync(retryTimeout.Token),
-                WireOptions)!;
+                WireOptions) ?? throw new InvalidOperationException("Expected non-null value.");
         }
         while (receipt.Status is "Running" or "Pending");
 
         await Assert.That(receipt.Status).IsEqualTo("Succeeded");
-        await Assert.That(((JsonElement)receipt.Result!).GetInt32()).IsEqualTo(0);
+        await Assert.That(((JsonElement)(receipt.Result ?? throw new InvalidOperationException("Expected non-null value."))).GetInt32()).IsEqualTo(0);
         await Assert.That(Volatile.Read(ref faultAttempts)).IsEqualTo(2);
         long abortedBeforePause = executor.AbortedSessionCount;
 
@@ -572,7 +573,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 
         await WaitDispatcherCompletedAsync(dispatcher, 96);
         await using var count = new NpgsqlCommand("SELECT count(*) FROM legacy_writes", conn);
-        await Assert.That((long)(await count.ExecuteScalarAsync())!).IsEqualTo(0);
+        await Assert.That((long)((await count.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0);
         await Assert.That(Volatile.Read(ref maxObservedPerKey)).IsLessThanOrEqualTo(4);
         await Assert.That(executor.ReusedSessionExecutionCount).IsGreaterThan(0);
     }
@@ -620,7 +621,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         JsonElement el = envelope.Payload is JsonElement existing
             ? existing
             : JsonSerializer.SerializeToElement(envelope.Payload, WireOptions);
-        var state = JsonSerializer.Deserialize<FlowState>(el.GetRawText(), WireOptions)!;
+        var state = JsonSerializer.Deserialize<FlowState>(el.GetRawText(), WireOptions) ?? throw new InvalidOperationException("Expected non-null value.");
         return state.CompletedSteps;
     }
 
@@ -676,7 +677,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
         });
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -734,7 +735,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -816,7 +817,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
                                 Continuation = new SpeculativeContinuationV1
                                 {
                                     ExpectedRunRevision = 0,
-                                    NextState = item.CurrentState!,
+                                    NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                     NextNode = "step1",
                                     LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                     NextDispatch = new StagedDispatchIntentV1
@@ -858,7 +859,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
                                 JsonElement currentPayload = cont.CurrentState.Payload is JsonElement el
                                     ? el
                                     : JsonSerializer.SerializeToElement(cont.CurrentState.Payload, WireOptions);
-                                var current = JsonSerializer.Deserialize<FlowState>(currentPayload.GetRawText(), WireOptions)!;
+                                var current = JsonSerializer.Deserialize<FlowState>(currentPayload.GetRawText(), WireOptions) ?? throw new InvalidOperationException("Expected non-null value.");
                                 var nextEnvelope = MakeFlowEnvelope(
                                     current.RunIndex,
                                     current.CompletedSteps + 1,
@@ -906,12 +907,12 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             });
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
     private static string BuildPortableServiceJson() =>
-        ServiceCompiler.Compile(new ServiceDefinition(
+        (ServiceCompiler.Compile(new ServiceDefinition(
             ServiceKey: "test-fused-svc",
             FormatVersion: ServiceCompiler.FormatVersion,
             Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 32, 32, 1, 32)],
@@ -947,7 +948,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!.PortableJson;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson;
 
     private sealed record FlowState(int RunIndex, int CompletedSteps);
 
@@ -1003,7 +1004,7 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

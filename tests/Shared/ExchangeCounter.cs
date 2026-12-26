@@ -20,12 +20,21 @@ namespace Bifrost.Tests.Shared;
 internal sealed class ExchangeCounter : ILoggerProvider
 {
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> completed = new();
+    private readonly RunScopedExchangeCounter scoped = new();
     private long exchanges;
     private int muted;
     private Action<string>? afterExchange;
 
     /// <summary>Gets the number of exchanges that were completed on the data sources of this counter.</summary>
     public long Exchanges => Interlocked.Read(ref this.exchanges);
+
+    /// <summary>Gets the async-flow run-scoped exchange counter preventing background sweeper noise in count gates.</summary>
+    public RunScopedExchangeCounter Scoped => this.scoped;
+
+    /// <summary>Enters a logical run-scoped counting window on the current async flow.</summary>
+    /// <param name="scopeId">The unique scope identifier.</param>
+    /// <returns>A disposable scope handle.</returns>
+    public RunScopedExchangeCounter.ScopeHandle EnterRunScope(string scopeId) => this.scoped.EnterScope(scopeId);
 
     /// <summary>
     /// Stops the counting until the returned scope is disposed. A case uses it for the exchanges of a competing session, which
@@ -167,6 +176,7 @@ internal sealed class ExchangeCounter : ILoggerProvider
             if (Volatile.Read(ref owner.muted) == 0 && text.Contains("execution completed", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref owner.exchanges);
+                owner.scoped.RecordExchange();
                 owner.completed.Enqueue(text);
                 Volatile.Read(ref owner.afterExchange)?.Invoke(text);
             }

@@ -7,6 +7,7 @@ namespace Bifrost.Durable.Tests;
 
 // Count request/response turns on each connection without inspecting the contents of the stream.
 // A single request can span multiple TCP reads. Only the first after a server reply starts a new turn.
+[Bifrost.Conventions.LockWaitTimingControl]
 internal sealed class DatabaseRoundTrips : IAsyncDisposable
 {
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);

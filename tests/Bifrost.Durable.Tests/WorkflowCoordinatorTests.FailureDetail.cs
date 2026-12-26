@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 runner.VerifyAuthority = host.Supervisor.VerifyLaunchAuthorityAsync;
                 var claim = await StartSupervisedAsync(host);
-                id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+                id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
                 runner.FailWith(id, RunCustomAction(id), true);
                 await Assert.That((await host.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
             }
@@ -47,6 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [Property("Consumer", "199")]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task FailureCodeCrossesBoundaries()
     {
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
@@ -57,9 +58,9 @@ public sealed partial class WorkflowCoordinatorTests
             service: Compile(supervisedRetry: true, retryDelay: TimeSpan.FromMilliseconds(100)));
         runner.VerifyAuthority = host.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(host);
-        var id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         var before = await host.ReadSupervisorLaunchAsync(id);
-        await Assert.That(before.Deserialize<WorkflowSupervisorLaunch>()!.Failure).IsNull();
+        await Assert.That((before.Deserialize<WorkflowSupervisorLaunch>() ?? throw new InvalidOperationException("Expected non-null value.")).Failure).IsNull();
         await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(WorkerFailure.Capture(id, new IOException(), "bad/code")));
         var failure = RunCustomAction(id);
         await Assert.That(WorkerFailure.Validate(failure with { Code = "bad/code" }, id)).IsNull();
@@ -72,11 +73,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await host.ReadSupervisorLaunchAsync(id)).GetProperty("Failure").GetProperty("Code").GetString())
             .IsEqualTo(detail.Code);
         await Task.Delay(200);
-        var retry = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
-        await Assert.That(runner.RequestFor(retry).PreviousFailure!.Code).IsEqualTo(detail.Code);
+        var retry = (await host.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That((runner.RequestFor(retry).PreviousFailure ?? throw new InvalidOperationException("Expected non-null value.")).Code).IsEqualTo(detail.Code);
         runner.FailWith(retry, RunCustomAction(retry) with { Code = "UNKNOWN_CODE" }, true);
         await host.Supervisor.AdvanceAsync(claim);
-        var denied = (await host.ReadSupervisorLaunchAsync(retry)).Deserialize<WorkflowSupervisorLaunch>()!;
+        var denied = (await host.ReadSupervisorLaunchAsync(retry)).Deserialize<WorkflowSupervisorLaunch>() ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(denied.Failure).IsNotNull();
         await Assert.That(denied.Failure!.Code).IsNull();
         await Assert.That((await ReadFailureDetailAsync(host, retry)).Code).IsNull();
@@ -84,6 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [Property("Consumer", "201")]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task RetryReceivesPriorFailure()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -95,7 +97,7 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new() { Pool = 4, PerTenant = 4 });
         runner.VerifyAuthority = host.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(host, token: token);
-        var id = (await host.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
+        var id = (await host.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(runner.RequestFor(id).PreviousFailure).IsNull();
         runner.FailWith(id, RunCustomAction(id), false);
         await host.Supervisor.AdvanceAsync(claim, token);
@@ -103,7 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
         var peer = host.NewSupervisor(runner, limits);
         runner.VerifyAuthority = peer.VerifyLaunchAuthorityAsync;
         await Task.Delay(200, token);
-        var lease = (await peer.ClaimAsync(claim.Address, claim.WorkId, token))!;
+        var lease = (await peer.ClaimAsync(claim.Address, claim.WorkId, token)) ?? throw new InvalidOperationException("Expected non-null value.");
         var retry = (await peer.AdvanceAsync(lease, token)).LaunchId!.Value;
         await Assert.That(retry).IsNotEqualTo(id);
         await Assert.That(runner.RequestFor(retry).PreviousFailure!.LaunchId).IsEqualTo(id);
@@ -133,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var host = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
         runner.VerifyAuthority = host.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(host);
-        var id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var id = (await host.Supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         var start = new ProcessStartInfo("dotnet")
         {
             UseShellExecute = false,
@@ -145,14 +147,14 @@ public sealed partial class WorkflowCoordinatorTests
             },
             Environment = { [variable] = id.ToString("D") },
         };
-        using var childProcess = Process.Start(start)!;
+        using var childProcess = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var text = await childProcess.StandardOutput.ReadToEndAsync(timeout.Token);
         await childProcess.WaitForExitAsync(timeout.Token);
         await Assert.That(childProcess.ExitCode).IsZero();
         var prefix = $"DIAGNOSTIC={id:D}:";
         var line = text.Split('\n').Single(x => x.StartsWith(prefix, StringComparison.Ordinal));
-        runner.FailWith(id, JsonSerializer.Deserialize<WorkerFailure>(line[prefix.Length..])!, true);
+        runner.FailWith(id, JsonSerializer.Deserialize<WorkerFailure>(line[prefix.Length..]) ?? throw new InvalidOperationException("Expected non-null value."), true);
         await host.Supervisor.AdvanceAsync(claim);
         var detail = await ReadFailureDetailAsync(host, id);
         await Assert.That(detail.Truncated).IsTrue();

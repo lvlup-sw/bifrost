@@ -66,8 +66,8 @@ public sealed partial class WorkflowCoordinatorTests
         var other = Dedicated() with { Tenant = "foreign" };
         var active = await EnqueueAsync(fixture, other);
         var claim = await StartSupervisedAsync(fixture, token: token);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
-        var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
+        var run = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Run;
         var id = WorkflowRunDocument.Key(run);
         Guid incident = default;
         await ProducerTests.InterruptRouteAsync(async () =>
@@ -81,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
             var identity = new TaskLogIdentity(id, claim.WorkId, launch, "main", "send", 1, "worker");
             await Assert.That(await log.AppendAsync(identity, 0, $"incident={key} secret-marker", true, token)).IsTrue();
         });
-        var seed = (await fixture.ReadRunAsync(run))!;
+        var seed = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         var foreign = (await SeedRunsAsync(fixture, fixture.Database, index, seed with { Run = run with { Tenant = "foreign" } }, 1)).Single();
         Guid revoked = Guid.Empty;
         var queue = Dedicated(false) with
@@ -137,7 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
             """);
         start.ArgumentList.Add(url + "/bifrost/v1/operations/queue");
         start.ArgumentList.Add(JsonSerializer.Serialize(confirm));
-        using var child = Process.Start(start)!;
+        using var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await Assert.That(await child.StandardOutput.ReadLineAsync(token)).IsEqualTo("2");
@@ -180,14 +180,14 @@ public sealed partial class WorkflowCoordinatorTests
             await using var apply = new NpgsqlCommand("INSERT INTO downstream VALUES ($1)", effects, tx);
             apply.Parameters.AddWithValue(businessKey);
             await apply.ExecuteNonQueryAsync(token);
-            var completed = await allocator.CompleteAsync(tx, queue.Tenant, successor, lease!.LeaseId,
+            var completed = await allocator.CompleteAsync(tx, queue.Tenant, successor, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId,
                 new(AllocationOutcomeKind.Succeeded, "{}"), token);
             await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
             await tx.CommitAsync(token);
         }
 
         await using var count = new NpgsqlCommand("SELECT count(*) FROM downstream", effects);
-        await Assert.That((long)(await count.ExecuteScalarAsync(token))!).IsEqualTo(100L);
+        await Assert.That((long)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(100L);
         await Assert.That((await client.ManageQueueAsync(CommandFor(queue))).Total).IsEqualTo(2);
         await VerifyMcpViewAsync(peer.Urls.Single(), id, foreign.Id, 1, token);
     }

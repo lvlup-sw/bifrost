@@ -25,9 +25,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var database = "archive_" + Guid.NewGuid().ToString("N");
         var schema = portable ? "bifrost_v3_archive" : "bifrost_durable";
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await using (var create = admin.CreateCommand($"""CREATE DATABASE "{database}" """))
+        await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database)))
         {
             await create.ExecuteNonQueryAsync();
         }
@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
             var access = new ArchiveFixtureAccess();
             await using var app = CreateArchiveHost(readOnly, schema, keys, access);
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             using var firstHttp = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             firstHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
             var firstClient = new BifrostClient(firstHttp);
@@ -52,13 +52,13 @@ public sealed partial class WorkflowCoordinatorTests
             await CheckNativeAndArchiveAsync(firstHttp, firstClient, work);
             var begin = DateTimeOffset.UtcNow.AddHours(-1);
             var query = new ArchivedWorkSearchV1(1, schema, "tenant-test", work.Pool, begin, begin.AddHours(2), 1, JobType: "invoice");
-            var page = (await firstClient.SearchArchivedWorkAsync(query))!;
+            var page = (await firstClient.SearchArchivedWorkAsync(query)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(page.Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
             await Assert.That(page.Cursor).IsNotNull();
             var nextQuery = query with { Cursor = page.Cursor };
             await app.StopAsync();
             await using var restart = CreateArchiveHost(readOnly, schema, keys, access);
-            await restart.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(restart);
             using var http = new HttpClient { BaseAddress = new Uri(restart.Urls.Single()) };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
             var client = new BifrostClient(http);
@@ -71,14 +71,14 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.ThrowsAsync<HttpRequestException>(() => client.SearchArchivedWorkAsync(nextQuery with { State = 0 }));
             var acceptedAt = page.Items[0].AcceptedAt;
             var exact = query with { AcceptedFrom = acceptedAt, AcceptedBefore = acceptedAt.AddTicks(1) };
-            await Assert.That((await client.SearchArchivedWorkAsync(exact))!.Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
-            await Assert.That((await client.SearchArchivedWorkAsync(query with { WorkClass = 1 }))!.Items).IsEmpty();
+            await Assert.That(((await client.SearchArchivedWorkAsync(exact)) ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
+            await Assert.That(((await client.SearchArchivedWorkAsync(query with { WorkClass = 1 })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
 
             var first = await client.ReadArchivedHistoryAsync("tenant-test", work, limit: 1);
-            await Assert.That(first!.RerunUnavailableReason).Contains("verified native work receipt");
+            await Assert.That((first ?? throw new InvalidOperationException("Expected non-null value.")).RerunUnavailableReason).Contains("verified native work receipt");
             await Assert.That(first.Events.Single().Revision).IsEqualTo(1L);
             var next = await client.ReadArchivedHistoryAsync("tenant-test", work, first.Events[0].Revision);
-            var entry = next!.Events.Single();
+            var entry = (next ?? throw new InvalidOperationException("Expected non-null value.")).Events.Single();
             await Assert.That(entry.Revision).IsEqualTo(2L);
             await Assert.That(next.WorkRevision).IsEqualTo(2L);
             await Assert.That(entry.ActionId).IsEqualTo(actionId.ToString("D"));
@@ -92,10 +92,10 @@ public sealed partial class WorkflowCoordinatorTests
                     "reviewer", "stop-proof"));
             }
 
-            await Assert.That((await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 2))!.Events).IsEmpty();
+            await Assert.That(((await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 2)) ?? throw new InvalidOperationException("Expected non-null value.")).Events).IsEmpty();
             await Assert.That(entry.External?.StopEvidence).IsEqualTo(portable ? "stop-proof" : null);
             var audit = await client.ReadArchivedActionAsync("tenant-test", work, actionId);
-            await Assert.That(audit!.Actor).IsEqualTo("original-actor");
+            await Assert.That((audit ?? throw new InvalidOperationException("Expected non-null value.")).Actor).IsEqualTo("original-actor");
             await Assert.That(audit.Evidence).IsEqualTo("held-receipt");
             await Assert.That(audit.ResultingRevision).IsEqualTo(entry.Revision);
             await Assert.That(await client.ReadArchivedActionAsync("tenant-test", work, Guid.NewGuid())).IsNull();
@@ -105,11 +105,11 @@ public sealed partial class WorkflowCoordinatorTests
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
             await Assert.That(await client.SearchArchivedWorkAsync(query)).IsNull();
             var readWithoutAudit = await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 1);
-            await Assert.That(readWithoutAudit!.Events.Single().External?.StopEvidence).IsNull();
+            await Assert.That((readWithoutAudit ?? throw new InvalidOperationException("Expected non-null value.")).Events.Single().External?.StopEvidence).IsNull();
             await Assert.That(await client.ReadArchivedActionAsync("tenant-test", work, actionId)).IsNull();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-tenant-fixture");
             await Assert.That(await client.ReadArchivedHistoryAsync("tenant-other", work)).IsNull();
-            await Assert.That((await client.SearchArchivedWorkAsync(query with { Tenant = "tenant-other" }))!.Items).IsEmpty();
+            await Assert.That(((await client.SearchArchivedWorkAsync(query with { Tenant = "tenant-other" })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
             await Assert.That(await client.SearchArchivedWorkAsync(query)).IsNull();
 
             await using var expire = source.CreateCommand($"""
@@ -119,7 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
             await expire.ExecuteNonQueryAsync();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
             var expired = await client.ReadArchivedHistoryAsync("tenant-test", work);
-            await Assert.That(expired!.HistoryExpired).IsTrue();
+            await Assert.That((expired ?? throw new InvalidOperationException("Expected non-null value.")).HistoryExpired).IsTrue();
             await Assert.That(expired.Events).IsEmpty();
         }
         finally
@@ -165,7 +165,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task SeedArchiveAsync(NpgsqlDataSource source, RetainedBifrostWork work, Guid actionId, bool portable)
     {
-        using var stream = typeof(WorkflowCoordinatorTests).Assembly.GetManifestResourceStream(portable ? "Archive.Portable.sql" : "Archive.Legacy.sql")!;
+        using var stream = typeof(WorkflowCoordinatorTests).Assembly.GetManifestResourceStream(portable ? "Archive.Portable.sql" : "Archive.Legacy.sql") ?? throw new InvalidOperationException("Expected non-null value.");
         using var reader = new StreamReader(stream);
         var sql = await reader.ReadToEndAsync();
         string schema = work.SourceSchema;

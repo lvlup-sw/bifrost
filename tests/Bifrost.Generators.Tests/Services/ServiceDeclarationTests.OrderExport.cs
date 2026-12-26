@@ -32,10 +32,10 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(flow.SelectLoop("page-orders", 5, _ => throw new InvalidOperationException()).Target).IsEqualTo("preview-policy");
             await Assert.That(flow.SelectBranch("preview-policy", _ => true).Target).IsEqualTo("preview");
             await Assert.That(flow.SelectBranch("preview-policy", _ => false).Target).IsEqualTo("write");
-            await Assert.That(flow.FindEdge("preview-approval", EdgeKind.Approved)!.Target).IsEqualTo("write");
-            await Assert.That(flow.FindEdge("preview-approval", EdgeKind.Rejected)!.Target).IsEqualTo("closed");
+            await Assert.That((flow.FindEdge("preview-approval", EdgeKind.Approved) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsEqualTo("write");
+            await Assert.That((flow.FindEdge("preview-approval", EdgeKind.Rejected) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsEqualTo("closed");
             var visit = new CompensationContext("visit", "effect");
-            await Assert.That(flow.FindCompensation("preview", visit)!.Function!.Id).IsEqualTo("orders.export.release-preview");
+            await Assert.That(((flow.FindCompensation("preview", visit) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo("orders.export.release-preview");
             await Assert.That(flow.FindCompensation("write", visit)).IsNull();
             await Assert.That(graph.Transitions.Single(t => t.Key.Name == "group-orders").Entry).IsEqualTo("grouping-done");
             await Assert.That(graph.Graph.Schedules.Single().Job).IsEqualTo(new VersionedKey("export-orders", 1));
@@ -53,8 +53,8 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
         }
 
-        var reference = ServiceCompiler.CompileJson(json).Service!;
-        var routeGraph = ServiceCompiler.CompileJson(PortableJson(routes)).Service!;
+        var reference = ServiceCompiler.CompileJson(json).Service ?? throw new InvalidOperationException("Expected non-null value.");
+        var routeGraph = ServiceCompiler.CompileJson(PortableJson(routes)).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(routeGraph.PortableJson).IsEqualTo(reference.PortableJson);
         await Assert.That(routeGraph.Digest).IsEqualTo(reference.Digest);
         await Assert.That(RoleArtifact(routes)).IsEqualTo(RoleArtifact(imported));
@@ -62,13 +62,15 @@ public sealed partial class ServiceDeclarationTests
         {
             var constants = CSharpSyntaxTree.ParseText(RoleArtifact(imported)).GetRoot().DescendantNodes()
                 .OfType<VariableDeclaratorSyntax>().Where(v => v.Initializer?.Value is LiteralExpressionSyntax)
-                .ToDictionary(v => v.Identifier.Text, v => v.Initializer!.Value.GetFirstToken().ValueText, StringComparer.Ordinal);
+                .ToDictionary(v => v.Identifier.Text, v => (v.Initializer ?? throw new InvalidOperationException("Expected non-null value.")).Value.GetFirstToken().ValueText, StringComparer.Ordinal);
             await Assert.That(constants["Role"]).IsEqualTo(role);
             await Assert.That(constants["GraphDigest"]).IsEqualTo(reference.Digest);
             var hashFields = new[] { "RoleManifestJson", "RequirementsJson", "JobCatalogJson" };
             await Assert.That(expectedHashes.Length).IsEqualTo(hashFields.Length);
-            foreach (var (field, expected) in hashFields.Zip(expectedHashes))
+            for (int index = 0; index < hashFields.Length; index++)
             {
+                var field = hashFields[index];
+                var expected = expectedHashes[index];
                 var hash = SHA256.HashData(Encoding.UTF8.GetBytes(constants[field]));
                 await Assert.That(Convert.ToHexStringLower(hash)).IsEqualTo(expected).Because(field);
             }
@@ -88,7 +90,7 @@ public sealed partial class ServiceDeclarationTests
             .Replace("LoadWindow", "ReadRange", StringComparison.Ordinal);
         var result = Run(moved);
         await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
-        await Assert.That(ServiceCompiler.CompileJson(PortableJson(result)).Service!.Digest).IsEqualTo(OrderExportDigest);
+        await Assert.That((ServiceCompiler.CompileJson(PortableJson(result)).Service ?? throw new InvalidOperationException("Expected non-null value.")).Digest).IsEqualTo(OrderExportDigest);
     }
 
     [Test]
@@ -101,7 +103,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(source).Contains(before);
         var result = Run(source.Replace(before, after, StringComparison.Ordinal));
         await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
-        await Assert.That(ServiceCompiler.CompileJson(PortableJson(result)).Service!.Digest).IsNotEqualTo(OrderExportDigest);
+        await Assert.That((ServiceCompiler.CompileJson(PortableJson(result)).Service ?? throw new InvalidOperationException("Expected non-null value.")).Digest).IsNotEqualTo(OrderExportDigest);
     }
 
     [Test]
@@ -122,8 +124,8 @@ public sealed partial class ServiceDeclarationTests
         var routes = Fixture("OrderExportRoutes.cs.txt").Replace(
             "WaitFor(LoadWindow, LoadColumns)", "WaitFor(LoadWindow, ConsumePage)", StringComparison.Ordinal);
         var json = JsonNode.Parse(Fixture("order-export.service.json"))!;
-        var prepare = json["workflows"]!.AsArray().Single(w => w!["key"]!["name"]!.GetValue<string>() == "prepare-export")!;
-        var join = prepare["nodes"]!.AsArray().Single(n => n!["key"]!.GetValue<string>() == "metadata-ready")!;
+        var prepare = json["workflows"]!.AsArray().Single(w => (w ?? throw new InvalidOperationException("Expected non-null value."))["key"]!["name"]!.GetValue<string>() == "prepare-export") ?? throw new InvalidOperationException("Expected non-null value.");
+        var join = prepare["nodes"]!.AsArray().Single(n => (n ?? throw new InvalidOperationException("Expected non-null value."))["key"]!.GetValue<string>() == "metadata-ready") ?? throw new InvalidOperationException("Expected non-null value.");
         join["joinSources"] = new JsonArray("load-window", "consume-page");
 
         var imported = Run(string.Empty, new TestFile("order-export.service.json", json.ToJsonString()));

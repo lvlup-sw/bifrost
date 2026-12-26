@@ -31,14 +31,6 @@ internal static class EventSchemas
         return doc.RootElement.Clone();
     }
 
-    private static JsonElement Load(string modelName)
-    {
-        var path = ResolveSchemaPath(modelName);
-        var json = File.ReadAllText(path);
-        using var doc = JsonDocument.Parse(json);
-        return doc.RootElement.Clone();
-    }
-
     private static string ResolveSchemaPath(string modelName)
     {
         var path = Path.Combine(SchemaDir, modelName + ".json");
@@ -49,6 +41,22 @@ internal static class EventSchemas
         }
 
         return path;
+    }
+
+    /// <summary>Loads the root element of an emitted schema document synchronously by model name.</summary>
+    /// <param name="modelName">The TypeSpec model/enum name (file name without extension).</param>
+    public static JsonElement Load(string modelName)
+    {
+        var path = Path.Combine(SchemaDir, modelName + ".json");
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException(
+                $"expected emitted schema at {path} (did `tsp compile` run and emit {modelName}?)", path);
+        }
+
+        var json = File.ReadAllText(path);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 
     /// <summary>Returns true if a schema document for the given model name was emitted.</summary>

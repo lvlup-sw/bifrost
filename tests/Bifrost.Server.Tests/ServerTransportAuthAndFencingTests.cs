@@ -89,7 +89,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
                                 Continuation = new SpeculativeContinuationV1
                                 {
                                     ExpectedRunRevision = 0,
-                                    NextState = item.CurrentState!,
+                                    NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                     NextNode = "secure-step",
                                     LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                     NextDispatch = new StagedDispatchIntentV1
@@ -126,7 +126,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
                             JsonSerializer.SerializeToElement(new { memo, completed = true }, WireOptions));
                         ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                         {
-                            ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                            ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                             NextState = doneState,
                             NextNode = null,
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -347,7 +347,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         await Assert.That(settledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
 
         await using var mtlsWorker = await StartMtlsSdkWorkerAsync("mtls-worker-v1", validClientCert);
@@ -399,7 +399,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "step-1",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                 NextDispatch = new StagedDispatchIntentV1
@@ -423,7 +423,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
                     step1EffectScope = ctx.EffectScope;
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
-                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                         NextState = MakeEnvelope("secure.state", 1, JsonSerializer.SerializeToElement(new { v = 2 }, WireOptions)),
                         NextNode = "step-2",
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -447,7 +447,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
                     await releaseStep2.Task.WaitAsync(ct);
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
-                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                         NextState = MakeEnvelope("secure.state", 1, JsonSerializer.SerializeToElement(new { v = 3 }, WireOptions)),
                         NextNode = null,
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -532,7 +532,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
             await Assert.That(attachResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
                 await attachResp.Content.ReadAsStreamAsync(),
-                WireOptions))!;
+                WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         }
         finally
@@ -580,7 +580,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         var canonical = MakeEnvelope("orders.state", 2, statePayload);
         string compactJson = ServerWorkflowRuntime.SerializeStoredStateEnvelope(canonical);
         await Assert.That(compactJson.Contains("\"digest\"", StringComparison.Ordinal)).IsFalse();
-        var restoredCanonical = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(compactJson)!;
+        var restoredCanonical = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(compactJson) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(restoredCanonical.Digest).IsEqualTo(canonical.Digest);
         await Assert.That(restoredCanonical.SchemaId).IsEqualTo("orders.state");
         await Assert.That(restoredCanonical.SchemaVersion).IsEqualTo(2);
@@ -589,7 +589,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         var customEnvelope = canonical with { Digest = customDigest };
         string fullJson = ServerWorkflowRuntime.SerializeStoredStateEnvelope(customEnvelope);
         await Assert.That(fullJson.Contains(customDigest, StringComparison.Ordinal)).IsTrue();
-        var restoredCustom = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(fullJson)!;
+        var restoredCustom = ServerWorkflowRuntime.DeserializeStoredStateEnvelope(fullJson) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(restoredCustom.Digest).IsEqualTo(customDigest);
     }
 
@@ -632,7 +632,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
     private static StateEnvelopeV1 MakeEnvelope(string schemaId, int version, JsonElement payload) =>
         new()
@@ -720,7 +720,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
             configure);
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -755,7 +755,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
             _ => { });
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()), serverCertCopy);
     }
 
@@ -798,7 +798,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
         app.UseAuthorization();
         app.MapBifrostServer();
         app.MapBifrostInspector("/bifrost");
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -873,7 +873,7 @@ public sealed partial class ServerTransportAuthAndFencingTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

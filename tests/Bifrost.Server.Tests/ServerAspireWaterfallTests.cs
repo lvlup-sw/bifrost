@@ -93,7 +93,7 @@ public sealed class ServerAspireWaterfallTests
             var attachResp = await http.GetAsync("/bifrost/v1/workflows/waterfall-flow/1:attach?scope=wf-trace-1");
             var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
                 await attachResp.Content.ReadAsStreamAsync(),
-                WireOptions))!;
+                WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         }
 
@@ -122,7 +122,7 @@ public sealed class ServerAspireWaterfallTests
     }
 
     private static string BuildPortableServiceJson() =>
-        ServiceCompiler.Compile(new ServiceDefinition(
+        (ServiceCompiler.Compile(new ServiceDefinition(
             ServiceKey: "waterfall-svc",
             FormatVersion: ServiceCompiler.FormatVersion,
             Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 16, 16, 1, 16)],
@@ -148,7 +148,7 @@ public sealed class ServerAspireWaterfallTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!.PortableJson;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson;
 
     private static StateEnvelopeV1 MakeEnvelope(string schemaId, int version, JsonElement payload) =>
         new()
@@ -197,7 +197,7 @@ public sealed class ServerAspireWaterfallTests
         });
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -230,7 +230,7 @@ public sealed class ServerAspireWaterfallTests
                                     Continuation = new SpeculativeContinuationV1
                                     {
                                         ExpectedRunRevision = 0,
-                                        NextState = item.CurrentState!,
+                                        NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                         NextNode = "charge",
                                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                         NextDispatch = new StagedDispatchIntentV1
@@ -260,7 +260,7 @@ public sealed class ServerAspireWaterfallTests
                             var doneState = MakeEnvelope("wf.state", 1, JsonSerializer.SerializeToElement(new { memo, receipt }, WireOptions));
                             ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                             {
-                                ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                                ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                                 NextState = doneState,
                                 NextNode = null,
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -270,7 +270,7 @@ public sealed class ServerAspireWaterfallTests
                 });
             var app = builder.Build();
             app.MapBifrostHandlerSdk();
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
         finally
@@ -316,7 +316,7 @@ public sealed class ServerAspireWaterfallTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

@@ -407,7 +407,7 @@ public sealed class AgentSessionLeaseLockWaitTests
             string baseConnectionString = LockWaitHarness.RequireConnectionString();
             NpgsqlConnectionStringBuilder admin = new(baseConnectionString) { Database = "postgres", Pooling = false };
             string databaseName = "agent_lease_" + Guid.NewGuid().ToString("N");
-            await ExecuteAsync(admin.ConnectionString, $"CREATE DATABASE \"{databaseName}\"");
+            await ExecuteAsync(admin.ConnectionString, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
             string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName, Pooling = false }.ConnectionString;
             LockWaitWorkloadRole? role = null;
             NpgsqlDataSource? workloadSource = null;

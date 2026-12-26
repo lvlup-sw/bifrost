@@ -25,6 +25,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class CrossDomainRelayAndEpochRoutingTests
 {
     private static readonly JsonSerializerOptions WireJson = new(ContractsJson.Options)
@@ -283,7 +284,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
             app = builder.Build();
             app.MapBifrostServer();
-            await app.StartAsync(ct);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
 
             string baseUrl = app.Urls.First();
             using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true };
@@ -344,7 +345,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             await Assert.That(unauthInvResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
 
             var relayClient = app.Services.GetRequiredService<CrossDomainHttpRelayClient>();
-            var (invStatus, _) = await relayClient.RelayInvocationAsync(client.BaseAddress!, invDto, maxAttempts: 1, ct);
+            var (invStatus, _) = await relayClient.RelayInvocationAsync(client.BaseAddress ?? throw new InvalidOperationException("Expected non-null value."), invDto, maxAttempts: 1, ct);
             await Assert.That(invStatus).IsEqualTo(HttpStatusCode.OK);
 
             var replyDto = await CrossDomainRelayAndEpochRouting.CompleteCrossDomainInvocationAsync(
@@ -355,7 +356,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             using HttpResponseMessage unauthReplyResp = await client.PostAsJsonAsync(CrossDomainRelayAndEpochRouting.RepliesRoute, replyDto, ct);
             await Assert.That(unauthReplyResp.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
 
-            var (replyStatus, _) = await relayClient.RelayReplyAsync(client.BaseAddress!, replyDto, maxAttempts: 1, ct);
+            var (replyStatus, _) = await relayClient.RelayReplyAsync(client.BaseAddress ?? throw new InvalidOperationException("Expected non-null value."), replyDto, maxAttempts: 1, ct);
             await Assert.That(replyStatus).IsEqualTo(HttpStatusCode.OK);
 
             byte[] derivedEscrowKey = System.Security.Cryptography.HMACSHA256.HashData(sharedKey, "bifrost-escrow-auth-v1"u8);
@@ -705,7 +706,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         try
         {
             app.MapBifrostServer();
-            await app.StartAsync(ct);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
             return app;
         }
         catch
@@ -717,7 +718,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
 
     private static async Task<WebApplication> StartTwoStepWorkerAsync(Uri serverBaseUri, CancellationToken ct)
     {
-        string portableJson = ServiceCompiler.Compile(new ServiceDefinition(
+        string portableJson = (ServiceCompiler.Compile(new ServiceDefinition(
             ServiceKey: "test-xdom-svc",
             FormatVersion: ServiceCompiler.FormatVersion,
             Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 8, 8, 1, 8)],
@@ -748,7 +749,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!.PortableJson;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson;
 
         string deadlineUtc = DateTimeOffset.UtcNow.AddHours(1).ToString("O", CultureInfo.InvariantCulture);
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
@@ -793,7 +794,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                             JsonElement currentPayload = cont.CurrentState.Payload is JsonElement el
                                 ? el
                                 : JsonSerializer.SerializeToElement(cont.CurrentState.Payload, WireJson);
-                            XdomFlowState current = JsonSerializer.Deserialize<XdomFlowState>(currentPayload.GetRawText(), WireJson)!;
+                            XdomFlowState current = JsonSerializer.Deserialize<XdomFlowState>(currentPayload.GetRawText(), WireJson) ?? throw new InvalidOperationException("Expected non-null value.");
                             StateEnvelopeV1 nextEnv = MakeXdomEnvelope(current.OrderId, current.CompletedSteps + 1);
                             string? nextNode = string.Equals(cont.CurrentNode, "step1", StringComparison.Ordinal) ? "step2" : null;
                             StagedDispatchIntentV1? nextDispatch = nextNode is null
@@ -824,7 +825,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
         try
         {
             app.MapBifrostHandlerSdk();
-            await app.StartAsync(ct);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
             return app;
         }
         catch
@@ -904,7 +905,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             app.UseBucketEpochRouting(controlDb, localCellId, cellEndpoints);
             app.MapCrossDomainRelayEndpoints(workflowDb, authSigningKey);
             app.MapGet("/bucket-probe", () => Results.Ok(new { cell = localCellId }));
-            await app.StartAsync(ct);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
             return app;
         }
         catch
@@ -918,7 +919,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
     {
         await using var admin = new NpgsqlConnection(baseConn);
         await admin.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+        await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

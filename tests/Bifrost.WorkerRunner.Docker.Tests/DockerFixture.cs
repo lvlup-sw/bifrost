@@ -84,7 +84,7 @@ internal static class DockerFixture
             start.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(start)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start)!;
         string output = process.StandardOutput.ReadToEnd();
         string error = process.StandardError.ReadToEnd();
         process.WaitForExit();

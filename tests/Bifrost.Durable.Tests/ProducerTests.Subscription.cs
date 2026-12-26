@@ -9,6 +9,7 @@ using RabbitMQ.Client;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ProducerTests
 {
     private static readonly TimeSpan StallWindow = TimeSpan.FromMilliseconds(400);
@@ -151,7 +152,7 @@ public sealed partial class ProducerTests
         const string database = "BIFROST_RECEIVER_DB";
         if (Environment.GetEnvironmentVariable(variable) is { } childQueue)
         {
-            await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(database)!);
+            await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(database) ?? throw new InvalidOperationException("Expected non-null value."));
             var child = new DeliverySubscription(BrokerAddress, childQueue, new(db, "red", true), StallWindow)
             {
                 BeforeAck = _ => Task.Delay(TimeSpan.FromMinutes(1)),
@@ -173,7 +174,7 @@ public sealed partial class ProducerTests
                 },
                 Environment = { [variable] = queue, [database] = source.ConnectionString },
             };
-            using var process = Process.Start(start)!;
+            using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
             try
             {
                 var first = await SendAsync(broker, queue, token);
@@ -255,7 +256,7 @@ public sealed partial class ProducerTests
     private static async Task<int> EffectCountAsync(NpgsqlDataSource source, CancellationToken token)
     {
         await using var count = source.CreateCommand("SELECT count(*)::int FROM effects");
-        return (int)(await count.ExecuteScalarAsync(token))!;
+        return (int)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task UntilAsync(Func<bool> complete, Task run, CancellationToken token)

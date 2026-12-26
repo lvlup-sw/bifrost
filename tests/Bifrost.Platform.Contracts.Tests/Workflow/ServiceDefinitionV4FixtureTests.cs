@@ -312,8 +312,10 @@ public sealed partial class ServiceDefinitionV4FixtureTests
         var entries = ReadEntries();
         await Assert.That(verdicts.Count).IsEqualTo(entries.Count);
 
-        foreach (var (verdict, entry) in verdicts.Zip(entries))
+        for (int index = 0; index < verdicts.Count; index++)
         {
+            var verdict = verdicts[index];
+            var entry = entries[index];
             var name = (string)entry!["name"]!;
             var schemaValid = (bool)entry["schemaValid"]!;
             await Assert.That((string)verdict!["name"]!).IsEqualTo(name);

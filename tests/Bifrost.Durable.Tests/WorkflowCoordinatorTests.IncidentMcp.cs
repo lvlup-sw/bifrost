@@ -29,11 +29,11 @@ public sealed partial class WorkflowCoordinatorTests
         var index = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await index.InstallAsync(token);
         var claim = await StartSupervisedAsync(fixture, token: token);
-        var id = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;
+        var id = (await fixture.Supervisor.AdvanceAsync(claim, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.FailWith(id, RunCustomAction(id), true);
         await fixture.Supervisor.AdvanceAsync(claim, token);
-        var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
-        var seed = (await fixture.ReadRunAsync(run))!;
+        var run = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Run;
+        var seed = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         await SeedRunsAsync(fixture, fixture.Database, index, seed, 22);
         var foreign = (await SeedRunsAsync(fixture, fixture.Database, index, seed with { Run = run with { Tenant = "foreign" } }, 1)).Single();
         await using var host = await OperationsHostAsync(index, run.Tenant);
@@ -43,12 +43,12 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task VerifyMcpViewAsync(string endpoint, Guid runId, Guid foreignId, int expectedCount, CancellationToken token)
     {
         var start = new ProcessStartInfo("dotnet") { RedirectStandardInput = true, RedirectStandardOutput = true };
-        start.ArgumentList.Add(Environment.GetEnvironmentVariable("BIFROST_INCIDENT_MCP")!);
+        start.ArgumentList.Add(Environment.GetEnvironmentVariable("BIFROST_INCIDENT_MCP") ?? throw new InvalidOperationException("Expected non-null value."));
         start.Environment["BIFROST_OPERATIONS_URL"] = endpoint;
         start.Environment["BIFROST_OPERATIONS_TOKEN"] = "diagnostic-test";
         start.Environment.Remove("BIFROST_ALLOCATION_TEST_CONN");
         start.Environment.Remove("BIFROST_RECOVERY_CONTROL_TEST_CONN");
-        using var process = Process.Start(start)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         int sequence = 0;
         try
         {

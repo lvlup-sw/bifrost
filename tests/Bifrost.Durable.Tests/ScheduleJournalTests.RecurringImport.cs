@@ -44,7 +44,7 @@ public sealed partial class ScheduleJournalTests
             await insert.ExecuteNonQueryAsync(token);
         }, token);
         await using var imported = source.CreateCommand("SELECT array_agg(id) FROM imports");
-        await Assert.That((int[])(await imported.ExecuteScalarAsync(token))!).IsEquivalentTo(new[] { orders["red"] });
+        await Assert.That((int[])((await imported.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEquivalentTo(new[] { orders["red"] });
         await WorkflowCoordinatorTests.ImportSupplierAsync(orders, optimized, token);
         foreach (var (tenant, job) in jobs)
         {
@@ -97,14 +97,14 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(await journal.ReconcileDueAsync(service, now, 4)).IsEqualTo(2);
             for (int i = 0; i < 2; ++i)
             {
-                var claim = (await journal.ClaimAsync(service, now, Lease))!;
+                var claim = (await journal.ClaimAsync(service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
                 var tenant = claim.Occurrence.Scope.Tenant;
                 await Assert.That(claim.Occurrence.RuntimeInput).IsEqualTo(JsonSerializer.Serialize(orders[tenant].ToString(CultureInfo.InvariantCulture)));
-                var receipt = (await fixture.Bindings.DeliverAsync(journal, claim, now, Lease))!.Value.Receipt!;
+                var receipt = ((await fixture.Bindings.DeliverAsync(journal, claim, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
                 await using var connection = await source.OpenConnectionAsync(token);
                 await using var tx = await connection.BeginTransactionAsync(token);
                 var lease = await new PostgresAllocator().ClaimAsync(tx, tenant, receipt.WorkId, TimeSpan.FromMinutes(3));
-                jobs.Add(tenant, (claim.Occurrence.Id, receipt.WorkId, lease!.LeaseId));
+                jobs.Add(tenant, (claim.Occurrence.Id, receipt.WorkId, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId));
                 await tx.CommitAsync(token);
             }
         }
@@ -127,6 +127,7 @@ public sealed partial class ScheduleJournalTests
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Bifrost.Conventions.LockWaitTimingControl]
     internal static async Task ImportSupplierAsync(Dictionary<string, int> orders, bool optimized, CancellationToken token)
     {
         await using var fixture = await StartMeteredAsync(new() { MaximumConcurrent = 1, Burst = 3, StartsPerSecond = 1 }, "imports", optimized);
@@ -134,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<OperationCall> WorkerAsync(string tenant)
         {
             var claim = await StartSupervisedAsync(fixture, tenant, token);
-            var request = (await operations.BeginAsync(claim, token)).Launch!.Request;
+            var request = ((await operations.BeginAsync(claim, token)).Launch ?? throw new InvalidOperationException("Expected non-null value.")).Request;
             return new(claim, request, "supplier", $"import-{orders[tenant]}", Schema);
         }
 

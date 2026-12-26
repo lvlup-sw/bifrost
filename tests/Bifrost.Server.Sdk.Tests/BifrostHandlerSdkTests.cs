@@ -222,7 +222,7 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(substepTwoRuns).IsEqualTo(1);
         await Assert.That(attemptTwoReplayedMemos).IsEqualTo(2);
 
-        var finalOutput = outcomeTwo.Result!.Value.Deserialize<OrderOutput>(WireOptions)!;
+        var finalOutput = (outcomeTwo.Result ?? throw new InvalidOperationException("Expected non-null value.")).Value.Deserialize<OrderOutput>(WireOptions) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(finalOutput.FinalTotal).IsEqualTo(((40 + 10) * 2) + 5);
     }
 
@@ -250,7 +250,7 @@ public sealed class BifrostHandlerSdkTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "charge",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                 NextDispatch = new StagedDispatchIntentV1
@@ -333,7 +333,7 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(settledResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.ReviewRequired);
 
         Guid cleanInv = Guid.CreateVersion7();
@@ -360,7 +360,7 @@ public sealed class BifrostHandlerSdkTests
             continuationContext: null);
         await Assert.That(replayRun.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(cleanChargeCalls).IsEqualTo(1);
-        await Assert.That(replayRun.Result!.Value.Deserialize<OrderOutput>(WireOptions)!.FinalTotal).IsEqualTo(250);
+        await Assert.That(((replayRun.Result ?? throw new InvalidOperationException("Expected non-null value.")).Value.Deserialize<OrderOutput>(WireOptions) ?? throw new InvalidOperationException("Expected non-null value.")).FinalTotal).IsEqualTo(250);
     }
 
     [Test]
@@ -382,7 +382,7 @@ public sealed class BifrostHandlerSdkTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected current state."),
                                 NextNode = item.CurrentNode,
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -395,7 +395,7 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(discResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var manifest = (await JsonSerializer.DeserializeAsync<HandlerDiscoveryManifestV1>(
             await discResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(manifest.DeploymentName).IsEqualTo("upcast-worker-v3");
         await Assert.That(manifest.Upcasters.Count).IsEqualTo(2);
         await Assert.That(manifest.Bindings.Count).IsEqualTo(1);
@@ -436,7 +436,7 @@ public sealed class BifrostHandlerSdkTests
         await Assert.That(evalResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var batchResult = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(
             await evalResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(batchResult.Results.Count).IsEqualTo(1);
         await Assert.That(batchResult.Results[0].Succeeded).IsTrue();
 
@@ -527,7 +527,7 @@ public sealed class BifrostHandlerSdkTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = item.ExpectedRunRevision ?? 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "done",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -578,7 +578,7 @@ public sealed class BifrostHandlerSdkTests
         {
             await Assert.That(syncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             string rawLines = await syncResp.Content.ReadAsStringAsync(ct);
-            var completed = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions)!;
+            var completed = (StepCompletedFrameV1)(JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(completed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
             await Assert.That(completed.SpeculativeContinuation).IsNotNull();
             await Assert.That(observedDeadline).IsEqualTo(expectedDeadline);
@@ -594,7 +594,7 @@ public sealed class BifrostHandlerSdkTests
             string rawLines = await bomFragmentedResp.Content.ReadAsStringAsync(ct);
             var completed = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(rawLines.Trim(), WireOptions)!;
             await Assert.That(completed.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
-            JsonElement resEl = (JsonElement)completed.Result!;
+            JsonElement resEl = (JsonElement)(completed.Result ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(resEl.GetProperty("FinalTotal").GetInt32()).IsEqualTo(25 + padding.Length);
         }
 
@@ -659,7 +659,7 @@ public sealed class BifrostHandlerSdkTests
         var evalBody = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchResponseV1>(
             await evalResp.Content.ReadAsStreamAsync(ct),
             WireOptions,
-            ct))!;
+            ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(evalBody.Results.Count).IsEqualTo(1);
         await Assert.That(evalBody.Results[0].Succeeded).IsTrue();
         await Assert.That(evalBody.Results[0].Continuation!.NextNode).IsEqualTo("done");
@@ -702,9 +702,9 @@ public sealed class BifrostHandlerSdkTests
         using (var strictSyncResp = await strictClient.PostAsync("/bifrost/v1/steps:execute", JsonContent(strictSyncReq), ct))
         {
             await Assert.That(strictSyncResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            var frame = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(
+            var frame = (StepCompletedFrameV1)(JsonSerializer.Deserialize<StepStreamFrameV1>(
                 (await strictSyncResp.Content.ReadAsStringAsync(ct)).Trim(),
-                WireOptions)!;
+                WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(((JsonElement)frame.Result!).GetProperty("FinalTotal").GetInt32()).IsEqualTo(105);
         }
 
@@ -754,7 +754,7 @@ public sealed class BifrostHandlerSdkTests
                     continue;
                 }
 
-                frames.Add(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions)!);
+                frames.Add(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
                 if (releaseWhen(frames))
                 {
                     releaseSignal.TrySetResult(true);
@@ -1001,9 +1001,9 @@ public sealed class BifrostHandlerSdkTests
 
             string? line1 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line1).IsNotNull();
-            var frame1 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line1!, WireOptions)!;
+            var frame1 = (StepCompletedFrameV1)(JsonSerializer.Deserialize<StepStreamFrameV1>(line1!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(frame1.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
-            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame1.Result!, WireOptions)!.FinalTotal).IsEqualTo(20);
+            await Assert.That((JsonSerializer.Deserialize<OrderOutput>((JsonElement)(frame1.Result ?? throw new InvalidOperationException("Expected non-null value.")), WireOptions) ?? throw new InvalidOperationException("Expected non-null value.")).FinalTotal).IsEqualTo(20);
 
             await WriteCommandLineAsync(new StepExecuteRequestV1
             {
@@ -1044,9 +1044,9 @@ public sealed class BifrostHandlerSdkTests
 
             string? line2 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line2).IsNotNull();
-            var frame2 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line2!, WireOptions)!;
+            var frame2 = (StepCompletedFrameV1)(JsonSerializer.Deserialize<StepStreamFrameV1>(line2!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(frame2.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
-            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame2.Result!, WireOptions)!.FinalTotal).IsEqualTo(101);
+            await Assert.That((JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame2.Result!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value.")).FinalTotal).IsEqualTo(101);
 
             await WriteCommandLineAsync(new StepSessionContinueV1
             {
@@ -1068,9 +1068,9 @@ public sealed class BifrostHandlerSdkTests
 
             string? line3 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line3).IsNotNull();
-            var frame3 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line3!, WireOptions)!;
+            var frame3 = (StepCompletedFrameV1)(JsonSerializer.Deserialize<StepStreamFrameV1>(line3!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(frame3.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
-            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame3.Result!, WireOptions)!.FinalTotal).IsEqualTo(106);
+            await Assert.That((JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame3.Result!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value.")).FinalTotal).IsEqualTo(106);
 
             await WriteCommandLineAsync(new StepExecuteRequestV1
             {
@@ -1091,9 +1091,9 @@ public sealed class BifrostHandlerSdkTests
 
             string? line4 = await reader.ReadLineAsync(deadline.Token);
             await Assert.That(line4).IsNotNull();
-            var frame4 = (StepCompletedFrameV1)JsonSerializer.Deserialize<StepStreamFrameV1>(line4!, WireOptions)!;
+            var frame4 = (StepCompletedFrameV1)(JsonSerializer.Deserialize<StepStreamFrameV1>(line4!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(frame4.Outcome).IsEqualTo(StepAttemptOutcomeKindV1.Succeeded);
-            await Assert.That(JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame4.Result!, WireOptions)!.FinalTotal).IsEqualTo(42);
+            await Assert.That((JsonSerializer.Deserialize<OrderOutput>((JsonElement)frame4.Result!, WireOptions) ?? throw new InvalidOperationException("Expected non-null value.")).FinalTotal).IsEqualTo(42);
 
             await pipe.Writer.CompleteAsync();
             string? eofLine = await reader.ReadLineAsync(deadline.Token);
@@ -1211,7 +1211,7 @@ public sealed class BifrostHandlerSdkTests
         builder.Services.AddBifrostHandlerSdk(configureOptions, configureHandlers);
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -1237,7 +1237,7 @@ public sealed class BifrostHandlerSdkTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -1352,7 +1352,7 @@ public sealed class BifrostHandlerSdkTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

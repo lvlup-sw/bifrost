@@ -154,7 +154,7 @@ public sealed class LockWaitGateTests
                 startInfo.ArgumentList.Add(argument);
             }
 
-            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to launch 'bash'.");
+            using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(startInfo) ?? throw new InvalidOperationException("Failed to launch 'bash'.");
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();

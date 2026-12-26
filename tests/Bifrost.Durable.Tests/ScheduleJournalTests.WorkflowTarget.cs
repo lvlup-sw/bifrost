@@ -19,6 +19,7 @@ namespace Bifrost.Durable.Tests;
 
 [Service("scheduled-flows")]
 [R.IncludesWorkflow(typeof(ScheduledTally))]
+[Bifrost.Conventions.LockWaitTimingControl]
 internal static partial class ScheduledFlows
 {
     internal static R.Pool Work { get; } = new("work");

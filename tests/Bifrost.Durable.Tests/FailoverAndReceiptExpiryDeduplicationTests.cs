@@ -265,7 +265,7 @@ public sealed partial class WorkflowCoordinatorTests
                     enteredOutage.TrySetResult();
                     try
                     {
-                        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                     }
                     catch (OperationCanceledException)
                     {
@@ -292,7 +292,7 @@ public sealed partial class WorkflowCoordinatorTests
                     if (input == 15)
                     {
                         reentered.TrySetResult();
-                        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                     }
 
                     return input + 10;

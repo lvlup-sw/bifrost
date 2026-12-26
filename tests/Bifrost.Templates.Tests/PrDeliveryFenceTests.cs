@@ -24,6 +24,7 @@ namespace Bifrost.Templates.Tests;
 /// Intake refuses malformed revisions. On PostgreSQL, one delivery runs the worker through the isolation protocol and
 /// the publisher writes the patch on the revision head. A redelivery starts no second run.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class PrDeliveryFenceTests
 {
     private const string ConnectionVariable = "BIFROST_ALLOCATION_TEST_CONN";
@@ -89,7 +90,7 @@ public sealed class PrDeliveryFenceTests
             await using var scope = app.Services.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().VerifyLaunchAuthorityAsync(claim, launch, cancellationToken);
         };
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
         var request = new DeliveryRequest("acme/widgets", 7, repository.Head, repository.Base, [new("README.md", "hello  \n")]);
@@ -176,7 +177,7 @@ public sealed class PrDeliveryFenceTests
             var database = new TestDatabase(Environment.GetEnvironmentVariable(ConnectionVariable)!);
             await using var connection = new NpgsqlConnection(database.admin.ConnectionString);
             await connection.OpenAsync();
-            await using var command = new NpgsqlCommand($"CREATE DATABASE {database.name}", connection);
+            await using var command = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database.name), connection);
             await command.ExecuteNonQueryAsync();
             return database;
         }

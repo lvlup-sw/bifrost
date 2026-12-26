@@ -10,6 +10,7 @@ using Npgsql;
 namespace Bifrost.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class RecoveryPartitionTests
 {
     private const string Configuration = "BIFROST_TEST_PARTITION_CHILD";
@@ -23,11 +24,11 @@ public sealed class RecoveryPartitionTests
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(Configuration) is { } child)
         {
-            var request = JsonSerializer.Deserialize<Child>(child)!;
+            var request = JsonSerializer.Deserialize<Child>(child) ?? throw new InvalidOperationException("Expected non-null value.");
             await using var store = NpgsqlDataSource.Create(request.Database);
             var partition = new RecoveryPartition(store, "tenant", request.Partition);
             var acquired = (await partition.WaitForLeaseAsync(request.Revision,
-                request.Partition == "control" ? Lease : TimeSpan.FromMilliseconds(350), 2, token))!;
+                request.Partition == "control" ? Lease : TimeSpan.FromMilliseconds(350), 2, token)) ?? throw new InvalidOperationException("Expected non-null value.");
             if (request.Partition == "definitions")
             {
                 try
@@ -60,7 +61,7 @@ public sealed class RecoveryPartitionTests
                 return;
             }
 
-            await Task.Delay(Timeout.Infinite, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
@@ -78,7 +79,7 @@ public sealed class RecoveryPartitionTests
         await WaitForExpiryAsync(source, original, token);
         var contenders = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
             new RecoveryPartition(source, "tenant", "control").AcquireAsync("batch", Lease, 2, token)));
-        var successor = contenders.Single(x => x is not null)!;
+        var successor = contenders.Single(x => x is not null) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(successor.Generation).IsEqualTo(original.Generation + 1);
         await Assert.That(await owner.SettleAsync(original, SettleAsync, token)).IsFalse();
         await Assert.That(await owner.SettleAsync(successor with { Revision = "other" }, SettleAsync, token)).IsFalse();
@@ -112,23 +113,23 @@ public sealed class RecoveryPartitionTests
         const string broken = "{broken";
         var partition = new RecoveryPartition(source, "tenant", "definitions");
         await partition.InstallAsync(token);
-        var good = (await partition.AcquireAsync("""{"version":1}""", Lease, 2, token))!;
+        var good = (await partition.AcquireAsync("""{"version":1}""", Lease, 2, token)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await partition.LoadDefinitionAsync(good, ParseAsync, token)).IsTrue();
         for (int attempt = 0; attempt < 2; attempt++)
         {
             var old = await LoseOwnerAsync(db.ConnectionString, "definitions", broken, token);
             await WaitForExpiryAsync(source, old, token);
-            await Assert.That((await partition.ReadDefinitionAsync(token))!.Value.GetProperty("version").GetInt32()).IsEqualTo(1);
+            await Assert.That(((await partition.ReadDefinitionAsync(token)) ?? throw new InvalidOperationException("Expected non-null value.")).GetProperty("version").GetInt32()).IsEqualTo(1);
         }
 
         await using var reopened = NpgsqlDataSource.Create(db.ConnectionString);
         var peer = new RecoveryPartition(reopened, "tenant", "definitions");
         await Assert.That(await peer.IsQuarantinedAsync(broken, token)).IsTrue();
         await Assert.That(await peer.AcquireAsync(broken, Lease, 20, token)).IsNull();
-        var fix = (await peer.AcquireAsync("""{"version":2}""", Lease, 2, token))!;
+        var fix = (await peer.AcquireAsync("""{"version":2}""", Lease, 2, token)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await peer.LoadDefinitionAsync(fix, ParseAsync, token)).IsTrue();
         await Assert.That(await peer.LoadDefinitionAsync(good, ParseAsync, token)).IsFalse();
-        await Assert.That((await peer.ReadDefinitionAsync(token))!.Value.GetProperty("version").GetInt32()).IsEqualTo(2);
+        await Assert.That(((await peer.ReadDefinitionAsync(token)) ?? throw new InvalidOperationException("Expected non-null value.")).GetProperty("version").GetInt32()).IsEqualTo(2);
         await Assert.That(await peer.IsQuarantinedAsync(broken, token)).IsTrue();
     }
 
@@ -152,13 +153,13 @@ public sealed class RecoveryPartitionTests
                 await using var replacement = NpgsqlDataSource.Create(db.ConnectionString);
                 var peer = new RecoveryPartition(replacement, "tenant", "stalled");
                 var waiting = peer.WaitForLeaseAsync("revision", Lease, 2, token);
-                var independent = (await other.AcquireAsync("revision", Lease, 2, token))!;
+                var independent = (await other.AcquireAsync("revision", Lease, 2, token)) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(await other.SettleAsync(independent, AdvanceAsync, token)).IsTrue();
-                var successor = (await waiting)!;
+                var successor = (await waiting) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(successor.Generation).IsGreaterThan(lost.Generation);
                 await Assert.That(await peer.SettleAsync(successor, AdvanceAsync, token)).IsTrue();
             });
-            var returned = (await partition.AcquireAsync("revision", Lease, 2, token))!;
+            var returned = (await partition.AcquireAsync("revision", Lease, 2, token)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(await partition.SettleAsync(returned, AdvanceAsync, token)).IsTrue();
         }
 
@@ -205,7 +206,7 @@ public sealed class RecoveryPartitionTests
             },
             Environment = { [Configuration] = JsonSerializer.Serialize(new Child(database, path, name, revision)) },
         };
-        using var worker = Process.Start(start)!;
+        using var worker = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             while (!File.Exists(path))
@@ -216,7 +217,7 @@ public sealed class RecoveryPartitionTests
 
             if (replace is not null)
             {
-                await replace(JsonSerializer.Deserialize<RecoveryLease>(await File.ReadAllTextAsync(path, token))!);
+                await replace(JsonSerializer.Deserialize<RecoveryLease>(await File.ReadAllTextAsync(path, token)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await File.WriteAllTextAsync(path + ".resume", "resume", token);
             }
             else if (name != "definitions")

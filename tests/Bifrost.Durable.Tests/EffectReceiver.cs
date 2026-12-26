@@ -41,7 +41,7 @@ internal sealed class EffectReceiver : IAsyncDisposable
         {
             await using var setup = receiver.source.CreateCommand("CREATE TABLE writes(id uuid PRIMARY KEY)");
             await setup.ExecuteNonQueryAsync(token);
-            await receiver.app.StartAsync(token);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(receiver.app, token);
             return receiver;
         }
         catch

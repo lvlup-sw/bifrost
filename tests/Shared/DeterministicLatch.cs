@@ -93,4 +93,62 @@ internal sealed class DeterministicLatch
             throw new TimeoutException($"Observed condition was not satisfied within {timeout}.");
         }
     }
+
+    /// <summary>
+    /// Awaits cancellation of <paramref name="cancellationToken"/> without allocating a wall-clock delay timer.
+    /// </summary>
+    /// <param name="cancellationToken">The token whose cancellation completes the returned task.</param>
+    /// <returns>A task that transitions to canceled when <paramref name="cancellationToken"/> fires.</returns>
+    public static async Task WaitUntilCanceledAsync(CancellationToken cancellationToken)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var reg = cancellationToken.Register(
+            static state =>
+            {
+                if (state is TaskCompletionSource source)
+                {
+                    source.TrySetResult();
+                }
+            },
+            tcs);
+        await tcs.Task;
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>
+    /// Polls an external asynchronous condition (such as PostgreSQL or a child process) using
+    /// injected <see cref="TimeProvider"/> backoff until satisfied or <paramref name="timeout"/> elapses.
+    /// </summary>
+    /// <param name="condition">The asynchronous condition probe.</param>
+    /// <param name="timeout">Maximum wait duration.</param>
+    /// <param name="cancellationToken">Optional cancellation token.</param>
+    /// <param name="timeProvider">Optional time provider (defaults to <see cref="TimeProvider.System"/>).</param>
+    /// <returns>A task completing when <paramref name="condition"/> returns <see langword="true"/>.</returns>
+    public static async Task PollUntilAsync(
+        Func<CancellationToken, Task<bool>> condition,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        var provider = timeProvider ?? TimeProvider.System;
+        var deadline = provider.GetUtcNow() + timeout;
+        var delayMs = 2;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await condition(cancellationToken))
+            {
+                return;
+            }
+
+            if (provider.GetUtcNow() >= deadline)
+            {
+                throw new TimeoutException($"Condition was not satisfied within {timeout}.");
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(delayMs), provider, cancellationToken);
+            delayMs = Math.Min(delayMs * 2, 25);
+        }
+    }
 }

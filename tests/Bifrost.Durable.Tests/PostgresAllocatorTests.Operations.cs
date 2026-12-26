@@ -56,7 +56,7 @@ public sealed partial class PostgresAllocatorTests
         {
             await InTransactionAsync(connection, tx => this.RecordAsync(tx, item));
             var result = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, item, policy));
-            return result.Receipt!.WorkId;
+            return (result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
         }
 
         var one = await AddAsync(request);
@@ -72,22 +72,22 @@ public sealed partial class PostgresAllocatorTests
             var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
             start.ArgumentList.Add(sample);
             start.ArgumentList.Add(host.Urls.Single());
-            start.ArgumentList.Add(request.Pool!);
+            start.ArgumentList.Add(request.Pool ?? throw new InvalidOperationException("Expected non-null value."));
             if (request.Key is not null) start.ArgumentList.Add(request.Key);
             start.Environment.Remove("BIFROST_READ_TOKEN");
-            using var process = Process.Start(start)!;
+            using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
             var json = await process.StandardOutput.ReadToEndAsync();
             await process.WaitForExitAsync();
             await Assert.That(process.ExitCode).IsEqualTo(0);
-            return JsonSerializer.Deserialize<OperationsObservationV1>(json)!;
+            return JsonSerializer.Deserialize<OperationsObservationV1>(json) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         var before = await ObserveAsync(query);
         await Assert.That(before.Pending).IsEqualTo(2);
         await Assert.That(before.Active).IsEqualTo(0);
         await Assert.That(before.Blocked).IsEqualTo(0);
-        var entered = (DateTime)(await ExecuteAsync(connection, null, "SELECT min(admitted_at) FROM bifrost_allocation.intent WHERE pool=$1", request.Pool))!;
-        await Assert.That(DateTimeOffset.Parse(before.OldestPendingAt!, System.Globalization.CultureInfo.InvariantCulture).UtcDateTime).IsEqualTo(entered);
+        var entered = (DateTime)((await ExecuteAsync(connection, null, "SELECT min(admitted_at) FROM bifrost_allocation.intent WHERE pool=$1", request.Pool)) ?? throw new InvalidOperationException("Expected non-null value."));
+        await Assert.That(DateTimeOffset.Parse(before.OldestPendingAt ?? throw new InvalidOperationException("Expected non-null value."), System.Globalization.CultureInfo.InvariantCulture).UtcDateTime).IsEqualTo(entered);
         var lease = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, request.Tenant, one, TimeSpan.FromMinutes(1)));
         await Assert.That(lease).IsNotNull();
         var key = await ObserveAsync(query with { Key = "supplier" });
@@ -138,7 +138,7 @@ public sealed partial class PostgresAllocatorTests
         var race = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
             store.SubmitEventAsync(first.Tenant, id, "job.start", "digest", routes, AdmitTargetAsync)));
         await Assert.That(callbacks).IsEqualTo(3);
-        await Assert.That(race[0].Targets!.SequenceEqual(race[1].Targets!)).IsTrue();
+        await Assert.That((race[0].Targets ?? throw new InvalidOperationException("Expected non-null value.")).SequenceEqual(race[1].Targets ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             store.SubmitEventAsync(first.Tenant, id, "job.start", "different", routes, AdmitTargetAsync));
         await using var host = await WorkflowCoordinatorTests.OperationsHostAsync(store, first.Tenant);

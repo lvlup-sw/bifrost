@@ -7,6 +7,7 @@ using Bifrost.Tests.Systematic;
 
 namespace Bifrost.Tests.Concurrency;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public class ObservedEmptyInvariantTests
 {
     private sealed record Operation(int Actor, int Step, string Kind, long Start, long End, bool Success, int Id, int Priority);
@@ -84,7 +85,7 @@ public class ObservedEmptyInvariantTests
                     foreach (var actor in history.Operations.GroupBy(x => x.Actor))
                     {
                         var ordered = actor.OrderBy(x => x.Step).ToArray();
-                        Check(ordered.Zip(ordered.Skip(1)).All(x => x.First.End < x.Second.Start), context + " actor order", history);
+                        Check(Enumerable.Range(0, Math.Max(0, ordered.Length - 1)).All(i => ordered[i].End < ordered[i + 1].Start), context + " actor order", history);
                     }
                 }
             }

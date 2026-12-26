@@ -43,7 +43,7 @@ internal sealed class LockWaitWorkloadRole : IAsyncDisposable
         await connection.OpenAsync();
         await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync())
         {
-            await ExecuteAsync(connection, $"CREATE ROLE {name} LOGIN PASSWORD '{password}'", transaction);
+            await ExecuteAsync(connection, Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(name, $"LOGIN PASSWORD '{password}'"), transaction);
             await ExecuteAsync(connection, $"GRANT CONNECT ON DATABASE \"{connection.Database}\" TO {name}", transaction);
             foreach (string schema in schemas)
             {

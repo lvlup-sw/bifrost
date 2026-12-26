@@ -107,7 +107,7 @@ public sealed partial class WorkflowCoordinatorTests
                 if (input == 15)
                 {
                     entered.TrySetResult();
-                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                 }
 
                 return input + 10;
@@ -151,7 +151,7 @@ public sealed partial class WorkflowCoordinatorTests
         string sharedConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         string database = "kernel_slot_crash_" + Guid.NewGuid().ToString("N")[..14];
         string baseConn = new NpgsqlConnectionStringBuilder(sharedConn) { Database = database }.ConnectionString;
-        await ExecuteAsync(sharedConn, $"CREATE DATABASE \"{database}\"");
+        await ExecuteAsync(sharedConn, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database));
         int host2Executions = 0;
 
         try
@@ -310,6 +310,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task AGenerationBumpDuringACarriedStepFencesTheHandOff(bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -390,6 +391,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task TwoStartLanesWithQueuedReleasesNeverExceedThePoolCapacity(bool useWorkflowKernel)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));

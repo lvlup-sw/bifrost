@@ -36,13 +36,13 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<string> BrowserAsync(params string[] arguments)
         {
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable(BrowserVariable)!)
+            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable(BrowserVariable) ?? throw new InvalidOperationException("Expected non-null value."))
             {
                 WorkingDirectory = directory.FullName, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
             };
             start.ArgumentList.Add(session);
             foreach (string item in arguments) start.ArgumentList.Add(item);
-            using var process = Process.Start(start)!;
+            using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
             var text = process.StandardOutput.ReadToEndAsync(token);
             var error = process.StandardError.ReadToEndAsync(token);
             await process.WaitForExitAsync(token);
@@ -104,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(output).Contains("2 jobs");
         await using var successor = fixture.Database.CreateCommand("SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND operation_key LIKE 'operator-%'");
         successor.Parameters.AddWithValue(queue.Pool);
-        await Assert.That(output).Contains(((Guid)(await successor.ExecuteScalarAsync())!).ToString());
+        await Assert.That(output).Contains(((Guid)((await successor.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).ToString());
         await Assert.That(await CountJobsAsync(fixture, queue, "revision=0")).IsEqualTo(1L);
     }
 
@@ -177,7 +177,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await CountJobsAsync(fixture, queue, "outcome_kind=3")).IsEqualTo(1L);
         await Assert.That(await CountJobsAsync(fixture, queue, "operation_key LIKE 'operator-%'")).IsEqualTo(1L);
         await using var receipts = fixture.Database.CreateCommand($"SELECT count(*) FROM {fixture.Documents.Options.DatabaseSchemaName}.operator_batch WHERE actor='operator' AND complete");
-        await Assert.That((long)(await receipts.ExecuteScalarAsync())!).IsEqualTo(4L);
+        await Assert.That((long)((await receipts.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(4L);
         await using var denied = await QueueHostAsync(fixture, queue, true, true);
         var message = await InBrowserAsync(denied.Urls.Single() + "/bifrost", $$"""
             async page => {

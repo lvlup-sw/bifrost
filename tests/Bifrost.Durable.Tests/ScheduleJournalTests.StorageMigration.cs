@@ -29,7 +29,7 @@ public sealed partial class ScheduleJournalTests
         await using (var bootstrap = new NpgsqlConnection(AllocationConnectionString))
         {
             await bootstrap.OpenAsync(ct);
-            await using var create = new NpgsqlCommand($"CREATE DATABASE {database}", bootstrap);
+            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), bootstrap);
             await create.ExecuteNonQueryAsync(ct);
         }
 

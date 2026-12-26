@@ -172,8 +172,10 @@ internal static class PortableDifferential
             return new(compared, skipped, differences);
         }
 
-        foreach (var (was, now) in legacyPositions.Zip(portablePositions))
+        for (int index = 0; index < legacyPositions.Length; index++)
         {
+            var was = legacyPositions[index];
+            var now = portablePositions[index];
             if ((was is null) != (now is null))
             {
                 differences.Add(label + ": the document has other function positions than the catalog");

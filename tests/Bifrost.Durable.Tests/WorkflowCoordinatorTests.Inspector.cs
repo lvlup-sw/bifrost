@@ -34,10 +34,10 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new() { Pool = 1, PerTenant = 1, FairnessKey = new() { Pending = 2, Concurrency = 1 } });
         var tenant = "operator-test";
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var first = (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(0), window))!;
-        var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
-        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
-        var queued = (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(2), window))!;
+        var first = (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(0), window)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var queued = (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(2), window)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(queued.Address))).Status).IsEqualTo(AdmissionStatus.Full);
         var store = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await store.InstallAsync(token);
@@ -64,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
         });
         host.MapBifrostInspector();
         host.MapBifrostOperations(store);
-        await host.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host, token);
         var session = "-s=bf" + Guid.NewGuid().ToString("N")[..8];
         var directory = Directory.CreateTempSubdirectory("bifrost-inspector-");
         try
@@ -89,9 +89,9 @@ public sealed partial class WorkflowCoordinatorTests
             await CheckAsync("Queued", "1 queued · 1 running · 1 blocked");
             await fixture.Writer.CompleteAsync(first.Address, receipt.WorkId, lease.LeaseId,
                 new(AllocationOutcomeKind.Succeeded), new(Schema, Json(10)));
-            var wake = (await fixture.ReadVisitAsync(queued.InvocationId))!;
+            var wake = (await fixture.ReadVisitAsync(queued.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
             var released = (await fixture.Dispatcher.AdmitAsync(new(queued.Address, wake.WakeAt, wake.WakeToken))).Receipt!;
-            var active = (await fixture.ClaimAsync(tenant, released.WorkId))!;
+            var active = (await fixture.ClaimAsync(tenant, released.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
             await CheckAsync("Running", "0 queued · 1 running · 0 blocked");
             await fixture.Writer.CompleteAsync(queued.Address, released.WorkId, active.LeaseId,
                 new(AllocationOutcomeKind.Succeeded), new(Schema, Json(11)));
@@ -117,13 +117,13 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<string> BrowserAsync(params string[] arguments)
         {
-            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable(BrowserVariable)!)
+            var start = new ProcessStartInfo(Environment.GetEnvironmentVariable(BrowserVariable) ?? throw new InvalidOperationException("Expected non-null value."))
             {
                 WorkingDirectory = directory.FullName, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
             };
             start.ArgumentList.Add(session);
             foreach (string item in arguments) start.ArgumentList.Add(item);
-            using var process = Process.Start(start)!;
+            using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
             var text = process.StandardOutput.ReadToEndAsync(token);
             var error = process.StandardError.ReadToEndAsync(token);
             await process.WaitForExitAsync(token);

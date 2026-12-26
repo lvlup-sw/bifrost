@@ -19,9 +19,9 @@ public sealed partial class WorkflowCoordinatorTests
             "{}", DateTimeOffset.UtcNow.AddHours(1));
         await allocator.SetGenerationAsync(tx, request.Tenant, name, 1);
         await allocator.RecordIntentAsync(tx, request);
-        var result = await allocator.AdmitAsync(tx, request, queue.Standalone!.Value);
+        var result = await allocator.AdmitAsync(tx, request, queue.Standalone ?? throw new InvalidOperationException("Expected non-null value."));
         await tx.CommitAsync();
-        return result.Receipt!.WorkId;
+        return (result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
     }
 
     [Test]
@@ -115,7 +115,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         if (Environment.GetEnvironmentVariable(QueueReplica) is { } child)
         {
-            await RunReplicaAsync(JsonSerializer.Deserialize<Replica>(child)!, deadline.Token);
+            await RunReplicaAsync(JsonSerializer.Deserialize<Replica>(child) ?? throw new InvalidOperationException("Expected non-null value."), deadline.Token);
             return;
         }
 
@@ -123,7 +123,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true);
         var queue = Dedicated();
         var active = await EnqueueAsync(fixture, queue);
-        var first = (await fixture.ClaimAsync(queue.Tenant, active))!;
+        var first = (await fixture.ClaimAsync(queue.Tenant, active)) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var foreignHost = await QueueHostAsync(fixture, queue);
         await Assert.ThrowsAsync<PostgresException>(() => EnqueueAsync(fixture, queue with { Tenant = "foreign" }));
         var pending = await EnqueueAsync(fixture, queue);
@@ -153,7 +153,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var batchHost = await QueueHostAsync(fixture, batch);
         using var batchHttp = QueueHttp(batchHost);
         var batchClient = new BifrostClient(batchHttp);
-        var limits = batch.Standalone!.Value;
+        var limits = batch.Standalone ?? throw new InvalidOperationException("Expected non-null value.");
         await using (var tx = await db.BeginTransactionAsync())
         {
             var intent = new AllocationRequest(batch.Tenant, "fork", 1, Guid.NewGuid(), batch.Pool, "a", "{}", DateTimeOffset.UtcNow.AddHours(1));
@@ -184,29 +184,35 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task RunReplicaAsync(Replica replica, CancellationToken token)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var folder = replica.Folder;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using var dispatcher = new PostgresWorkDispatcher(source, replica.Pool, ReplicaLimits, async (grant, _) =>
         {
             await File.WriteAllTextAsync(Path.Combine(folder, grant.WorkId + ".start"), replica.Index.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
-            while (!File.Exists(Path.Combine(folder, "release"))) await Task.Delay(15, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(File.Exists(Path.Combine(folder, "release"))),
+                TimeSpan.FromMinutes(1),
+                token);
             return new(AllocationOutcomeKind.Succeeded, "{}");
         }, new() { WorkerCount = 1, PrefetchPerWorker = 1, MaxGrantBatchSize = 2, EnableListenNotifyWake = false });
         var running = dispatcher.RunAsync(stop.Token);
         string marker = Path.Combine(folder, "worker-" + replica.Index);
-        while (!File.Exists(Path.Combine(folder, "release")) || dispatcher.AvailableDirectSlots <= 0)
-        {
-            if (running.IsCompleted) await running;
-            await Task.Delay(20, token);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(running.IsCompleted || (File.Exists(Path.Combine(folder, "release")) && dispatcher.AvailableDirectSlots > 0)),
+            TimeSpan.FromMinutes(1),
+            token);
+        if (running.IsCompleted) await running;
 
         var request = new AllocationRequest("incident-team", replica.Pool, 1, Guid.NewGuid(), replica.Pool,
             Guid.NewGuid().ToString("N"), "{}", DateTimeOffset.UtcNow.AddMinutes(5));
         var grants = await dispatcher.StartAndClaimAsync([request], new() { Pool = 32, PerTenant = 32 }, token);
         await Assert.That(grants).IsZero();
         await File.WriteAllTextAsync(marker, "paused", token);
-        while (!File.Exists(Path.Combine(folder, "stop"))) await Task.Delay(20, token);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(File.Exists(Path.Combine(folder, "stop"))),
+            TimeSpan.FromMinutes(1),
+            token);
         await stop.CancelAsync();
         try
         {
@@ -254,7 +260,7 @@ public sealed partial class WorkflowCoordinatorTests
                     },
                     Environment = { [QueueReplica] = JsonSerializer.Serialize(new Replica(queue.Pool, folder.FullName, index)) },
                 };
-                workers.Add(Process.Start(start)!);
+                workers.Add(Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
             while (folder.GetFiles("*.start").Length < 2 || await CountJobsAsync(fixture, queue, "lease_id IS NOT NULL") < 4)
@@ -310,7 +316,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task WaitAsync()
         {
             if (workers.Any(p => p.HasExited)) throw new InvalidOperationException("Dispatcher exited early.");
-            await Task.Delay(25, token);
+            await Task.Delay(TimeSpan.FromMilliseconds(25), TimeProvider.System, token);
         }
     }
 }

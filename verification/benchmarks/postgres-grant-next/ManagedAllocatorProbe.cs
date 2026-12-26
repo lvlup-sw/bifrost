@@ -95,8 +95,6 @@ public class ManagedAllocatorProbe : IDisposable
     }
 
     [GlobalSetup]
-    public void GlobalSetup() => this.GlobalSetupAsync().GetAwaiter().GetResult();
-
     public async Task GlobalSetupAsync()
     {
         this.allocator = new PostgresAllocator();
@@ -542,7 +540,16 @@ public class ManagedAllocatorProbe : IDisposable
         await MeasureSyncAsync(output, "ValidateResult + Digest (4 KiB)", 4000, () => this.ValidateResultAndDigest_4KiB());
         await MeasureSyncAsync(output, "DurableStandaloneJobStore.DeliveryId (ASCII)", 8000, () => this.DeliveryId_Ascii());
         await MeasureSyncAsync(output, "DurableStandaloneJobStore.DeliveryId (Unicode/Escaped)", 8000, () => this.DeliveryId_UnicodeEscaped());
-        await MeasureSyncAsync(output, "StandaloneStart Oversized Guard (1.05 MiB)", 400, () => this.StandaloneStart_Oversized1MiB().GetAwaiter().GetResult());
+        await MeasureSyncAsync(output, "StandaloneStart Oversized Guard (1.05 MiB)", 400, () =>
+        {
+            var task = this.StandaloneStart_Oversized1MiB();
+            if (!task.IsCompleted)
+            {
+                throw new InvalidOperationException("Oversized guard must complete synchronously.");
+            }
+
+            return task.GetAwaiter().GetResult();
+        });
         await MeasureSyncAsync(output, "PackCompletions (32 items)", 8000, () => this.PackCompletions_32());
         await MeasureSyncAsync(output, "PackCompletions (128 items)", 6000, () => this.PackCompletions_128());
 

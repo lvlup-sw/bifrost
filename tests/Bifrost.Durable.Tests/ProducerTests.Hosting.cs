@@ -35,7 +35,7 @@ public sealed partial class ProducerTests
             var store = stores.Resolve(user);
             return await store.ExecuteAsync(tenant, id, AddRecordAsync);
         });
-        await host.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         await Task.WhenAll(new[] { "red", "blue" }.Select(async tenant =>
         {

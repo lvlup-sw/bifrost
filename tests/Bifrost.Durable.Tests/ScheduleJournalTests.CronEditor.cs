@@ -36,7 +36,7 @@ public sealed partial class ScheduleJournalTests
         });
         host.MapBifrostInspector();
         host.MapBifrostRuntimeCalendars(journal, fixture.Bindings);
-        await host.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         var output = await WorkflowCoordinatorTests.InBrowserAsync(host.Urls.Single() + "/bifrost", $$"""
             async page => {
               await page.locator("#bf-calendar summary").click();
@@ -63,7 +63,7 @@ public sealed partial class ScheduleJournalTests
             """);
         await Assert.That(output).Contains("Saved");
         var after = await journal.ReadScheduleAsync(new(fixture.ServiceKey, fixture.Tenant, "daily"));
-        await Assert.That(after!.Schedule.Definition.Generation).IsEqualTo(initial.Version.Generation + 1);
+        await Assert.That((after ?? throw new InvalidOperationException("Expected non-null value.")).Schedule.Definition.Generation).IsEqualTo(initial.Version.Generation + 1);
         await Assert.That(after.Schedule.Definition.Cadence.Cron).IsEqualTo("0 14 * * *");
     }
 }

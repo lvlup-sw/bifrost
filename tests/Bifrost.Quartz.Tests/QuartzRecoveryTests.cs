@@ -12,6 +12,7 @@ using Bifrost.Testing;
 
 namespace Bifrost.Quartz.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class QuartzWakeTests
 {
     private const string IndependentConnectionVariable = "BIFROST_RECOVERY_CONTROL_TEST_CONN";
@@ -21,8 +22,8 @@ public sealed partial class QuartzWakeTests
     [IndependentControlRequired]
     public async Task ProtectedQuartzDrainsInFlightWritesAndRejectsOldLoginsAfterFence()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        var controlConnection = Environment.GetEnvironmentVariable(IndependentConnectionVariable)!;
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        var controlConnection = Environment.GetEnvironmentVariable(IndependentConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var owner = NpgsqlDataSource.Create(controlConnection);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
@@ -39,8 +40,8 @@ public sealed partial class QuartzWakeTests
         await journal.InitializeAsync(ct);
         await using (var setup = owner.CreateCommand($"""
             CREATE SCHEMA {schema};
-            CREATE ROLE {oldLogin} LOGIN PASSWORD '{oldPassword}';
-            CREATE ROLE {newLogin} LOGIN PASSWORD '{newPassword}';
+            {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(oldLogin, $"LOGIN PASSWORD '{oldPassword}'")};
+            {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(newLogin, $"LOGIN PASSWORD '{newPassword}'")};
             GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {oldLogin}, {newLogin};
             """))
         {

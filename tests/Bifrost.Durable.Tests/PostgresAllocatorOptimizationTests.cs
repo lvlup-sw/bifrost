@@ -79,8 +79,8 @@ public sealed class PostgresAllocatorOptimizationTests
 
         foreach (var c in cases)
         {
-            Guid expected = ReferenceDeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
-            Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
+            Guid expected = ReferenceDeliveryId(c.Tenant ?? throw new InvalidOperationException("Expected non-null value."), c.Kind ?? throw new InvalidOperationException("Expected non-null value."), c.Job, c.Key ?? throw new InvalidOperationException("Expected non-null value."));
+            Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant ?? throw new InvalidOperationException("Expected non-null value."), c.Kind ?? throw new InvalidOperationException("Expected non-null value."), c.Job, c.Key ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(actual).IsEqualTo(expected);
         }
 
@@ -281,8 +281,8 @@ public sealed class PostgresAllocatorOptimizationTests
     [Test]
     public async Task ToPostgresTimestampAndPendingIntentFactsMatchNpgsqlPgTimestampAcrossSubMicrosecondTicks()
     {
-        Type pgTimestampType = typeof(NpgsqlConnection).Assembly.GetType("Npgsql.Internal.Converters.PgTimestamp", throwOnError: true)!;
-        MethodInfo encode = pgTimestampType.GetMethod("Encode", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        Type pgTimestampType = typeof(NpgsqlConnection).Assembly.GetType("Npgsql.Internal.Converters.PgTimestamp", throwOnError: true) ?? throw new InvalidOperationException("Expected non-null value.");
+        MethodInfo encode = pgTimestampType.GetMethod("Encode", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) ?? throw new InvalidOperationException("Expected non-null value.");
         MethodInfo decode = pgTimestampType.GetMethod("DecodeDateTime", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
             ?? pgTimestampType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).First(m => m.Name.Contains("Decode"));
 
@@ -306,8 +306,8 @@ public sealed class PostgresAllocatorOptimizationTests
 
         foreach (var sample in samples)
         {
-            long pgMicros = (long)encode.Invoke(null, [sample.UtcDateTime, true])!;
-            DateTime decodedUtc = (DateTime)decode.Invoke(null, [pgMicros, DateTimeKind.Utc, true])!;
+            long pgMicros = (long)(encode.Invoke(null, [sample.UtcDateTime, true]) ?? throw new InvalidOperationException("Expected non-null value."));
+            DateTime decodedUtc = (DateTime)(decode.Invoke(null, [pgMicros, DateTimeKind.Utc, true]) ?? throw new InvalidOperationException("Expected non-null value."));
             var expected = new DateTimeOffset(decodedUtc, TimeSpan.Zero);
             var actual = PostgresAllocator.ToPostgresTimestamp(sample);
             await Assert.That(actual.UtcTicks).IsEqualTo(expected.UtcTicks);
@@ -317,10 +317,10 @@ public sealed class PostgresAllocatorOptimizationTests
         byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(largePayload));
         var baseDeadline = new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero);
         var baseFirstGrant = baseDeadline.AddMinutes(-5);
-        long dbDeadlineMicros = (long)encode.Invoke(null, [baseDeadline.UtcDateTime, true])!;
-        long dbFirstGrantMicros = (long)encode.Invoke(null, [baseFirstGrant.UtcDateTime, true])!;
-        var dbDeadline = new DateTimeOffset((DateTime)decode.Invoke(null, [dbDeadlineMicros, DateTimeKind.Utc, true])!, TimeSpan.Zero);
-        var dbFirstGrant = new DateTimeOffset((DateTime)decode.Invoke(null, [dbFirstGrantMicros, DateTimeKind.Utc, true])!, TimeSpan.Zero);
+        long dbDeadlineMicros = (long)(encode.Invoke(null, [baseDeadline.UtcDateTime, true]) ?? throw new InvalidOperationException("Expected non-null value."));
+        long dbFirstGrantMicros = (long)(encode.Invoke(null, [baseFirstGrant.UtcDateTime, true]) ?? throw new InvalidOperationException("Expected non-null value."));
+        var dbDeadline = new DateTimeOffset((DateTime)(decode.Invoke(null, [dbDeadlineMicros, DateTimeKind.Utc, true]) ?? throw new InvalidOperationException("Expected non-null value.")), TimeSpan.Zero);
+        var dbFirstGrant = new DateTimeOffset((DateTime)(decode.Invoke(null, [dbFirstGrantMicros, DateTimeKind.Utc, true]) ?? throw new InvalidOperationException("Expected non-null value.")), TimeSpan.Zero);
 
         var invocationId = Guid.NewGuid();
         var facts = new PendingIntentFacts(
@@ -864,7 +864,7 @@ public sealed class PostgresAllocatorOptimizationTests
     public async Task ShardedKeyedRelaxedFastClaimsAndCollapsedBurstDrainsRecordZeroOpenWorkWritesAndDrainCounters()
     {
         string baseConn = Environment.GetEnvironmentVariable("BIFROST_DURABLE_WAL_TEST_CONN")
-            ?? Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+            ?? (Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         await using var db = await PrivateAllocatorDatabase.CreateAsync(baseConn);
 
         string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
@@ -953,7 +953,7 @@ public sealed class PostgresAllocatorOptimizationTests
             ensureCmd.Parameters.AddWithValue(4);
             ensureCmd.Parameters.AddWithValue(true);
             ensureCmd.Parameters.AddWithValue(16);
-            int actualShards = (int)(await ensureCmd.ExecuteScalarAsync())!;
+            int actualShards = (int)((await ensureCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(actualShards).IsEqualTo(2);
         }
 
@@ -1036,7 +1036,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.WorkId).ToArray());
                 shardCompleteCmd.Parameters.AddWithValue(shard0Leases.Select(static x => x.LeaseId).ToArray());
                 shardCompleteCmd.Parameters.AddWithValue(sqlPool);
-                int completedShard0 = (int)(await shardCompleteCmd.ExecuteScalarAsync())!;
+                int completedShard0 = (int)((await shardCompleteCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
             }
 
@@ -1148,7 +1148,7 @@ public sealed class PostgresAllocatorOptimizationTests
         string startLsn;
         await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", harnessConn))
         {
-            startLsn = (string)(await startLsnCmd.ExecuteScalarAsync())!;
+            startLsn = (string)((await startLsnCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         Interlocked.Exchange(ref dispatcherStatements, 0);
@@ -1176,7 +1176,7 @@ public sealed class PostgresAllocatorOptimizationTests
         await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", harnessConn))
         {
             diffCmd.Parameters.AddWithValue(startLsn);
-            walBytes = (long)(await diffCmd.ExecuteScalarAsync())!;
+            walBytes = (long)((await diffCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         dataSource.Clear();
@@ -1186,7 +1186,7 @@ public sealed class PostgresAllocatorOptimizationTests
         {
             waitBackendsCmd.Parameters.AddWithValue(db.DatabaseName);
             using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while ((long)(await waitBackendsCmd.ExecuteScalarAsync(waitCts.Token))! > 0)
+            while ((long)((await waitBackendsCmd.ExecuteScalarAsync(waitCts.Token)) ?? throw new InvalidOperationException("Expected non-null value.")) > 0)
             {
                 await Task.Yield();
             }
@@ -1366,7 +1366,7 @@ public sealed class PostgresAllocatorOptimizationTests
             """,
             connection,
             transaction);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<AllocationTableWriteStats> ReadAllocationTableWriteStatsAsync(NpgsqlConnection connection)
@@ -1401,7 +1401,7 @@ public sealed class PostgresAllocatorOptimizationTests
     private static async Task<bool> TryEnablePgStatStatementsAsync(NpgsqlConnection connection)
     {
         await using var preloadCmd = new NpgsqlCommand(HarnessSqlPrefix + "SELECT current_setting('shared_preload_libraries')", connection);
-        string preload = (string)(await preloadCmd.ExecuteScalarAsync())!;
+        string preload = (string)((await preloadCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         if (!preload.Contains("pg_stat_statements", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -1435,7 +1435,7 @@ public sealed class PostgresAllocatorOptimizationTests
             """,
             connection);
         cmd.Parameters.AddWithValue(databaseName);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<long> ReadPgStatOpenWorkStatementCallsAsync(NpgsqlConnection connection, string databaseName)
@@ -1452,7 +1452,7 @@ public sealed class PostgresAllocatorOptimizationTests
             """,
             connection);
         cmd.Parameters.AddWithValue(databaseName);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private readonly record struct AllocationTableWriteStats(
@@ -1493,7 +1493,7 @@ public sealed class PostgresAllocatorOptimizationTests
             await using (var adminConn = new NpgsqlConnection(baseConnectionString))
             {
                 await adminConn.OpenAsync();
-                await using var createCmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", adminConn);
+                await using var createCmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), adminConn);
                 await createCmd.ExecuteNonQueryAsync();
             }
 

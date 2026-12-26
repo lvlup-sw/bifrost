@@ -14,15 +14,16 @@ public sealed class JobClientTicketTests
     public async Task AcceptedStartAndRecoveryCarryTheTicketOfTheirWork()
     {
         var workId = Guid.NewGuid();
-        var transport = new FixedTransport(Receipt(Job, workId.ToString("N")));
+        var receipt = Receipt(Job, workId.ToString("N"));
+        var transport = new FixedTransport(receipt);
         var client = new JobClient(transport, TransportTestJsonContext.Default.Options);
 
         var started = await client.StartJobAsync(Handle, new ExportInput("batch", 1), "delivery");
         var recovered = await client.RecoverAsync(Handle, "delivery");
         var status = await client.GetStatusAsync(((JobStartResult<string>.Accepted)started).Ticket);
 
-        await Assert.That(started).IsEqualTo(new JobStartResult<string>.Accepted(Handle.Ticket(workId), transport.Receipt, false));
-        await Assert.That(recovered).IsEqualTo(new JobStartResult<string>.Accepted(Handle.Ticket(workId), transport.Receipt, true));
+        await Assert.That(started).IsEqualTo(new JobStartResult<string>.Accepted(Handle.Ticket(workId), receipt, false));
+        await Assert.That(recovered).IsEqualTo(new JobStartResult<string>.Accepted(Handle.Ticket(workId), receipt, true));
         await Assert.That(transport.StatusRead).IsEqualTo((Job, workId));
         await Assert.That(status).IsNull();
     }

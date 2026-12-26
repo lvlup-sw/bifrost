@@ -13,13 +13,14 @@ namespace Bifrost.Durable.Tests;
 
 [OperationsPerformanceTests.RequiresBenchmark]
 [NotInParallel("operations-benchmark")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class OperationsPerformanceTests
 {
     private const string Tenant = "bench";
     private const string RootVariable = "BIFROST_INSPECTION_BENCH";
-    private static string Root => Environment.GetEnvironmentVariable(RootVariable)!;
-    private static int Scale => int.Parse(Environment.GetEnvironmentVariable("BIFROST_INSPECTION_SCALE")!, CultureInfo.InvariantCulture);
-    private static int Pair => int.Parse(Environment.GetEnvironmentVariable("BIFROST_INSPECTION_PAIR")!, CultureInfo.InvariantCulture);
+    private static string Root => Environment.GetEnvironmentVariable(RootVariable) ?? throw new InvalidOperationException("Expected non-null value.");
+    private static int Scale => int.Parse(Environment.GetEnvironmentVariable("BIFROST_INSPECTION_SCALE") ?? throw new InvalidOperationException("Expected non-null value."), CultureInfo.InvariantCulture);
+    private static int Pair => int.Parse(Environment.GetEnvironmentVariable("BIFROST_INSPECTION_PAIR") ?? throw new InvalidOperationException("Expected non-null value."), CultureInfo.InvariantCulture);
     private static string Prefix => Path.Combine(Root, $"scale-{Scale}-pair-{Pair}");
 
     internal sealed class RequiresBenchmarkAttribute() : SkipAttribute("Requires the isolated inspection benchmark job.")
@@ -62,7 +63,7 @@ public sealed class OperationsPerformanceTests
             await using var expected = source.CreateCommand($"""
                 SELECT array_agg(id ORDER BY n ASC,id) FROM seed WHERE {conditions[index]}
                 """);
-            var truth = (Guid[])(await expected.ExecuteScalarAsync())!;
+            var truth = (Guid[])((await expected.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(selected.SequenceEqual(truth)).IsTrue();
             await using var plan = source.CreateCommand($"""
                 EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT run_id,definition,status,started_at,completed_at,origin,source,tags
@@ -70,7 +71,7 @@ public sealed class OperationsPerformanceTests
                 AND pg_visible_in_snapshot(born,pg_current_snapshot()) AND (retired IS NULL OR NOT pg_visible_in_snapshot(retired,pg_current_snapshot()))
                 ORDER BY started_at,run_id LIMIT 51
                 """);
-            await File.WriteAllTextAsync($"{Prefix}-plan-{index}.json", (string)(await plan.ExecuteScalarAsync())!);
+            await File.WriteAllTextAsync($"{Prefix}-plan-{index}.json", (string)((await plan.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
             for (int sample = 0; sample < 40; sample++)
             {
                 var start = Stopwatch.GetTimestamp();
@@ -116,7 +117,7 @@ public sealed class OperationsPerformanceTests
                 SELECT sum(calls)::bigint FROM pg_stat_statements
                 WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
                 """);
-            var calls = (long)(await stats.ExecuteScalarAsync())!;
+            var calls = (long)((await stats.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             using var process = Process.GetCurrentProcess();
             var cpu = process.TotalProcessorTime;
             var start = Stopwatch.GetTimestamp();
@@ -137,7 +138,7 @@ public sealed class OperationsPerformanceTests
                 Scale, Pair, enabled, completed, duration = elapsed.TotalSeconds,
                 throughput = completed / elapsed.TotalSeconds,
                 cpu = (process.TotalProcessorTime - cpu).TotalSeconds,
-                statements = (long)(await stats.ExecuteScalarAsync())! - calls, samples,
+                statements = (long)((await stats.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")) - calls, samples,
             };
             await File.WriteAllTextAsync($"{Prefix}-{(enabled ? "read" : "baseline")}.json", JsonSerializer.Serialize(result));
             await Assert.That(samples.Count).IsEqualTo(600);
@@ -173,7 +174,7 @@ public sealed class OperationsPerformanceTests
                 await using var tx = await connection.BeginTransactionAsync();
                 await allocator.RecordIntentAsync(tx, request);
                 var admitted = await allocator.AdmitAsync(tx, request, new() { Pool = 8, PerTenant = 8 });
-                var lease = (await allocator.ClaimAsync(tx, Tenant, admitted.Receipt!.WorkId, TimeSpan.FromMinutes(1)))!;
+                var lease = (await allocator.ClaimAsync(tx, Tenant, (admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, TimeSpan.FromMinutes(1))) ?? throw new InvalidOperationException("Expected non-null value.");
                 var outcome = await allocator.CompleteAsync(tx, Tenant, lease.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"));
                 if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException("Unexpected allocation disposition.");
                 await tx.CommitAsync();

@@ -193,7 +193,7 @@ internal static class RepoTree
         startInfo.ArgumentList.Add("ls-files");
         startInfo.ArgumentList.Add("-z");
 
-        using var process = Process.Start(startInfo)
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(startInfo)
             ?? throw new InvalidOperationException($"Failed to launch 'git ls-files' in {Root}.");
         var stdout = process.StandardOutput.ReadToEnd();
         var stderr = process.StandardError.ReadToEnd();

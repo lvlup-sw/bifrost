@@ -9,6 +9,7 @@ namespace Bifrost.Durable.Tests;
 
 /// <summary>Switches a managed workload endpoint between two PostgreSQL clusters during a run, as a provider failover does.</summary>
 [ManagedRecoveryFixture.TwoClustersRequired]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class ManagedRecoveryFailoverTests
 {
     [Test]

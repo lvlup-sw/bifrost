@@ -18,11 +18,14 @@ public sealed partial class QuartzWakeTests
         var name = "portable_transfer_" + Guid.NewGuid().ToString("N");
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{name}" """, ct);
+        await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), ct);
         var writerRole = "old_" + Guid.NewGuid().ToString("N");
         var group = "group_" + Guid.NewGuid().ToString("N");
         var historian = "history_" + Guid.NewGuid().ToString("N");
-        await RunFixtureSqlAsync(admin, $"CREATE ROLE {group}; CREATE ROLE {writerRole} IN ROLE {group}; CREATE ROLE {historian}", ct);
+        await RunFixtureSqlAsync(
+            admin,
+            $"{Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(group)}; {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(writerRole, $"IN ROLE {group}")}; {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(historian)}",
+            ct);
         try
         {
             settings.Database = name;

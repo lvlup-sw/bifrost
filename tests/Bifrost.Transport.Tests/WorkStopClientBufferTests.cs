@@ -39,7 +39,8 @@ public sealed class WorkStopClientBufferTests
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(result.Audit).IsEqualTo(audit);
         await Assert.That(handler.CapturedContentType).IsEqualTo("application/json");
-        await Assert.That(JsonSerializer.Deserialize<string>(handler.CapturedBody)).IsEqualTo(reason);
+        await Assert.That(handler.CapturedBody).IsNotNull();
+        await Assert.That(JsonSerializer.Deserialize<string>(handler.CapturedBody ?? string.Empty)).IsEqualTo(reason);
     }
 
     [Test]
@@ -88,7 +89,8 @@ public sealed class WorkStopClientBufferTests
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(result.Audit).IsEqualTo(audit);
         await Assert.That(handler.CapturedContentType).IsEqualTo("application/json");
-        await Assert.That(JsonSerializer.Deserialize<string>(handler.CapturedBody)).IsEqualTo(reason);
+        await Assert.That(handler.CapturedBody).IsNotNull();
+        await Assert.That(JsonSerializer.Deserialize<string>(handler.CapturedBody ?? string.Empty)).IsEqualTo(reason);
     }
 
     private sealed class CaptureHandler(byte[] responseBody) : HttpMessageHandler

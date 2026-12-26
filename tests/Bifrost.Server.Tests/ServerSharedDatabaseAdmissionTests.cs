@@ -24,6 +24,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class ServerSharedDatabaseAdmissionTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
@@ -61,7 +62,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "fulfill-step",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                 NextDispatch = new StagedDispatchIntentV1
@@ -95,7 +96,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
                         JsonSerializer.SerializeToElement(new { fulfilled = true }, WireOptions));
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
-                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                         NextState = fulfilledState,
                         NextNode = null,
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -192,7 +193,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         await using (var countCmd = new NpgsqlCommand("SELECT count(*) FROM app_domain.orders WHERE order_id = 'ord-rollback'", domainConn))
         {
-            long count = (long)(await countCmd.ExecuteScalarAsync())!;
+            long count = (long)((await countCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(count).IsEqualTo(0L);
         }
 
@@ -200,7 +201,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
             "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = 'tenant-shared-db' AND operation_key IN ('op-rollback-job', 'op-repeatable-read-job')",
             domainConn))
         {
-            long staged = (long)(await intentCmd.ExecuteScalarAsync())!;
+            long staged = (long)((await intentCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(staged).IsEqualTo(0L);
         }
 
@@ -554,7 +555,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.");
         return compiled.PortableJson;
     }
 
@@ -609,7 +610,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         Uri address = new(app.Urls.Single());
         return new HostedEndpoint(app, address);
     }
@@ -630,7 +631,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         Uri address = new(app.Urls.Single());
         return new HostedEndpoint(app, address);
     }
@@ -673,7 +674,7 @@ public sealed class ServerSharedDatabaseAdmissionTests
             await using (var conn = new NpgsqlConnection(adminBuilder.ConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

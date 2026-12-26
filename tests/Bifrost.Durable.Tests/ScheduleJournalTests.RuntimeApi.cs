@@ -33,14 +33,14 @@ public sealed partial class ScheduleJournalTests
             await next(context);
         });
         host.MapBifrostRuntimeCalendars(journal, fixture.Bindings);
-        await host.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         using var client = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         var path = new Uri("/bifrost/calendars", UriKind.Relative);
         async Task<CalendarReceipt> ApplyAsync(RuntimeCalendarCommand command)
         {
             using var response = await client.PostAsJsonAsync(path, command);
             response.EnsureSuccessStatusCode();
-            return (await response.Content.ReadFromJsonAsync<CalendarReceipt>())!;
+            return (await response.Content.ReadFromJsonAsync<CalendarReceipt>()) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         var create = Reminder("daily", now, "UTC");
@@ -49,7 +49,7 @@ public sealed partial class ScheduleJournalTests
         var edit = create with { RequestId = Guid.NewGuid(), Expected = initial.Version, Cadence = CadenceDefinition.CronExpression("0 14 * * *") };
         var updated = await ApplyAsync(edit);
         await Assert.That(updated.Version.Generation).IsEqualTo(initial.Version.Generation + 1);
-        await Assert.That(updated.NextAt!.Value.Hour).IsEqualTo(14);
+        await Assert.That((updated.NextAt ?? throw new InvalidOperationException("Expected non-null value.")).Hour).IsEqualTo(14);
         using var stale = await client.PostAsJsonAsync(path, edit with { RequestId = Guid.NewGuid() });
         await Assert.That(stale.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         using var wrong = await client.PostAsJsonAsync(path, create with { Template = "secret" });
@@ -109,7 +109,7 @@ public sealed partial class ScheduleJournalTests
         });
         await Assert.ThrowsAsync<ArgumentException>(() => one.ReloadAsync());
         var current = await journal.ReadScheduleAsync(new(fixture.ServiceKey, fixture.Tenant, "configured"));
-        await Assert.That(current!.Schedule.Definition.Cadence.Cron).IsEqualTo("0 11 * * *");
+        await Assert.That((current ?? throw new InvalidOperationException("Expected non-null value.")).Schedule.Definition.Cadence.Cron).IsEqualTo("0 11 * * *");
         await Assert.That(current.Lifecycle).IsEqualTo(ScheduleLifecycle.Paused);
     }
 }

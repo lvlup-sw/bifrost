@@ -684,7 +684,7 @@ public sealed partial class ServerDeploymentRegistryTests
         });
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -711,7 +711,7 @@ public sealed partial class ServerDeploymentRegistryTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -964,7 +964,7 @@ public sealed partial class ServerDeploymentRegistryTests
             start.ArgumentList.Add(JsonSerializer.Serialize(options, NodeOptions));
             try
             {
-                return Process.Start(start) ?? throw new InvalidOperationException("Node did not start.");
+                return Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Node did not start.");
             }
             catch (System.ComponentModel.Win32Exception missing)
             {

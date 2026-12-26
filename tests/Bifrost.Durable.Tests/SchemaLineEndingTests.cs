@@ -19,7 +19,7 @@ public sealed class SchemaLineEndingTests
         await using (var admin = new NpgsqlConnection(server.ConnectionString))
         {
             await admin.OpenAsync(ct);
-            await using var create = new NpgsqlCommand($"CREATE DATABASE {name}", admin);
+            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 

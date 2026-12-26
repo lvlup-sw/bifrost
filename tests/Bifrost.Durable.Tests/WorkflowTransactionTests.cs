@@ -62,7 +62,7 @@ public sealed class WorkflowTransactionTests
             var documents = scope.ServiceProvider.GetRequiredService<VisitAndResultStore>();
             var request = new AllocationRequest("tenant", "test-scope", 1, Guid.NewGuid(), "pool", "operation", "{}",
                 DateTimeOffset.UtcNow.AddMinutes(5));
-            var noticeType = new Envelope(new WorkflowTransactionNotice(request.InvocationId, Guid.Empty)).MessageType!;
+            var noticeType = new Envelope(new WorkflowTransactionNotice(request.InvocationId, Guid.Empty)).MessageType ?? throw new InvalidOperationException("Expected non-null value.");
             await using var observerConnection = new NpgsqlConnection(database.ConnectionString);
             await observerConnection.OpenAsync(shutdown);
 
@@ -127,7 +127,7 @@ public sealed class WorkflowTransactionTests
 
                 await using var state = documents.QuerySession();
                 var linked = await state.LoadAsync<WorkflowVisitDocument>(request.InvocationId, shutdown);
-                await Assert.That(linked!.Visit.WorkId).IsEqualTo(committedWork);
+                await Assert.That((linked ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsEqualTo(committedWork);
                 await Assert.That(await InboxStatusAsync()).IsEqualTo("Handled");
                 await Assert.That(incoming.Status).IsEqualTo(EnvelopeStatus.Handled);
                 await Assert.That(await CountNoticesAsync()).IsEqualTo(1);
@@ -246,7 +246,7 @@ public sealed class WorkflowTransactionTests
             var name = $"bifrost_tx_{Guid.NewGuid():N}";
             await using var connection = new NpgsqlConnection(bootstrap);
             await connection.OpenAsync(cancellationToken);
-            await using var command = new NpgsqlCommand(template is null ? $"CREATE DATABASE {name}" : $"CREATE DATABASE {name} TEMPLATE {template}", connection);
+            await using var command = new NpgsqlCommand(template is null ? Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name) : Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name, template), connection);
             await command.ExecuteNonQueryAsync(cancellationToken);
             return new(bootstrap, name);
         }

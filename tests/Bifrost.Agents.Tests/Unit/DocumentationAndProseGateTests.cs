@@ -304,7 +304,7 @@ public sealed class DocumentationAndProseGateTests
             CreateNoWindow = true,
         };
 
-        using var proc = Process.Start(startInfo)
+        using var proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(startInfo)
             ?? throw new InvalidOperationException($"Failed to launch bash for {scriptName}.");
 
         proc.OutputDataReceived += (_, e) => { if (e.Data is not null) stdout.AppendLine(e.Data); };

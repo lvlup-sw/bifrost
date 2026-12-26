@@ -83,11 +83,12 @@ public sealed partial class WorkflowCoordinatorTests
         await bus.SendAsync(message);
         var messageType = new Envelope(message).MessageType!;
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
-        while (await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) < 3 ||
-               await CountProbeAsync(nameof(ProbePublisherDelivery)) == 0)
-        {
-            await Task.Delay(50, timeout.Token);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async _ =>
+                await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) >= 3 &&
+                await CountProbeAsync(nameof(ProbePublisherDelivery)) > 0,
+            TestTiming.Deadline(TimeSpan.FromSeconds(60)),
+            timeout.Token);
 
         await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(1L);
         await Assert.That(await CountProbeAsync(nameof(ProbePublicationIntent))).IsEqualTo(1L);
@@ -170,20 +171,20 @@ public sealed partial class WorkflowCoordinatorTests
         var schema = "e" + Guid.NewGuid().ToString("N");
         WorkflowActivation retained;
         WorkflowRunDocument parked;
-        await using (var original = await Fixture.StartAsync(service: ServiceCompiler.Compile(plain).Service!, providerSchema: schema))
+        await using (var original = await Fixture.StartAsync(service: ServiceCompiler.Compile(plain).Service ?? throw new InvalidOperationException("Expected non-null value."), providerSchema: schema))
         {
             using var scope = original.OpenEffectScope();
             retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
             var run = original.NewRun() with { Workflow = new("repair-finding", 7) };
             await original.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("old candidate")), Inputs(DateTimeOffset.UtcNow));
-            parked = (await original.ReadRunAsync(run))!;
+            parked = (await original.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         await using var upgraded = await StartEmissionFixtureAsync(schema, retained: retained);
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
-        var result = await upgraded.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision);
-        var finished = (await upgraded.ReadRunAsync(parked.Run))!;
-        await Assert.That(result.Receipt!.DecisionId).IsEqualTo(decision.Id);
+        var result = await upgraded.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision);
+        var finished = (await upgraded.ReadRunAsync(parked.Run)) ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That((result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).DecisionId).IsEqualTo(decision.Id);
         await Assert.That(finished.Run.ActivationId).IsEqualTo(retained.Manifest.Identity);
         await Assert.That(finished.NextNode).IsNull();
         await Assert.That(finished.Revision).IsEqualTo(2L);
@@ -219,9 +220,10 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [RequiresTerminalCrashDriver]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task TerminalEmissionCrashChild()
     {
-        var request = JsonSerializer.Deserialize<CrashRequest>(Environment.GetEnvironmentVariable(ChildFixture)!)!;
+        var request = JsonSerializer.Deserialize<CrashRequest>(Environment.GetEnvironmentVariable(ChildFixture) ?? throw new InvalidOperationException("Expected non-null value.")) ?? throw new InvalidOperationException("Expected non-null value.");
         bool consumer = request.Cut == "case-commit";
         var checkpoint = new KillProcessAt(request);
         await using var fixture = await StartEmissionFixtureAsync(request.Schema, consumer, checkpoint);
@@ -322,7 +324,7 @@ public sealed partial class WorkflowCoordinatorTests
         start.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/TerminalEmissionCrashChild");
         start.Environment[ChildFixture] = JsonSerializer.Serialize(request);
         start.Environment[ConnectionVariable] = connection;
-        using var child = Process.Start(start)!;
+        using var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         var output = child.StandardOutput.ReadToEndAsync();
         var errors = child.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(90)));

@@ -30,7 +30,7 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
         await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
         {
             await admin.OpenAsync(ct);
-            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 

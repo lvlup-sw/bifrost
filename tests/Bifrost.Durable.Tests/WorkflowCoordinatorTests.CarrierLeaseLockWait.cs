@@ -517,7 +517,7 @@ public sealed partial class WorkflowCoordinatorTests
                 string baseConnectionString = LockWaitHarness.RequireConnectionString();
                 string databaseName = "carrier_lease_" + Guid.NewGuid().ToString("N");
                 string admin = new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString;
-                await ExecuteOnAsync(admin, $"CREATE DATABASE \"{databaseName}\"");
+                await ExecuteOnAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
                 string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName }.ConnectionString;
                 CarrierBench? bench = null;
                 LockWaitWorkloadRole? role = null;
@@ -678,22 +678,22 @@ public sealed partial class WorkflowCoordinatorTests
             /// <summary>Reads the rows until they are in the wanted state. The deadline only stops a hang.</summary>
             public async Task<StoredRows> WaitForRowsAsync(Func<StoredRows, bool> wanted, string what)
             {
-                using CancellationTokenSource deadline = new(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
-                while (true)
+                StoredRows? last = null;
+                try
                 {
-                    StoredRows rows = await this.ReadRowsAsync();
-                    if (wanted(rows))
-                    {
-                        return rows;
-                    }
-
-                    if (deadline.IsCancellationRequested)
-                    {
-                        throw new LockWaitHarnessException(
-                            $"The case did not see {what}. The rows are {rows}. The step ran {this.Attempts} times. {await this.DescribeAllocatorRowsAsync()}");
-                    }
-
-                    await Task.Delay(TimeSpan.FromMilliseconds(10));
+                    await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                        async _ =>
+                        {
+                            last = await this.ReadRowsAsync();
+                            return wanted(last);
+                        },
+                        TestTiming.Deadline(TimeSpan.FromSeconds(60)));
+                    return last ?? throw new LockWaitHarnessException($"The case did not see {what}.");
+                }
+                catch (TimeoutException)
+                {
+                    throw new LockWaitHarnessException(
+                        $"The case did not see {what}. The rows are {last}. The step ran {this.Attempts} times. {await this.DescribeAllocatorRowsAsync()}");
                 }
             }
 
@@ -1426,10 +1426,10 @@ public sealed partial class WorkflowCoordinatorTests
 
                 if (!marked)
                 {
-                    while (carrierKernel!.CarrierIntakes < 1)
-                    {
-                        await Task.Delay(10, ct);
-                    }
+                    await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                        _ => Task.FromResult(carrierKernel!.CarrierIntakes >= 1),
+                        TimeSpan.FromMinutes(1),
+                        ct);
 
                     string state = await ScalarTextAsync(
                         connection,
@@ -2219,13 +2219,13 @@ public sealed partial class WorkflowCoordinatorTests
             var values = new List<int>();
             foreach (var member in members)
             {
-                JobResultV1? result;
-                while ((result = await store.GetResultAsync(producer, bulk.Key, member, ct)) is null)
-                {
-                    await Task.Delay(25, ct);
-                }
+                JobResultV1? result = null;
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token => (result = await store.GetResultAsync(producer, bulk.Key, member, token)) is not null,
+                    TimeSpan.FromMinutes(1),
+                    ct);
 
-                await Assert.That(result.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+                await Assert.That(result!.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
                 values.Add(result.Result.GetInt32());
             }
 
@@ -2289,7 +2289,7 @@ public sealed partial class WorkflowCoordinatorTests
                 if (input == 15)
                 {
                     entered.TrySetResult();
-                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                 }
 
                 return input + 10;

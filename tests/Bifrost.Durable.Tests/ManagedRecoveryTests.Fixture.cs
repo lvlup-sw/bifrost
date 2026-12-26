@@ -24,7 +24,7 @@ internal static class ManagedRecoveryFixture
     {
         name ??= $"managed_{Guid.NewGuid():N}";
         await using (var admin = NpgsqlDataSource.Create(cluster))
-        await using (var create = admin.CreateCommand($"CREATE DATABASE {name}"))
+        await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name)))
         {
             await create.ExecuteNonQueryAsync();
         }

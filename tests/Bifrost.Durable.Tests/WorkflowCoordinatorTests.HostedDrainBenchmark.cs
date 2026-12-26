@@ -69,7 +69,7 @@ public sealed partial class WorkflowCoordinatorTests
         string database = "drain_" + Guid.NewGuid().ToString("N")[..12];
         await using (var control = NpgsqlDataSource.Create(admin))
         {
-            await using var create = control.CreateCommand($"CREATE DATABASE {database}");
+            await using var create = control.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database));
             await create.ExecuteNonQueryAsync();
         }
 
@@ -300,6 +300,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         // One lease at a time per worker: the supervisor poll's grant-and-claim, then a claim of work that eager admission
         // or a capacity refill already granted, then an immediate success through the outcome writer.
+        [Bifrost.Conventions.LockWaitTimingControl]
         private async Task RunVisitWorkerAsync(int expected, CancellationToken cancellationToken)
         {
             await using var scope = fixture.OpenEffectScope();

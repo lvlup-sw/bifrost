@@ -57,7 +57,7 @@ public sealed partial class ServerRemediationClustersTests
         await using (var noKeyApp = noKeyBuilder.Build())
         {
             noKeyApp.MapBifrostServer();
-            await Assert.ThrowsAsync<OptionsValidationException>(async () => await noKeyApp.StartAsync());
+            await Assert.ThrowsAsync<OptionsValidationException>(async () => await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(noKeyApp));
         }
 
         var prodDevBuilder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
@@ -67,7 +67,7 @@ public sealed partial class ServerRemediationClustersTests
         await using (var prodDevApp = prodDevBuilder.Build())
         {
             prodDevApp.MapBifrostServer();
-            await Assert.ThrowsAsync<InvalidOperationException>(async () => await prodDevApp.StartAsync());
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(prodDevApp));
         }
 
         byte[] signingKey = RandomNumberGenerator.GetBytes(32);
@@ -93,7 +93,7 @@ public sealed partial class ServerRemediationClustersTests
         secureApp.UseAuthentication();
         secureApp.UseAuthorization();
         secureApp.MapBifrostServer();
-        await secureApp.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(secureApp);
         try
         {
             Uri baseUri = new(secureApp.Urls.First());
@@ -210,7 +210,7 @@ public sealed partial class ServerRemediationClustersTests
         await Assert.That(regAlpha.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var alphaRegStatus = (await JsonSerializer.DeserializeAsync<ServerDeploymentStatus>(
             await regAlpha.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         var regBeta = await betaClient1.PostAsync(
             "/bifrost/v1/deployments",
@@ -243,7 +243,7 @@ public sealed partial class ServerRemediationClustersTests
         await Assert.That(alphaOnReplica2.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var alphaSnap = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await alphaOnReplica2.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(ToElement(alphaSnap.State.Payload).GetProperty("executedBy").GetString()).IsEqualTo("alpha");
         await Assert.That(alphaWorkerHits).IsEqualTo(1);
         await Assert.That(betaWorkerHits).IsEqualTo(0);
@@ -260,7 +260,7 @@ public sealed partial class ServerRemediationClustersTests
         await Assert.That(betaOnReplica1.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var betaSnap = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await betaOnReplica1.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(ToElement(betaSnap.State.Payload).GetProperty("executedBy").GetString()).IsEqualTo("beta");
         await Assert.That(betaWorkerHits).IsEqualTo(1);
 
@@ -311,7 +311,7 @@ public sealed partial class ServerRemediationClustersTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "step-1",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -409,7 +409,7 @@ public sealed partial class ServerRemediationClustersTests
         await Assert.That(resumed.Status).IsEqualTo("Succeeded");
 
         var attached = await client.AttachWorkflowAsync("slash-flow", 1, slashScope);
-        await Assert.That(attached!.Status).IsEqualTo("Succeeded");
+        await Assert.That((attached ?? throw new InvalidOperationException("Expected non-null value.")).Status).IsEqualTo("Succeeded");
 
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -456,7 +456,7 @@ public sealed partial class ServerRemediationClustersTests
                 Input = new { v = 100 },
             }));
         await Assert.That(job1.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
-        var rec1 = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(await job1.Content.ReadAsStreamAsync(), WireOptions))!;
+        var rec1 = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(await job1.Content.ReadAsStreamAsync(), WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         var job1Replay = await http.PostAsync(
             "/bifrost/v1/jobs:start",
@@ -468,7 +468,7 @@ public sealed partial class ServerRemediationClustersTests
                 Input = new { v = 100 },
             }));
         await Assert.That(job1Replay.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
-        var rec1Replay = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(await job1Replay.Content.ReadAsStreamAsync(), WireOptions))!;
+        var rec1Replay = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(await job1Replay.Content.ReadAsStreamAsync(), WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(rec1Replay.InvocationId).IsEqualTo(rec1.InvocationId);
 
         var job1Conflict = await http.PostAsync(
@@ -554,7 +554,7 @@ public sealed partial class ServerRemediationClustersTests
             PayloadDigest = digest1,
         });
         await Assert.That(firstPermit.Status).IsEqualTo(LeaseFenceStatus.Applied);
-        await Assert.That(firstPermit.Response!.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+        await Assert.That((firstPermit.Response ?? throw new InvalidOperationException("Expected non-null value.")).Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
 
         var mismatchPermit = await stepStore.AuthorizeEffectAsync(new EffectAuthorizeRequestV1
         {
@@ -578,7 +578,7 @@ public sealed partial class ServerRemediationClustersTests
                 "SELECT count(*) FROM bifrost_effects.review_case WHERE tenant = 'tenant-fence' AND invocation_id = $1 AND observation = 1",
                 verifyConn);
             reviewCountCmd.Parameters.AddWithValue(invA);
-            long reviewCount = (long)(await reviewCountCmd.ExecuteScalarAsync())!;
+            long reviewCount = (long)((await reviewCountCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(reviewCount).IsEqualTo(1L);
         }
 
@@ -670,10 +670,10 @@ public sealed partial class ServerRemediationClustersTests
         await using var workerApp = workerBuilder.Build();
         workerApp.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
         {
-            var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+            var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
             JsonElement input = ToElement(req.Input);
             string mode = input.GetProperty("mode").GetString()!;
-            Uri serverUri = Volatile.Read(ref callbackBaseUri)!;
+            Uri serverUri = Volatile.Read(ref callbackBaseUri) ?? throw new InvalidOperationException("Expected non-null value.");
 
             if (!string.Equals(mode, "none", StringComparison.Ordinal))
             {
@@ -697,7 +697,7 @@ public sealed partial class ServerRemediationClustersTests
                 var authBody = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
                     await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
                     WireOptions,
-                    http.RequestAborted))!;
+                    http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
 
                 if (string.Equals(mode, "confirmed", StringComparison.Ordinal))
                 {
@@ -738,7 +738,7 @@ public sealed partial class ServerRemediationClustersTests
             await http.Response.WriteAsync(line, http.RequestAborted);
             await http.Response.Body.FlushAsync(http.RequestAborted);
         });
-        await workerApp.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(workerApp);
         Uri workerUri = new(workerApp.Urls.First());
 
         var srvBuilder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
@@ -806,7 +806,7 @@ public sealed partial class ServerRemediationClustersTests
 
         await using var serverApp = srvBuilder.Build();
         serverApp.MapBifrostServer();
-        await serverApp.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(serverApp);
         try
         {
             Uri srvUri = new(serverApp.Urls.First());
@@ -829,7 +829,7 @@ public sealed partial class ServerRemediationClustersTests
                 await Assert.That(singleResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
                 var receipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                     await singleResp.Content.ReadAsStreamAsync(),
-                    WireOptions))!;
+                    WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
                 singleUnconfirmedId = receipt.InvocationId;
             }
 
@@ -840,7 +840,7 @@ public sealed partial class ServerRemediationClustersTests
                 await Assert.That(singleStatusResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
                 var status = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                     await singleStatusResp.Content.ReadAsStreamAsync(),
-                    WireOptions))!;
+                    WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(status.Status).IsEqualTo("ReviewRequired");
                 await Assert.That(status.Reason).IsEqualTo("UnconfirmedExternalEffectPermit");
                 await Assert.That(status.Result).IsNull();
@@ -883,7 +883,7 @@ public sealed partial class ServerRemediationClustersTests
                 await Assert.That(stResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
                 var st = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                     await stResp.Content.ReadAsStreamAsync(),
-                    WireOptions))!;
+                    WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
                 int kindMod = i % 3;
                 if (kindMod == 2)
                 {
@@ -981,7 +981,7 @@ public sealed partial class ServerRemediationClustersTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
     private static JsonElement MakePayload<T>(T value) =>
         JsonSerializer.SerializeToElement(value, WireOptions);
@@ -1083,7 +1083,7 @@ public sealed partial class ServerRemediationClustersTests
         builder.Services.AddBifrostHandlerSdk(opts => opts.DeploymentName = deploymentName, configure);
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -1107,7 +1107,7 @@ public sealed partial class ServerRemediationClustersTests
         });
         var app = builder.Build();
         app.MapBifrostServer(routePrefix);
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -1117,7 +1117,7 @@ public sealed partial class ServerRemediationClustersTests
         await using (var conn = new NpgsqlConnection(baseConn))
         {
             await conn.OpenAsync();
-            await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+            await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
             await cmd.ExecuteNonQueryAsync();
         }
 

@@ -81,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         host.MapBifrostOperations(store);
-        await host.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         return host;
     }
 
@@ -123,7 +123,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var check = fixture.Database.CreateCommand($"SELECT count(*) FROM bifrost_allocation.intent WHERE pool=$1 AND {predicate}");
         check.Parameters.AddWithValue(queue.Pool);
-        return (long)(await check.ExecuteScalarAsync())!;
+        return (long)((await check.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     [Test]
@@ -184,7 +184,7 @@ public sealed partial class WorkflowCoordinatorTests
             """);
         start.ArgumentList.Add(host.Urls.Single() + "/bifrost/v1/operations/queue");
         start.ArgumentList.Add(JsonSerializer.Serialize(confirm));
-        using var child = Process.Start(start)!;
+        using var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await Assert.That(await child.StandardOutput.ReadLineAsync().WaitAsync(TestTiming.Deadline(TimeSpan.FromMinutes(2)))).IsEqualTo("5000");

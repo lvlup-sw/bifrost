@@ -201,7 +201,7 @@ public sealed class WorkflowStoreUpgradeTests
             await using (var admin = new NpgsqlConnection(baseConnection))
             {
                 await admin.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
                 await create.ExecuteNonQueryAsync();
             }
 

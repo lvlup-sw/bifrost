@@ -12,6 +12,7 @@ using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class PostgresAllocatorTests
 {
     // Only loopback exists in this private network namespace. Both the resolver settings
@@ -57,7 +58,7 @@ public sealed partial class PostgresAllocatorTests
     {
         var info = new ProcessStartInfo("podman") { RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in args) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(info) ?? throw new InvalidOperationException("Expected non-null value.");
         using var kill = token.Register(() => { if (!process.HasExited) process.Kill(); });
         var output = process.StandardOutput.ReadToEndAsync(token);
         var errors = process.StandardError.ReadToEndAsync(token);

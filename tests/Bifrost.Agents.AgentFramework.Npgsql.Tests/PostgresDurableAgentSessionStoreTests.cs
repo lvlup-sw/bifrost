@@ -199,7 +199,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
 
         await using (var checkTable = new NpgsqlCommand("SELECT pg_catalog.to_regclass('bifrost_effects.agent_session') IS NOT NULL", connection))
         {
-            var exists = (bool)(await checkTable.ExecuteScalarAsync())!;
+            var exists = (bool)((await checkTable.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(exists).IsTrue();
         }
 
@@ -280,7 +280,7 @@ public sealed class PostgresDurableAgentSessionStoreTests
         }
 
         psi.Environment["BIFROST_SCHEMA_CONNECTION"] = connectionString;
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start bifrost-schema.");
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi) ?? throw new InvalidOperationException("Failed to start bifrost-schema.");
         string stdout = await process.StandardOutput.ReadToEndAsync();
         string stderr = await process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
@@ -303,13 +303,13 @@ public sealed class PostgresDurableAgentSessionStoreTests
 
         public static async Task<DisposableDatabase> CreateAsync()
         {
-            string baseConn = Environment.GetEnvironmentVariable(DatabaseVariable)!;
+            string baseConn = Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value.");
             var adminBuilder = new NpgsqlConnectionStringBuilder(baseConn) { Database = "postgres", Pooling = false };
             string dbName = $"agent_sess_{Guid.NewGuid():N}";
             await using (var adminConn = new NpgsqlConnection(adminBuilder.ConnectionString))
             {
                 await adminConn.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", adminConn);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), adminConn);
                 await create.ExecuteNonQueryAsync();
             }
 

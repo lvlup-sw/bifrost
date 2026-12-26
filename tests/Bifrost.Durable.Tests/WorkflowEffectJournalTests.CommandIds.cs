@@ -18,7 +18,7 @@ public sealed partial class WorkflowCoordinatorTests
         const int count = 250_000;
         if (Environment.GetEnvironmentVariable(childFile) is { } output)
         {
-            var time = DateTimeOffset.Parse(Environment.GetEnvironmentVariable(clockValue)!, CultureInfo.InvariantCulture);
+            var time = DateTimeOffset.Parse(Environment.GetEnvironmentVariable(clockValue) ?? throw new InvalidOperationException("Expected non-null value."), CultureInfo.InvariantCulture);
             var clock = new FakeTimeProvider(time);
             await using var host = await Fixture.StartAsync(effects: true, connectionString: CommandConnection, configureProducer: services =>
                 services.AddSingleton<TimeProvider>(clock));
@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
                 info.Environment[clockValue] = $"{year}-01-01T00:00:00Z";
                 info.Environment["HOSTNAME"] = "clone";
                 info.Environment["BIFROST_NODE_ID"] = "7";
-                using var child = Process.Start(info)!;
+                using var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(info) ?? throw new InvalidOperationException("Expected non-null value.");
                 try
                 {
                     await child.WaitForExitAsync(timeout.Token);

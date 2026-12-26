@@ -28,4 +28,16 @@
   <ItemGroup Condition="$(BifrostConventionMarkerProjects.Contains(';$(MSBuildProjectName);'))">
     <Compile Include="$(MSBuildThisFileDirectory)Markers/ConventionMarkers.cs" Link="Conventions/ConventionMarkers.cs" Visible="false" />
   </ItemGroup>
+  <PropertyGroup>
+    <_BifrostSeesDurableMarkers Condition="'$(MSBuildProjectName)' == 'Bifrost.Durable.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Durable.Redis.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Durable.Wolverine.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Server.Tests'">true</_BifrostSeesDurableMarkers>
+    <_BifrostIsWebAppTestProject Condition="'$(MSBuildProjectName)' == 'Bifrost.Durable.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Inspector.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Scenarios' Or '$(MSBuildProjectName)' == 'Bifrost.Server.Sdk.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Server.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Services.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Templates.Tests' Or '$(MSBuildProjectName)' == 'Bifrost.Transport.Tests'">true</_BifrostIsWebAppTestProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(BifrostConventionRing)' == 'Test'">
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/Shared/AsyncResourceStack.cs" Link="Conventions/AsyncResourceStack.cs" Visible="false" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/Shared/AsyncResourceStack.WebApp.cs" Link="Conventions/AsyncResourceStack.WebApp.cs" Visible="false" Condition="'$(_BifrostIsWebAppTestProject)' == 'true'" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/Shared/DeterministicLatch.cs" Link="Conventions/DeterministicLatch.cs" Visible="false" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/Shared/RunScopedExchangeCounter.cs" Link="Conventions/RunScopedExchangeCounter.cs" Visible="false" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/Shared/StrictSequenceAssert.cs" Link="Conventions/StrictSequenceAssert.cs" Visible="false" />
+    <Compile Include="$(MSBuildThisFileDirectory)Markers/TestConventionMarkers.cs" Link="Conventions/TestConventionMarkers.cs" Visible="false" Condition="'$(_BifrostSeesDurableMarkers)' != 'true'" />
+  </ItemGroup>
 </Project>
