@@ -32,7 +32,7 @@ public sealed partial class ScheduleJournalTests
         var first = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
         now = first.DueAt;
         await journal.ReconcileAsync(first, now);
-        var owner = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var owner = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         var admitted = await fixture.Bindings.DeliverAsync(journal, owner, now, Lease);
         await Assert.That(admitted?.Status).IsEqualTo(AdmissionStatus.Accepted);
         for (var i = 0; i < ticks; i++)
@@ -52,7 +52,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(history.Count).IsEqualTo(ticks + 1);
         await Assert.That(history.Count(x => x.Reason == "OverlapSkipped" && x.Status == WorkflowOccurrenceStatus.Rejected)).IsEqualTo(ticks - keep);
         await Assert.That(history.Count(x => x.Reason == "OverlapPending" && x.Status == WorkflowOccurrenceStatus.Pending)).IsEqualTo(keep);
-        await CancelPollAsync(source, fixture, admitted!.Value.Receipt!.WorkId);
+        await CancelPollAsync(source, fixture, (admitted!.Value.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
         await journal.ReconcileDueAsync(fixture.ServiceKey, now, 5);
         if (keep == 1)
         {
@@ -77,14 +77,14 @@ public sealed partial class ScheduleJournalTests
         var first = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
         now = first.DueAt;
         await journal.ReconcileAsync(first, now);
-        var original = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var original = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         var admitted = await fixture.Bindings.DeliverAsync(journal, original, now, Lease);
         var replacement = spec with { Anchor = now, Definition = spec.Definition with { Generation = 2 } };
         await Assert.That(await journal.RegisterAsync(replacement)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         now = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single().DueAt;
         await journal.ReconcileDueAsync(fixture.ServiceKey, now, 2);
         await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
-        await CancelPollAsync(source, fixture, admitted!.Value.Receipt!.WorkId);
+        await CancelPollAsync(source, fixture, ((admitted ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
         now = now.AddMinutes(1);
         await journal.ReconcileDueAsync(fixture.ServiceKey, now, 2);
         var next = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
@@ -106,8 +106,8 @@ public sealed partial class ScheduleJournalTests
         var wake = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
         now = wake.DueAt;
         await journal.ReconcileAsync(wake, now);
-        var first = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
-        var owner = (await fixture.Bindings.DeliverAsync(journal, first, now, Lease))!.Value.Receipt!;
+        var first = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var owner = ((await fixture.Bindings.DeliverAsync(journal, first, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         now = now.AddMinutes(1);
         var other = fixture.Spec("other");
         await journal.RegisterAsync(other with { Definition = other.Definition with { Cadence = CadenceDefinition.Once(now) } });
@@ -115,9 +115,9 @@ public sealed partial class ScheduleJournalTests
         var counts = await Task.WhenAll(journal.ReconcileDueAsync(fixture.ServiceKey, now, 5).AsTask(),
             replica.ReconcileDueAsync(fixture.ServiceKey, now, 5).AsTask());
         await Assert.That(counts.Sum()).IsEqualTo(2);
-        var second = (await replica.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var second = (await replica.ClaimAsync(fixture.ServiceKey, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(second.Occurrence.Scope.Key).IsEqualTo("other");
-        var independent = (await fixture.Bindings.DeliverAsync(replica, second, now, Lease))!.Value.Receipt!;
+        var independent = ((await fixture.Bindings.DeliverAsync(replica, second, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
         await using (var connection = await source.OpenConnectionAsync())
         await using (var tx = await connection.BeginTransactionAsync())

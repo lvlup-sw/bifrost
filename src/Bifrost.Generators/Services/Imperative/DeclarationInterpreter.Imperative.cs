@@ -247,7 +247,7 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var end = this.LowerImperativeTerminalCall(call, ictx, out var state);
-        return this.LowerTerminalState(ictx, end, state!);
+        return this.LowerTerminalState(ictx, end, state ?? throw ImperativeFlowError(ret, "Terminal workflow call requires a state argument."));
     }
 
     // End has no reducer. Only add a transition when the incoming edge did not apply the change.
@@ -699,13 +699,15 @@ internal sealed partial class DeclarationInterpreter
             var falseCall = this.RequireContextInvocation(this.Operation(falseExpr), ictx);
             signaledTarget = this.LowerImperativeTerminalCall(trueCall, ictx, out var trueStateArg);
             timedOutTarget = this.LowerImperativeTerminalCall(falseCall, ictx, out var falseStateArg);
+            var signaledState = trueStateArg ?? throw ImperativeFlowError(trueExpr, "Terminal signal arm must provide a state expression.");
+            var timedOutState = falseStateArg ?? throw ImperativeFlowError(falseExpr, "Terminal timeout arm must provide a state expression.");
 
             onSignaled = this.LowerImperativeSignalExpressionBinding(
-                ictx, key, "onSignaled", trueStateArg!, state, payloadSchema, localSymbol, payloadType);
-            onTimedOut = this.IsUnmodifiedStateParameter(falseStateArg!, ictx)
+                ictx, key, "onSignaled", signaledState, state, payloadSchema, localSymbol, payloadType);
+            onTimedOut = this.IsUnmodifiedStateParameter(timedOutState, ictx)
                 ? null
                 : this.LowerImperativeExpressionBinding(
-                    ictx, key, "onTimedOut", falseStateArg!, state,
+                    ictx, key, "onTimedOut", timedOutState, state,
                     [(ictx.StateParameter.Name, ictx.StateParameter.Type)], [state]);
         }
         else if (branchStatement is IfStatementSyntax ifStmt &&
@@ -776,8 +778,9 @@ internal sealed partial class DeclarationInterpreter
             retCall.TargetMethod.Name is "Finish" or "Emit")
         {
             var target = this.LowerImperativeTerminalCall(retCall, ictx, out var stateArg);
+            var stateExpr = stateArg ?? throw ImperativeFlowError(expr, "Terminal signal arm must provide a state expression.");
             var reducer = this.LowerImperativeSignalExpressionBinding(
-                ictx, signalKey, role, stateArg!, stateSchema, payloadSchema, signalLocal, payloadType);
+                ictx, signalKey, role, stateExpr, stateSchema, payloadSchema, signalLocal, payloadType);
             return (target, reducer);
         }
 
@@ -818,10 +821,11 @@ internal sealed partial class DeclarationInterpreter
             retCall.TargetMethod.Name is "Finish" or "Emit")
         {
             var target = this.LowerImperativeTerminalCall(retCall, ictx, out var stateArg);
-            var reducer = this.IsUnmodifiedStateParameter(stateArg!, ictx)
+            var stateExpr = stateArg ?? throw ImperativeFlowError(expr, "Terminal timeout arm must provide a state expression.");
+            var reducer = this.IsUnmodifiedStateParameter(stateExpr, ictx)
                 ? null
                 : this.LowerImperativeExpressionBinding(
-                    ictx, signalKey, "onTimedOut", stateArg!, stateSchema,
+                    ictx, signalKey, "onTimedOut", stateExpr, stateSchema,
                     [(ictx.StateParameter.Name, ictx.StateParameter.Type)], [stateSchema]);
             return (target, reducer);
         }
@@ -1279,7 +1283,7 @@ internal sealed partial class DeclarationInterpreter
             ictx.Body,
             unwrapped,
             [(ictx.StateParameter.Name, ictx.StateParameter.Type)],
-            unwrapped.Type!,
+            unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op => this.SubstituteImperativeOperation(op, ictx, signalLocal: null),
             selector: true);
     }
@@ -1317,7 +1321,7 @@ internal sealed partial class DeclarationInterpreter
             ictx.Body,
             unwrapped,
             parameters,
-            unwrapped.Type!,
+            unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op => this.SubstituteImperativeOperation(op, ictx, signalLocal: null));
 
         var id = SynthesizeInlineBindingId(ictx.Flow.Flow.Key, nodeKey, role);
@@ -1362,7 +1366,7 @@ internal sealed partial class DeclarationInterpreter
             ictx.Body,
             unwrapped,
             [(ictx.StateParameter.Name, ictx.StateParameter.Type), (ictx.ReducerParameter("payload"), payloadType)],
-            unwrapped.Type!,
+            unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op => this.SubstituteImperativeOperation(op, ictx, signalLocal));
 
         var id = SynthesizeInlineBindingId(ictx.Flow.Flow.Key, nodeKey, role);

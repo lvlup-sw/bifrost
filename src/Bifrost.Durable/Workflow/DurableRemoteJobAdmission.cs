@@ -320,14 +320,14 @@ internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore docu
     }
 
     private static RemoteJobAdmission Map(AdmissionResult decision, JobRequestV1 request) =>
-        decision.Status switch
+        (decision.Status, decision.Receipt) switch
         {
-            AdmissionStatus.Accepted => Result(RemoteJobAdmissionDisposition.Admitted, request, decision.Receipt!),
-            AdmissionStatus.Duplicate => Result(RemoteJobAdmissionDisposition.Existing, request, decision.Receipt!),
-            AdmissionStatus.Expired => new(RemoteJobAdmissionDisposition.DeadlineElapsed),
-            AdmissionStatus.ReplayWindowTooLong => new(RemoteJobAdmissionDisposition.ReplayWindowTooLong),
-            AdmissionStatus.Superseded or AdmissionStatus.Pruned or AdmissionStatus.Conflict => new(RemoteJobAdmissionDisposition.Conflict),
-            AdmissionStatus.Full or AdmissionStatus.PendingOverloaded => new(RemoteJobAdmissionDisposition.Full),
+            (AdmissionStatus.Accepted, { } receipt) => Result(RemoteJobAdmissionDisposition.Admitted, request, receipt),
+            (AdmissionStatus.Duplicate, { } receipt) => Result(RemoteJobAdmissionDisposition.Existing, request, receipt),
+            (AdmissionStatus.Expired, _) => new(RemoteJobAdmissionDisposition.DeadlineElapsed),
+            (AdmissionStatus.ReplayWindowTooLong, _) => new(RemoteJobAdmissionDisposition.ReplayWindowTooLong),
+            (AdmissionStatus.Superseded or AdmissionStatus.Pruned or AdmissionStatus.Conflict, _) => new(RemoteJobAdmissionDisposition.Conflict),
+            (AdmissionStatus.Full or AdmissionStatus.PendingOverloaded, _) => new(RemoteJobAdmissionDisposition.Full),
             _ => new(RemoteJobAdmissionDisposition.NotFound),
         };
 

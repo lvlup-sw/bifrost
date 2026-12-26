@@ -321,9 +321,9 @@ public sealed partial class PostgresAllocatorTests
             tx => this.allocator.CompleteBatchAsync(
                 tx,
                 [
-                    new AllocationCompletionItem("tenant", gSuccess.WorkId, gSuccess.Lease!.LeaseId, new AllocationOutcome(AllocationOutcomeKind.Succeeded, "res-1")),
-                    new AllocationCompletionItem("tenant", gReview.WorkId, gReview.Lease!.LeaseId, new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "hold")),
-                    new AllocationCompletionItem("tenant", gFk.WorkId, gFk.Lease!.LeaseId, new AllocationOutcome(AllocationOutcomeKind.Succeeded, "res-fk")),
+                    new AllocationCompletionItem("tenant", gSuccess.WorkId, (gSuccess.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new AllocationOutcome(AllocationOutcomeKind.Succeeded, "res-1")),
+                    new AllocationCompletionItem("tenant", gReview.WorkId, (gReview.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "hold")),
+                    new AllocationCompletionItem("tenant", gFk.WorkId, (gFk.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new AllocationOutcome(AllocationOutcomeKind.Succeeded, "res-fk")),
                 ]));
         await Assert.That(batchApplied.Count).IsEqualTo(3);
 
@@ -347,10 +347,10 @@ public sealed partial class PostgresAllocatorTests
                 tx,
                 "tenant",
                 gSuccess.WorkId,
-                gSuccess.Lease!.LeaseId,
+                (gSuccess.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded, "res-1")));
         await Assert.That(duplicateReplay.Status).IsEqualTo(OutcomeStatus.Duplicate);
-        await Assert.That(duplicateReplay.Receipt!.Revision).IsEqualTo(1L);
+        await Assert.That((duplicateReplay.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Revision).IsEqualTo(1L);
         await Assert.That(duplicateReplay.Receipt.Outcome.ResultReference).IsEqualTo("res-1");
         await Assert.That(await CountOutcomeRowsAsync(connection, gSuccess.WorkId)).IsEqualTo(0L);
 
@@ -380,7 +380,7 @@ public sealed partial class PostgresAllocatorTests
                     ('tenant', $1, 2, 1, 3, clock_timestamp(), NULL, 1)
                 """, connection, tx);
             insertAttempt.Parameters.AddWithValue(gFk.WorkId);
-            insertAttempt.Parameters.AddWithValue(gFk.Lease!.LeaseId);
+            insertAttempt.Parameters.AddWithValue((gFk.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
             await insertAttempt.ExecuteNonQueryAsync();
             return true;
         });
@@ -476,7 +476,7 @@ public sealed partial class PostgresAllocatorTests
             handoffCompletions[i] = new AllocationCompletionItem(
                 "tenant-a",
                 claimedA[i].WorkId,
-                claimedA[i].Lease!.LeaseId,
+                (claimedA[i].Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded, "{\"ok\":true}"));
         }
 
@@ -506,7 +506,7 @@ public sealed partial class PostgresAllocatorTests
             tx => PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], Guid.Empty, 16, CancellationToken.None));
         await Assert.That(supervisionCandidates.Count).IsEqualTo(4);
 
-        var expiredBByWork = claimedB.ToDictionary(g => g.WorkId, g => g.Lease!.LeaseId);
+        var expiredBByWork = claimedB.ToDictionary(g => g.WorkId, g => (g.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
         foreach (var cand in supervisionCandidates)
         {
             var staleOutcome = await InTransactionAsync(
@@ -544,7 +544,7 @@ public sealed partial class PostgresAllocatorTests
             remainingA.Add(new AllocationCompletionItem(
                 "tenant-a",
                 claimedA[i].WorkId,
-                claimedA[i].Lease!.LeaseId,
+                (claimedA[i].Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded, "{}")));
         }
 
@@ -553,7 +553,7 @@ public sealed partial class PostgresAllocatorTests
             remainingA.Add(new AllocationCompletionItem(
                 "tenant-a",
                 handoffRes.Granted[i].WorkId,
-                handoffRes.Granted[i].Lease!.LeaseId,
+                (handoffRes.Granted[i].Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded, "{}")));
         }
 
@@ -687,7 +687,7 @@ public sealed partial class PostgresAllocatorTests
             "SELECT count(*) FROM bifrost_allocation.open_work WHERE pool = $1",
             connection);
         cmd.Parameters.AddWithValue(pool);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<int> ReadPoolActiveCountAsync(NpgsqlConnection connection, string pool)
@@ -696,7 +696,7 @@ public sealed partial class PostgresAllocatorTests
             "SELECT coalesce((SELECT active_count FROM bifrost_allocation.pool WHERE pool = $1), 0)",
             connection);
         cmd.Parameters.AddWithValue(pool);
-        return (int)(await cmd.ExecuteScalarAsync())!;
+        return (int)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<int> ReadPoolTenantActiveCountAsync(NpgsqlConnection connection, string pool, string tenant)
@@ -706,7 +706,7 @@ public sealed partial class PostgresAllocatorTests
             connection);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(tenant);
-        return (int)(await cmd.ExecuteScalarAsync())!;
+        return (int)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task ExecutePgDumpScriptAsync(NpgsqlConnection connection, string dumpSql)
@@ -768,7 +768,7 @@ public sealed partial class PostgresAllocatorTests
             FROM pg_stat_xact_user_tables
             WHERE schemaname = 'bifrost_allocation' AND relname = 'intent';
             """, connection, tx);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<long> CountOutcomeRowsAsync(NpgsqlConnection connection, Guid workId)
@@ -777,6 +777,6 @@ public sealed partial class PostgresAllocatorTests
             "SELECT count(*) FROM bifrost_allocation.outcome WHERE tenant = 'tenant' AND work_id = $1",
             connection);
         cmd.Parameters.AddWithValue(workId);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

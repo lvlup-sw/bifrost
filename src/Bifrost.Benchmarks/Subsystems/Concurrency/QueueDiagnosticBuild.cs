@@ -83,7 +83,9 @@ internal static class QueueDiagnosticBuild
 
     private static async Task BuildProjectAsync(string repository, string project, string source, string output)
     {
-        using var log = File.Create(Path.Combine(Path.GetDirectoryName(output)!, "build-" + Path.GetFileName(output) + ".txt"));
+        var outputDir = Path.GetDirectoryName(output)
+            ?? throw new InvalidOperationException($"Build output path '{output}' has no parent directory.");
+        using var log = File.Create(Path.Combine(outputDir, "build-" + Path.GetFileName(output) + ".txt"));
         var start = Dotnet(repository, "build", project, "-c", "Release", "-p:QueueSources=" + source, "-o", output);
         await RunAsync(start, log);
     }

@@ -508,7 +508,7 @@ public sealed partial class PostgresAllocatorTests
             completeEight.Parameters.AddWithValue(releasedEight.Select(static x => x.WorkId).ToArray());
             completeEight.Parameters.AddWithValue(releasedEight.Select(static x => x.LeaseId).ToArray());
             completeEight.Parameters.AddWithValue(pool);
-            int completed = (int)(await completeEight.ExecuteScalarAsync())!;
+            int completed = (int)((await completeEight.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(completed).IsEqualTo(8);
         }
 
@@ -533,7 +533,7 @@ public sealed partial class PostgresAllocatorTests
             shard1Handoff.Parameters.AddWithValue(shard1Expanded.Select(static x => x.WorkId).ToArray());
             shard1Handoff.Parameters.AddWithValue(shard1Expanded.Select(static x => x.LeaseId).ToArray());
             shard1Handoff.Parameters.AddWithValue(pool);
-            int handoffGranted = (int)(await shard1Handoff.ExecuteScalarAsync())!;
+            int handoffGranted = (int)((await shard1Handoff.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(handoffGranted).IsGreaterThanOrEqualTo(8);
         }
 
@@ -586,7 +586,7 @@ public sealed partial class PostgresAllocatorTests
                 maxActiveByKey.AddOrUpdate(key, nowActive, (_, prev) => Math.Max(prev, nowActive));
                 try
                 {
-                    if (grant.Lease!.Payload.Contains("\"hold\":true", StringComparison.Ordinal))
+                    if ((grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).Payload.Contains("\"hold\":true", StringComparison.Ordinal))
                     {
                         if (nowActive == 32 && Interlocked.Exchange(ref signaledFullK0, 1) == 0)
                         {
@@ -730,7 +730,7 @@ public sealed partial class PostgresAllocatorTests
             connection);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(key);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private async Task RecordKeyedCollapseJobsAsync(
@@ -793,7 +793,7 @@ public sealed partial class PostgresAllocatorTests
             connection);
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(wanted);
-        return (int)(await command.ExecuteScalarAsync())!;
+        return (int)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private async Task SeedCollapsePoolAsync(NpgsqlDataSource dataSource, NpgsqlConnection connection, string pool, int jobs)

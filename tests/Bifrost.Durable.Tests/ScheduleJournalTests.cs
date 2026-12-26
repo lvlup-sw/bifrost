@@ -132,26 +132,26 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(triggers.Count(trigger => trigger.Outcome == ManualScheduleOutcome.Accepted)).IsEqualTo(1);
         await Assert.That(triggers.Count(trigger => trigger.Outcome == ManualScheduleOutcome.Duplicate)).IsEqualTo(1);
         await Assert.That(triggers.All(trigger => trigger.OccurrenceId == id)).IsTrue();
-        await Assert.That((await replacement.ReadScheduleAsync(scope))!.NextAt).IsEqualTo(initial!.NextAt);
+        await Assert.That(((await replacement.ReadScheduleAsync(scope)) ?? throw new InvalidOperationException("Expected non-null value.")).NextAt).IsEqualTo((initial ?? throw new InvalidOperationException("Expected non-null value.")).NextAt);
         await Assert.That(await replacement.ReadOccurrenceAsync(scope with { Tenant = "other" }, id)).IsNull();
-        await Assert.That(await journal.ReconcileAsync(initial.Wake!, now)).IsEqualTo(1);
+        await Assert.That(await journal.ReconcileAsync(initial.Wake ?? throw new InvalidOperationException("Expected non-null value."), now)).IsEqualTo(1);
         var calendarId = ScheduleOccurrenceCalculator.OccurrenceId(scope, 1, now);
         await Assert.That(calendarId).IsNotEqualTo(id);
         var receipt = (await replacement.ReadOccurrenceAsync(scope, id))!;
         await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
-        await Assert.That(receipt.Occurrence.NominalAt).IsEqualTo((await replacement.ReadOccurrenceAsync(scope, calendarId))!.Occurrence.NominalAt);
+        await Assert.That(receipt.Occurrence.NominalAt).IsEqualTo(((await replacement.ReadOccurrenceAsync(scope, calendarId)) ?? throw new InvalidOperationException("Expected non-null value.")).Occurrence.NominalAt);
 
         var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new() { Pool = 2, PerTenant = 2 });
         using var payload = JsonDocument.Parse("{}");
         for (var index = 0; index < 2; index++)
         {
-            var claim = (await replacement.ClaimAsync(scope.Service, now, Lease))!;
+            var claim = (await replacement.ClaimAsync(scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
             var admitted = await replacement.AdmitAsync(claim, route, payload.RootElement, now, Lease)
                 ?? throw new InvalidOperationException("The expected delivery lease did not settle.");
             await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
-            var recorded = (await journal.ReadOccurrenceAsync(scope, claim.Occurrence.Id))!;
+            var recorded = (await journal.ReadOccurrenceAsync(scope, claim.Occurrence.Id)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(recorded.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
-            await Assert.That(recorded.WorkId).IsEqualTo(admitted.Receipt!.WorkId);
+            await Assert.That(recorded.WorkId).IsEqualTo((admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
         }
 
         await replacement.RegisterAsync(spec with { Definition = spec.Definition with { Generation = 2 } });
@@ -182,7 +182,7 @@ public sealed partial class ScheduleJournalTests
         var refused = Array.FindIndex(results, result => result.Outcome == ManualScheduleOutcome.Capacity);
         await Assert.That((await journal.TriggerAsync(scopes[accepted % 2], new(1, 0), $"request-{accepted}", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Duplicate);
-        var claim = (await journal.ClaimAsync(first.Scope.Service, now, Lease))!;
+        var claim = (await journal.ClaimAsync(first.Scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now)).IsTrue();
         await Assert.That((await journal.TriggerAsync(scopes[refused % 2], new(1, 0), $"request-{refused}", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Accepted);
@@ -207,12 +207,12 @@ public sealed partial class ScheduleJournalTests
         var secondPage = await journal.ReadSchedulesAsync(scope.Service, scope.Tenant, afterKey: other.Scope.Key);
         await Assert.That(secondPage.Single().Schedule.Scope).IsEqualTo(scope);
 
-        var staleWake = secondPage.Single().Wake!;
+        var staleWake = secondPage.Single().Wake ?? throw new InvalidOperationException("Expected non-null value.");
         var changes = await Task.WhenAll(journal.ChangeLifecycleAsync(scope, new(1, 0), ScheduleControl.Pause).AsTask(),
             replica.ChangeLifecycleAsync(scope, new(1, 0), ScheduleControl.Pause).AsTask());
         await Assert.That(changes.Count(change => change.Outcome == ScheduleControlOutcome.Updated)).IsEqualTo(1);
         await Assert.That(changes.Count(change => change.Outcome == ScheduleControlOutcome.Conflict)).IsEqualTo(1);
-        var paused = (await replica.ReadScheduleAsync(scope))!;
+        var paused = (await replica.ReadScheduleAsync(scope)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(paused.Lifecycle).IsEqualTo(ScheduleLifecycle.Paused);
         await Assert.That(paused.NextAt).IsEqualTo(staleWake.DueAt);
         await Assert.That((await replica.ReadDueAsync(scope.Service, now, 10)).Any(wake => wake.Scope == scope)).IsFalse();
@@ -221,7 +221,7 @@ public sealed partial class ScheduleJournalTests
         var resumed = await journal.ChangeLifecycleAsync(scope, new(1, paused.Revision), ScheduleControl.Resume);
         await Assert.That(resumed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
         var activeWake = (await journal.ReadDueAsync(scope.Service, now, 10)).Single(wake => wake.Scope == scope);
-        await Assert.That(activeWake).IsEqualTo(resumed.State!.Wake!);
+        await Assert.That(activeWake).IsEqualTo((resumed.State ?? throw new InvalidOperationException("Expected non-null value.")).Wake!);
         await Assert.That(await journal.ReconcileAsync(staleWake, now)).IsEqualTo(0);
         await Assert.That((await replica.TriggerAsync(scope, new(1, resumed.State!.Revision), "paused", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Conflict);
@@ -235,10 +235,10 @@ public sealed partial class ScheduleJournalTests
             .IsEqualTo(ManualScheduleOutcome.Missing);
         await Assert.That((await journal.TriggerAsync(scope, new(1, paused.Revision), "paused", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Duplicate);
-        var pending = (await journal.ClaimAsync(scope.Service, now, Lease))!;
-        await Assert.That(pending.Occurrence.Id).IsEqualTo(manual.OccurrenceId!);
+        var pending = (await journal.ClaimAsync(scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That(pending.Occurrence.Id).IsEqualTo(manual.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(await replica.SettleAsync(pending, ScheduleSettlement.Delivered, now)).IsTrue();
-        await Assert.That((await journal.ReadOccurrenceAsync(scope, manual.OccurrenceId!))!.Status)
+        await Assert.That(((await journal.ReadOccurrenceAsync(scope, manual.OccurrenceId!)) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
     }
 
@@ -298,7 +298,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await journal.ReconcileAsync(wake, now)).IsEqualTo(1);
         await Assert.That(await journal.ReconcileAsync(wake, now)).IsEqualTo(0);
         var throttled = ScheduleOccurrenceCalculator.OccurrenceId(otherKey.Scope, 1, now);
-        await Assert.That((await operations.ReadOccurrenceAsync(otherKey.Scope, throttled))!.Status)
+        await Assert.That(((await operations.ReadOccurrenceAsync(otherKey.Scope, throttled)) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Throttled);
         await Assert.That((await operations.TriggerAsync(admittedTenant.Scope, new(1, 0), "other-tenant", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Accepted);
@@ -308,7 +308,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await journal.RegisterAsync(rejectedTenant)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         await Assert.That((await operations.TriggerAsync(rejectedTenant.Scope, new(1, 0), "service-full", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Capacity);
-        var claim = (await journal.ClaimAsync(original.Scope.Service, now, Lease))!;
+        var claim = (await journal.ClaimAsync(original.Scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now)).IsTrue();
         await Assert.That((await operations.TriggerAsync(rejectedTenant.Scope, new(1, 0), "service-full", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Accepted);
@@ -350,23 +350,23 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await operations.ReplaceAsync(new(1, 0), replacement)).IsEqualTo(ScheduleRegistrationOutcome.Missing);
         await Assert.That(await journal.RegisterAsync(original)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         var manual = await operations.TriggerAsync(original.Scope, new(1, 0), "before-update", now);
-        var staleWake = (await operations.ReadScheduleAsync(original.Scope))!.Wake!;
+        var staleWake = ((await operations.ReadScheduleAsync(original.Scope)) ?? throw new InvalidOperationException("Expected non-null value.")).Wake ?? throw new InvalidOperationException("Expected non-null value.");
         var paused = await operations.ChangeLifecycleAsync(original.Scope, new(1, 0), ScheduleControl.Pause);
         await Assert.That(await operations.ReplaceAsync(new(1, 0), replacement)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
 
-        var version = new ScheduleVersion(1, paused.State!.Revision);
+        var version = new ScheduleVersion(1, (paused.State ?? throw new InvalidOperationException("Expected non-null value.")).Revision);
         var updates = await Task.WhenAll(operations.ReplaceAsync(version, replacement).AsTask(),
             operations.ReplaceAsync(version, alternative).AsTask());
         await Assert.That(updates.Count(update => update == ScheduleRegistrationOutcome.Registered)).IsEqualTo(1);
         await Assert.That(updates.Count(update => update == ScheduleRegistrationOutcome.Conflict)).IsEqualTo(1);
-        var updated = (await operations.ReadScheduleAsync(original.Scope))!;
+        var updated = (await operations.ReadScheduleAsync(original.Scope)) ?? throw new InvalidOperationException("Expected non-null value.");
         var selected = updates[0] == ScheduleRegistrationOutcome.Registered ? replacement : alternative;
         await Assert.That(updated.Schedule.Definition.Generation).IsEqualTo(2);
         await Assert.That(updated.Lifecycle).IsEqualTo(ScheduleLifecycle.Paused);
-        await Assert.That(updated.NextAt).IsEqualTo(selected.Definition.Cadence.At!.Value);
+        await Assert.That(updated.NextAt).IsEqualTo(selected.Definition.Cadence.At ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(updated.Wake).IsNull();
         await Assert.That(await journal.ReconcileAsync(staleWake, now)).IsEqualTo(0);
-        var oldReceipt = (await operations.ReadOccurrenceAsync(original.Scope, manual.OccurrenceId!))!;
+        var oldReceipt = (await operations.ReadOccurrenceAsync(original.Scope, manual.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."))) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(oldReceipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Superseded);
         await Assert.That((await operations.TriggerAsync(original.Scope, new(1, 0), "before-update", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Duplicate);
@@ -401,9 +401,9 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await ReadScalarAsync(source, "SELECT count(*) FROM bifrost_schedule.occurrence WHERE id = $1", id))
             .IsEqualTo(1L);
 
-        var old = (await journal.ClaimAsync(spec.Scope.Service, now, Lease))!;
+        var old = (await journal.ClaimAsync(spec.Scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await other.ClaimAsync(spec.Scope.Service, now, Lease)).IsNull();
-        var active = (await other.ClaimAsync(spec.Scope.Service, now + Lease, Lease))!;
+        var active = (await other.ClaimAsync(spec.Scope.Service, now + Lease, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(active.Occurrence.Id).IsEqualTo(old.Occurrence.Id);
         await Assert.That(active.Occurrence.AdmissionDeadline).IsEqualTo(old.Occurrence.AdmissionDeadline);
         await Assert.That(active.Token).IsNotEqualTo(old.Token);
@@ -562,7 +562,7 @@ public sealed partial class ScheduleJournalTests
 
         var replacement = new PostgresWorkflowScheduleJournal(source);
         var newRole = await replacement.ClaimCompatibleAsync(newer.Scope.Service, [newer.GraphDigest], now, Lease);
-        await Assert.That(newRole!.Occurrence.GraphDigest).IsEqualTo(newer.GraphDigest);
+        await Assert.That((newRole ?? throw new InvalidOperationException("Expected non-null value.")).Occurrence.GraphDigest).IsEqualTo(newer.GraphDigest);
         await Assert.That(newRole.Occurrence.Generation).IsEqualTo(2L);
         await Assert.That(newRole.Occurrence.Id)
             .IsEqualTo(ScheduleOccurrenceCalculator.OccurrenceId(newer.Scope, newer.Definition.Generation, now));
@@ -609,7 +609,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedDeliveryFencesAnOldEpochAndKeepsTheExactScheduleScope()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"schedule-{Guid.NewGuid():N}");
         var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, epoch));
@@ -619,7 +619,7 @@ public sealed partial class ScheduleJournalTests
         await journal.RegisterAsync(spec);
         var wake = (await journal.ReadDueAsync(spec.Scope.Service, now, 1)).Single();
         await journal.ReconcileAsync(wake, now);
-        var claim = (await journal.ClaimAsync(spec.Scope.Service, now, Lease))!;
+        var claim = (await journal.ClaimAsync(spec.Scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(spec.Scope);
         var original = new Guid(Convert.FromHexString(claim.Occurrence.Id.AsSpan(0, 32)));
         var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new() { Pool = 1, PerTenant = 1 });
@@ -634,7 +634,7 @@ public sealed partial class ScheduleJournalTests
         const string restorePoint = "schedule-fixture-point";
         var replacement = await gate.FenceAsync(new(epoch, "verified-fence", restorePoint, restore));
         await using var clock = control.CreateCommand("SELECT clock_timestamp()");
-        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        var through = new DateTimeOffset((DateTime)((await clock.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
         var restarted = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, replacement));
         await Assert.ThrowsAsync<RecoveryGateException>(() => restarted.AdmitAsync(claim, route, input, now, Lease));
         var complete = new ScheduleReconciliation(new(replacement, scope, "verified-schedule", restorePoint, restore, through,
@@ -654,7 +654,7 @@ public sealed partial class ScheduleJournalTests
         permit.Parameters.AddWithValue(scope.Scope);
         permit.Parameters.AddWithValue(original);
         permit.Parameters.AddWithValue((short)RecoveryMutation.Claim);
-        await Assert.That((long)(await permit.ExecuteScalarAsync())!).IsEqualTo(1L);
+        await Assert.That((long)((await permit.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
     }
 
     [Test]
@@ -662,7 +662,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedWakeBatchContinuesPastAnEntireQuarantinedPage()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-waker-{Guid.NewGuid():N}");
         var limits = new WorkflowScheduleLimits { SchedulesPerTenant = 68 };
@@ -683,7 +683,7 @@ public sealed partial class ScheduleJournalTests
         const string restorePoint = "waker-fixture-point";
         var current = await gate.FenceAsync(new(original, "verified-fence", restorePoint, restore));
         await using var clock = control.CreateCommand("SELECT clock_timestamp()");
-        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        var through = new DateTimeOffset((DateTime)((await clock.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
         foreach (var schedule in cleared)
         {
             var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(schedule.Scope);
@@ -697,7 +697,7 @@ public sealed partial class ScheduleJournalTests
         var oldRunner = new WorkflowScheduleRunner(first, new ExecutionHarness(now).Clock);
         await Assert.ThrowsAsync<RecoveryGateException>(() => oldRunner.WakeDueAsync(seed.Scope.Service, 1).AsTask());
         await Assert.That(await runner.WakeDueAsync(seed.Scope.Service, 1)).IsEqualTo(1);
-        var firstClaim = (await replacement.ClaimAsync(seed.Scope.Service, now, Lease))!;
+        var firstClaim = (await replacement.ClaimAsync(seed.Scope.Service, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(firstClaim.Occurrence.Scope).IsEqualTo(cleared[0].Scope);
         await Assert.That(await replacement.SettleAsync(firstClaim, ScheduleSettlement.Delivered, now)).IsTrue();
         await Assert.That(await replacement.ClaimAsync(seed.Scope.Service, now, Lease)).IsNull();
@@ -725,7 +725,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedPollerPagesPastQuarantinedClaimsAndExpirations()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-poller-{Guid.NewGuid():N}");
         var limits = new WorkflowScheduleLimits { PendingPerTenant = 162 };
@@ -754,7 +754,7 @@ public sealed partial class ScheduleJournalTests
         const string restorePoint = "poller-fixture-point";
         var current = await gate.FenceAsync(new(original, "verified-fence", restorePoint, restore));
         await using var clock = control.CreateCommand("SELECT clock_timestamp()");
-        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        var through = new DateTimeOffset((DateTime)((await clock.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
         foreach (var schedule in new[] { clearedClaim, clearedExpiry })
         {
             var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(schedule.Scope);
@@ -832,7 +832,7 @@ public sealed partial class ScheduleJournalTests
                 new("project", [PlatformSchemas.Occurrence], "job-input")),
             Digest, now.AddMinutes(-1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
 
-    private static string AllocationConnectionString => Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+    private static string AllocationConnectionString => Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value.");
 
     private static NpgsqlDataSource DataSource() => NpgsqlDataSource.Create(AllocationConnectionString);
 

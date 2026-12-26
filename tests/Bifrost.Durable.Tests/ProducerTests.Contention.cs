@@ -34,7 +34,7 @@ public sealed partial class ProducerTests
         await Assert.That(calls).IsEqualTo(12);
         await Assert.That(await CountsAsync(source)).IsEqualTo("2/12/24");
         await using var read = source.CreateCommand("SELECT bool_and(value = 100) FROM entries");
-        await Assert.That((bool)(await read.ExecuteScalarAsync())!).IsTrue();
+        await Assert.That((bool)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
     }
 
     [Test]
@@ -72,7 +72,7 @@ public sealed partial class ProducerTests
         await Assert.That(calls).IsEqualTo(3);
         await Assert.That(await CountsAsync(source)).IsEqualTo("2/2/2");
         await using var read = source.CreateCommand("SELECT string_agg(value::text, ',' ORDER BY id) FROM entries");
-        await Assert.That((string)(await read.ExecuteScalarAsync())!).IsEqualTo("105,95");
+        await Assert.That((string)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo("105,95");
 
         var ambiguous = Guid.NewGuid();
         await Assert.ThrowsAsync<IOException>(() => store.ExecuteWithRetryAsync("red", ambiguous, 3, async session =>

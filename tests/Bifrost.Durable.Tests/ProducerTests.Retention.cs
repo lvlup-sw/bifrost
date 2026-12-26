@@ -122,7 +122,7 @@ public sealed partial class ProducerTests
         await Assert.That(await worker.PruneDeliveredAsync(TimeSpan.Zero, 1, token)).IsEqualTo(1);
         await Assert.That(await CountsAsync(source)).IsEqualTo("0/1/0");
         await using var receipts = source.CreateCommand("SELECT count(*) FROM bifrost_producer.inbox WHERE tenant = 'red'");
-        await Assert.That((long)(await receipts.ExecuteScalarAsync(token))!).IsEqualTo(1L);
+        await Assert.That((long)((await receipts.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
         await host.StopAsync(token);
 
         async Task MaintainAsync()

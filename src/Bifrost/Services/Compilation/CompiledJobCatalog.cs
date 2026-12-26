@@ -244,11 +244,13 @@ internal static class JobCatalogCompiler
             outcomes[i] = Handling(matched, kind);
         }
 
+        var dispatch = node.Dispatch ?? throw new InvalidOperationException($"Dispatch node '{node.Key}' has no dispatch specification.");
+        var deadline = dispatch.Deadline ?? throw new InvalidOperationException($"Dispatch node '{node.Key}' has no deadline specification.");
         return new CompiledDispatchSite(
             workflow,
             node.Key,
             DispatchDeadlineSource.WorkflowProjection,
-            node.Dispatch!.Deadline!.Id,
+            deadline.Id,
             node.Timeout,
             node.Retry,
             GraphValidator.WrapImmutable(outcomes));

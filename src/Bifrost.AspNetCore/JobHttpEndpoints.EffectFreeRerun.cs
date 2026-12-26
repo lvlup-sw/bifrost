@@ -108,13 +108,13 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        if (!RerunLineageHttpProtocol.Matches(job, workId, decisionId, body!.ExpectedRevision, result.Receipt))
+        if (result.Receipt is not { } receipt || !RerunLineageHttpProtocol.Matches(job, workId, decisionId, body!.ExpectedRevision, receipt))
         {
             throw new InvalidOperationException("The job store returned a rerun receipt outside the requested admission.");
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK,
-            RerunLineageHttpProtocol.Write(result.Receipt!),
+            RerunLineageHttpProtocol.Write(receipt),
             context.RequestAborted);
     }
 

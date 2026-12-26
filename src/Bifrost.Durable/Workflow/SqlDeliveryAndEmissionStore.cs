@@ -289,7 +289,9 @@ internal static class SqlDeliveryAndEmissionStore
             """,
             conn);
         cmd.Parameters.AddWithValue(serviceSchema);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
@@ -546,7 +548,9 @@ internal static class SqlDeliveryAndEmissionStore
             "SELECT count(*)::int FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1",
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     private static WorkflowDeliveryDocument DeserializeDelivery(string json) =>

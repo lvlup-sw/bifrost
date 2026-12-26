@@ -47,7 +47,7 @@ public sealed partial class PostgresAllocatorTests
                 SELECT count(DISTINCT tablename) FROM pg_stats
                 WHERE schemaname='bifrost_allocation' AND tablename IN ('intent','workflow_pending')
                 """;
-            await Assert.That((long)(await ExecuteAsync(connection, null, stats))!).IsZero();
+            await Assert.That((long)((await ExecuteAsync(connection, null, stats)) ?? throw new InvalidOperationException("Expected non-null value."))).IsZero();
             var start = Stopwatch.GetTimestamp();
             if (prepare) await Assert.That(await PostgresAllocator.PrepareStatisticsAsync(connection, ct)).IsTrue();
             double preparation = Stopwatch.GetElapsedTime(start).TotalMilliseconds;

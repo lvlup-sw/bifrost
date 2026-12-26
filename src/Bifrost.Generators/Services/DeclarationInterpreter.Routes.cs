@@ -19,7 +19,7 @@ internal sealed partial class DeclarationInterpreter
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules)
     {
         var key = this.Attribute(catalog, "Bifrost.Services.ServiceAttribute", 1).ConstructorArguments[0];
-        var service = new ServiceBuilder((string)key.Value!);
+        var service = new ServiceBuilder(key.Value as string ?? throw Invalid(catalog, "ServiceAttribute requires a non-null key."));
         if (!catalog.IsStatic || catalog.Arity != 0 || catalog.ContainingType is not null ||
             !catalog.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c && c.Modifiers.Any(SyntaxKind.PartialKeyword)) ||
             catalog.GetMembers("Define").Length != 0)
@@ -52,7 +52,8 @@ internal sealed partial class DeclarationInterpreter
     private string RouteBinding(IOperation value, ServiceRole role = ServiceRole.Coordinator)
     {
         var method = this.Value<IMethodSymbol>(value);
-        var id = (string)this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value!;
+        var id = this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value as string
+            ?? throw Invalid(method, "BindingAttribute requires a non-null identifier.");
         return this.RegisterBinding(id, new BindingImplementation.Named(method), role, value);
     }
 

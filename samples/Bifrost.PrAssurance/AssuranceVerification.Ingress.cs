@@ -66,7 +66,7 @@ internal static partial class AssuranceVerification
             AssuranceJson.Options, ct);
         Require(conflict.StatusCode == HttpStatusCode.Conflict, "A changed replay overwrote the immutable intake event.");
 
-        var verified = receipt!;
+        var verified = receipt ?? throw new InvalidOperationException("Expected verified intake receipt.");
         var run = AssuranceDefinition.Run(verified.Snapshot, compiled.Digest);
         var saved = await host.StateReader().ReadRunAsync(run, ct);
         Require(saved?.IngressActor == actor && saved.FirstInvocation == verified.InvocationId,

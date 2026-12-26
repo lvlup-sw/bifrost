@@ -156,7 +156,8 @@ public sealed partial class OperationsStore
             var bytes = new byte[buffer.Length - 28];
             using var cipher = new AesGcm(this.key, 16);
             cipher.Decrypt(buffer.AsSpan(0, 12), buffer.AsSpan(28), buffer.AsSpan(12, 16), bytes, context);
-            return JsonSerializer.Deserialize(bytes, OperationsHttpJson.Default.SearchPosition)!;
+            return JsonSerializer.Deserialize(bytes, OperationsHttpJson.Default.SearchPosition)
+                ?? throw new FormatException("Search cursor payload was null.");
         }
         catch (Exception error) when (error is FormatException or CryptographicException)
         {

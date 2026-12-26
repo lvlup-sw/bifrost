@@ -51,7 +51,7 @@ internal static class TerminalEmissionProbe
             throw new JsonException("The candidate must be a lowercase SHA-256 digest.");
         }
 
-        var ticket = receipt.Approval!;
+        var ticket = receipt.Approval ?? throw new InvalidOperationException("Expected non-null value.");
         return ticket is { Node: PatchGate, Grant: Grant, Outcome: "Approved", Actor: { } actor }
             ? new(receipt.EmissionId, Run(receipt), receipt.Revision, receipt.End, ticket.CursorId, ticket.DecisionId, actor, Grant, candidate)
             : throw new InvalidOperationException("A winning apply decision is required.");
@@ -59,7 +59,7 @@ internal static class TerminalEmissionProbe
 
     internal static ProbeRepairClosed Close(string candidate, CompletionReceipt receipt)
     {
-        var ticket = receipt.Approval!;
+        var ticket = receipt.Approval ?? throw new InvalidOperationException("Expected non-null value.");
         return new(receipt.EmissionId, Run(receipt), receipt.Revision, receipt.End, ticket.CursorId, ticket.DecisionId,
             Enum.Parse<DurableApprovalOutcome>(ticket.Outcome), ticket.Actor, ticket.Grant);
     }

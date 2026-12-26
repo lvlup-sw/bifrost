@@ -108,7 +108,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         if (await replay.ExecuteScalarAsync(cancellationToken) is string prior)
         {
             return prior.Length == 0 ? throw new InvalidOperationException("Calendar request ID was reused with different inputs.")
-                : JsonSerializer.Deserialize(prior, CalendarCommandJson.Default.CalendarReceipt)!;
+                : JsonSerializer.Deserialize(prior, CalendarCommandJson.Default.CalendarReceipt)
+                    ?? throw new InvalidOperationException("Calendar receipt deserialized to null.");
         }
 
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken);
@@ -123,7 +124,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         if (command.Control is { } control)
         {
             var result = ScheduleOccurrenceCalculator.ChangeLifecycle(current, command.Expected!.Value, control);
-            state = result.State!;
+            state = result.State ?? throw new InvalidOperationException("Schedule lifecycle change returned null state.");
             if (control == ScheduleControl.Resume && result.Outcome == ScheduleControlOutcome.Updated &&
                 state.NextAt is { } due && due < now)
             {

@@ -39,7 +39,7 @@ public sealed partial class ScheduleJournalTests
     public async Task HostedRetentionArchivesOnlyAuthorizedBatchesAndStopsAtTheRecoveryFence()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
         var ct = deadline.Token;
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
@@ -82,7 +82,7 @@ public sealed partial class ScheduleJournalTests
         };
         await Assert.That(await journal.RegisterAsync(spec, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         var oldManual = await DeliverManualAsync(spec.Scope, "old-manual", now);
-        var wake = (await journal.ReadScheduleAsync(spec.Scope, ct))!.Wake!;
+        var wake = ((await journal.ReadScheduleAsync(spec.Scope, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Wake ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await journal.ReconcileAsync(wake, now, ct)).IsEqualTo(4);
         var automatic = new List<WorkflowOccurrenceReceipt>();
         for (int index = 0; index < 4; index++)
@@ -116,7 +116,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await IsArchivedAsync(automatic[3].Occurrence.Id)).IsFalse();
 
         var reopened = new PostgresWorkflowScheduleJournal(source, recovery: session);
-        var restored = (await reopened.ReadOccurrenceAsync(spec.Scope, oldManual.Occurrence.Id, ct))!;
+        var restored = (await reopened.ReadOccurrenceAsync(spec.Scope, oldManual.Occurrence.Id, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(restored.WorkId).IsEqualTo(oldManual.WorkId);
         await Assert.That(JsonSerializer.Serialize(restored.Occurrence, ScheduleJsonContext.Default.WorkflowOccurrence))
             .IsEqualTo(JsonSerializer.Serialize(oldManual.Occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
@@ -134,7 +134,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await IsArchivedAsync(automatic[3].Occurrence.Id)).IsFalse();
         await Assert.That(await IsArchivedAsync(withoutTime.Occurrence.Id)).IsFalse();
         await Assert.That(await IsArchivedAsync(foreign.Occurrence.Id)).IsFalse();
-        await Assert.That(await IsArchivedAsync(pending.OccurrenceId!)).IsFalse();
+        await Assert.That(await IsArchivedAsync(pending.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."))).IsFalse();
 
         async Task<WorkflowOccurrenceReceipt> DeliverManualAsync(ScheduleScope scope, string request, DateTimeOffset? at = null)
         {
@@ -147,11 +147,11 @@ public sealed partial class ScheduleJournalTests
 
         async Task<WorkflowOccurrenceReceipt> DeliverNextAsync(DateTimeOffset? at = null)
         {
-            var claim = (await journal.ClaimAsync(spec.Scope.Service, at ?? now, spec.AdmissionWindow, ct))!;
+            var claim = (await journal.ClaimAsync(spec.Scope.Service, at ?? now, spec.AdmissionWindow, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var route = new DurableJobRoute(Digest, Job, spec.Scope.Service, new AllocationLimits { Pool = 16, PerTenant = 16 });
             var delivered = await journal.AdmitAsync(claim, route, JsonSerializer.SerializeToElement("payload"), at ?? now, Lease, ct);
             await Assert.That(delivered?.Status).IsEqualTo(AdmissionStatus.Accepted);
-            return (await journal.ReadOccurrenceAsync(claim.Occurrence.Scope, claim.Occurrence.Id, ct))!;
+            return (await journal.ReadOccurrenceAsync(claim.Occurrence.Scope, claim.Occurrence.Id, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         async Task WaitForDeadlineAsync(WorkflowOccurrenceReceipt receipt)
@@ -175,9 +175,9 @@ public sealed partial class ScheduleJournalTests
             SELECT archived FROM bifrost_schedule.occurrence WHERE id = $1
             """, id) is true;
 
-        async Task<long> ArchivedCountAsync() => (long)(await ReadScalarAsync(source, """
+        async Task<long> ArchivedCountAsync() => (long)((await ReadScalarAsync(source, """
             SELECT count(*) FROM bifrost_schedule.occurrence WHERE service = $1 AND archived
-            """, spec.Scope.Service))!;
+            """, spec.Scope.Service)) ?? throw new InvalidOperationException("Expected non-null value."));
 
         async Task ExecuteFixtureAsync(string sql, string id)
         {

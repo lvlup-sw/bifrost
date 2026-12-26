@@ -69,6 +69,6 @@ public sealed partial class PostgresAllocatorTests
     private static async Task<string> ShowSynchronousCommitAsync(NpgsqlConnection connection, NpgsqlTransaction? tx)
     {
         await using var show = new NpgsqlCommand("SHOW synchronous_commit", connection, tx);
-        return (string)(await show.ExecuteScalarAsync())!;
+        return (string)((await show.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

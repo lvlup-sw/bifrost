@@ -108,7 +108,12 @@ public sealed partial class HandlerAttemptContext
         using var activity = BifrostHandlerSdkTelemetry.Source.StartActivity("bifrost.sdk.operation");
         activity?.SetTag("bifrost.operation.transition", request.Transition);
         activity?.SetTag("bifrost.operation.grant", request.GrantId);
-        var uri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(this.serverBaseUri!, this.serverApiPrefix, "operations:advance");
+        if (this.serverBaseUri is not { } baseUri || this.serverClient is not { } client)
+        {
+            throw new InvalidOperationException("Operation callback channel is not initialized.");
+        }
+
+        var uri = BifrostHandlerSdkRegistration.BuildServerCallbackUri(baseUri, this.serverApiPrefix, "operations:advance");
         using var message = new HttpRequestMessage(HttpMethod.Post, uri)
         {
             Version = HttpVersion.Version20,
@@ -117,7 +122,7 @@ public sealed partial class HandlerAttemptContext
         };
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         BifrostHandlerSdkTelemetry.InjectTraceContext(message, activity);
-        using var response = await this.serverClient!.SendAsync(message, token);
+        using var response = await client.SendAsync(message, token);
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new BifrostLeaseLostException(response.StatusCode, "The server rejected this operation callback.");
         response.EnsureSuccessStatusCode();

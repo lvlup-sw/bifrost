@@ -66,7 +66,8 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         var results = new List<ScheduleDescriptorV1>();
         while (await row.ReadAsync(cancellationToken))
         {
-            var state = JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowScheduleState)!;
+            var state = JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowScheduleState)
+                ?? throw new InvalidOperationException("Schedule state deserialized to null.");
             results.Add(WorkflowScheduleDescriptor.Create(state, ReadOptionalUtc(row, 1), ReadOptionalUtc(row, 2), cadences));
         }
 

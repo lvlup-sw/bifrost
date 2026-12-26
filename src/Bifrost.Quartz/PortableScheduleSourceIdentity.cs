@@ -49,7 +49,8 @@ internal static class PortableScheduleSourceIdentity
         {
             Span<byte> suffix = stackalloc byte[24];
             identity.Generation.TryWriteBytes(suffix, bigEndian: true, out _);
-            BinaryPrimitives.WriteInt64BigEndian(suffix[16..], nominal!.Value.UtcTicks);
+            var nominalTime = nominal ?? throw new InvalidOperationException("Non-manual occurrence requires a nominal timestamp.");
+            BinaryPrimitives.WriteInt64BigEndian(suffix[16..], nominalTime.UtcTicks);
             hash.AppendData(suffix);
         }
 

@@ -164,9 +164,9 @@ internal sealed partial class DeclarationInterpreter
                 retCall.TargetMethod.Name is "Finish" or "Emit")
             {
                 target = this.LowerImperativeTerminalCall(retCall, ictx, out var retStateArg);
-                if (edgeReducer is not null)
+                if (edgeReducer is not null && retStateArg is not null)
                 {
-                    target = this.LowerTerminalState(ictx, target, retStateArg!);
+                    target = this.LowerTerminalState(ictx, target, retStateArg);
                 }
                 else if (retStateArg is not null && !this.IsUnmodifiedStateParameter(retStateArg, ictx))
                 {
@@ -238,17 +238,21 @@ internal sealed partial class DeclarationInterpreter
             throw ImperativeFlowError(label, "Match a DispatchOutcome<TResult> case (Succeeded, Failed, Cancelled, Superseded, or ReviewRequired).");
         }
 
+        ITypeSymbol RequireMetadataType(string metadataName) =>
+            this.compilation.GetTypeByMetadataName(metadataName)
+                ?? throw ImperativeFlowError(label, $"Required type '{metadataName}' is not available in this compilation.");
+
         return named.Name switch
         {
             "Succeeded" => (EdgeKind.Success, "success", "onSuccess", resultSchema, resultType, patternLocal),
             "Failed" => (EdgeKind.Failure, "failure", "onFailure", PlatformSchemas.Failure,
-                this.compilation.GetTypeByMetadataName("Bifrost.Services.DispatchFailure")!, patternLocal),
+                RequireMetadataType("Bifrost.Services.DispatchFailure"), patternLocal),
             "Cancelled" => (EdgeKind.Cancelled, "cancelled", "onCancelled", PlatformSchemas.Cancellation,
-                this.compilation.GetTypeByMetadataName("Bifrost.Services.DispatchCancellation")!, patternLocal),
+                RequireMetadataType("Bifrost.Services.DispatchCancellation"), patternLocal),
             "Superseded" => (EdgeKind.Superseded, "superseded", "onSuperseded", PlatformSchemas.Supersession,
-                this.compilation.GetTypeByMetadataName("Bifrost.Services.DispatchSupersession")!, patternLocal),
+                RequireMetadataType("Bifrost.Services.DispatchSupersession"), patternLocal),
             "ReviewRequired" => (EdgeKind.ReviewRequired, "review-required", "onReviewRequired", PlatformSchemas.ReviewRequired,
-                this.compilation.GetTypeByMetadataName("Bifrost.Services.DispatchReviewRequired")!, patternLocal),
+                RequireMetadataType("Bifrost.Services.DispatchReviewRequired"), patternLocal),
             _ => throw ImperativeFlowError(label, $"Unknown DispatchOutcome case '{named.Name}'."),
         };
     }
@@ -270,7 +274,7 @@ internal sealed partial class DeclarationInterpreter
             ictx.Body,
             unwrapped,
             [(ictx.StateParameter.Name, ictx.StateParameter.Type), (ictx.ReducerParameter("outcome"), payloadType)],
-            unwrapped.Type!,
+            unwrapped.Type ?? throw ImperativeUnsupported(unwrapped.Syntax),
             op =>
             {
                 if (patternLocal is not null)

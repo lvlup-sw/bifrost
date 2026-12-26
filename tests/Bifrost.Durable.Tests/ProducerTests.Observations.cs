@@ -52,8 +52,8 @@ public sealed partial class ProducerTests
         var backlog = await reader.ObserveAsync(new() { View = "Outbox" });
         await Assert.That(backlog.Pending).IsEqualTo(2);
         await using var oldest = red.CreateCommand("SELECT min(created_at) FROM bifrost_producer.delivery");
-        await Assert.That(DateTimeOffset.Parse(backlog.OldestPendingAt!, System.Globalization.CultureInfo.InvariantCulture).UtcDateTime)
-            .IsEqualTo((DateTime)(await oldest.ExecuteScalarAsync())!);
+        await Assert.That(DateTimeOffset.Parse(backlog.OldestPendingAt ?? throw new InvalidOperationException("Expected non-null value."), System.Globalization.CultureInfo.InvariantCulture).UtcDateTime)
+            .IsEqualTo((DateTime)((await oldest.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
         await Assert.That((await admin.ObserveAsync(new() { View = "Fleet" })).Pending).IsEqualTo(3);
         await using var connection = await BrokerAsync();
         await using var receiver = await connection.CreateChannelAsync();

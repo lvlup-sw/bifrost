@@ -161,6 +161,8 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
     private static IResult Asset(string name, string type)
     {
         var assembly = typeof(AssuranceViewer).Assembly;
-        return Results.Stream(assembly.GetManifestResourceStream("Bifrost.PrAssurance.Viewer." + name)!, type + "; charset=utf-8");
+        var stream = assembly.GetManifestResourceStream("Bifrost.PrAssurance.Viewer." + name)
+            ?? throw new InvalidOperationException($"Missing embedded viewer asset '{name}'.");
+        return Results.Stream(stream, type + "; charset=utf-8");
     }
 }

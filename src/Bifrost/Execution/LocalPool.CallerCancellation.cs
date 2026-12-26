@@ -406,20 +406,52 @@ internal sealed partial class LocalPool
         {
             this.pool = pool;
             this.rootReferences = 2;
-            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(static s => ((CallerRelay)s!).CancelFromAbort(), this);
+            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(
+                static s =>
+                {
+                    if (s is CallerRelay relay)
+                    {
+                        relay.CancelFromAbort();
+                    }
+                },
+                this);
         }
 
         internal CallerRelay(LocalPool pool, CancellationToken caller)
         {
             this.pool = pool;
             this.rootReferences = 1;
-            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(static s => ((CallerRelay)s!).CancelFromAbort(), this);
-            this.upstream = caller.UnsafeRegister(static s => ((CallerRelay)s!).CancelFromCaller(), this);
+            this.abortUpstream = pool.abortSignal.Token.UnsafeRegister(
+                static s =>
+                {
+                    if (s is CallerRelay relay)
+                    {
+                        relay.CancelFromAbort();
+                    }
+                },
+                this);
+            this.upstream = caller.UnsafeRegister(
+                static s =>
+                {
+                    if (s is CallerRelay relay)
+                    {
+                        relay.CancelFromCaller();
+                    }
+                },
+                this);
         }
 
         internal void BindUpstream(CancellationToken caller)
         {
-            this.upstream = caller.UnsafeRegister(static s => ((CallerRelay)s!).CancelFromCaller(), this);
+            this.upstream = caller.UnsafeRegister(
+                static s =>
+                {
+                    if (s is CallerRelay relay)
+                    {
+                        relay.CancelFromCaller();
+                    }
+                },
+                this);
             this.ReleaseRoot();
         }
 

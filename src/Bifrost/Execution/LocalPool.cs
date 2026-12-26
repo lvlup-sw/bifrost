@@ -7,6 +7,11 @@ using Bifrost.Services;
 
 namespace Bifrost.Execution;
 
+/// <summary>
+/// Lock-protected local execution pool using mode-discriminated backing buffers (FIFO ring, min-heap,
+/// small-stripe, bucketed stripe, concurrent page tables, and live worker-reuse windows) whose active
+/// fields are non-null whenever their governing mode/count invariant holds under the pool gate.
+/// </summary>
 internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
     Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies, IAttemptStepMemoizer? stepMemoizer = null)
 {
@@ -213,7 +218,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
                 using (this.EnterPool())
                 {
-                    var activeWaiter = currentWaiter!;
+                    var activeWaiter = currentWaiter ?? throw new InvalidOperationException("Capacity waiter must be enqueued before re-entering the pool.");
                     bool wasWoken = activeWaiter.Woken;
                     this.RemoveCapacityWaiter(activeWaiter);
                     activeWaiter.Completion.TrySetResult();
@@ -293,7 +298,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
                 using (this.EnterPool())
                 {
-                    var activeWaiter = currentWaiter!;
+                    var activeWaiter = currentWaiter ?? throw new InvalidOperationException("Capacity waiter must be enqueued before re-entering the pool.");
                     bool wasWoken = activeWaiter.Woken;
                     this.RemoveCapacityWaiter(activeWaiter);
                     activeWaiter.Completion.TrySetResult();

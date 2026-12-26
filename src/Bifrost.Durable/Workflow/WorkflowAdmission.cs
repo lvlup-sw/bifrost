@@ -256,10 +256,9 @@ public sealed partial class DurableCoordinator
                     return null;
                 }
 
-                bool hasSavedInitial = existingReceipt.InitialState is { ValueKind: not JsonValueKind.Undefined };
-                if (hasSavedInitial)
+                if (existingReceipt.InitialState is { ValueKind: not JsonValueKind.Undefined } savedInitial)
                 {
-                    bool stateMatches = JsonElement.DeepEquals(existingReceipt.InitialState!.Value, state);
+                    bool stateMatches = JsonElement.DeepEquals(savedInitial, state);
                     return existingReceipt.AdmissionVersion == 1 &&
                         existingReceipt.AdmissionReceipt is { } original &&
                         original == Receipt(existingReceipt.Run, existingReceipt.Service, original.FirstInvocation) &&
@@ -390,5 +389,14 @@ public sealed partial class DurableCoordinator
     }
 
     private static WorkflowStartReceipt Receipt(WorkflowRunIdentity run, string service, Guid? firstInvocation) =>
-        new(run.Tenant, run.Scope, run.Generation, service, run.Workflow.Name, run.Workflow.Version, run.GraphDigest, run.ActivationId!) { FirstInvocation = firstInvocation };
+        new(
+            run.Tenant,
+            run.Scope,
+            run.Generation,
+            service,
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.GraphDigest,
+            run.ActivationId ?? throw new InvalidOperationException("Admitted workflow run requires an activation ID."))
+        { FirstInvocation = firstInvocation };
 }

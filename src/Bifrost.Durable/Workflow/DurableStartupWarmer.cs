@@ -47,7 +47,8 @@ internal static class DurableStartupWarmer
                 var prepareTasks = new Task[warmConnections];
                 for (int i = 0; i < warmConnections; i++)
                 {
-                    var connection = connections[i]!;
+                    var connection = connections[i]
+                        ?? throw new InvalidOperationException("Warm-up connection slot was not initialized.");
                     prepareTasks[i] = Task.Run(
                         async () =>
                         {

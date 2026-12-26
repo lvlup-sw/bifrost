@@ -286,7 +286,7 @@ public sealed partial class DurableCoordinator
                     key.Name,
                     key.Version,
                     run.GraphDigest,
-                    run.ActivationId!)
+                    run.ActivationId ?? throw new InvalidOperationException("Accepted kernel run is missing ActivationId."))
                 {
                     FirstInvocation = insertedOutcome.FirstIntent?.InvocationId,
                 },
@@ -1035,7 +1035,7 @@ public sealed partial class DurableCoordinator
                     savedRun.Workflow.Name,
                     savedRun.Workflow.Version,
                     savedRun.GraphDigest,
-                    savedRun.ActivationId!)
+                    savedRun.ActivationId ?? throw new InvalidOperationException("Saved kernel run is missing ActivationId."))
                 {
                     FirstInvocation = row.Origin?.FirstInvocationId,
                 },
@@ -1129,7 +1129,8 @@ public sealed partial class DurableCoordinator
                 return (true, null);
             }
 
-            var prepared = Prepare(execution, existingRun, cursor, firstCursorId)!;
+            var prepared = Prepare(execution, existingRun, cursor, firstCursorId)
+                ?? throw new InvalidOperationException("Resolved cursor failed to prepare first intent.");
             var reconstructed = prepared with
             {
                 InvocationId = firstInvId,
@@ -1459,7 +1460,9 @@ public sealed partial class DurableCoordinator
                 notice,
                 EdgeKind.Success,
                 current.Intent.ResultSchema,
-                resultAlreadyCloned ? result!.Value : result!.Value.Clone())
+                result is { } resultValue
+                    ? (resultAlreadyCloned ? resultValue.Value : resultValue.Value.Clone())
+                    : throw new InvalidOperationException("Succeeded dispatch outcome is missing result payload."))
             : new CommittedDispatchOutcome(
                 notice,
                 outcome.Kind switch
@@ -1822,7 +1825,9 @@ public sealed partial class DurableCoordinator
             workClass);
         var signaledEdge = execution.Table.FindEdge(signalNodeKey, EdgeKind.Signaled)
             ?? throw new InvalidOperationException($"Signal node '{signalNodeKey}' has no compiled Signaled edge.");
-        JsonElement nextState = execution.Bindings.Invoke(signaledEdge.Function!, [currentState, signalPayload]).Clone();
+        var signaledFunction = signaledEdge.Function
+            ?? throw new InvalidOperationException($"Signal node '{signalNodeKey}' Signaled edge has no reducer function.");
+        JsonElement nextState = execution.Bindings.Invoke(signaledFunction, [currentState, signalPayload]).Clone();
         var cursor = ResolveCursor(execution, signaledEdge.Target, nextState, currentLoops, stateAlreadyCloned: true);
         if (cursor.Node is null)
         {
@@ -2813,7 +2818,8 @@ public sealed partial class DurableCoordinator
             Guid effectId,
             string effectScope)
         {
-            var intent = this.nextIntent!;
+            var intent = this.nextIntent
+                ?? throw new InvalidOperationException("Prepared kernel transition has no next intent.");
             if (intent.InvocationId == Guid.Empty && invocationId != Guid.Empty)
             {
                 intent = intent with { InvocationId = invocationId };

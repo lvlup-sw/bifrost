@@ -1105,9 +1105,8 @@ internal static partial class ActionCalculusProofKernel
 
             ref var binList = ref binaryWatches[p];
             var count = binList.Count;
-            if (count > 0)
+            if (count > 0 && binList.Items is { } items)
             {
-                var items = binList.Items!;
                 var negP = p ^ 1;
                 var binReason = EncodeBinaryReason(negP);
                 budget.Charge(count * 2L);
@@ -1132,6 +1131,7 @@ internal static partial class ActionCalculusProofKernel
             return true;
         }
 
+        /// <summary>Propagates long watches; <c>count &gt; 0</c> guarantees <c>watchList.Crefs</c> and <c>watchList.Blockers</c> are allocated.</summary>
         private bool PropagateLongWatches(int p, ref SolverBudget budget, out SolverConflict conflict)
         {
             var falseLit = p ^ 1;

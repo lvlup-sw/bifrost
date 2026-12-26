@@ -66,7 +66,9 @@ internal sealed partial class DeclarationInterpreter
         var method = invocation.TargetMethod;
         var type = method.ContainingType.OriginalDefinition;
         var arguments = invocation.Arguments.Where(argument => argument.ArgumentKind != ArgumentKind.DefaultValue)
-            .ToDictionary(argument => argument.Parameter!.Ordinal, argument => this.Evaluate(argument.Value));
+            .ToDictionary(
+                argument => (argument.Parameter ?? throw Unsupported(argument, "Resolved invocation argument requires a parameter.")).Ordinal,
+                argument => this.Evaluate(argument.Value));
         var args = new Arguments(arguments, invocation);
         if (invocation.Instance is not null)
         {
@@ -118,7 +120,8 @@ internal sealed partial class DeclarationInterpreter
         }
 
         var args = new Arguments(creation.Arguments.ToDictionary(
-            argument => argument.Parameter!.Ordinal, argument => this.Evaluate(argument.Value)), creation);
+            argument => (argument.Parameter ?? throw Unsupported(argument, "Resolved constructor argument requires a parameter.")).Ordinal,
+            argument => this.Evaluate(argument.Value)), creation);
         if (this.IsType(ctor.ContainingType, "System.DateTimeOffset") && args.Count == 7 && creation.Initializer is null)
         {
             return new DateTimeOffset(args.Int(0), args.Int(1), args.Int(2), args.Int(3), args.Int(4), args.Int(5), args.At<TimeSpan>(6));

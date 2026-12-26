@@ -82,7 +82,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
             var body = await this.TryMutateCandidateAsync(candidate, now, expiresAt, token, expire: false, quarantined, cancellationToken);
             if (body is not null)
             {
-                return new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)!, token, expiresAt);
+                return new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)
+                    ?? throw new InvalidOperationException("Recovered schedule occurrence deserialized to null."), token, expiresAt);
             }
         }
 

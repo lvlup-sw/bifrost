@@ -160,7 +160,7 @@ public sealed partial class ScheduleJournalTests
             var wake = (await journal.ReadDueAsync(this.ServiceKey, this.Now, 1)).Single();
             await Assert.That(await journal.ReconcileAsync(wake, this.Now)).IsEqualTo(1);
             var claim = await journal.ClaimCompatibleAsync(this.ServiceKey, [this.Route.GraphDigest], this.Now, Lease);
-            await Assert.That(claim!.Occurrence.Scope.Key).IsEqualTo(name);
+            await Assert.That((claim ?? throw new InvalidOperationException("Expected non-null value.")).Occurrence.Scope.Key).IsEqualTo(name);
             return claim;
         }
 
@@ -175,7 +175,7 @@ public sealed partial class ScheduleJournalTests
             var admitted = await allocator.AdmitAsync(tx, request, this.Route.Limits);
             await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
             await tx.CommitAsync();
-            return admitted.Receipt!;
+            return admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         public async Task<AllocationReceipt> CommitOriginalReceiptAsync(NpgsqlDataSource source, PostgresAllocator allocator,
@@ -196,11 +196,11 @@ public sealed partial class ScheduleJournalTests
             var receipt = await allocator.AdmitAsync(tx, request, this.Route.Limits);
             await Assert.That(receipt.Status).IsEqualTo(AdmissionStatus.Accepted);
             await tx.CommitAsync();
-            return receipt.Receipt!;
+            return receipt.Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
-        public async Task<long> PendingAsync(NpgsqlDataSource source) => (long)(await ReadScalarAsync(source,
-            "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", this.Route.Pool))!;
+        public async Task<long> PendingAsync(NpgsqlDataSource source) => (long)((await ReadScalarAsync(source,
+            "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", this.Route.Pool)) ?? throw new InvalidOperationException("Expected non-null value."));
 
         private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 

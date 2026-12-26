@@ -163,7 +163,10 @@ try
                 var publisher = new AdvisoryPublisher(host.StateReader(), new PrivateEvidence(Required("BIFROST_ASSURANCE_EVIDENCE")),
                     new AdvisorySlots(host.DataSource), host.Services.GetRequiredService<WorkflowEffectJournal>(),
                     new GitHubAdvisories(github, long.Parse(Required("BIFROST_ASSURANCE_GITHUB_APP_ID"), CultureInfo.InvariantCulture)), controls);
-                var publication = await publisher.PublishAsync(publisherAuthority!, snapshot, stopping.Token);
+                var publication = await publisher.PublishAsync(
+                    publisherAuthority ?? throw new InvalidOperationException("Publisher authority is required for publish mode."),
+                    snapshot,
+                    stopping.Token);
                 Console.WriteLine(publication);
                 return publication == PublicationDisposition.Published ? 0 : 1;
             }

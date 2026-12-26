@@ -14,8 +14,9 @@ internal static partial class AssuranceVerification
         var repair = new AssuranceRepair(host);
         var reviewRun = AssuranceDefinition.Run(snapshot, host.Service.Digest);
         var reviewed = await ReadDeliveryAsync<ReviewAssessed>(host, reviewRun, AssuranceCaseHandler.Assessed, ct);
-        var evidenceState = await host.StateReader().ReadAsync(snapshot, ct);
-        Require(reviewed.Message.Snapshot == snapshot && reviewed.Message.Evidence == evidenceState!.Evidence &&
+        var evidenceState = await host.StateReader().ReadAsync(snapshot, ct)
+            ?? throw new InvalidOperationException("Expected committed review evidence state.");
+        Require(reviewed.Message.Snapshot == snapshot && reviewed.Message.Evidence == evidenceState.Evidence &&
             reviewed.Receipt.Completion is { End: "done", WorkId: not null, InvocationId: not null, OutcomeRevision: > 0, Approval: null },
             "ReviewAssessed must identify the committed review result and worker outcome.");
         var reader = new AssuranceAuthority(Tenant, Installation, [Repository], [AssuranceIngress.Grant]);
@@ -124,7 +125,8 @@ internal static partial class AssuranceVerification
             ct);
         var emissions = await AssuranceCaseStore.ListEmissionsAsync(host.DataSource, AssuranceHostDefinition.DocumentSchema, ct);
         var receipt = emissions.Single(row => row.Completion.RunId == runId);
-        var message = JsonSerializer.Deserialize<T>(receipt.Payload, AssuranceJson.Options)!;
+        var message = JsonSerializer.Deserialize<T>(receipt.Payload, AssuranceJson.Options)
+            ?? throw new InvalidOperationException("Emission receipt payload deserialized to null.");
         Require(message.EmissionId == update.Id && receipt.Id == update.Id && update.Schema == schema &&
             receipt is { MessageVersion: 1 } && receipt.Schema == schema && receipt.PayloadDigest == update.PayloadDigest &&
             receipt.CodecDigest == AssuranceDefinition.ComponentDigest(schema) && receipt.Completion.Tenant == run.Tenant &&

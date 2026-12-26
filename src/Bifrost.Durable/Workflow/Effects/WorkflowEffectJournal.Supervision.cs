@@ -6,12 +6,12 @@ public sealed partial class WorkflowEffectJournal
         WorkflowTransactionContext context, WorkflowEffectClaim claim, int expectedCount, CancellationToken cancellationToken)
     {
         var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
-        if (!owned)
+        if (!owned || visit is null)
         {
             return null;
         }
 
-        var transfer = visit!.EffectTransfer;
+        var transfer = visit.EffectTransfer;
         var address = transfer?.Original ?? claim.Address;
         await using var query = Command(context.Transaction, $"""
             SELECT {Fields} FROM bifrost_effects.review_case

@@ -10,6 +10,11 @@ using Bifrost.Ontology.ActionLogic;
 
 namespace Bifrost.Ontology.Descriptors;
 
+/// <summary>
+/// Bounded action-calculus proof kernel using domain-kind discriminated constant tables
+/// (<c>integerConstants</c>, <c>decimalConstants</c>, <c>discreteConstants</c>, <c>constCellIndex</c>)
+/// and pre-populated domain/overflow buffers that are non-null in their governing branch.
+/// </summary>
 internal static partial class ActionCalculusProofKernel
 {
     internal const int FalseId = 0;
@@ -775,8 +780,9 @@ internal static partial class ActionCalculusProofKernel
                     return new KernelDecision(LogicDecisionKind.Satisfiable);
                 }
 
-                MinimizeWitnessArena(formulaId, domains, rentedSlotByResource, witnessCells!, ref budget, cancellationToken);
-                return new KernelDecision(LogicDecisionKind.Satisfiable, BuildWitnessArray(domains, witnessCells!));
+                var cells = witnessCells ?? throw new InvalidOperationException("Witness minimization requires allocated witness cells.");
+                MinimizeWitnessArena(formulaId, domains, rentedSlotByResource, cells, ref budget, cancellationToken);
+                return new KernelDecision(LogicDecisionKind.Satisfiable, BuildWitnessArray(domains, cells));
             }
             catch (SolverBudgetExceededException)
             {

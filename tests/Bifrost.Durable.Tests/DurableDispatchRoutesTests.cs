@@ -93,7 +93,7 @@ public sealed class DurableDispatchRoutesTests
         var ordinaryPool = service.Pool("ordinary");
         var keyed = service.Job("keyed", 1, input, input).In(keyedPool).Handler("keyed.worker");
         var ordinary = service.Job("ordinary", 1, input, input).In(ordinaryPool).Handler("ordinary.worker");
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var ordinaryRoutes = new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, ordinary.Key, "ordinary", new() { Pool = 1, PerTenant = 1 })]);
         var route = new DurableJobRoute(graph.Digest, keyed.Key, "keyed", new() { Pool = 1, PerTenant = 1, FairnessKey = new() { Pending = 1, Concurrency = 1 } });
         var codec = (JsonTypeInfo<string>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string));
@@ -133,7 +133,7 @@ public sealed class DurableDispatchRoutesTests
         await Assert.That(scheduleError!.Message).IsEqualTo(workflowError.Message);
         await Assert.That(ordinaryError!.Message).IsEqualTo(workflowError.Message);
         await Assert.That(mixed!.Message).Contains("same physical pool");
-        await Assert.That(workflow.GetRelaxedTopology(configured.Pool)!.StripeCount).IsEqualTo(16);
+        await Assert.That((workflow.GetRelaxedTopology(configured.Pool) ?? throw new InvalidOperationException("Expected non-null value.")).StripeCount).IsEqualTo(16);
         await Assert.That(schedule.GraphDigest).IsEqualTo(compiled.Digest);
     }
 
@@ -167,7 +167,7 @@ public sealed class DurableDispatchRoutesTests
         var pool = service.Pool("reports").OrderBy(ordering);
         var job = service.Job("report", 1, payload, payload).In(pool).KeepReceiptsFor(minimum).Handler("report.worker");
         service.Schedule("daily", 1, job, CadenceDefinition.Once(DateTimeOffset.UnixEpoch)).Input("report.request", Project);
-        return ServiceCompiler.Compile(service.Build()).Service!;
+        return ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
     }
 
     private static DurableJobRoute Route(CompiledService service, TimeSpan? retention) =>

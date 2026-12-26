@@ -697,14 +697,14 @@ public sealed class OntologyGraphBuilder
                 .Select(authority => authority.Name)
                 .ToHashSet(StringComparer.Ordinal);
 
-            foreach (var action in actions.Where(action => action.RequiredAuthority is not null))
+            foreach (var action in actions)
             {
-                if (!authorityNames.Contains(action.RequiredAuthority!))
+                if (action.RequiredAuthority is { } requiredAuthority && !authorityNames.Contains(requiredAuthority))
                 {
                     fatal.Add(AuthorityDiagnostic(
                         domain.DomainName,
                         $"Action '{action.Name}' requires unknown authority "
-                        + $"'{action.RequiredAuthority}'.",
+                        + $"'{requiredAuthority}'.",
                         action.Name));
                 }
             }

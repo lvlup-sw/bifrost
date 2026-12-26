@@ -49,6 +49,7 @@ internal sealed partial record WorkflowBatchGroup(Guid Id, string Budget, string
     internal WorkflowBatchGroup Seal(BatchFlushReason reason, DateTimeOffset now) =>
         this with { Open = false, Reason = reason, CheckAt = now };
 
+    /// <summary>Computes the SHA-256 digest over nullable batch key parts (JSON serializer accepts null array elements).</summary>
     internal static string Digest(params string?[] parts) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(parts!, DurableDefaultJsonContext.Default.StringArray)));
 
@@ -77,7 +78,7 @@ internal sealed partial record WorkflowBatchGroup(Guid Id, string Budget, string
             AdmissionDeadline = DateTimeOffset.MaxValue.AddTicks(-9),
             InputBytes = [.. JsonSerializer.SerializeToUtf8Bytes(id.ToString("N"), DurableDefaultJsonContext.Default.String)],
         };
-        var origin = template.Origin!;
+        var origin = template.Origin ?? throw new InvalidOperationException("Batch template visit requires an origin.");
         return template with
         {
             Id = id, Visit = new(intent, DispatchPhase.AwaitingAdmission),
@@ -107,7 +108,7 @@ public sealed partial class DurableStandaloneJobStore
     private static async Task<JobStartResult> BufferAsync(WorkflowTransactionContext context, WorkflowVisitDocument visit,
         BatchPolicy policy, bool canReplay, DurableBatchBinding binding, byte[] payload, PostgresJobAdmissionEffect? effect, CancellationToken token)
     {
-        var origin = visit.Origin!;
+        var origin = visit.Origin ?? throw new InvalidOperationException("Buffered batch visit requires an origin.");
         var intent = visit.Visit.Intent;
         var route = visit.Route;
         var job = origin.Key.Job;
@@ -179,7 +180,9 @@ public sealed partial class DurableStandaloneJobStore
     internal async Task<int> FlushBatchesAsync(int limit, CancellationToken token)
     {
         await using var clock = database.CreateCommand("SELECT clock_timestamp()");
-        var observed = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
+        var observed = (await clock.ExecuteScalarAsync(token)) is DateTime dbNow
+            ? new DateTimeOffset(dbNow)
+            : throw new InvalidOperationException("Expected DateTime from clock_timestamp().");
         var supported = activations.Activations.Select(entry => entry.Manifest.Identity).ToArray();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         string serviceSchema = documents.Options.DatabaseSchemaName;
@@ -195,7 +198,7 @@ public sealed partial class DurableStandaloneJobStore
             foreach (var candidate in due)
             {
                 var intent = candidate.Template.Visit.Intent;
-                if (activations.Find(intent.Run.ActivationId!) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null)
+                if (intent.Run.ActivationId is not { } activationId || activations.Find(activationId) is null || routes.Find(intent.Run.GraphDigest, intent.Job)?.Batch is null)
                 {
                     ++skipped;
                     continue;

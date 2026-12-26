@@ -104,7 +104,8 @@ internal static class ActionContractProofEngine
         }
 
         var derivedFacts = createdLinks
-            .Select(linkName => ActionPredicate.LinkExists(linkName!));
+            .Where(static linkName => linkName is not null)
+            .Select(static linkName => ActionPredicate.LinkExists(linkName ?? string.Empty));
         var declaredGuarantee = ActionPredicate.All(
             action.Ensures.Select(guarantee => guarantee.Predicate)
                 .Concat(derivedFacts));

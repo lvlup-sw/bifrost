@@ -388,7 +388,8 @@ internal sealed class DurableCompletionBatch
             var fastItems = new FastBatchLeaseCompletion[entries.Count];
             for (int i = 0; i < entries.Count; i++)
             {
-                fastItems[i] = entries[i].FastCompletion!;
+                fastItems[i] = entries[i].FastCompletion
+                    ?? throw new InvalidOperationException("Fast-batch entry was missing FastCompletion.");
             }
 
             var fastResults = await fastItems[0].Writer.CompleteFastBatchInTransactionAsync(context, fastItems, ct);

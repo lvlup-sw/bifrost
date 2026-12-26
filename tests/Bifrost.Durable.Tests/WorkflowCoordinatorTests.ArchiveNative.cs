@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         var service = Service.Create(Invoice.Key.Service);
         var number = new Schema<int>(Invoice.InputSchema);
         var job = service.Job(Invoice.Key.Job, 1, number, number).In(service.Pool("invoices")).Handler("invoice.run");
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var serializers = new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
         services.AddSingleton<IJobStartPolicy, InvoiceAccess>();
         services.AddBifrost(compiled, serializers).UseLocalExecution()
@@ -36,7 +36,7 @@ public sealed partial class WorkflowCoordinatorTests
         var jobs = client.Jobs(new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() });
         var accepted = (JobStartResult<int>.Accepted)await jobs.StartJobAsync(Invoice, 7, "new-invoice");
         var id = accepted.Ticket.WorkId;
-        var status = (await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, id))!;
+        var status = (await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, id)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(status.State).IsEqualTo(JobStateV1.Pending);
         var stop = client.Operations.Stops;
         var decision = Guid.NewGuid();
@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
         var recorded = await stop.RequestStopAsync(target, status.Revision, "operator cancelled");
         await Assert.That(recorded.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(await stop.RequestStopAsync(target, status.Revision, "operator cancelled")).IsEqualTo(recorded);
-        await Assert.That((await client.GetStatusAsync(Invoice.Key, id))!.State).IsEqualTo(JobStateV1.Cancelled);
+        await Assert.That(((await client.GetStatusAsync(Invoice.Key, id)) ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(JobStateV1.Cancelled);
         var rerun = client.Operations.Reruns;
         var replayId = Guid.NewGuid();
         var action = new JobEffectFreeRerunRequestV1(1, "original attempt was cancelled before execution");
@@ -58,7 +58,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = archived.WorkId, DecisionId = archivedAction }, action)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
         await Assert.That((await rerun.IssueAsync(new EffectFreeRerunTarget { Job = Invoice.Key, WorkId = archived.WorkId, DecisionId = archivedAction }, action)).Receipt).IsNull();
-        var historical = (await client.Inspection.ReadArchivedHistoryAsync("tenant-test", archived))!;
+        var historical = (await client.Inspection.ReadArchivedHistoryAsync("tenant-test", archived)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(historical.RerunUnavailableReason).Contains("verified native work receipt");
         await Assert.That(await client.Inspection.ReadArchivedActionAsync("tenant-test", archived, archivedAction)).IsNull();
         await Assert.That(await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, archived.WorkId)).IsNull();

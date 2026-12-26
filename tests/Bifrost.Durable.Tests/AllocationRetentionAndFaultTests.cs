@@ -18,7 +18,7 @@ public sealed partial class PostgresAllocatorTests
         var limits = Limits with { ReceiptRetention = TimeSpan.FromMinutes(15) };
         var admitted = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, request, limits));
         await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
-        var receipt = admitted.Receipt!;
+        var receipt = admitted.Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         await InTransactionAsync(connection, tx => this.allocator.DecideAsync(tx, request.Tenant, receipt.WorkId,
             new(Guid.NewGuid(), 0, "operator", "stop requested", new(AllocationOutcomeKind.Cancelled, Reason: "stop requested"))));
 
@@ -60,7 +60,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(lookup).IsNull();
         var outcome = await InTransactionAsync(connection,
             tx => this.allocator.FindOutcomeAsync(tx, request.Tenant, receipt.WorkId, 1));
-        await Assert.That(outcome!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Cancelled);
+        await Assert.That((outcome ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Cancelled);
     }
 
     [Test]
@@ -90,13 +90,13 @@ public sealed partial class PostgresAllocatorTests
         foreach (var retired in advanced.Superseded)
         {
             var outcome = await this.allocator.FindOutcomeAsync(advancing, first.Tenant, retired.WorkId, retired.Revision);
-            await Assert.That(outcome!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Superseded);
+            await Assert.That((outcome ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Superseded);
         }
 
         await advancing.CommitAsync();
 
         var lateWorker = await InTransactionAsync(admission,
-            tx => this.allocator.CompleteAsync(tx, first.Tenant, admittedWork, lease!.LeaseId, Success));
+            tx => this.allocator.CompleteAsync(tx, first.Tenant, admittedWork, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success));
         await Assert.That(lateWorker.Status).IsEqualTo(OutcomeStatus.Stale);
         var retry = await InTransactionAsync(admission, tx => this.allocator.AdmitAsync(tx, second, Limits));
         await Assert.That(retry.Receipt).IsEqualTo(secondReceipt.Receipt);
@@ -122,7 +122,7 @@ public sealed partial class PostgresAllocatorTests
             tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
         var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "manual review");
         var original = await InTransactionAsync(connection,
-            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, review));
+            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, review));
         await Assert.That(original.Status).IsEqualTo(OutcomeStatus.Applied);
 
         await InTransactionAsync(connection,
@@ -136,7 +136,7 @@ public sealed partial class PostgresAllocatorTests
 
         var snapshot = await InTransactionAsync(connection,
             tx => this.allocator.ObserveVisitAsync(tx, request.Tenant, request.Scope, request.InvocationId));
-        await Assert.That(snapshot!.ActiveGeneration).IsEqualTo(request.Generation + 1);
+        await Assert.That((snapshot ?? throw new InvalidOperationException("Expected non-null value.")).ActiveGeneration).IsEqualTo(request.Generation + 1);
         await Assert.That(snapshot.VisitGeneration).IsEqualTo(request.Generation);
         await Assert.That(snapshot.WorkId).IsEqualTo(work);
         await Assert.That(snapshot.CurrentOutcome).IsEqualTo(original.Receipt);
@@ -176,7 +176,7 @@ public sealed partial class PostgresAllocatorTests
             tx => this.allocator.FindReceiptAsync(tx, request.Tenant, request.Scope, request.Pool, request.OperationKey));
         await Assert.That(missingReceipt).IsNull();
         var receipt = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, request, limits));
-        var work = receipt.Receipt!.WorkId;
+        var work = (receipt.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
 
         await InterruptAsync(ExecutionTransaction.Admit, invocationId, "lease",
             tx => observed.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));

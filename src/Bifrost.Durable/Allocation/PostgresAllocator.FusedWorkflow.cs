@@ -507,7 +507,9 @@ public sealed partial class PostgresAllocator
         AddTextParam(cmd, limits.OrderingIdentity);
         AddIntParam(cmd, initialStripe);
 
-        int inserted = (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        int inserted = (await cmd.ExecuteScalarAsync(cancellationToken)) is int insertedCount
+            ? insertedCount
+            : throw new InvalidOperationException("Expected integer insert count.");
         if (inserted == count)
         {
             await transaction.ReleaseAsync("sp_overflow_batch", cancellationToken);

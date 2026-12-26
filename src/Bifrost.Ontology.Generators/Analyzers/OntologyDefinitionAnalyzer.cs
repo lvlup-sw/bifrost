@@ -147,6 +147,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
         if (hasDomainOntology
+            && registrationNamesByType is not null
+            && candidateTraversals is not null
             && invocation.Expression is MemberAccessExpressionSyntax memberAccess
             && memberAccess.Name.Identifier.ValueText is "Object" or "TraverseLink")
         {
@@ -156,8 +158,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     context.SemanticModel,
                     context.ReportDiagnostic,
                     context.CancellationToken),
-                registrationNamesByType!,
-                candidateTraversals!);
+                registrationNamesByType,
+                candidateTraversals);
         }
 
         ActionCompositionAnalyzer.AnalyzeInvocation(context);

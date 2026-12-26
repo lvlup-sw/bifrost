@@ -159,7 +159,7 @@ public sealed partial class PostgresAllocatorTests
             ensure.Parameters.AddWithValue(4);
             ensure.Parameters.AddWithValue(true);
             ensure.Parameters.AddWithValue(16);
-            int actualShards = (int)(await ensure.ExecuteScalarAsync())!;
+            int actualShards = (int)((await ensure.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(actualShards).IsEqualTo(2);
         }
 
@@ -245,7 +245,7 @@ public sealed partial class PostgresAllocatorTests
                 shardComplete.Parameters.AddWithValue(shard0Leases.Select(static x => x.WorkId).ToArray());
                 shardComplete.Parameters.AddWithValue(shard0Leases.Select(static x => x.LeaseId).ToArray());
                 shardComplete.Parameters.AddWithValue(pool);
-                int completedShard0 = (int)(await shardComplete.ExecuteScalarAsync())!;
+                int completedShard0 = (int)((await shardComplete.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(completedShard0).IsEqualTo(shard0Leases.Count);
             }
 
@@ -349,6 +349,6 @@ public sealed partial class PostgresAllocatorTests
             """,
             connection,
             transaction);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

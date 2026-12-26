@@ -97,7 +97,8 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             slot.ExpectedRevs[i] = expectedRev;
             slot.CarrierWorkIds[i] = entry.CurrentGrant.WorkId;
             slot.PrevLeaseIds[i] = entry.CurrentLease.LeaseId;
-            slot.NextNodes[i] = entry.Continuation.NextNode!;
+            slot.NextNodes[i] = entry.Continuation.NextNode
+                ?? throw new InvalidOperationException("Fused step handoff continuation requires a next node.");
             slot.StateJsons[i] = entry.Continuation.StateJson;
             slot.LoopsJsons[i] = entry.Continuation.LoopsJson;
             slot.NextEffectScopes[i] = nextEffectScope;

@@ -58,7 +58,7 @@ public sealed partial class PostgresAllocatorTests
             var a = await PostgresAllocator.ReadCapacityAsync(tx, pool, "A");
             var b = await PostgresAllocator.ReadCapacityAsync(tx, pool, "B");
             var c = await PostgresAllocator.ReadCapacityAsync(tx, pool, "C");
-            frames.Add([(int)a!.Allocated, (int)b!.Allocated, (int)c!.Allocated]);
+            frames.Add([(int)(a ?? throw new InvalidOperationException("Expected non-null value.")).Allocated, (int)(b ?? throw new InvalidOperationException("Expected non-null value.")).Allocated, (int)(c ?? throw new InvalidOperationException("Expected non-null value.")).Allocated]);
             await tx.CommitAsync();
         }
 
@@ -71,7 +71,7 @@ public sealed partial class PostgresAllocatorTests
         await Enqueue("B", 2);
 
         static AllocationCompletionItem Done(AllocatedWorkGrant work) =>
-            new(work.Tenant, work.WorkId, work.Lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "proof"));
+            new(work.Tenant, work.WorkId, (work.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "proof"));
 
         var immediate = await this.allocator.GrantBatchAsync(right, pool, 3, limits, lease);
         await Assert.That(immediate.Count).IsEqualTo(mode == CapacityMode.Protected ? 2 : 0);
@@ -153,22 +153,22 @@ public sealed partial class PostgresAllocatorTests
             await this.allocator.RecordWorkflowIntentAsync(tx, request, pending, 0, limits);
             await Assert.That(await this.allocator.GrantBatchAsync(tx, pool, 1, limits, lease)).IsEmpty();
             var waiting = await PostgresAllocator.ReadCapacityAsync(tx, pool, "C");
-            await Assert.That((waiting!.Allocated, waiting.Waiting)).IsEqualTo((0L, 1L));
+            await Assert.That(((waiting ?? throw new InvalidOperationException("Expected non-null value.")).Allocated, waiting.Waiting)).IsEqualTo((0L, 1L));
             var owner = await this.allocator.ClaimAsync(tx, "B", b.WorkId, lease);
             var second = await this.allocator.ClaimAsync(tx, "A", a[1].WorkId, lease);
             await Assert.That(owner).IsNotNull();
             await Assert.That(second).IsNotNull();
             var resumed = (await this.allocator.GrantBatchAsync(tx, pool, 1, limits, lease)).Single();
             await Assert.That(resumed.Tenant).IsEqualTo("C");
-            await this.allocator.CompleteAsync(tx, "C", resumed.WorkId, resumed.Lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
+            await this.allocator.CompleteAsync(tx, "C", resumed.WorkId, (resumed.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
             foreach (var (grant, held) in new[] { (a[0], first!), (a[1], second!), (b, owner!) })
                 await this.allocator.CompleteAsync(tx, grant.Tenant, grant.WorkId, held.LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
             var last = (await this.allocator.GrantBatchAsync(tx, pool, 1, limits, lease)).Single();
-            await this.allocator.CompleteAsync(tx, "A", last.WorkId, last.Lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
+            await this.allocator.CompleteAsync(tx, "A", last.WorkId, (last.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
             await Assert.That(await PostgresAllocator.TryChangeCapacityAsync(tx, pool, 1, next)).IsTrue();
             await Assert.ThrowsAsync<InvalidOperationException>(() => PostgresAllocator.TryChangeCapacityAsync(tx, pool, 1, next));
             var after = await PostgresAllocator.ReadCapacityAsync(tx, pool, "A");
-            await Assert.That(after!.Revision).IsEqualTo(2);
+            await Assert.That((after ?? throw new InvalidOperationException("Expected non-null value.")).Revision).IsEqualTo(2);
             await Assert.That(after.Running).IsZero();
             await Assert.That(after.Waiting).IsZero();
             var fresh = request with { InvocationId = Guid.NewGuid(), OperationKey = "after-change" };

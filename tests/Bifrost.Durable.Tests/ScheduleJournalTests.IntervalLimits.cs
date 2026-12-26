@@ -22,7 +22,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
             await journal.ReplaceAsync(new(1, 0), refused with { Definition = refused.Definition with { Generation = 2 } }));
         var current = await journal.ReadScheduleAsync(template.Scope);
-        await Assert.That(current!.Schedule.Definition.Cadence.Interval).IsEqualTo(floor);
+        await Assert.That((current ?? throw new InvalidOperationException("Expected non-null value.")).Schedule.Definition.Cadence.Interval).IsEqualTo(floor);
         await Assert.That(current.Schedule.Definition.Generation).IsEqualTo(1);
     }
 }

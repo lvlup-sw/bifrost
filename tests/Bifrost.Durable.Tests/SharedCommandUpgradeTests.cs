@@ -39,7 +39,7 @@ public sealed class SharedCommandUpgradeTests
               AND provider_authority IS NULL AND provider_keys IS NULL AND NOT interactive
               AND (SELECT count(*) FROM bifrost_effects.provider_authority)=1
             """, connection, tx);
-        await Assert.That((int)(await check.ExecuteScalarAsync(token))!).IsEqualTo(2);
+        await Assert.That((int)((await check.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(2);
         await tx.CommitAsync(token);
     }
 
@@ -72,12 +72,12 @@ public sealed class SharedCommandUpgradeTests
         await using var check = await connection.BeginTransactionAsync(token);
         await Assert.That((await SchemaMigrator.PlanAsync("effects", check, token)).State).IsEqualTo("current");
         await using var previous = new NpgsqlCommand("SELECT revision FROM bifrost_effects.agent_session WHERE session_id='old'", connection, check);
-        await Assert.That((long)(await previous.ExecuteScalarAsync(token))!).IsEqualTo(1L);
+        await Assert.That((long)((await previous.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
         await using var insert = new NpgsqlCommand("""
             INSERT INTO bifrost_effects.shared_command(tenant,queue,business_key,command_id,partition_key,deployment,request_digest,attempt_limit,retention)
             VALUES ('red','rooms','setup',gen_random_uuid(),'a','v1',sha256('request'),3,interval '1 day') RETURNING command_id
             """, connection, check);
-        var id = (Guid)(await insert.ExecuteScalarAsync(token))!;
+        var id = (Guid)((await insert.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var foreign = new NpgsqlCommand("""
             INSERT INTO bifrost_effects.shared_result VALUES ('blue',$1,sha256('result'),'result')
             """, connection, check);

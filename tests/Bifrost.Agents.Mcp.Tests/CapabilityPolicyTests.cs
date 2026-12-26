@@ -66,8 +66,8 @@ public sealed class CapabilityPolicyTests
         foreach (var denied in new[] { first, second })
         {
             denied.Allow = false;
-            await Assert.That((await options.Handlers.ListToolsHandler!(list, default)).Tools.Count).IsEqualTo(0);
-            await Assert.ThrowsAsync<McpProtocolException>(async () => await options.Handlers.CallToolHandler!(call, default));
+            await Assert.That((await (options.Handlers.ListToolsHandler ?? throw new InvalidOperationException("Expected non-null value."))(list, default)).Tools.Count).IsEqualTo(0);
+            await Assert.ThrowsAsync<McpProtocolException>(async () => await (options.Handlers.CallToolHandler ?? throw new InvalidOperationException("Expected non-null value."))(call, default));
             await Assert.That((await client.ListToolsAsync(authority)).Count).IsEqualTo(0);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => client.InvokeAsync(authority, "report"));
             denied.Allow = true;

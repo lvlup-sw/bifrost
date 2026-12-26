@@ -29,7 +29,7 @@ public sealed partial class PostgresAllocatorTests
             foreach (var req in new[] { cold, fresh })
             {
                 var next = await this.allocator.GrantNextWorkflowAsync(tx, template.Pool, limits, AuthorizeNative, default);
-                await Assert.That(next.Result.Receipt!.InvocationId).IsEqualTo(req.InvocationId);
+                await Assert.That((next.Result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).InvocationId).IsEqualTo(req.InvocationId);
             }
 
             return true;

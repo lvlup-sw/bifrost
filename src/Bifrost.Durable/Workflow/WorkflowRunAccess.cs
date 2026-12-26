@@ -36,7 +36,8 @@ internal sealed record RunPosition(WorkflowRunDocument Document, WorkflowRunStat
 
     internal WorkflowSnapshot<TState> Snapshot<TState>(JsonSerializerOptions serializers)
     {
-        var state = Document.State.Deserialize<TState>(serializers)!;
+        var state = Document.State.Deserialize<TState>(serializers)
+            ?? throw new InvalidOperationException("Workflow snapshot state deserialized to null.");
         WorkflowCompletion<TState>? completion = Status is WorkflowRunStatus.Terminal terminal
             ? terminal.Outcome switch
             {

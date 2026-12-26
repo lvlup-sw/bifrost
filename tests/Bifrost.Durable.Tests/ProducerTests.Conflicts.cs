@@ -131,7 +131,7 @@ public sealed partial class ProducerTests
                     (SELECT count(*) FROM bifrost_producer.delivery WHERE origin='charge')=$1
                 """);
             check.Parameters.AddWithValue((long)limit);
-            await Assert.That((bool)(await check.ExecuteScalarAsync(ct))!).IsTrue();
+            await Assert.That((bool)((await check.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         }
 
         await Assert.That(await CountsAsync(source)).IsEqualTo("1/3/2");

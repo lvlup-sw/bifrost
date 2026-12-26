@@ -60,7 +60,7 @@ public sealed partial class ProducerTests
                 WHERE tenant='red' AND state='delivered' AND eligible_at <= statement_timestamp()-interval '1 day'
                 ORDER BY eligible_at,sequence LIMIT 32 FOR UPDATE SKIP LOCKED
                 """);
-            string plan = (string)(await explain.ExecuteScalarAsync(token))!;
+            string plan = (string)((await explain.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(plan.Contains("producer_delivered_retention", StringComparison.Ordinal)).IsTrue();
             for (int i = 0; i < warm; ++i)
                 await Assert.That(await worker.PruneDeliveredAsync(TimeSpan.FromDays(1), batch, token)).IsEqualTo(batch);
@@ -82,7 +82,7 @@ public sealed partial class ProducerTests
                 """);
             remaining.Parameters.AddWithValue(rows - due);
             remaining.Parameters.AddWithValue(due);
-            await Assert.That((bool)(await remaining.ExecuteScalarAsync(token))!).IsTrue();
+            await Assert.That((bool)((await remaining.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
             return new
             {
                 rows, batch, due, samples, cost, plan = JsonElement.Parse(plan),

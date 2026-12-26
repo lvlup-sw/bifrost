@@ -178,9 +178,11 @@ public sealed partial class DurableCoordinator
     {
         var signaledEdge = execution.Table.FindEdge(declared.Key, EdgeKind.Signaled)
             ?? throw new InvalidOperationException($"Signal node '{declared.Key}' has no compiled Signaled edge.");
+        var function = signaledEdge.Function
+            ?? throw new InvalidOperationException($"Signal node '{declared.Key}' Signaled edge has no compiled function.");
         try
         {
-            _ = execution.Bindings.Invoke(signaledEdge.Function!, [state, payload]);
+            _ = execution.Bindings.Invoke(function, [state, payload]);
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {

@@ -160,7 +160,7 @@ public sealed partial class PostgresAllocatorTests
                     break;
                 }
 
-                wave.Add((step.Address!.Tenant, step.ReceiptOrThrow(), step.Result.Receipt!.WorkId));
+                wave.Add(((step.Address ?? throw new InvalidOperationException("Expected non-null value.")).Tenant, step.ReceiptOrThrow(), (step.Result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId));
             }
 
             if (wave.Count == 0)
@@ -174,7 +174,7 @@ public sealed partial class PostgresAllocatorTests
                 foreach (var item in wave)
                 {
                     var lease = await this.allocator.ClaimAsync(tx, item.Tenant, item.WorkId, TimeSpan.FromMinutes(1));
-                    await this.allocator.CompleteAsync(tx, item.Tenant, item.WorkId, lease!.LeaseId, Success);
+                    await this.allocator.CompleteAsync(tx, item.Tenant, item.WorkId, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success);
                 }
 
                 return true;
@@ -189,7 +189,7 @@ public sealed partial class PostgresAllocatorTests
         {
             batchOrder.AddRange(current.Select(g => batchIndexById[g.InvocationId]));
             var completions = current.Select(g =>
-                new AllocationCompletionItem(g.Tenant, g.WorkId, g.Lease!.LeaseId, Success)).ToArray();
+                new AllocationCompletionItem(g.Tenant, g.WorkId, (g.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success)).ToArray();
             var handoff = await this.allocator.HandoffBatchAsync(
                 connection, completions, batchPool, 4, limits, TimeSpan.FromMinutes(1));
             await Assert.That(handoff.Completed.Count).IsEqualTo(completions.Length);
@@ -542,7 +542,7 @@ public sealed partial class PostgresAllocatorTests
             """, connection);
         command.Parameters.AddWithValue(workId);
         command.Parameters.AddWithValue(firstLease);
-        return (string[])(await command.ExecuteScalarAsync())!;
+        return (string[])((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<long> CountAttemptRowsAsync(NpgsqlConnection connection, Guid workId)
@@ -550,7 +550,7 @@ public sealed partial class PostgresAllocatorTests
         await using var command = new NpgsqlCommand(
             "SELECT count(*) FROM bifrost_allocation.attempt_event WHERE tenant = 'tenant' AND work_id = $1", connection);
         command.Parameters.AddWithValue(workId);
-        return (long)(await command.ExecuteScalarAsync())!;
+        return (long)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     /// <remarks>A short grant used to commit again and return no leases. One grant command is the claim.</remarks>
@@ -914,7 +914,7 @@ public sealed partial class PostgresAllocatorTests
             connection);
         cmd.Parameters.AddWithValue(tenant);
         cmd.Parameters.AddWithValue(invocationId);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (int)((await cmd.ExecuteScalarAsync(cancellationToken)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<int> ReadShardStartStripeAsync(
@@ -928,7 +928,7 @@ public sealed partial class PostgresAllocatorTests
             connection);
         cmd.Parameters.AddWithValue(pool);
         cmd.Parameters.AddWithValue(shard);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (int)((await cmd.ExecuteScalarAsync(cancellationToken)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private async Task RecordPinnedStripeWaveAsync(

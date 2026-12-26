@@ -112,8 +112,8 @@ internal static partial class AssuranceVerification
         var conflict = await ingress.AcceptAsync(submitter, firstEvent with { Summary = "different" }, ct);
         Require(conflict.Receipt is null, "A previously committed delivery was reused for a different normalized event.");
         var deferred = await reads.ReadRunAsync(AssuranceDefinition.Run(newest.Snapshot, compiled.Digest), ct);
-        Require(deferred?.CurrentInvocation == newest.Receipt!.FirstInvocation &&
-            AssuranceJson.Read<ReviewState>(deferred!.State).Deadline == firstEvent.Deadline &&
+        Require(deferred is not null && deferred.CurrentInvocation == newest.Receipt!.FirstInvocation &&
+            AssuranceJson.Read<ReviewState>(deferred.State).Deadline == firstEvent.Deadline &&
             await admissions.TryClaimReviewAsync(ct) is null && await PendingAsync(),
             "A saturated pool did not retain the original deferred intent.");
 
@@ -186,8 +186,9 @@ internal static partial class AssuranceVerification
         var parked = await repairs.StatusAsync(priorReview, submitter, ct);
         newest = await ingress.AcceptAsync(submitter, newestEvent with { Generation = 3, Policy = "review-v2" }, ct);
         await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "same-head successor evidence", ct);
+        var parkedCursorId = parked.CursorId ?? throw new InvalidOperationException("Parked repair status is missing CursorId.");
         var stale = await repairs.DecideAsync(priorReview, new(Tenant, Installation, [Repository], [RepairFinding.SpendGrant]),
-            RepairFinding.SpendGrant, "budget-owner", parked.CursorId!.Value, Guid.NewGuid(), true, ct);
+            RepairFinding.SpendGrant, "budget-owner", parkedCursorId, Guid.NewGuid(), true, ct);
         Require(stale.Receipt is null && stale.NextIntent is null && runner.Starts == 4, "A newer review must fence the old spend cursor.");
         endpoint.HeadSha = CurrentHead;
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct) == PublicationDisposition.Published &&
@@ -209,8 +210,10 @@ internal static partial class AssuranceVerification
         }
 
         var unique = endpoint.Checks[0];
-        var savedPublication = (await reads.ReadPublicationAsync(newest.Snapshot, ct))!.Value;
-        var anchor = (await effectJournal.ReadPublicationAnchorAsync(savedPublication.Run, ct))!;
+        var savedPublication = await reads.ReadPublicationAsync(newest.Snapshot, ct)
+            ?? throw new InvalidOperationException("Published review snapshot was missing saved publication.");
+        var anchor = await effectJournal.ReadPublicationAnchorAsync(savedPublication.Run, ct)
+            ?? throw new InvalidOperationException("Published review snapshot was missing publication anchor.");
         var publicationCase = await effectJournal.ReadPublicationCaseAsync(anchor,
             new(anchor.Outcome.Address.InvocationId, unique.Slot), ct);
         Require(publicationCase is { Intent: { } intent, Observation: WorkflowEffectObservation.Applied applied } &&
@@ -401,7 +404,8 @@ internal static partial class AssuranceVerification
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var path = request.RequestUri!.AbsolutePath;
+            var uri = request.RequestUri ?? throw new InvalidOperationException("Assurance HTTP request requires a RequestUri.");
+            var path = uri.AbsolutePath;
             if (request.Method == HttpMethod.Get)
             {
                 this.Reads++;
@@ -410,7 +414,7 @@ internal static partial class AssuranceVerification
                     return Response(new { head = new { sha = this.HeadSha }, @base = new { sha = this.BaseSha } });
                 }
 
-                Require(path.Contains("/commits/", StringComparison.Ordinal) && request.RequestUri.Query.Contains("&filter=all", StringComparison.Ordinal),
+                Require(path.Contains("/commits/", StringComparison.Ordinal) && uri.Query.Contains("&filter=all", StringComparison.Ordinal),
                     "The publisher lookup omitted the complete check list.");
                 return Response(new
                 {
@@ -428,7 +432,8 @@ internal static partial class AssuranceVerification
             }
 
             this.Writes++;
-            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
+            var content = request.Content ?? throw new InvalidOperationException("Assurance write HTTP request requires Content.");
+            var body = await content.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
             if (request.Method == HttpMethod.Patch)
             {
                 var prior = this.Checks.Single();

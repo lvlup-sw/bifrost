@@ -127,8 +127,11 @@ internal static partial class ExportVerification
 
         public async Task<SupervisedClaim> ClaimExportAsync(IssuedExport issued, CancellationToken ct)
         {
-            var (claim, intent) = await this.ClaimAsync(issued.Receipt.FirstInvocation!.Value, ct);
-            var state = JsonSerializer.Deserialize(issued.InitialState, ExportJson.Default.ExportState)!;
+            var firstInvocation = issued.Receipt.FirstInvocation
+                ?? throw new InvalidOperationException("Issued export receipt requires a first invocation.");
+            var (claim, intent) = await this.ClaimAsync(firstInvocation, ct);
+            var state = JsonSerializer.Deserialize(issued.InitialState, ExportJson.Default.ExportState)
+                ?? throw new InvalidOperationException("Issued export InitialState deserialized to null.");
             var expected = JsonSerializer.SerializeToElement(OrderExportDefinition.Request(state), ExportJson.Default.ExportRequest);
             using var actual = JsonDocument.Parse(intent.InputBytes.AsMemory());
             Require(intent.OperationKey == OrderExportDefinition.Operation(state).Value &&
@@ -346,7 +349,8 @@ internal static partial class ExportVerification
 
             launchId = await staged.Task;
             path = LocalExportWorker.FilePath(candidates, $"{Tenant}/{launchId:N}.csv");
-            directory = Path.GetDirectoryName(path)!;
+            directory = Path.GetDirectoryName(path)
+                ?? throw new InvalidOperationException($"Candidate path '{path}' has no parent directory.");
             temporaryPattern = Path.GetFileName(path) + ".*.tmp";
             Require(!File.Exists(path) && Directory.GetFiles(directory, temporaryPattern).Length == 1,
                 "The supersession race must run after writing temporary bytes and before candidate acceptance.");

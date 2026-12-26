@@ -98,7 +98,8 @@ public sealed partial class PostgresWorkDispatcher
             """);
         command.Parameters.AddWithValue(grant.Tenant);
         command.Parameters.AddWithValue(grant.WorkId);
-        command.Parameters.AddWithValue(grant.Lease!.LeaseId);
+        var lease = grant.Lease ?? throw new InvalidOperationException("Allocated work grant requires a lease to refresh.");
+        command.Parameters.AddWithValue(lease.LeaseId);
         command.Parameters.AddWithValue(this.options.LeaseDuration);
         return await command.ExecuteNonQueryAsync(token) == 1;
     }

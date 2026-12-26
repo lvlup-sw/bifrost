@@ -24,7 +24,7 @@ public sealed partial class ScheduleJournalTests
         async Task<XElement> SendAsync(string action, string? field = null, string? value = null)
         {
             var fields = new Dictionary<string, string> { ["Action"] = action, ["Version"] = "2012-11-05" };
-            if (field is not null) fields[field] = value!;
+            if (field is not null) fields[field] = value ?? throw new InvalidOperationException("Expected non-null value.");
             using var form = new FormUrlEncodedContent(fields);
             using var response = await http.PostAsync(action == "CreateQueue" ? "/" : "/000000000000/" + name, form);
             response.EnsureSuccessStatusCode();
@@ -41,9 +41,9 @@ public sealed partial class ScheduleJournalTests
         var first = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddMinutes(2), 1)).Single();
         now = first.DueAt;
         await journal.ReconcileAsync(first, now);
-        var owner = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var owner = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         var admitted = await fixture.Bindings.DeliverAsync(journal, owner, now, Lease);
-        var work = admitted!.Value.Receipt!.WorkId;
+        var work = ((admitted ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
         var allocator = new PostgresAllocator();
         await using var connection = await source.OpenConnectionAsync();
         await using var tx = await connection.BeginTransactionAsync();
@@ -67,7 +67,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(result.Descendants().Single(x => x.Name.LocalName == "Body").Value).IsEqualTo("finish");
             await SendAsync("DeleteMessage", "ReceiptHandle", result.Descendants().Single(x => x.Name.LocalName == "ReceiptHandle").Value);
             await using var finish = await connection.BeginTransactionAsync();
-            var outcome = await allocator.CompleteAsync(finish, fixture.Tenant, work, lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"));
+            var outcome = await allocator.CompleteAsync(finish, fixture.Tenant, work, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "{}"));
             await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
             await finish.CommitAsync();
             await peer.ReconcileDueAsync(fixture.ServiceKey, now, 1);

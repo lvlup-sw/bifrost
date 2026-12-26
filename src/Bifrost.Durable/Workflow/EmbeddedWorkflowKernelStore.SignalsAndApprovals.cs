@@ -926,7 +926,7 @@ internal static partial class EmbeddedWorkflowKernelStore
 
         if (applied.TargetPool is { Length: > 0 } targetPool)
         {
-            if (kernelReady && kernelService!.TryGetPoolKernel(targetPool, out var targetKernel))
+            if (kernelReady && kernelService is not null && kernelService.TryGetPoolKernel(targetPool, out var targetKernel))
             {
                 if (applied.ScheduledWakeAtUtc is { } dueWake)
                 {

@@ -31,7 +31,11 @@ internal static partial class AssuranceVerification
 
         var id = Guid.NewGuid();
         var update = new AssuranceCaseUpdate(id, Guid.NewGuid(), "test", "digest");
-        Require(Equals(actual.GetObjectType("pr-assurance", nameof(AssuranceCaseUpdate))!.IdAccessor!(update), id),
+        var caseUpdateType = actual.GetObjectType("pr-assurance", nameof(AssuranceCaseUpdate))
+            ?? throw new InvalidOperationException("Missing AssuranceCaseUpdate object type.");
+        var idAccessor = caseUpdateType.IdAccessor
+            ?? throw new InvalidOperationException("Missing IdAccessor on AssuranceCaseUpdate.");
+        Require(Equals(idAccessor(update), id),
             "The ontology could not read the persisted case update's identity.");
     }
 

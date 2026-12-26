@@ -104,10 +104,15 @@ internal sealed partial class LocalPool
 
     private void RestoreOperation(LinkedListNode<ParkedOperation> node)
     {
+        if (this.parkedOperations is not { } parked)
+        {
+            return;
+        }
+
         var wait = node.Value;
-        var queue = this.parkedOperations![wait.Resource];
+        var queue = parked[wait.Resource];
         queue.Remove(node);
-        if (queue.Count == 0) this.parkedOperations.Remove(wait.Resource);
+        if (queue.Count == 0) parked.Remove(wait.Resource);
         ++this.active;
         ++wait.Tenant.Active;
         ++wait.Key.Active;

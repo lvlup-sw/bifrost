@@ -31,7 +31,7 @@ public sealed partial class ScheduleJournalTests
         var pool = service.Pool("history");
         var job = service.Job("report", 1, schema, schema).In(pool).Handler("report.worker");
         service.Schedule(scope.Key, 1, job, CadenceDefinition.Once(now.AddHours(1))).Input("history.request", ProjectHistory);
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var host = postgres ? DurableHost() : LocalHost();
         await using var owner = (IAsyncDisposable)host;

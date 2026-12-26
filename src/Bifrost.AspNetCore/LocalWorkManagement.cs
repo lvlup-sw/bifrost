@@ -94,8 +94,12 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
         }
 
         var work = found.Item;
-        var changes = work.History.Where(entry => Outcome(entry.State).HasValue).Select((entry, index) =>
-            new JobOutcomeHistoryEntryV1(index + 1L, Outcome(entry.State)!.Value, entry.At)).Where(entry => entry.Revision > after).ToArray();
+        var changes = work.History
+            .Select(entry => (Entry: entry, Outcome: Outcome(entry.State)))
+            .Where(item => item.Outcome.HasValue)
+            .Select((item, index) => new JobOutcomeHistoryEntryV1(index + 1L, item.Outcome.GetValueOrDefault(), item.Entry.At))
+            .Where(entry => entry.Revision > after)
+            .ToArray();
         var page = changes.Take(limit).ToArray();
         return ValueTask.FromResult<JobOutcomeHistoryV1?>(new(1, Receipt(job, work), page,
             changes.Length > limit ? page[^1].Revision : null));
