@@ -10,6 +10,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution.Continuation;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 
 namespace Bifrost.Durable.Tests;
@@ -288,6 +289,8 @@ public sealed partial class WorkflowCoordinatorTests
                 services.AddSingleton(new RecoveryRuntimeSession(gate, epoch));
                 services.AddBifrostRecoveryWorkerArtifacts(catalog, artifacts);
             },
+            pollInterval: TimeSpan.FromSeconds(10),
+            clock: new FakeTimeProvider(DateTimeOffset.UtcNow),
             lateServices: EnforceRecoveryEpochAtLaunch);
         if (!fenced)
         {
@@ -352,7 +355,10 @@ public sealed partial class WorkflowCoordinatorTests
     {
         string installation = "kernel-calls-" + Guid.NewGuid().ToString("N")[..12];
         await using var bench = await CountBench.StartAsync(
-            services: services => AddManagedRecovery(services, installation, new GatedHighWater()), lateServices: EnforceRecoveryEpochAtLaunch);
+            services: services => AddManagedRecovery(services, installation, new GatedHighWater()),
+            pollInterval: TimeSpan.FromSeconds(10),
+            clock: new FakeTimeProvider(DateTimeOffset.UtcNow),
+            lateServices: EnforceRecoveryEpochAtLaunch);
         if (withdraw)
         {
             DisarmFence(bench);

@@ -579,7 +579,7 @@ public sealed partial class WorkflowCoordinatorTests
         /// kernel without creating a visit. These cases need to control the grant and the receipt.
         /// </summary>
         public async Task<DispatchIntent> StageDispatchAsync(WorkflowRunIdentity identity, JsonElement state, WorkflowActivationInputs inputs,
-            CancellationToken cancellationToken = default, string? actor = null, bool expectOverload = false)
+            CancellationToken cancellationToken = default, string? actor = null, bool expectOverload = false, bool wakePool = false)
         {
             await using var services = host.Services.CreateAsyncScope();
             var provider = services.ServiceProvider;
@@ -621,6 +621,11 @@ public sealed partial class WorkflowCoordinatorTests
                         WakeToken = batch ? Guid.NewGuid() : null,
                         CapacityRetry = batch,
                     });
+                    if (wakePool)
+                    {
+                        context.StagePoolWake(route.Pool);
+                    }
+
                     return intent;
                 }, cancellationToken);
         }

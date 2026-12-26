@@ -187,7 +187,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var child = Process.Start(start)!;
         try
         {
-            await Assert.That(await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(2))).IsEqualTo("5000");
+            await Assert.That(await child.StandardOutput.ReadLineAsync().WaitAsync(TestTiming.Deadline(TimeSpan.FromMinutes(2)))).IsEqualTo("5000");
         }
         finally
         {

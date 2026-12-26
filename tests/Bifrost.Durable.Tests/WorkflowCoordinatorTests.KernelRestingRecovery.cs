@@ -254,12 +254,13 @@ public sealed partial class WorkflowCoordinatorTests
             var limits = (new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, new AllocationLimits { Pool = 128, PerTenant = 128 });
             string ordering = limits.Item2.OrderingIdentity;
             await using var claimConnection = await source.OpenConnectionAsync();
-            var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4), ordering)
+            double scale = TestTiming.Scale;
+            var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4) * scale, ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
             var held = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromHours(1), ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
 
-            await using var live = await RestingFixtureAsync(service, schema, policy, pumpInterval: TimeSpan.FromSeconds(25));
+            await using var live = await RestingFixtureAsync(service, schema, policy, pumpInterval: TimeSpan.FromSeconds(25) * scale);
             await using (var still = source.CreateCommand(
                 "SELECT lease_id = $3 AND lease_expires_at > clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
             {
