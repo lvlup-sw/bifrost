@@ -80,10 +80,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using (var query = host.Documents.QuerySession())
             {
-                await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync(ct)).IsEqualTo(0);
                 await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync(ct)).IsEqualTo(0);
                 await Assert.That(await query.Query<WorkflowResultDocument>().CountAsync(ct)).IsEqualTo(0);
-                await Assert.That(await query.Query<WorkflowRunSeedDocument>().CountAsync(ct)).IsEqualTo(0);
             }
 
             long intentCount = (long)(await host.ExecuteEffectFixtureSqlAsync(
@@ -451,16 +449,11 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<int> TotalRepresentationsForScopeAsync(Fixture host, string scope, CancellationToken ct)
     {
-        int docCount;
-        await using (var query = host.Documents.QuerySession())
-        {
-            docCount = await query.Query<WorkflowRunDocument>().Where(r => r.Run.Scope == scope).CountAsync(ct);
-        }
-
+        _ = ct;
         long kernelCount = (long)(await host.ExecuteEffectFixtureSqlAsync(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = 'tenant-test' AND scope = $1",
             scope))!;
-        return docCount + (int)kernelCount;
+        return (int)kernelCount;
     }
 
     private static Task<Fixture> StartKernelClientHostAsync(

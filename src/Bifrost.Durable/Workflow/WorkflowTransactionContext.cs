@@ -15,7 +15,6 @@ namespace Bifrost.Durable.Workflow;
 /// <summary>The enlisted database operations and observation hooks within one workflow transaction.</summary>
 public sealed class WorkflowTransactionContext : IAsyncDisposable
 {
-    private List<(Guid RunId, WorkflowHistoryEntry Entry)>? history;
     private List<(Supervisor.SupervisorRefillSlot Slot, Supervisor.SupervisedClaim Claim)>? refills;
     private List<AdmissionResult>? stagedAdmissions;
     private HashSet<string>? stagedPoolWakes;
@@ -29,7 +28,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 
     internal WorkflowTransactionContext(
         NpgsqlTransaction transaction,
-        DurableRecordSession documents,
+        VisitAndResultSession documents,
         IDurableOutboxSession outbox,
         ExecutionTransaction step,
         Guid invocationId,
@@ -58,8 +57,8 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
 
-    /// <summary>The record session enlisted in the same transaction. The boundary saves queued records.</summary>
-    public DurableRecordSession Documents { get; }
+    /// <summary>The visit and result session enlisted in the same transaction. The boundary saves queued records.</summary>
+    public VisitAndResultSession Documents { get; }
 
     /// <summary>The transactional outbox session for staging messages on the same database transaction.</summary>
     /// <remarks>Publish and schedule durable routes. The transaction boundary owns flushing.</remarks>
@@ -190,24 +189,11 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal void DiscardStagedWork()
     {
         this.Documents.EjectAllPendingChanges();
-        this.history = null;
         this.refills = null;
         this.stagedAdmissions = null;
         this.stagedPoolWakes = null;
         this.stagedDirectStepClaims = null;
     }
-
-    internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,
-        int? attempt = null, string? detail = null)
-    {
-        if (this.RecordHistory)
-        {
-            (this.history ??= []).Add((WorkflowRunDocument.Key(run), new(0, kind, node, at, occurrenceId, attempt, detail)));
-        }
-    }
-
-    internal Task WriteHistoryAsync(CancellationToken cancellationToken) => this.history is null
-        ? Task.CompletedTask : WorkflowHistoryRecorder.WriteAsync(this, this.history, cancellationToken);
 
     internal ValueTask ObserveAsync(
         TransactionMoment moment, CancellationToken cancellationToken, string? write = null) =>

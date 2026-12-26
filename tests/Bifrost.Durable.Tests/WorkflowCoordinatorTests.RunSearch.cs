@@ -208,6 +208,38 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    [Test]
+    public async Task OperationsTraceIncludesTheFirstKernelLaunchBeforeAnyRetry()
+    {
+        var runner = new SupervisorRunner();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var run = fixture.NewRun();
+        var issued = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool))!.Value;
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var launch = await supervisor.AdvanceAsync(grant.Claim);
+        await Assert.That(launch.LaunchId).IsNotNull();
+
+        var store = new OperationsStore(fixture.Database, fixture.Documents.SchemaName, RandomNumberGenerator.GetBytes(32));
+        await using var host = await OperationsHostAsync(store, run.Tenant);
+        using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
+        var client = new BifrostClient(http);
+        var query = new TraceQueryV1 { Scope = run.Scope };
+        var denied = await Assert.ThrowsAsync<HttpRequestException>(() => client.ReadTraceAsync(query));
+        await Assert.That(denied!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        http.DefaultRequestHeaders.Add("test-diagnostics", "1");
+        var trace = await client.ReadTraceAsync(query);
+        await Assert.That(trace.RunId).IsEqualTo(WorkflowRunDocument.Key(run).ToString("D"));
+        var visit = trace.Visits.Single();
+        await Assert.That(visit.InvocationId).IsEqualTo(issued.InvocationId.ToString("D"));
+        await Assert.That(visit.LaunchId).IsEqualTo(launch.LaunchId!.Value.ToString("D"));
+        await Assert.That(visit.Role).IsEqualTo("durable.execute");
+        await Assert.That(visit.Attempt).IsEqualTo(1);
+        var byId = await client.ReadTraceAsync(new TraceQueryV1 { RunId = trace.RunId });
+        await Assert.That(byId.Visits.Single()).IsEqualTo(visit);
+    }
+
     private static async Task DeniedAsync(BifrostClient client, RunSearchV1 query, HttpStatusCode expected = HttpStatusCode.BadRequest)
     {
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.SearchRunsAsync(query));

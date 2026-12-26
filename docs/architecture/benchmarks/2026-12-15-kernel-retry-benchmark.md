@@ -1,6 +1,6 @@
 # Issue #575 Stage 1A — WorkflowKernel Bounded Zero-Backoff Retry Benchmark (2026-12-15)
 
-> These figures describe the original run. The current driver limits concurrent starts to 16 and keeps each of the 128 in-flight slots occupied through successful completion in both arms. Rerun both arms together before comparing performance under that protocol.
+> The figures and command below describe the original two-engine comparison. After the document coordinator was removed, the driver runs only the kernel. Use the same command with the test filter `/*/*/WorkflowCoordinatorTests/KernelRetryThroughputBenchmark` to measure four repetitions at each failure rate. Each repetition allows 16 concurrent starts and holds up to 128 slots through completion. The driver checks the stored run count and marks every result with `UseWorkflowKernel = true`.
 
 ## 1. Environment and Reproducibility
 

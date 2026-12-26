@@ -279,7 +279,7 @@ public sealed partial class WorkflowCoordinatorTests
             await command.ExecuteNonQueryAsync();
         }
 
-        public DurableRecordStore Documents => host.Services.GetRequiredService<DurableRecordStore>();
+        public VisitAndResultStore Documents => host.Services.GetRequiredService<VisitAndResultStore>();
 
         public IServiceProvider Services => host.Services;
 
@@ -490,7 +490,7 @@ public sealed partial class WorkflowCoordinatorTests
             IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false,
             Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
             Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
-            Action<WolverineOptions>? configureHost = null, Action<DurableRecordStore>? configureDocuments = null, string? connectionString = null,
+            Action<WolverineOptions>? configureHost = null, string? connectionString = null,
             string? coordinatorArtifact = null, WorkflowActivation? retained = null,
             Func<BindingReference, ImmutableArray<JsonElement>, WorkflowActivationContext, JsonElement>? customBindings = null,
             bool productionFastPath = false, Func<int, JobAttemptContext, CancellationToken, ValueTask<int>>? inProcessWorker = null,
@@ -707,8 +707,7 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.UseBifrostWorkflowPostgresql(
                         connection,
-                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
-                        configureDocuments);
+                        new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" });
                     if (dispatcherOnly)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Dispatcher)));

@@ -271,7 +271,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await history.ReadRunAsync(run with { GraphDigest = new string('f', 64) })).IsNull();
         await Assert.That(await history.ReadRunAsync(run with { ActivationId = new string('a', 64) })).IsNull();
         await Assert.That(await history.ReadRunAsync(run with { Generation = run.Generation + 1 })).IsNull();
-        var other = new WorkflowHistoryReader(new DurableRecordStore(fixture.Database, "other_service"));
+        var other = new WorkflowHistoryReader(new VisitAndResultStore(fixture.Database, "other_service"));
         await Assert.That(await other.ReadRunAsync(run)).IsNull();
 
         var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool))!.Value;
@@ -639,7 +639,7 @@ public sealed partial class WorkflowCoordinatorTests
             supervisedRunner: runner, supervisedLimits: limits, recovery: new(gate, epoch),
             supervisorOverride: services => new AttemptSupervisor(
                 services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<PostgresAllocator>(),
-                services.GetRequiredService<DurableRecordStore>(), services.GetRequiredService<DurableOutcomeWriter>(),
+                services.GetRequiredService<VisitAndResultStore>(), services.GetRequiredService<DurableOutcomeWriter>(),
                 runner, runner, services.GetRequiredService<IDurableResultReader>(), runner, limits)));
         await Assert.That(listener.Started).IsFalse();
         await Assert.That(error!.Message).Contains("host's issued recovery epoch");

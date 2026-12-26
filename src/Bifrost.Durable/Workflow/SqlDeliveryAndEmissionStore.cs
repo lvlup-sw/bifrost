@@ -17,7 +17,7 @@ internal static class SqlDeliveryAndEmissionStore
     internal static string SchemaOf(WorkflowTransactionContext context) =>
         context.Documents.DocumentStore.Options.DatabaseSchemaName ?? string.Empty;
 
-    internal static string SchemaOf(DurableRecordStore documents) =>
+    internal static string SchemaOf(VisitAndResultStore documents) =>
         documents.Options.DatabaseSchemaName ?? string.Empty;
 
     internal static Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
@@ -32,7 +32,7 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<WorkflowDeliveryDocument?> LoadDeliveryAsync(
-        DurableRecordStore documents, Guid deliveryId, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, Guid deliveryId, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -87,7 +87,7 @@ internal static class SqlDeliveryAndEmissionStore
         WriteEmissionAsync(connection, transaction, serviceSchema, receipt, upsert: true, cancellationToken);
 
     internal static async Task StoreDeliveryAsync(
-        DurableRecordStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, WorkflowDeliveryDocument document, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -95,7 +95,7 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowDeliveryDocument>> ListDeliveriesAsync(
-        DurableRecordStore documents, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -241,7 +241,7 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<int> CountDeliveriesAsync(
-        DurableRecordStore documents, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -304,7 +304,7 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<WorkflowEmissionReceipt?> LoadEmissionAsync(
-        DurableRecordStore documents, Guid emissionId, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, Guid emissionId, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -340,7 +340,7 @@ internal static class SqlDeliveryAndEmissionStore
         WriteEmissionAsync(connection, transaction, serviceSchema, receipt, upsert: false, cancellationToken);
 
     internal static async Task StoreEmissionAsync(
-        DurableRecordStore documents, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, WorkflowEmissionReceipt receipt, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -514,7 +514,7 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<IReadOnlyList<WorkflowEmissionReceipt>> ListEmissionsAsync(
-        DurableRecordStore documents, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);
@@ -538,7 +538,7 @@ internal static class SqlDeliveryAndEmissionStore
     }
 
     internal static async Task<int> CountEmissionsAsync(
-        DurableRecordStore documents, CancellationToken cancellationToken = default)
+        VisitAndResultStore documents, CancellationToken cancellationToken = default)
     {
         await using var conn = documents.DataSource.CreateConnection();
         await conn.OpenAsync(cancellationToken);

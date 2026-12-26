@@ -31,7 +31,7 @@ internal static class AssuranceHostParity
             var declared = await ObserveAsync(role, AssuranceHostDefinition.Apply);
             if (baseline.Schema != declared.Schema || baseline.Schema != AssuranceHostDefinition.DocumentSchema)
             {
-                throw new InvalidOperationException($"DurableRecordStore produced different schema bindings for {role}.");
+                throw new InvalidOperationException($"VisitAndResultStore produced different schema bindings for {role}.");
             }
 
             if (!baseline.Routes.SequenceEqual(declared.Routes))
@@ -44,10 +44,7 @@ internal static class AssuranceHostParity
         {
             await using var host = await AssuranceHost.StartAsync(database, service, role, new(), 1, runner, evidence, limits,
                 cancellationToken: ct, configureHost: configure);
-            var store = host.Services.GetRequiredService<DurableRecordStore>();
-            await using var session = store.QuerySession();
-            _ = await session.ListAllAsync<AssuranceCaseUpdate>(ct);
-            _ = await session.ListAllAsync<PatchPublicationIntent>(ct);
+            var store = host.Services.GetRequiredService<VisitAndResultStore>();
             return (store.Options.DatabaseSchemaName, Routes(host, role).ToArray());
         }
     }
@@ -87,16 +84,7 @@ internal static class AssuranceHostParity
     {
         options.UseBifrostWorkflowPostgresql(
             database,
-            new DurableWorkflowSchemas { Documents = AssuranceHostDefinition.DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" },
-            store =>
-            {
-                store.RegisterCustomRecord<AssuranceCaseUpdate>(
-                    static update => update.Id.ToString("N"),
-                    (JsonTypeInfo<AssuranceCaseUpdate>)AssuranceJson.Options.GetTypeInfo(typeof(AssuranceCaseUpdate)));
-                store.RegisterCustomRecord<PatchPublicationIntent>(
-                    static intent => intent.Id.ToString("N"),
-                    (JsonTypeInfo<PatchPublicationIntent>)AssuranceJson.Options.GetTypeInfo(typeof(PatchPublicationIntent)));
-            });
+            new DurableWorkflowSchemas { Documents = AssuranceHostDefinition.DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" });
 
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableOutbox();
 

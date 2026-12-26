@@ -23,14 +23,14 @@ public static class DurableWorkHistoryRegistration
     }
 }
 
-internal sealed class DurableDependencyHistory(NpgsqlDataSource database, DurableRecordStore documents, PostgresAllocator allocator,
+internal sealed class DurableDependencyHistory(NpgsqlDataSource database, VisitAndResultStore documents, PostgresAllocator allocator,
     WorkflowActivationCatalog activations, IJobStartPolicy? starts, IRemoteWorkflowVisitAccess? workflows,
     IRemoteWorkflowActionAuditAccess? audits) : IRemoteJobDependencyHistory, IRemoteJobWorkHistory
 {
     internal static void Register(IServiceCollection services)
     {
         services.TryAddScoped(sp => new DurableDependencyHistory(DurableWorkflowRegistration.DataSource(sp),
-            sp.GetRequiredService<DurableRecordStore>(), sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
+            sp.GetRequiredService<VisitAndResultStore>(), sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
             sp.GetService<IJobStartPolicy>(), sp.GetService<IRemoteWorkflowVisitAccess>(), sp.GetService<IRemoteWorkflowActionAuditAccess>()));
         services.TryAddScoped<IRemoteJobDependencyHistory>(sp => sp.GetRequiredService<DurableDependencyHistory>());
         services.TryAddScoped<IRemoteJobWorkHistory>(sp => sp.GetRequiredService<DurableDependencyHistory>());
@@ -63,7 +63,7 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, Durabl
     }
 
     private async ValueTask<(ReceiptV1 Receipt, DispatchIntent Intent)?> ResolveAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
-        DurableRecordSession session, NpgsqlTransaction tx, CancellationToken cancellationToken)
+        VisitAndResultSession session, NpgsqlTransaction tx, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(principal?.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId) ||
             job.Service != activations.Current.Manifest.Service || workId == Guid.Empty) return null;

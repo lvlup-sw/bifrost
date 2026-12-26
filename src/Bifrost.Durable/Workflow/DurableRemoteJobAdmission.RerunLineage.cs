@@ -62,7 +62,7 @@ internal sealed partial class DurableRemoteJobAdmission
         return child is null ? null : await this.ReadRerunLineageAsync(transaction, session, principal, job, child, authority, cancellationToken);
     }
 
-    private async Task<JobRerunLineageV1?> ReadRerunLineageAsync(NpgsqlTransaction transaction, DurableRecordSession session,
+    private async Task<JobRerunLineageV1?> ReadRerunLineageAsync(NpgsqlTransaction transaction, VisitAndResultSession session,
         RemoteJobPrincipal principal, JobKeyV1 job, RetainedLineageVisit child, IRemoteWorkflowRerunLineageAccess authority,
         CancellationToken cancellationToken)
     {
@@ -92,7 +92,7 @@ internal sealed partial class DurableRemoteJobAdmission
     }
 
     private async Task<RetainedLineageVisit?> ReadLineageVisitAsync(
-        NpgsqlTransaction transaction, DurableRecordSession session, RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, VisitAndResultSession session, RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
     {
         var id = await PostgresAllocator.FindRetainedInvocationAsync(transaction, principal.TenantId, workId, cancellationToken);
         if (id is not { } invocation)

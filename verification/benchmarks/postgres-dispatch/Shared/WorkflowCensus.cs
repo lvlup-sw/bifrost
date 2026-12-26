@@ -5,16 +5,10 @@ namespace PostgresDispatchBench;
 /// <summary>Verify terminal state and released capacity outside the measurement window.</summary>
 internal static class WorkflowCensus
 {
-    public static async Task VerifyAsync(string connectionString, int runs, int steps, bool embedded)
+    public static async Task VerifyAsync(string connectionString, int runs, int steps)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
-        const string embeddedRuns = """
-            SELECT count(*), count(*) FILTER (WHERE payload->>'TerminalOutcome' IS NOT NULL
-                AND coalesce(payload#>>'{State,value}', payload#>>'{State,Value}')::int = $1), 0::bigint
-            FROM bifrost_allocation.coordinator_record
-            WHERE service_schema = 'bench_docs' AND record_kind = 'run'
-            """;
         const string serverRuns = """
             SELECT count(*), count(*) FILTER (WHERE status = 'Succeeded' AND revision = $1 + 1
                 AND lease_id IS NULL), (SELECT count(*) FROM bifrost_server.workflow_slot)
@@ -28,7 +22,7 @@ internal static class WorkflowCensus
                    (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_tenant_active)
             FROM bifrost_allocation.intent
             """;
-        await using var command = new NpgsqlCommand(embedded ? embeddedRuns : serverRuns, connection);
+        await using var command = new NpgsqlCommand(serverRuns, connection);
         command.Parameters.AddWithValue(steps);
         await using (var reader = await command.ExecuteReaderAsync())
         {

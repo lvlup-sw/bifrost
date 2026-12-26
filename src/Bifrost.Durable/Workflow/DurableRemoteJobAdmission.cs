@@ -51,7 +51,7 @@ public static partial class DurableRemoteJobRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped(provider => new DurableRemoteJobAdmission(
-            provider.GetRequiredService<DurableRecordStore>(), DurableWorkflowRegistration.DataSource(provider),
+            provider.GetRequiredService<VisitAndResultStore>(), DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>(),
             provider.GetService<IRemoteWorkflowSearchAccess>(), provider.GetService<IRemoteWorkflowPoolSearchAccess>(),
@@ -91,7 +91,7 @@ public static partial class DurableRemoteJobRegistration
     }
 }
 
-internal sealed partial class DurableRemoteJobAdmission(DurableRecordStore documents, NpgsqlDataSource database,
+internal sealed partial class DurableRemoteJobAdmission(VisitAndResultStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
     IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess,
     DurableDispatchRoutes? dispatchRoutes = null)

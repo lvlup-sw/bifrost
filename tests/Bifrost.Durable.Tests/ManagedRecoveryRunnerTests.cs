@@ -21,10 +21,10 @@ public sealed partial class WorkflowCoordinatorTests
         var ledgerConnection = await ManagedRecoveryFixture.CreateDatabaseAsync(primary);
         try
         {
-            var capture = new SupervisorRunner { CaptureOnly = true, ExpectedRecoveryEpoch = new RecoveryEpoch(installation, 1) };
+            var epoch = await gate.StartAsync();
+            var capture = new SupervisorRunner { CaptureOnly = true, ExpectedRecoveryEpoch = epoch };
             await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits(),
                 recovery: recovery);
-            var epoch = await gate.StartAsync();
             capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
             var claim = await StartSupervisedAsync(fixture);
             await fixture.Supervisor.AdvanceAsync(claim);

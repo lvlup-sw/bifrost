@@ -93,7 +93,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private NpgsqlDataSource? dataSource;
     private KernelRecoveryFence? recoveryFence;
-    private DurableRecordStore? documentStore;
+    private VisitAndResultStore? documentStore;
     private WorkflowActivationCatalog? activations;
     private DurableDispatchRoutes? routes;
     private IStepExecutor? stepExecutor;
@@ -359,7 +359,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             (rootServices.GetService<RecoveryRuntimeSession>() is { } unsupported && !KernelRecoveryFence.Supports(unsupported)) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
             (this.coordinatorRoles.Length == 0 && !HasWorkflows(resolvedActivations)) ||
-            rootServices.GetService<DurableRecordStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
+            rootServices.GetService<VisitAndResultStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
         {
             return;
         }

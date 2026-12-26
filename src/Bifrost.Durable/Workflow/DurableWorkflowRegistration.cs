@@ -79,7 +79,7 @@ public static class DurableWorkflowRegistration
     /// <summary>Registers durable workflow storage on a configured data source, pure-SQL message routes and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
-    /// <param name="configureDataSource">Configures the data source builder; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, DurableWorkflowSchemas, Action{DurableRecordStore}?)"/>.</param>
+    /// <param name="configureDataSource">Configures the data source builder; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, DurableWorkflowSchemas)"/>.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
     /// <returns>The same service collection.</returns>
@@ -97,7 +97,7 @@ public static class DurableWorkflowRegistration
     /// <summary>Registers durable workflow storage on a configured data source, pure-SQL message routes, co-located fast-path options and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
-    /// <param name="configureDataSource">Configures the data source builder; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, DurableWorkflowSchemas, Action{DurableRecordStore}?)"/>.</param>
+    /// <param name="configureDataSource">Configures the data source builder; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, string, Action{IServiceProvider, NpgsqlDataSourceBuilder}, DurableWorkflowSchemas)"/>.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
     /// <param name="configureWorkflow">Sets the eager co-located fast-path and pool wake options. Runs once, when this method runs.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
@@ -120,7 +120,7 @@ public static class DurableWorkflowRegistration
 
     /// <summary>Registers durable workflow storage on a data source from a factory, pure-SQL message routes and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
-    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, Func{IServiceProvider, NpgsqlDataSource}, DurableWorkflowSchemas, Action{DurableRecordStore}?)"/>.</param>
+    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, Func{IServiceProvider, NpgsqlDataSource}, DurableWorkflowSchemas)"/>.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
     /// <returns>The same service collection.</returns>
@@ -136,7 +136,7 @@ public static class DurableWorkflowRegistration
 
     /// <summary>Registers durable workflow storage on a data source from a factory, pure-SQL message routes, co-located fast-path options and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
-    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, Func{IServiceProvider, NpgsqlDataSource}, DurableWorkflowSchemas, Action{DurableRecordStore}?)"/>.</param>
+    /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database; see <see cref="AddBifrostWorkflowPostgresql(IServiceCollection, Func{IServiceProvider, NpgsqlDataSource}, DurableWorkflowSchemas)"/>.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
     /// <param name="configureWorkflow">Sets the eager co-located fast-path and pool wake options. Runs once, when this method runs.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
@@ -262,20 +262,17 @@ public static class DurableWorkflowRegistration
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
-    /// <param name="configureRecords">Optional custom record registrations for this host.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostWorkflowPostgresql(
         this IServiceCollection services,
         string connectionString,
-        DurableWorkflowSchemas schemas,
-        Action<DurableRecordStore>? configureRecords = null)
+        DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(services);
         string normalizedConnectionString = PrepareManagedConnectionString(services, connectionString);
         return services.AddBifrostWorkflowPostgresqlCore(
             CreateManagedDataSourceFactory(normalizedConnectionString),
-            schemas,
-            configureRecords);
+            schemas);
     }
 
     /// <summary>Configures the stores used by the durable transaction boundary on a data source that Bifrost builds.</summary>
@@ -283,41 +280,35 @@ public static class DurableWorkflowRegistration
     /// <param name="connectionString">The connection string for the shared PostgreSQL database, without the credential the callback supplies.</param>
     /// <param name="configureDataSource">Configures the data source builder, with the host's services.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
-    /// <param name="configureRecords">Optional custom record registrations for this host.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostWorkflowPostgresql(
         this IServiceCollection services,
         string connectionString,
         Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource,
-        DurableWorkflowSchemas schemas,
-        Action<DurableRecordStore>? configureRecords = null)
+        DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(services);
         return services.AddBifrostWorkflowPostgresqlCore(
             PrepareConfiguredDataSourceFactory(services, connectionString, configureDataSource),
-            schemas,
-            configureRecords);
+            schemas);
     }
 
     /// <summary>Configures the stores used by the durable transaction boundary on a data source from a factory.</summary>
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="dataSourceFactory">Returns the data source for the shared PostgreSQL database.</param>
     /// <param name="schemas">The PostgreSQL schemas for records, messages and queues.</param>
-    /// <param name="configureRecords">Optional custom record registrations for this host.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddBifrostWorkflowPostgresql(
         this IServiceCollection services,
         Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
-        DurableWorkflowSchemas schemas,
-        Action<DurableRecordStore>? configureRecords = null)
+        DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(dataSourceFactory);
         return services.AddBifrostWorkflowPostgresqlCore(
             provider => dataSourceFactory(provider)
                 ?? throw new InvalidOperationException("The durable workflow data source factory returned null."),
-            schemas,
-            configureRecords);
+            schemas);
     }
 
     internal static string PrepareManagedConnectionString(IServiceCollection services, string connectionString)
@@ -370,8 +361,7 @@ public static class DurableWorkflowRegistration
     internal static IServiceCollection AddBifrostWorkflowPostgresqlCore(
         this IServiceCollection services,
         Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
-        DurableWorkflowSchemas schemas,
-        Action<DurableRecordStore>? configureRecords)
+        DurableWorkflowSchemas schemas)
     {
         ArgumentNullException.ThrowIfNull(schemas);
         ValidateSchema(schemas.Documents);
@@ -386,12 +376,7 @@ public static class DurableWorkflowRegistration
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostResourceSource, DurableHostResources>());
         services.AddKeyedSingleton<NpgsqlDataSource>(
             WorkflowDataSource, (provider, _) => dataSourceFactory(provider));
-        services.AddSingleton(provider =>
-        {
-            var store = new DurableRecordStore(DataSource(provider), schemas.Documents);
-            configureRecords?.Invoke(store);
-            return store;
-        });
+        services.AddSingleton(provider => new VisitAndResultStore(DataSource(provider), schemas.Documents));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton(provider =>
         {
@@ -417,7 +402,7 @@ public static class DurableWorkflowRegistration
         services.TryAddSingleton<PostgresAttemptStepMemoizer>(provider => new PostgresAttemptStepMemoizer(DataSource(provider)));
         services.TryAddSingleton<IAttemptStepMemoizer>(provider => provider.GetRequiredService<PostgresAttemptStepMemoizer>());
         services.TryAddSingleton<IWorkflowInspectionSource>(provider => new PostgresWorkflowInspectionSource(
-            provider.GetRequiredService<DurableRecordStore>(),
+            provider.GetRequiredService<VisitAndResultStore>(),
             DataSource(provider),
             provider.GetRequiredService<IServiceScopeFactory>()));
         services.TryAddSingleton<IWorkerDemandSource>(provider => new PostgresWorkerDemandSource(
@@ -425,7 +410,7 @@ public static class DurableWorkflowRegistration
         services.TryAddScoped(provider => new PostgresAllocator(provider.GetService<ITransactionObserver>()));
         services.TryAddScoped(provider => new WorkflowTransactions(
             DataSource(provider),
-            provider.GetRequiredService<DurableRecordStore>(),
+            provider.GetRequiredService<VisitAndResultStore>(),
             provider,
             provider.GetRequiredService<ILogger<WorkflowTransactions>>(),
             provider.GetRequiredService<TimeProvider>(),
@@ -491,7 +476,7 @@ public static class DurableWorkflowRegistration
             var provider = scope.ServiceProvider;
             await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-            var scopedDocuments = provider.GetRequiredService<DurableRecordStore>();
+            var scopedDocuments = provider.GetRequiredService<VisitAndResultStore>();
             await using (var ensureDocSchema = new NpgsqlCommand(
                 $"CREATE SCHEMA IF NOT EXISTS \"{scopedDocuments.SchemaName.Replace("\"", "\"\"", StringComparison.Ordinal)}\"",
                 connection,
@@ -522,11 +507,6 @@ public static class DurableWorkflowRegistration
             }
         }
 
-        var documents = services.GetRequiredService<DurableRecordStore>();
-        await Supervisor.SqlSupervisorAndBatchStore.MigrateLegacyMartenDocumentsAsync(
-            DataSource(services),
-            documents.SchemaName,
-            cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         foreach (var step in services.GetServices<IDurableStorageMigration>())
         {

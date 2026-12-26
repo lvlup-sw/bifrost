@@ -192,7 +192,7 @@ public sealed class PostgresWorkflowBuilder
             var principal = provider.GetRequiredService<RemoteJobPrincipal>();
             var policy = provider.GetRequiredService<IWorkflowRunAccess>();
             var coordinator = provider.GetRequiredService<DurableCoordinator>();
-            var access = new WorkflowRunAccess(provider.GetRequiredService<DurableRecordStore>(),
+            var access = new WorkflowRunAccess(provider.GetRequiredService<VisitAndResultStore>(),
                 provider.GetRequiredService<WorkflowTransactions>(), activations, principal,
                 (caller, run, operation, token) => policy.AuthorizeAsync(caller, run, Map(operation), token));
             return new DurableWorkflowRuns(provider.GetRequiredService<DurableWorkflowClient>(), access, coordinator,

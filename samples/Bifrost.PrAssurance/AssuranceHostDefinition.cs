@@ -20,16 +20,6 @@ internal static class AssuranceHostDefinition
     private static PostgresQueue Admissions { get; } = new(DurableWorkflowRegistration.AdmissionQueue);
     private static PostgresQueue Cases { get; } = new("assurance_case");
 
-    internal static void RegisterCustomRecords(DurableRecordStore store)
-    {
-        store.RegisterCustomRecord<AssuranceCaseUpdate>(
-            static update => update.Id.ToString("N"),
-            (JsonTypeInfo<AssuranceCaseUpdate>)AssuranceJson.Options.GetTypeInfo(typeof(AssuranceCaseUpdate)));
-        store.RegisterCustomRecord<PatchPublicationIntent>(
-            static intent => intent.Id.ToString("N"),
-            (JsonTypeInfo<PatchPublicationIntent>)AssuranceJson.Options.GetTypeInfo(typeof(PatchPublicationIntent)));
-    }
-
     internal static WolverineRole Shared { get; } = new()
     {
         Publish =
@@ -69,8 +59,7 @@ internal static class AssuranceHostDefinition
     {
         options.UseBifrostWorkflowPostgresql(
             database,
-            new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" },
-            RegisterCustomRecords);
+            new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" });
         Shared.Apply(options);
         if ((role & (AssuranceRole.Coordinator | AssuranceRole.Dispatcher)) != 0)
         {

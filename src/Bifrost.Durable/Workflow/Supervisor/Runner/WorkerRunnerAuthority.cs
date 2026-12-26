@@ -7,7 +7,7 @@ using Bifrost.Durable.Workflow.Recovery;
 
 namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
-internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, DurableRecordStore documents, PostgresAllocator allocator)
+internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, VisitAndResultStore documents, PostgresAllocator allocator)
 {
     internal async ValueTask<WorkflowSupervisorLaunch?> ReadAsync(Guid launchId, CancellationToken cancellationToken) =>
         await SqlSupervisorAndBatchStore.LoadLaunchAsync(workload, documents.Options.DatabaseSchemaName, launchId, cancellationToken);

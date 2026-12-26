@@ -148,7 +148,7 @@ public static class SupervisorRegistration
 
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken);
-            var documentStore = services.GetRequiredService<DurableRecordStore>();
+            var documentStore = services.GetRequiredService<VisitAndResultStore>();
             foreach (var (key, quota) in routes.NamedDependencies)
             {
                 var bucket = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(documentStore, key, cancellationToken);

@@ -568,7 +568,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await holderTx.RollbackAsync(ct);
             }
 
-            await sweeper.SweepOverdueAsync(DurableWorkflowRegistration.DataSource(host.Services), host.Services.GetRequiredService<DurableRecordStore>(), ct);
+            await sweeper.SweepOverdueAsync(DurableWorkflowRegistration.DataSource(host.Services), host.Services.GetRequiredService<VisitAndResultStore>(), ct);
             var after = await ReadWithSqlAsync(source, EmbeddedWorkflowKernelStore.KernelHistorySql, runId, seen[^1].Sequence, ct);
             if (broken)
             {

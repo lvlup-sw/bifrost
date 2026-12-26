@@ -322,12 +322,8 @@ internal static class Program
                 var after = await ReadCountersAsync(monitorConn, dbName);
                 await TraceStatementsAsync(monitorConn, dbName, $"embedded/{runs}");
                 await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
-                await WorkflowCensus.VerifyAsync(harnessConn, WarmupRuns + runs, Steps, embedded: false);
-                long documents = await ScalarAsync(harnessConn, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
-                if (documents != 0)
-                {
-                    throw new InvalidOperationException($"Kernel runs wrote {documents} fallback workflow run records.");
-                }
+                await WorkflowCensus.VerifyAsync(harnessConn, WarmupRuns + runs, Steps);
+                await VerifyKernelSchemaAsync(harnessConn);
 
                 double n = runs;
                 return string.Create(CultureInfo.InvariantCulture,
@@ -463,6 +459,17 @@ internal static class Program
         await c.OpenAsync();
         await using var cmd = new NpgsqlCommand(sql, c);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    internal static async Task VerifyKernelSchemaAsync(string harnessConn)
+    {
+        long legacyTables = await ScalarAsync(
+            harnessConn,
+            $"/* {HarnessTag} */ SELECT count(to_regclass('bifrost_allocation.coordinator_record'))");
+        if (legacyTables != 0)
+        {
+            throw new InvalidOperationException("The benchmark database still has the legacy coordinator_record table.");
+        }
     }
 
     internal static async Task<long> ScalarAsync(string conn, string sql)

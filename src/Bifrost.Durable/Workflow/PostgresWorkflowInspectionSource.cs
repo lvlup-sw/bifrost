@@ -15,7 +15,7 @@ namespace Bifrost.Durable.Workflow;
 /// PostgreSQL implementation of <see cref="IWorkflowInspectionSource"/> for durable workflow hosts.
 /// </summary>
 internal sealed class PostgresWorkflowInspectionSource(
-    DurableRecordStore documents,
+    VisitAndResultStore documents,
     NpgsqlDataSource dataSource,
     IServiceScopeFactory scopes) : IWorkflowInspectionSource
 {
@@ -178,43 +178,6 @@ internal sealed class PostgresWorkflowInspectionSource(
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRuns);
-        await using var session = documents.QuerySession();
-
-        var runDocs = await session.QueryRunsAsync(
-            tenant, workflow: workflow, limit: maxRuns, cancellationToken: cancellationToken);
-
-        var runIds = runDocs.Select(static doc => doc.Id).ToArray();
-        var historyDocs = runIds.Length == 0
-            ? []
-            : await session.QueryHistoryForRunsAsync(runIds, cancellationToken);
-
-        var historyByRun = historyDocs
-            .GroupBy(doc => doc.RunId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.OrderBy(item => item.Entry.Sequence).Select(item => item.Entry).ToArray());
-
-        var results = new List<WorkflowInspectedRun>(runDocs.Count);
-        foreach (var doc in runDocs)
-        {
-            historyByRun.TryGetValue(doc.Id, out var entries);
-            var visited = BuildVisitedNodes(doc, entries);
-            var startedAt = doc.Inputs.CapturedAt;
-            var updatedAt = entries is { Length: > 0 } ? entries[^1].OccurredAt : startedAt;
-
-            results.Add(new WorkflowInspectedRun(
-                RunId: doc.Id,
-                Workflow: doc.Run.Workflow,
-                Tenant: doc.Run.Tenant,
-                Scope: doc.Run.Scope,
-                Generation: doc.Run.Generation,
-                NextNode: doc.NextNode,
-                TerminalOutcome: doc.TerminalOutcome,
-                StartedAt: startedAt,
-                UpdatedAt: updatedAt,
-                VisitedNodes: visited));
-        }
-
         var (kernelOpen, kernelClosed) = await EmbeddedWorkflowKernelStore.ReadInspectedKernelRunsAsync(
             dataSource,
             documents.Options.DatabaseSchemaName,
@@ -222,22 +185,13 @@ internal sealed class PostgresWorkflowInspectionSource(
             workflow,
             maxRuns,
             cancellationToken);
-        if (kernelOpen.Count == 0 && kernelClosed.Count == 0)
-        {
-            return results;
-        }
-
-        var combinedOpen = results.Where(r => r.TerminalOutcome is null).Concat(kernelOpen).Take(maxRuns).ToList();
+        var combinedOpen = kernelOpen.Take(maxRuns).ToList();
         if (combinedOpen.Count >= maxRuns)
         {
             return combinedOpen;
         }
 
-        var combinedClosed = results.Where(r => r.TerminalOutcome is not null)
-            .Concat(kernelClosed)
-            .OrderByDescending(r => r.StartedAt)
-            .Take(maxRuns - combinedOpen.Count);
-        combinedOpen.AddRange(combinedClosed);
+        combinedOpen.AddRange(kernelClosed.OrderByDescending(r => r.StartedAt).Take(maxRuns - combinedOpen.Count));
         return combinedOpen;
     }
 
@@ -360,9 +314,6 @@ internal sealed class PostgresWorkflowInspectionSource(
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxApprovals);
-        await using var session = documents.QuerySession();
-        var docs = await session.QueryApprovalsAsync(tenant, includeResolved, maxApprovals, cancellationToken);
-
         var kernelDocs = await EmbeddedWorkflowKernelStore.ReadKernelApprovalsAsync(
             dataSource,
             documents.Options.DatabaseSchemaName,
@@ -370,13 +321,7 @@ internal sealed class PostgresWorkflowInspectionSource(
             includeResolved,
             maxApprovals,
             cancellationToken);
-        if (kernelDocs.Count == 0)
-        {
-            return docs.Select(MapApproval).ToArray();
-        }
-
-        return docs
-            .Concat(kernelDocs)
+        return kernelDocs
             .OrderByDescending(static doc => doc.OpenedAt)
             .Take(maxApprovals)
             .Select(MapApproval)
@@ -393,13 +338,11 @@ internal sealed class PostgresWorkflowInspectionSource(
             return null;
         }
 
-        await using var session = documents.QuerySession();
-        var doc = await session.LoadAsync<WorkflowApprovalDocument>(cursorId, cancellationToken)
-            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
-                dataSource,
-                documents.Options.DatabaseSchemaName,
-                cursorId,
-                cancellationToken);
+        var doc = await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
+            dataSource,
+            documents.Options.DatabaseSchemaName,
+            cursorId,
+            cancellationToken);
         return doc is null ? null : MapApproval(doc);
     }
 
@@ -412,13 +355,11 @@ internal sealed class PostgresWorkflowInspectionSource(
         IReadOnlySet<string> grants,
         CancellationToken cancellationToken = default)
     {
-        await using var session = documents.QuerySession();
-        var doc = await session.LoadAsync<WorkflowApprovalDocument>(cursorId, cancellationToken)
-            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
-                dataSource,
-                documents.Options.DatabaseSchemaName,
-                cursorId,
-                cancellationToken);
+        var doc = await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
+            dataSource,
+            documents.Options.DatabaseSchemaName,
+            cursorId,
+            cancellationToken);
         if (doc is null)
         {
             return null;
@@ -464,29 +405,5 @@ internal sealed class PostgresWorkflowInspectionSource(
             DecisionId: doc.DecisionId,
             Actor: doc.Actor,
             DecidedAt: doc.DecidedAt);
-    }
-
-    private static IReadOnlyList<string> BuildVisitedNodes(WorkflowRunDocument doc, WorkflowHistoryEntry[]? entries)
-    {
-        var visited = new List<string>();
-        if (entries is { Length: > 0 })
-        {
-            foreach (var entry in entries)
-            {
-                if (!string.IsNullOrWhiteSpace(entry.Node) &&
-                    (visited.Count == 0 || !StringComparer.Ordinal.Equals(visited[^1], entry.Node)))
-                {
-                    visited.Add(entry.Node);
-                }
-            }
-        }
-
-        if (doc.NextNode is not null &&
-            (visited.Count == 0 || !StringComparer.Ordinal.Equals(visited[^1], doc.NextNode)))
-        {
-            visited.Add(doc.NextNode);
-        }
-
-        return visited;
     }
 }

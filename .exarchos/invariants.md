@@ -32,7 +32,7 @@ invariants:
       Workflows lower through Bifrost.Generators into portable ServiceDefinition
       graphs and role manifests, and execute durably through pure-SQL
       Bifrost.Durable (DurableCoordinator over LevelUp.Bifrost.Schema tables,
-      the versioned PostgreSQL workflow kernel, DurableRecordStore, and
+      the versioned PostgreSQL workflow kernel, VisitAndResultStore, and
       PostgresDurableMessageTransport). Marten is not referenced anywhere under
       src/, Wolverine is isolated to the opt-in adapter packages
       Bifrost.Durable.Wolverine and Bifrost.Durable.RabbitMQ, which no other

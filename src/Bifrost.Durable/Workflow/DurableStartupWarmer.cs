@@ -52,7 +52,7 @@ internal static class DurableStartupWarmer
                         async () =>
                         {
                             await PostgresAllocator.PrepareHotStatementsAsync(connection, cancellationToken);
-                            await DurableRecordStore.PrepareHotStatementsAsync(connection, cancellationToken);
+                            await VisitAndResultStore.PrepareHotStatementsAsync(connection, cancellationToken);
                         },
                         cancellationToken);
                 }

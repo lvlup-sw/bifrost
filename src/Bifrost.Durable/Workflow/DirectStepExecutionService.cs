@@ -725,7 +725,7 @@ internal sealed partial class DirectStepExecutionService(
         }
 
         var allocator = scopedServices.GetRequiredService<PostgresAllocator>();
-        var documents = scopedServices.GetRequiredService<DurableRecordStore>();
+        var documents = scopedServices.GetRequiredService<VisitAndResultStore>();
         await using var query = documents.QuerySession(tx);
         foreach (var candidate in candidates)
         {

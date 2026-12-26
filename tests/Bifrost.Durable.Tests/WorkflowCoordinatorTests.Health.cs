@@ -87,16 +87,16 @@ public sealed partial class WorkflowCoordinatorTests
             """
             SELECT
                 count(*) FILTER (WHERE statement LIKE '%bifrost_allocation.%'),
-                count(*) FILTER (WHERE statement LIKE '%bifrost_allocation.coordinator_record%' OR statement LIKE '%bifrost_allocation.visit_record%' OR statement LIKE '%bifrost_allocation.work_result%')
+                count(*) FILTER (WHERE statement LIKE '%bifrost_allocation.visit_record%' OR statement LIKE '%bifrost_allocation.work_result%')
             FROM pg_prepared_statements
             """,
             connection);
         await using var reader = await countPrepared.ExecuteReaderAsync();
         await reader.ReadAsync();
         long allocatorPrepared = reader.GetInt64(0);
-        long coordinatorPrepared = reader.GetInt64(1);
+        long storePrepared = reader.GetInt64(1);
 
         await Assert.That(allocatorPrepared).IsGreaterThanOrEqualTo(5L);
-        await Assert.That(coordinatorPrepared).IsGreaterThanOrEqualTo(3L);
+        await Assert.That(storePrepared).IsGreaterThanOrEqualTo(2L);
     }
 }

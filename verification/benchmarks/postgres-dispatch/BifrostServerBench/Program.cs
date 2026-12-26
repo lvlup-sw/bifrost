@@ -432,7 +432,7 @@ internal static partial class Program
             }
 #endif
             await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
-            await WorkflowCensus.VerifyAsync(harnessConn, WorkflowWarmupRuns + runs, WorkflowSteps, embedded: false);
+            await WorkflowCensus.VerifyAsync(harnessConn, WorkflowWarmupRuns + runs, WorkflowSteps);
             double n = runs;
 
             return string.Create(

@@ -55,6 +55,6 @@ internal abstract record WorkflowRunStatus
         return rollback is { Completed: false } ? new RollingBack() : new Open();
     }
 
-    internal static async ValueTask<bool> AwaitingReviewAsync(DurableRecordSession session, Guid? invocation, CancellationToken token) =>
+    internal static async ValueTask<bool> AwaitingReviewAsync(VisitAndResultSession session, Guid? invocation, CancellationToken token) =>
         invocation is { } id && await session.IsVisitAwaitingReviewAsync(id, token);
 }

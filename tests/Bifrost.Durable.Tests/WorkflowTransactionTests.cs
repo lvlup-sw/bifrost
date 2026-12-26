@@ -4,6 +4,7 @@ using Npgsql;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Testing;
 using TUnit.Core;
 using Wolverine;
@@ -40,8 +41,7 @@ public sealed class WorkflowTransactionTests
             .UseWolverine(options =>
             {
                 options.Durability.Mode = DurabilityMode.Solo;
-                options.UseBifrostWorkflowPostgresql(database.ConnectionString, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
-                    documents => documents.RegisterTestRecord<WorkflowTransactionVisit>(static v => v.Id.ToString("N")));
+                options.UseBifrostWorkflowPostgresql(database.ConnectionString, new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema });
                 options.Discovery.IncludeType(typeof(WorkflowTransactionProbeHandler));
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));
                 options.ListenToPostgresqlQueue(IncomingQueue).UseDurableInbox();
@@ -59,19 +59,39 @@ public sealed class WorkflowTransactionTests
             await using var scope = root.Services.CreateAsyncScope();
             var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
             var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
-            var documents = scope.ServiceProvider.GetRequiredService<DurableRecordStore>();
+            var documents = scope.ServiceProvider.GetRequiredService<VisitAndResultStore>();
             var request = new AllocationRequest("tenant", "test-scope", 1, Guid.NewGuid(), "pool", "operation", "{}",
                 DateTimeOffset.UtcNow.AddMinutes(5));
             var noticeType = new Envelope(new WorkflowTransactionNotice(request.InvocationId, Guid.Empty)).MessageType!;
             await using var observerConnection = new NpgsqlConnection(database.ConnectionString);
             await observerConnection.OpenAsync(shutdown);
 
+            WorkflowVisitDocument MakeVisit(Guid? workId) => new(
+                request.InvocationId,
+                new DispatchVisit(
+                    new DispatchIntent(
+                        new WorkflowRunIdentity(request.Tenant, request.Scope, request.Generation, new Bifrost.Services.VersionedKey("wf", 1), "digest"),
+                        "step",
+                        Guid.Empty,
+                        request.InvocationId,
+                        new Bifrost.Services.VersionedKey("job", 1),
+                        "in.v1",
+                        "out.v1",
+                        request.OperationKey,
+                        request.Deadline,
+                        [.. "{}"u8]),
+                    workId is null ? DispatchPhase.AwaitingAdmission : DispatchPhase.AwaitingOutcome,
+                    workId,
+                    0,
+                    false),
+                new DurableJobRoute("digest", new Bifrost.Services.VersionedKey("job", 1), request.Pool, new() { Pool = 1, PerTenant = 1 }));
+
             var created = await transactions.ExecuteAsync(ExecutionTransaction.Request, request.InvocationId, null,
                 async (context, cancellation) =>
                 {
                     await allocator.SetGenerationAsync(context.Transaction, request.Tenant, request.Scope, request.Generation, cancellation);
                     var recorded = await allocator.RecordIntentAsync(context.Transaction, request, cancellation);
-                    context.Documents.Store(new WorkflowTransactionVisit { Id = request.InvocationId });
+                    context.Documents.Store(MakeVisit(null));
                     await context.Outbox.PublishAsync(new WorkflowTransactionAdmission(request.InvocationId));
                     return recorded;
                 }, shutdown);
@@ -106,8 +126,8 @@ public sealed class WorkflowTransactionTests
                 committedWork = receipt!.Value;
 
                 await using var state = documents.QuerySession();
-                var linked = await state.LoadAsync<WorkflowTransactionVisit>(request.InvocationId, shutdown);
-                await Assert.That(linked!.WorkId).IsEqualTo(committedWork);
+                var linked = await state.LoadAsync<WorkflowVisitDocument>(request.InvocationId, shutdown);
+                await Assert.That(linked!.Visit.WorkId).IsEqualTo(committedWork);
                 await Assert.That(await InboxStatusAsync()).IsEqualTo("Handled");
                 await Assert.That(incoming.Status).IsEqualTo(EnvelopeStatus.Handled);
                 await Assert.That(await CountNoticesAsync()).IsEqualTo(1);
@@ -127,7 +147,7 @@ public sealed class WorkflowTransactionTests
                     var result = await allocator.AdmitAsync(context.Transaction, request, new() { Pool = 1, PerTenant = 1 }, cancellation);
                     var receipt = result.Receipt ?? throw new InvalidOperationException($"Admit returned {result.Status}.");
                     await context.ObserveWriteAsync("receipt", cancellation);
-                    context.Documents.Store(new WorkflowTransactionVisit { Id = request.InvocationId, WorkId = receipt.WorkId });
+                    context.Documents.Store(MakeVisit(receipt.WorkId));
                     await context.Outbox.PublishAsync(new WorkflowTransactionNotice(request.InvocationId, receipt.WorkId));
                     await context.ObserveWriteAsync("notice", cancellation);
                     return receipt.WorkId;
@@ -159,9 +179,9 @@ public sealed class WorkflowTransactionTests
                     request.Tenant, request.InvocationId);
                 await Assert.That(receipt).IsNull();
                 await using var visible = documents.QuerySession();
-                var persisted = await visible.LoadAsync<WorkflowTransactionVisit>(request.InvocationId, shutdown);
+                var persisted = await visible.LoadAsync<WorkflowVisitDocument>(request.InvocationId, shutdown);
                 await Assert.That(persisted).IsNotNull();
-                await Assert.That(persisted!.WorkId).IsNull();
+                await Assert.That(persisted!.Visit.WorkId).IsNull();
                 await Assert.That(await CountNoticesAsync()).IsEqualTo(0);
                 await Assert.That(probe.Notice.IsCompleted).IsFalse();
                 await Assert.That(await InboxStatusAsync()).IsEqualTo("Incoming");

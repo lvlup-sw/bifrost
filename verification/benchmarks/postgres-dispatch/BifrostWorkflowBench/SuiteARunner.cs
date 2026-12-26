@@ -492,7 +492,7 @@ internal static class SuiteARunner
         }
     }
 
-    // Slot and fallback counts cover the whole cell. Only measured runs contribute to the outcome checksums.
+    // The slot count covers the whole cell. Only measured runs contribute to the outcome checksums.
     private static async Task VerifySuiteACensusAsync(
         string harnessConn,
         string mode,
@@ -504,14 +504,7 @@ internal static class SuiteARunner
         await using var conn = new NpgsqlConnection(harnessConn);
         await conn.OpenAsync();
 
-        long fallbackDocs = await Program.ScalarAsync(
-            harnessConn,
-            $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
-        if (fallbackDocs != 0)
-        {
-            throw new InvalidOperationException($"Suite A {mode} wrote {fallbackDocs} fallback documents instead of running on WorkflowKernel.");
-        }
-
+        await Program.VerifyKernelSchemaAsync(harnessConn);
         long heldSlots = await Program.ScalarAsync(harnessConn, $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_server.workflow_slot");
         if (heldSlots != 0)
         {

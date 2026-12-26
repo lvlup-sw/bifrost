@@ -222,7 +222,7 @@ public sealed class ScopeFileTests
             await Assert.That(WorkflowOwners.Concat(ServerOwners)).DoesNotContain(module).Because(boundary + " names a type that is not an owner");
             await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
             await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
-            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo(DocumentPathModules.Contains(module) ? "4.2.0" : "4.3.0");
+            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo("4.3.0");
             await Assert.That(entry.GetProperty("compensatingCheck").GetString()).IsNotEmpty();
         }
     }
@@ -304,14 +304,14 @@ public sealed class ScopeFileTests
         await Assert.That(result.Diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("Npgsql.NpgsqlCommand");
     }
 
-    /// <summary>The same command is valid in a named owner, and in a document-path file that the exception list names.</summary>
+    /// <summary>The same command is valid in a named owner.</summary>
     /// <param name="space">The namespace of the fixture type.</param>
     /// <param name="type">The fixture type.</param>
     /// <param name="path">The repo-relative path of the fixture source.</param>
     [Test]
     [Arguments("Bifrost.Durable.Workflow", "SqlDeliveryAndEmissionStore", "src/Bifrost.Durable/Workflow/Probe.cs")]
     [Arguments("Bifrost.Durable.Workflow.Registry", "ProgramRegistry", "src/Bifrost.Durable/Workflow/Probe.cs")]
-    [Arguments("Bifrost.Durable.Workflow.Probe", "Planner", "src/Bifrost.Durable/Workflow/DurableRecordStore.cs")]
+    [Arguments("Bifrost.Durable.Workflow", "VisitAndResultStore", "src/Bifrost.Durable/Workflow/Probe.cs")]
     public async Task ARawCommandInAnOwnerOrADocumentPathFileIsValid(string space, string type, string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path);
@@ -664,7 +664,7 @@ public sealed class ScopeFileTests
 
     private static readonly Regex TableToken = new(@"\bbifrost_[a-z_]+\.[a-z_0-9]+\b", RegexOptions.CultureInvariant);
 
-    /// <summary>The owners of the workflow tables that task 3.13 names: kernel, wait inputs, registry, terminal relay, deadline sweeper, carrier lease.</summary>
+    /// <summary>The owners of the workflow tables: kernel, wait inputs, registry, terminal relay, deadline sweeper, carrier lease, visit/result store.</summary>
     private static readonly string[] WorkflowOwners =
     [
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
@@ -674,6 +674,7 @@ public sealed class ScopeFileTests
         "Bifrost.Durable.Workflow.SqlDeliveryAndEmissionStore",
         "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper",
         "Bifrost.Durable.Workflow.DirectStepExecutionService",
+        "Bifrost.Durable.Workflow.VisitAndResultStore",
     ];
 
     /// <summary>
@@ -697,12 +698,6 @@ public sealed class ScopeFileTests
     private static readonly Regex KernelTableWrite = new(
         @"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(bifrost_server\.workflow_(?:run|queue|slot)|bifrost_allocation\.intent)\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    /// <summary>The remaining document-path type deleted in the final coordinator_record removal layer.</summary>
-    private static readonly string[] DocumentPathModules =
-    [
-        "Bifrost.Durable.Workflow.DurableRecordStore",
-    ];
 
     private static string RawCommandIn(string space, string type) => $$"""
         namespace {{space}}

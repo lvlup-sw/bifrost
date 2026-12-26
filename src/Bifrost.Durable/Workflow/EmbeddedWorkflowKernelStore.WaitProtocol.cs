@@ -107,7 +107,9 @@ internal static partial class EmbeddedWorkflowKernelStore
             string schema = transactions.DocumentStore.Options.DatabaseSchemaName;
             string pool = ResolveDefaultKernelPool(transactions, activations, run);
             var service = transactions.EmbeddedKernel is { IsReady: true } ready ? ready : null;
-            WorkflowKernel kernel = service is not null && service.TryGetPoolKernel(pool, out var poolKernel)
+            WorkflowKernel kernel = service is not null
+                && ReferenceEquals(service.WorkloadDataSource, transactions.DataSource)
+                && service.TryGetPoolKernel(pool, out var poolKernel)
                 ? poolKernel
                 : ControlKernelFor(transactions.DataSource, schema, pool);
             return new KernelWaitHost

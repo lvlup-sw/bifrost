@@ -25,30 +25,6 @@ internal static partial class RecoveryPostgresSnapshot
     {
         var output = new HashSet<RecoveryComponentRequirement>();
         var activationJsonById = await ReadActivationDocumentsAsync(snapshot, witness.Enrollment.DocumentSchema, cancellationToken);
-        IEnumerable<RecoveryComponentRequirement>? previousBatch = null;
-        await using (var command = Command(
-            snapshot,
-            "SELECT payload::text FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'run'"))
-        {
-            command.Parameters.AddWithValue(witness.Enrollment.DocumentSchema);
-            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-            while (await rows.ReadAsync(cancellationToken))
-            {
-                using var document = Parse(rows.GetString(0), ActivationInvalid);
-                var batch = ReadActivationWithLookup(document.RootElement, activationJsonById);
-                if (ReferenceEquals(batch, previousBatch))
-                {
-                    continue;
-                }
-
-                previousBatch = batch;
-                foreach (var component in batch)
-                {
-                    output.Add(component);
-                }
-            }
-        }
-
         await using (var kernelExists = Command(snapshot, "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL"))
         {
             if (await kernelExists.ExecuteScalarAsync(cancellationToken) is true)
@@ -176,19 +152,6 @@ internal static partial class RecoveryPostgresSnapshot
                     map[sqlRows.GetString(0)] = sqlRows.GetString(1);
                 }
             }
-        }
-
-        await using var command = Command(
-            snapshot,
-            "SELECT payload::text FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'activation'");
-        command.Parameters.AddWithValue(serviceSchema);
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
-        while (await rows.ReadAsync(cancellationToken))
-        {
-            using var doc = Parse(rows.GetString(0), ActivationInvalid);
-            string id = ReadText(doc.RootElement, "Id", ActivationInvalid, insensitive: true);
-            string canonical = ReadText(doc.RootElement, "CanonicalJson", ActivationInvalid, insensitive: true);
-            map[id] = canonical;
         }
 
         return map;

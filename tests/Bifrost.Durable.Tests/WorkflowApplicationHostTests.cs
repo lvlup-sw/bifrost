@@ -347,12 +347,6 @@ public sealed partial class WorkflowCoordinatorTests
                     conn);
                 kernelCountCmd.Parameters.AddWithValue(tenant);
                 await Assert.That(Convert.ToInt32(await kernelCountCmd.ExecuteScalarAsync(timeout.Token))).IsEqualTo(1);
-
-                await using var coordCountCmd = new NpgsqlCommand(
-                    "SELECT count(*)::integer FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = 'run'",
-                    conn);
-                coordCountCmd.Parameters.AddWithValue(schemas.Documents);
-                await Assert.That(Convert.ToInt32(await coordCountCmd.ExecuteScalarAsync(timeout.Token))).IsEqualTo(0);
             }
 
             var toCancel = (WorkflowStartResult<int>.Accepted)await client.StartAsync(RunHandle(service), 99, "kernel-cancel-delivery", timeout.Token);
@@ -468,13 +462,6 @@ public sealed partial class WorkflowCoordinatorTests
 
                 var compensatedUpdates = await compensatedAdmitted.Run.ReadHistoryAsync(cancellationToken: ct).ToListAsync(ct);
                 await Assert.That(compensatedUpdates.First().Kind).IsEqualTo("WorkflowStarted");
-
-                var store = host.Services.GetRequiredService<DurableRecordStore>();
-                await using (var query = store.QuerySession())
-                {
-                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "fused").CountAsync(ct)).IsEqualTo(0);
-                    await Assert.That(await query.Query<WorkflowRunDocument>().Where(d => d.Run.Workflow.Name == "compensated").CountAsync(ct)).IsEqualTo(0);
-                }
 
                 await using (var checkConn = new NpgsqlConnection(connectionString))
                 {

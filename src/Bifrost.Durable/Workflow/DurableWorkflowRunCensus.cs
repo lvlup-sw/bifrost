@@ -32,7 +32,7 @@ public static partial class DurableRemoteJobRegistration
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IWorkflowRunCensusAccess, TAccess>();
         services.TryAddScoped<IWorkflowRunCensus>(provider => new DurableWorkflowRunCensus(
-            provider.GetRequiredService<DurableRecordStore>(),
+            provider.GetRequiredService<VisitAndResultStore>(),
             provider.GetRequiredService<WorkflowActivationCatalog>(),
             provider.GetRequiredService<IWorkflowRunCensusAccess>(),
             DurableWorkflowRegistration.TryGetDataSource(provider)));
@@ -47,7 +47,7 @@ public static partial class DurableRemoteJobRegistration
 /// activation the host does not serve counts as unfinished with no wait kind.
 /// </remarks>
 internal sealed class DurableWorkflowRunCensus(
-    DurableRecordStore documents,
+    VisitAndResultStore documents,
     WorkflowActivationCatalog catalog,
     IWorkflowRunCensusAccess access,
     NpgsqlDataSource? dataSource = null)
@@ -70,41 +70,12 @@ internal sealed class DurableWorkflowRunCensus(
             return null;
         }
 
-        await using var session = documents.QuerySession();
-        var activeRuns = await session.QueryRunsAsync(tenant, scope: null, activeOnly: true, cancellationToken: cancellationToken);
-
         var groups = new Dictionary<(string? Activation, string Graph, string Workflow, long Version), OpenGroup>();
-        foreach (var doc in activeRuns)
-        {
-            if (activationId is not null && !string.Equals(doc.Run.ActivationId, activationId, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (doc.NextNode is null && doc.Rollback is not { Completed: false })
-            {
-                continue;
-            }
-
-            var key = (doc.Run.ActivationId, doc.Run.GraphDigest, doc.Run.Workflow.Name, (long)doc.Run.Workflow.Version);
-            if (!groups.TryGetValue(key, out var group))
-            {
-                if (groups.Count == MaxEntries)
-                {
-                    throw new InvalidOperationException(
-                        $"The run census has more than {MaxEntries} activation and workflow entries. Filter by tenant or activation.");
-                }
-
-                groups[key] = group = new OpenGroup(doc.Run.Workflow);
-            }
-
-            group.Add(doc.NextNode);
-        }
-
-        if (dataSource is not null)
+        var source = dataSource ?? documents.DataSource;
+        if (source is not null)
         {
             var kernelRuns = await EmbeddedWorkflowKernelStore.ReadUnfinishedKernelRunsForCensusAsync(
-                dataSource,
+                source,
                 documents.Options.DatabaseSchemaName,
                 tenant,
                 activationId,

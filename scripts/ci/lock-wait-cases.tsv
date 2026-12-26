@@ -17,7 +17,7 @@ Bifrost.Durable.Tests	direct park
 Bifrost.Durable.Tests	direct park, expired at entry
 Bifrost.Durable.Tests	direct park, replaced owner
 Bifrost.Durable.Tests	direct park, wrong generation
-# The 16 lines above name the own-row and carrier statements of DirectStepExecutionService on the document path. The 16 below name rotate_carrier_v1 and park_carrier_v1 on the kernel route.
+# The 16 lines above cover the first and carried leases of DirectStepExecutionService. The 16 below name rotate_carrier_v1 and park_carrier_v1 on the kernel route.
 Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step
 Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step, expired at entry
 Bifrost.Durable.Tests	kernel rotate_carrier_v1, carried step, replaced owner

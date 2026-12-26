@@ -136,6 +136,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 await host.Services.MigrateBifrostWorkflowStorageAsync(cancellationToken);
                 await host.Services.MigrateBifrostWorkflowEffectsAsync(cancellationToken);
                 await new AdvisorySlots(dataSource).MigrateAsync();
+                await AssuranceCaseStore.MigrateAsync(dataSource, cancellationToken);
             }
 
             if (start)

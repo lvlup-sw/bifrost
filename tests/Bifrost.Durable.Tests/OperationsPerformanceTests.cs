@@ -193,6 +193,7 @@ public sealed class OperationsPerformanceTests
         await using (var migration = await connection.BeginTransactionAsync())
         {
             await Bifrost.Schema.SchemaMigrator.ApplyAsync("allocator", Bifrost.Schema.SchemaMigrator.CurrentTarget("allocator"), migration);
+            await Bifrost.Schema.SchemaMigrator.ApplyAsync("workflow", Bifrost.Schema.SchemaMigrator.CurrentTarget("workflow"), migration);
             await migration.CommitAsync();
         }
 
@@ -203,11 +204,12 @@ public sealed class OperationsPerformanceTests
                 CASE WHEN n%3=1 THEN 'Failure' ELSE 'Running' END AS status,
                 ARRAY['app:region='||(n%10)::text] AS tags
                 FROM generate_series(1,{{Scale / 7 * 1000}}) n;
-            INSERT INTO bifrost_allocation.coordinator_record(service_schema,record_kind,record_id,tenant,run_id,payload)
-                SELECT 'public','run',replace(id::text,'-',''),'bench',id,
-                    jsonb_build_object('Run',jsonb_build_object('Tenant','bench','Workflow',jsonb_build_object('Name',definition)),
-                    'Inputs',jsonb_build_object('CapturedAt',timestamptz '2026-01-01 UTC'+n*interval '1 second'),
-                    'TerminalOutcome',CASE WHEN status='Failure' THEN 6 END) FROM seed;
+            INSERT INTO bifrost_server.workflow_run(
+                tenant,workflow_name,workflow_version,scope,run_id,deployment_id,graph_digest,generation,revision,
+                status,started_at,service_schema)
+                SELECT 'bench',definition,1,'scope-'||n::text,id,'bench','bench',1,1,
+                    CASE WHEN status='Failure' THEN 'Failed' ELSE 'Running' END,
+                    timestamptz '2026-01-01 UTC'+n*interval '1 second','public' FROM seed;
             UPDATE bifrost_allocation.operations_run r SET tags=r.tags||s.tags FROM seed s
                 WHERE r.service_schema='public' AND s.id=r.run_id;
             ANALYZE bifrost_allocation.operations_run;

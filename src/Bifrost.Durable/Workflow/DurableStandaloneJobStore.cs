@@ -37,7 +37,7 @@ public delegate ValueTask<JobStartResult.Rejected?> PostgresJobAdmissionEffect(
 /// <summary>Issues standalone work through the same PostgreSQL admission and lease authority as workflow visits.</summary>
 public sealed partial class DurableStandaloneJobStore(
     WorkflowTransactions transactions, PostgresAllocator allocator, WorkflowActivationCatalog activations,
-    DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, DurableRecordStore documents,
+    DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, VisitAndResultStore documents,
     NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore
 {
     private const int MaxWireEnvelopeBytes = 1_048_576;

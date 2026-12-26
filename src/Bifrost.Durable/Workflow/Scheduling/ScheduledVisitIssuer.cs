@@ -10,7 +10,7 @@ using Bifrost.Services.Scheduling;
 namespace Bifrost.Durable.Workflow.Scheduling;
 
 /// <summary>Joins a compiled occurrence's execution visit to its scheduler-owned PostgreSQL transaction.</summary>
-internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, WorkflowActivationCatalog activations,
+internal sealed class ScheduledVisitIssuer(VisitAndResultStore documents, WorkflowActivationCatalog activations,
     DurableDispatchRoutes routes, DurableProducerCatalog catalog, IEnumerable<RemoteJobInput> inputs,
     IEnumerable<IReadOnlyDictionary<string, PostgresScheduleBindings>> installedBindings)
 {
@@ -59,7 +59,7 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
     internal bool Recognizes(WorkflowOccurrence occurrence, PostgresScheduleBindings.Binding binding) =>
         ReferenceEquals(Find(occurrence), binding);
 
-    internal DurableRecordSession Open(NpgsqlTransaction tx) =>
+    internal VisitAndResultSession Open(NpgsqlTransaction tx) =>
         documents.LightweightSession(tx);
 
     // Old scheduled delivery kept its immutable raw request even when capacity prevented admission.
@@ -70,7 +70,7 @@ internal sealed class ScheduledVisitIssuer(DurableRecordStore documents, Workflo
     // never-issued proof must hold, and the replacement keeps the recorded payload, so the identity
     // and the pinned input stay as they were. Issued work under the old graph is never replaced.
     internal async Task<(WorkflowVisitDocument? Visit, WorkflowKernel.DecisionFailureOutcome? Failure)> PrepareAsync(
-        DurableRecordSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
+        VisitAndResultSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
         PostgresScheduleBindings.Binding binding, Guid id, CancellationToken cancellationToken)
     {
         var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(occurrence.Scope);

@@ -45,7 +45,7 @@ public sealed class DurableP15Tests
     public async Task DurableCompletionBatch_JoinsAndSplitsOnFailureAcrossSingleAndMultiEntryBatches()
     {
         await using var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=bifrost_p15_unit");
-        var documents = new DurableRecordStore(dataSource, "bifrost_p15_docs");
+        var documents = new VisitAndResultStore(dataSource, "bifrost_p15_docs");
         var tx = new WorkflowTransactions(dataSource, documents, new EmptyServiceProvider(), NullLogger<WorkflowTransactions>.Instance);
 
         var batch = new DurableCompletionBatch(new DurableCompletionBatchOptions { MaxBatchSize = 4 });

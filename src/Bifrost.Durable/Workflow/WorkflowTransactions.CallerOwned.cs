@@ -83,7 +83,6 @@ public sealed partial class WorkflowTransactions
             try
             {
                 result = await work(context, cancellationToken);
-                await context.WriteHistoryAsync(cancellationToken);
                 await session.SaveChangesAsync(cancellationToken);
                 await context.ObserveWriteAsync("documents", cancellationToken);
                 await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);

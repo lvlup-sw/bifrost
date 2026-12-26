@@ -11,14 +11,24 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ### Breaking changes
 
-- **LevelUp.Bifrost.Durable** now stores workflow records in PostgreSQL without Marten.
-  Pass a `DurableRecordStore` in place of `Marten.IDocumentStore` to the constructors of
+- **LevelUp.Bifrost.Durable** now stores workflow runs exclusively in the `bifrost_server` kernel tables and stores standalone visit and result records in `VisitAndResultStore` (`bifrost_allocation.visit_record` and `bifrost_allocation.work_result`) without Marten or `coordinator_record`.
+  Pass a `VisitAndResultStore` in place of `Marten.IDocumentStore` to the constructors of
   `WorkflowTransactions`, `WorkflowHistoryReader`, `DurableStandaloneJobStore`, `WorkflowEffectJournal`,
   both `AttemptSupervisor` overloads, `TrustedWorkerRunner` and `InProcessWorkerLauncher`.
-  `WorkflowTransactionContext.Documents` now returns a `DurableRecordSession`.
-- Remove `DurableWorkflowDocuments.Configure`, `MartenDefinition`, `DocumentMapping` and `Document<T>` from host setup.
+  `WorkflowTransactionContext.Documents` now returns a `VisitAndResultSession`.
+  Allocator migration `54` adds the projection from kernel runs to the operations run index.
+  Allocator migration `55` drops `bifrost_allocation.coordinator_record`, `bifrost_allocation.legacy_import` and the old projection.
+  Workflow migration `11` updates the index when `bifrost_server.workflow_run` changes.
+- Remove `DurableWorkflowDocuments.Configure`, `MartenDefinition`, `DocumentMapping`, `Document<T>` and the `configureRecords` callback from host setup.
   Use `MigrateBifrostWorkflowStorageAsync` for workflow storage. Omit the Marten configuration callback
   from all three `UseBifrostWorkflowPostgresql` overloads and configure application documents separately.
+- **Breaking: the legacy document-path workflow coordinator is removed.** All workflows now execute exclusively on the PostgreSQL workflow kernel (`EmbeddedWorkflowKernelService` and `Bifrost.Server`):
+  - Removed option `DurableWorkflowOptions.UseWorkflowKernel` — the workflow kernel is unconditional with no opt-out flag.
+  - Removed legacy document-path wake, timeout, outcome, and recovery message/result types: `DurableApprovalTimeout`, `DurableChildOutcomeMessage`, `DurableOutcomeMessage`, `DurablePendingRecovery`, `DurableSignalTimeout`, `DurableSignalTimeoutResult`, `DurableSleepOutcome`, `DurableSleepResult`, `DurableSleepWake`, and `DurableWorkflowRegistration.OutcomeQueue` — kernel waits, sleeps, approvals, signals, child calls, and step completions settle directly in `bifrost_server` tables with no coordinator outcome queue.
+  - Removed legacy document-path coordinator recovery/dispatch members: `DurableCoordinator.IssueWorkflowJobAsync`, `DurableCoordinator.RecoverApprovalTimeoutAsync`, `DurableCoordinator.RecoverPendingAdmissionAsync`, `DurableCoordinator.RecoverPendingGrant`, `DurableCoordinator.RecoverSignalTimeoutAsync`, `DurableCoordinator.RecoverSleepWakeAsync`, and the Wolverine document-path coordinator handlers (`DurableOutcomeHandler` and related wait/child handlers) — use `IWorkflowRunClient` / `DurableCoordinator.StartAsync` for admission and the embedded kernel / `Bifrost.Server` sweepers for wait, sleep, approval, and pending recovery.
+  - Removed legacy coordinator document types and fork-arm visit fields: `WorkflowBufferedSignalDocument`, `WorkflowChildCallDocument`, `WorkflowChildTerminalDocument`, `WorkflowCompensationDecisionDocument`, `WorkflowForkArmAddress`, `WorkflowForkArmState`, `WorkflowForkDocument`, `WorkflowSignalMailboxDocument`, `WorkflowSleepDocument`, and `WorkflowVisitDocument.ForkArm` (along with the `ForkArm` constructor parameter) — inspect workflow state through `IWorkflowRunClient`, `IWorkflowInspectionSource`, and `WorkflowHistoryReader`.
+  - Use `WorkflowHistoryReader.ReadRunAsync` to read the pinned generation. On a host with manual supervision,
+    call `DurableDispatcher.TryClaimNextAsync` with the pool name to receive the eligible intent and its claim.
 
 ### Diagnostic ids
 
@@ -43,9 +53,9 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 - **Full Workflow IR on the PostgreSQL kernel.** `EmbeddedWorkflowKernelService` and `ServerWorkflowRuntime` now lower every Workflow IR construct directly to `LevelUp.Bifrost.Schema` (`workflow` migrations `0004`–`0007` and `allocator` migrations `0045`–`0046`): zero-delay and timed retries (`RetryPolicy`), `Sleep`, cross-pool handoffs, zero-dispatch control graphs, non-terminal `Failure`/`Cancelled`/`Superseded` routes, `Signal` (including early buffering), `Approval` (grants and timeouts), `Subworkflow` (`Call` and `#577` first-child sets), `Fork`/`Join`, reverse `Compensation` unwinds, `End.Emit`, history capture, and effect-free or cancelled `WorkRerun`.
 - **Direct caller-owned `NpgsqlTransaction` execution.** `StageStartAsync` and transactional signal delivery now execute on the caller's read-committed `NpgsqlTransaction` under PostgreSQL `SAVEPOINT`s without falling back to a separate document runner.
-- **Breaking: Marten is removed from `LevelUp.Bifrost.Durable`.** `MartenDefinition`, `MartenBatchDocumentWriter`, and `DurableWorkflowDocuments` are removed. Supervisor launches, named dependency quotas, batches, evidence, receipts, deliveries, history, and standalone or `UseWorkflowKernel = false` visit records now live in `LevelUp.Bifrost.Schema` PostgreSQL tables (`DurableRecordStore`).
+- **Breaking: Marten is removed from `LevelUp.Bifrost.Durable`.** `MartenDefinition`, `MartenBatchDocumentWriter`, and `DurableWorkflowDocuments` are removed. Supervisor launches, named dependency quotas, batches, evidence, receipts, deliveries, history, and standalone visit records now live in `LevelUp.Bifrost.Schema` PostgreSQL tables (`DurableRecordStore`).
 - **Breaking: Wolverine is extracted to `LevelUp.Bifrost.Durable.Wolverine`.** `LevelUp.Bifrost.Durable` uses `PostgresDurableMessageTransport` for internal durable work queues and inbox deduplication. Pure-SQL hosts configure `services.AddBifrostDurableWorkflow(...)` or `AddBifrost(...).UsePostgres(connectionString, schemas)` without `UseWolverine`. Hosts that publish external `IWorkflowTerminalMessage` envelopes through Wolverine's PostgreSQL outbox or configure `WolverineRole` / `UseBifrostDurableWorkflow` on `WolverineOptions` add `LevelUp.Bifrost.Durable.Wolverine`.
-- **Qualification (`docs/architecture/benchmarks/2026-12-16-v42-pure-sql-kernel-benchmark.md`).** On PostgreSQL 16, pure-SQL embedded kernel execution reaches `3,988.5 runs/s` (`5.039x` over `UseWorkflowKernel = false`, `0.1805` top-level statements/run, `4,525.8` WAL B/run), and `Bifrost.Server` HTTP/2 loopback reaches `3,902.8 runs/s` median (`4,248.5` WAL B/run).
+- **Qualification (`docs/architecture/benchmarks/2026-12-16-v42-pure-sql-kernel-benchmark.md`).** On PostgreSQL 16, pure-SQL embedded kernel execution reaches `3,988.5 runs/s` (`5.039x` over the retired document path, `0.1805` top-level statements/run, `4,525.8` WAL B/run), and `Bifrost.Server` HTTP/2 loopback reaches `3,902.8 runs/s` median (`4,248.5` WAL B/run).
 
 ### P2 recovery and diagnostics
 

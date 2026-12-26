@@ -32,17 +32,11 @@ public sealed partial class OperationsStore
     }
 
     /// <summary>Enrolls this service in the run index and adds its existing workflow runs. Existing completions have unknown completion time.</summary>
-    /// <remarks>The installer locks both run stores while adding history. Use a maintenance window on a large database.</remarks>
+    /// <remarks>The installer holds a write lock on <c>bifrost_server.workflow_run</c> while it adds history, so use a maintenance window on a large database.</remarks>
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-        await using (var gate = new NpgsqlCommand(
-            "LOCK TABLE bifrost_allocation.coordinator_record IN SHARE ROW EXCLUSIVE MODE", connection, tx))
-        {
-            await gate.ExecuteNonQueryAsync(cancellationToken);
-        }
-
         bool hasWorkflowRuns;
         await using (var check = new NpgsqlCommand(
             "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL", connection, tx))
@@ -76,18 +70,6 @@ public sealed partial class OperationsStore
                       WHERE i.service_schema = d.service_schema AND i.tenant = d.tenant
                         AND i.run_id = d.run_id AND i.retired IS NULL)
                 """, connection, tx);
-            backfill.Parameters.AddWithValue(this.service);
-            await backfill.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        await using (var backfill = new NpgsqlCommand("""
-            SELECT bifrost_allocation.project_operations_run(d.service_schema,d.run_id,d.payload,true)
-            FROM bifrost_allocation.coordinator_record d
-            WHERE d.service_schema=$1 AND d.record_kind='run'
-              AND NOT EXISTS (SELECT FROM bifrost_allocation.operations_run i
-                  WHERE i.service_schema=d.service_schema AND i.run_id=d.run_id AND i.retired IS NULL)
-            """, connection, tx))
-        {
             backfill.Parameters.AddWithValue(this.service);
             await backfill.ExecuteNonQueryAsync(cancellationToken);
         }
