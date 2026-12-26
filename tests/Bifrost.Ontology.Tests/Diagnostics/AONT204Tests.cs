@@ -93,10 +93,10 @@ public class AONT204Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<HandPortfolioOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var aont204 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT204");
         await Assert.That(aont204).IsNotNull();
@@ -134,10 +134,10 @@ public class AONT204Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<HandPortfolioLinkingOrderOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT204")).IsFalse();
     }

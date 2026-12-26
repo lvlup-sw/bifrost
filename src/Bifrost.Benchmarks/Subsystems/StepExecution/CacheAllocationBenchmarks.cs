@@ -50,7 +50,7 @@ public class CacheAllocationBenchmarks
     /// </para>
     /// </remarks>
     [GlobalSetup]
-    public void Setup()
+    public async Task SetupAsync()
     {
         _ledger = new InMemoryStepExecutionLedger(TimeProvider.System, NullLogger<InMemoryStepExecutionLedger>.Instance);
         _stepName = "SteadyStateStep";
@@ -63,13 +63,11 @@ public class CacheAllocationBenchmarks
             Timestamp = DateTimeOffset.UtcNow,
         };
 
-        _ledger.CacheResultAsync(_stepName, _inputHash, cachedResult, null, CancellationToken.None)
-            .GetAwaiter().GetResult();
+        await _ledger.CacheResultAsync(_stepName, _inputHash, cachedResult, null, CancellationToken.None);
 
         for (var i = 0; i < 100; i++)
         {
-            _ = _ledger.TryGetCachedResultAsync<AllocationTestResult>(_stepName, _inputHash, CancellationToken.None)
-                .GetAwaiter().GetResult();
+            _ = await _ledger.TryGetCachedResultAsync<AllocationTestResult>(_stepName, _inputHash, CancellationToken.None);
         }
     }
 

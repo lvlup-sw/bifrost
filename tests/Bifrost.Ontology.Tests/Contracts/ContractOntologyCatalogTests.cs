@@ -63,10 +63,10 @@ public sealed class ContractOntologyCatalogTests
             }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<ContractTradingOntology>()
             .AddSources([source])
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(item => item.Name == "Position");
         await Assert.That(position.Actions.Single().Name).IsEqualTo("inspectPosition");

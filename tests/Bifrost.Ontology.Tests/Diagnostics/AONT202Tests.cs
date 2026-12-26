@@ -83,10 +83,10 @@ public class AONT202Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var aont202 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT202");
         await Assert.That(aont202).IsNotNull();
@@ -131,10 +131,10 @@ public class AONT202Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT202")).IsFalse();
     }
@@ -174,11 +174,11 @@ public class AONT202Tests
 
         var logger = new FakeLogger<OntologyGraphBuilder>();
 
-        _ = new OntologyGraphBuilder()
+        _ = await new OntologyGraphBuilder()
             .WithLogger(logger)
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var warning = logger.Entries
             .FirstOrDefault(e => e.Level == LogLevel.Warning

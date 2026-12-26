@@ -53,15 +53,14 @@ public class CacheHitBenchmarks
     /// Sets up the benchmark with pre-populated cache entries.
     /// </summary>
     [GlobalSetup]
-    public void Setup()
+    public async Task SetupAsync()
     {
         _ledger = new InMemoryStepExecutionLedger(TimeProvider.System, NullLogger<InMemoryStepExecutionLedger>.Instance);
 
         _hitStepName = "CachedStep";
         _hitInputHash = "abc123def456";
         var cachedResult = new TestCacheResult { Id = 1, Value = "Cached Value" };
-        _ledger.CacheResultAsync(_hitStepName, _hitInputHash, cachedResult, null, CancellationToken.None)
-            .GetAwaiter().GetResult();
+        await _ledger.CacheResultAsync(_hitStepName, _hitInputHash, cachedResult, null, CancellationToken.None);
 
         _missStepName = "UncachedStep";
         _missInputHash = "xyz789missing";

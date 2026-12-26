@@ -1,4 +1,5 @@
 using System.Transactions;
+using Bifrost.Durable.Workflow;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Npgsql;
@@ -50,8 +51,13 @@ public sealed partial class ProducerStore
 
     /// <summary>Enlists an explicit producer transaction as the sole resource in an outer read-committed scope.</summary>
     /// <remarks>The callback runs with ambient auto-enlistment suppressed. Use only the session connection.
-    /// Commit is decided by the outer scope. Post-commit callbacks run on the thread pool. Distributed promotion is refused.</remarks>
-    public async Task<bool> ExecuteInScopeAsync(string authenticatedTenant, Guid commandId, Func<ProducerSession, Task> write,
+    /// Commit is decided by the outer scope. Synchronous <see cref="ProducerSession.OnCommitted"/> callbacks run on commit;
+    /// await <c>Commit.AfterCommitAsync()</c> after disposing the committed scope to flush staged workflow notices.
+    /// Distributed promotion is refused.</remarks>
+    public async Task<(bool Inserted, CallerTransactionCommit Commit)> ExecuteInScopeAsync(
+        string authenticatedTenant,
+        Guid commandId,
+        Func<ProducerSession, Task> write,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(write);
@@ -64,10 +70,11 @@ public sealed partial class ProducerStore
 
         using var vote = new TransactionScope(TransactionScopeOption.Required, TransactionScopeAsyncFlowOption.Enabled);
         bool inserted;
+        int committed = 0;
+        ProducerSession session;
         using (var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
         {
             var connection = await this.source.OpenConnectionAsync(cancellationToken);
-            ProducerSession session;
             try
             {
                 var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
@@ -97,16 +104,33 @@ public sealed partial class ProducerStore
             {
                 if (args.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
                 {
+                    Volatile.Write(ref committed, 1);
                     using var cleanup = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
-                    Task.Run(session.ConfirmAsync).GetAwaiter().GetResult();
+                    session.ConfirmEvents();
                     cleanup.Complete();
                 }
             };
             suppressed.Complete();
         }
 
+        var postCommit = inserted && session.HasCommits
+            ? new CallerTransactionCommit(async () =>
+            {
+                if (Transaction.Current is not null)
+                {
+                    throw new InvalidOperationException("Dispose the outer TransactionScope before calling AfterCommitAsync.");
+                }
+
+                if (Volatile.Read(ref committed) == 0)
+                {
+                    return;
+                }
+
+                await session.ConfirmCommitsAsync();
+            })
+            : CallerTransactionCommit.None;
         vote.Complete();
-        return inserted;
+        return (inserted, postCommit);
     }
 
     private sealed class Participant(NpgsqlConnection connection, NpgsqlTransaction transaction) : IPromotableSinglePhaseNotification

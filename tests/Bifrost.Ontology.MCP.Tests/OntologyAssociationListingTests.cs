@@ -55,7 +55,7 @@ public sealed class OntologyAssociationListingTests
     //
     // A link to the SymbolKey-only ingested node. Its target is named by
     // descriptor (TargetTypeName) + TargetSymbolKey, never a CLR type.
-    private static OntologyGraph BuildMixedGraph()
+    private static Task<OntologyGraph> BuildMixedGraphAsync()
     {
         var ingested = new ObjectTypeDescriptor
         {
@@ -105,7 +105,7 @@ public sealed class OntologyAssociationListingTests
                 new OntologyDelta.AddObjectType(association) { SourceId = "listing-source", Timestamp = Ts }),
         };
 
-        return new OntologyGraphBuilder().AddSources([source]).Build();
+        return new OntologyGraphBuilder().AddSources([source]).BuildAsync();
     }
 
     // Arrange
@@ -126,7 +126,7 @@ public sealed class OntologyAssociationListingTests
     [Test]
     public async Task ListTool_ReturnsLinkAndAssociationTypes_SymbolKeyTargetsWithoutClrLeak()
     {
-        var graph = BuildMixedGraph();
+        var graph = await BuildMixedGraphAsync();
         var tool = new OntologyExploreTool(graph);
 
         var associations = tool.Explore(scope: "associations", domain: "listing");

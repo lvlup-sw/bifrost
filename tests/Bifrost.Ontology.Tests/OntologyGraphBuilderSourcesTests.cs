@@ -68,7 +68,7 @@ public class OntologyGraphBuilderSourcesTests
         var graphBuilder = new OntologyGraphBuilder()
             .AddSources(new IOntologySource[] { sourceA, sourceB });
 
-        var graph = graphBuilder.Build();
+        var graph = await graphBuilder.BuildAsync();
 
         await Assert.That(graph.ObjectTypes.Count).IsEqualTo(2);
         await Assert.That(graph.ObjectTypes.Any(ot => ot.Name == "Position" && ot.Source == DescriptorSource.Ingested))
@@ -77,10 +77,27 @@ public class OntologyGraphBuilderSourcesTests
             .IsTrue();
     }
 
+    [Test]
+    public async Task Build_WithRegisteredSource_ThrowsInvalidOperationExceptionDirectingToBuildAsync()
+    {
+        var source = new TestOntologySource
+        {
+            SourceId = "marten-typescript",
+            Deltas = ImmutableArray<OntologyDelta>.Empty,
+        };
+
+        var graphBuilder = new OntologyGraphBuilder()
+            .AddSources(new IOntologySource[] { source });
+
+        var exception = await Assert.That(() => graphBuilder.Build())
+            .Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).Contains("BuildAsync");
+    }
+
     // ----- Task 17: source-error propagation -----
 
     // DR-10 failure mode 1: source raises during LoadAsync ⇒
-    // OntologyGraphBuilder.Build() propagates the exception as an
+    // OntologyGraphBuilder.BuildAsync() propagates the exception as an
     // OntologyCompositionException whose message contains the
     // offending source's SourceId so logs/incident reports attribute
     // the failure to the right ingester.
@@ -95,7 +112,7 @@ public class OntologyGraphBuilderSourcesTests
         OntologyCompositionException? caught = null;
         try
         {
-            graphBuilder.Build();
+            await graphBuilder.BuildAsync();
         }
         catch (OntologyCompositionException ex)
         {
@@ -121,7 +138,7 @@ public class OntologyGraphBuilderSourcesTests
         OntologyCompositionException? caught = null;
         try
         {
-            graphBuilder.Build();
+            await graphBuilder.BuildAsync();
         }
         catch (OntologyCompositionException ex)
         {

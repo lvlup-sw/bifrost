@@ -51,7 +51,7 @@ public sealed class TraversalToolHostingTests
         }
     }
 
-    private static (OntologyGraph Graph, InMemoryObjectSetProvider Provider) BuildSeeded(int farCount)
+    private static async Task<(OntologyGraph Graph, InMemoryObjectSetProvider Provider)> BuildSeededAsync(int farCount)
     {
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<TravOntology>();
@@ -65,11 +65,10 @@ public sealed class TraversalToolHostingTests
         {
             var farId = $"y{i}";
             provider.Seed(new TravNode(farId), farId, nameof(TravNode));
-            writer.RelateAsync(
+            await writer.RelateAsync(
                 new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = farId },
                 "TravEdge",
-                new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"))
-                .GetAwaiter().GetResult();
+                new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"));
         }
 
         return (graph, provider);
@@ -117,7 +116,7 @@ public sealed class TraversalToolHostingTests
     [Test]
     public async Task TraversalTool_InstanceToAssociationToFarEndpoint_Succeeds()
     {
-        var (graph, provider) = BuildSeeded(farCount: 2);
+        var (graph, provider) = await BuildSeededAsync(farCount: 2);
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {
@@ -155,7 +154,7 @@ public sealed class TraversalToolHostingTests
     [Test]
     public async Task TraversalTool_MalformedArgs_ReturnsIsErrorTrue_NotProtocolError()
     {
-        var (graph, provider) = BuildSeeded(farCount: 1);
+        var (graph, provider) = await BuildSeededAsync(farCount: 1);
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {
@@ -190,7 +189,7 @@ public sealed class TraversalToolHostingTests
     [Test]
     public async Task TraversalTool_NumericDirectionToken_ReturnsIsErrorTrue()
     {
-        var (graph, provider) = BuildSeeded(farCount: 1);
+        var (graph, provider) = await BuildSeededAsync(farCount: 1);
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {
@@ -229,7 +228,7 @@ public sealed class TraversalToolHostingTests
     [Test]
     public async Task TraversalTool_LargeResult_ReturnsResourceLink_WithCursor()
     {
-        var (graph, provider) = BuildSeeded(farCount: Bifrost.Ontology.MCP.OntologyTraverseTool.RowBudget + 5);
+        var (graph, provider) = await BuildSeededAsync(farCount: Bifrost.Ontology.MCP.OntologyTraverseTool.RowBudget + 5);
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {

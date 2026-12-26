@@ -20,11 +20,11 @@ Extension contract for ontology contributions from sources beyond hand-authored 
 
 `SourceId` is the stable identifier the source uses to tag provenance and conflict diagnostics — it appears on every `OntologyDelta` the source emits and threads through any composition exception that originates from this source. Source IDs must be unique within an ontology composition.
 
-`LoadAsync` replays the source's full state as a stream of deltas. Called once at `OntologyGraphBuilder.Build()` time. Implementations stream their entire current view (object types, properties, links) as `OntologyDelta` values.
+`LoadAsync` replays the source's full state as a stream of deltas. Called once at `OntologyGraphBuilder.BuildAsync()` (or `serviceProvider.InitializeOntologyAsync()`) time. Implementations stream their entire current view (object types, properties, links) as `OntologyDelta` values.
 
 `SubscribeAsync` subscribes to incremental updates. Bifrost 2.5.0 only consumes `LoadAsync` at startup; `SubscribeAsync` is part of the contract for forward compatibility with live invalidation (v2.6.0+). Static sources may return an immediately-completing async enumerable.
 
-Implementations are registered as transient in DI — each `LoadAsync` drain instantiates a fresh source instance:
+Implementations are registered as transient in DI — each `LoadAsync` drain instantiates a fresh source instance, and `InitializeOntologyAsync` drains registered sources asynchronously at startup without blocking calling threads:
 
 ```csharp
 services.AddOntology(options =>
@@ -32,6 +32,8 @@ services.AddOntology(options =>
     options.AddDomain<TradingOntology>();
     options.AddSource<MyExternalIngester>(); // implements IOntologySource
 });
+
+await serviceProvider.InitializeOntologyAsync(cancellationToken);
 ```
 
 ## OntologyDelta

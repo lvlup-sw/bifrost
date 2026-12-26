@@ -52,7 +52,7 @@ public static class TestAgents
     /// benchmark conditions.
     /// </para>
     /// </remarks>
-    public static InMemoryBeliefStore CreatePopulatedBeliefStore(int agentCount, int categoriesPerAgent)
+    public static async Task<InMemoryBeliefStore> CreatePopulatedBeliefStoreAsync(int agentCount, int categoriesPerAgent)
     {
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
@@ -62,7 +62,7 @@ public static class TestAgents
             for (int c = 0; c < Math.Min(categoriesPerAgent, Categories.Length); c++)
             {
                 var belief = CreateBeliefWithHistory(agentId, Categories[c], successCount: 10 + (a % 5), failureCount: 2 + (c % 3));
-                store.SaveBeliefAsync(belief, CancellationToken.None).GetAwaiter().GetResult();
+                await store.SaveBeliefAsync(belief, CancellationToken.None);
             }
         }
 
