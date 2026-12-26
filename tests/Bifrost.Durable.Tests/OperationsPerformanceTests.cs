@@ -206,10 +206,10 @@ public sealed class OperationsPerformanceTests
                 FROM generate_series(1,{{Scale / 7 * 1000}}) n;
             INSERT INTO bifrost_server.workflow_run(
                 tenant,workflow_name,workflow_version,scope,run_id,deployment_id,graph_digest,generation,revision,
-                status,state_envelope,loop_iterations,visited_nodes,started_at,service_schema)
+                status,started_at,service_schema)
                 SELECT 'bench',definition,1,'scope-'||n::text,id,'bench','bench',1,1,
                     CASE WHEN status='Failure' THEN 'Failed' ELSE 'Running' END,
-                    '{}'::jsonb,'{}'::jsonb,'[]'::jsonb,timestamptz '2026-01-01 UTC'+n*interval '1 second','public' FROM seed;
+                    timestamptz '2026-01-01 UTC'+n*interval '1 second','public' FROM seed;
             UPDATE bifrost_allocation.operations_run r SET tags=r.tags||s.tags FROM seed s
                 WHERE r.service_schema='public' AND s.id=r.run_id;
             ANALYZE bifrost_allocation.operations_run;
