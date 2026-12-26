@@ -15,6 +15,7 @@ using Bifrost.Builders;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
@@ -98,6 +99,29 @@ public sealed class DurableDefaultAlignmentTests
         await Assert.That(configured.BatchDispatch).IsEqualTo(overrideBatch);
         await Assert.That(configured.EnableEagerAdmission).IsFalse();
         await Assert.That(defaults.BatchDispatch).IsFalse();
+    }
+
+    /// <summary>Job dispatchers need only allocator access. A catalog added later must still enable workflow preflight.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DispatcherPreflightRequiresWorkflowStorageOnlyWithACatalog(bool hasCatalog)
+    {
+        var compiled = CompileSampleService();
+        var services = new ServiceCollection();
+        services.AddBifrostDurableWorkflow(
+            SampleConnectionString,
+            new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
+            CheckRole(compiled.Dispatcher, compiled.Digest));
+        if (hasCatalog)
+        {
+            services.AddSingleton<WorkflowActivationCatalog>(_ => throw new InvalidOperationException("Preflight must not construct the catalog."));
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        var stores = provider.GetServices<DurableSchemaPreflight.RequiredStore>().Select(store => store.Name).ToHashSet();
+        await Assert.That(stores.Contains("allocator")).IsTrue();
+        await Assert.That(stores.Contains("workflow")).IsEqualTo(hasCatalog);
     }
 
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>

@@ -187,10 +187,6 @@ public static class DurableWorkflowRegistration
         }
 
         useStorage(services);
-        if (roles.Any(role => role.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher))
-        {
-            DurableSchemaPreflight.Register(services, "workflow");
-        }
 
         services.TryAddSingleton<DurableCapacityWakes>();
         AddDefaultPoolWakeNotifier(services);
@@ -439,6 +435,8 @@ public static class DurableWorkflowRegistration
     }
 
     /// <summary>Adds startup preflight for a coordinator, dispatcher or worker on the durable backend.</summary>
+    /// <remarks>Only dispatchers with a workflow activation catalog run the embedded kernel. Resolve
+    /// the store after registration so job-only dispatchers can use an allocator-only database role.</remarks>
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="activation">The role manifest and actual host registrations.</param>
     /// <returns>The same service collection.</returns>
@@ -454,7 +452,11 @@ public static class DurableWorkflowRegistration
 
         if (activation.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher)
         {
-            DurableSchemaPreflight.Register(services, "workflow");
+            services.AddSingleton(provider => new DurableSchemaPreflight.RequiredStore(
+                activation.Role == ServiceRole.Coordinator ||
+                provider.GetRequiredService<IServiceProviderIsService>().IsService(typeof(WorkflowActivationCatalog))
+                    ? "workflow"
+                    : "allocator"));
             services.TryAddSingleton<EmbeddedWorkflowKernelService>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
                 provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>()));
