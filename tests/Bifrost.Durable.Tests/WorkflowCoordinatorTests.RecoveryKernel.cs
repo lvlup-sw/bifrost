@@ -74,7 +74,7 @@ public sealed partial class WorkflowCoordinatorTests
         var coordinator = new DurableCoordinator(
             new WorkflowTransactions(
                 second,
-                bench.Services.GetRequiredService<DurableRecordStore>(),
+                bench.Services.GetRequiredService<VisitAndResultStore>(),
                 services,
                 bench.Services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkflowTransactions>>(),
                 recovery: mode == "unfenced" ? null : session),

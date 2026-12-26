@@ -35,7 +35,7 @@ public sealed class AttemptSupervisor
     private readonly TimeSpan verificationTimeout;
 
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
-    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableRecordStore documents,
+    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, VisitAndResultStore documents,
         DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts, IDurableResultReader readers,
         IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null, RecoveryRuntimeSession? recovery = null)
         : this(null, transactions, allocator, documents, outcomes, launcher, artifacts, readers, effects, limits, effectPlan, recovery)
@@ -44,7 +44,7 @@ public sealed class AttemptSupervisor
 
     /// <summary>Composes the supervisor with optional activation-pinned isolated inference completion.</summary>
     public AttemptSupervisor(WorkflowActivationCatalog? activations, WorkflowTransactions transactions, PostgresAllocator allocator,
-        DurableRecordStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
+        VisitAndResultStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
         IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null,
         RecoveryRuntimeSession? recovery = null, DurableInferenceCompletion? inference = null, IIsolatedInferenceArtifactStore? inferenceStore = null,
         RecoveryWorkerArtifactRegistrar? recoveryArtifacts = null, IsolatedWorkerLaunchers? launchers = null)

@@ -11,9 +11,9 @@ title: "Configure durable execution"
 
 ## Choose the workflow store
 
-`AddAllRoles` enables the shared PostgreSQL kernel for all Workflow IR constructs on co-located coordinator and dispatcher hosts: direct and cross-pool dispatches, zero-delay and timed retries, sleeps, signals, approvals, child workflows, forks and joins, compensation unwinds, history recording, caller-owned `NpgsqlTransaction` starts under `SAVEPOINT`s, and terminal emissions. The typed client reopens both kernel runs and `DurableRecordStore` coordinator runs.
+`AddAllRoles` runs all Workflow IR constructs on the shared PostgreSQL kernel: direct and cross-pool dispatches, zero-delay and timed retries, sleeps, signals, approvals, child workflows, forks and joins, compensation unwinds, derived history, caller-owned `NpgsqlTransaction` starts under `SAVEPOINT`s, and terminal emissions. Standalone job results and visit records live in `VisitAndResultStore`.
 
-During a rolling upgrade, set `configure: options => options.UseWorkflowKernel = false` on `AddAllRoles` until all participating hosts have applied the `workflow` and `allocator` migrations and can recover kernel leases. Drain open kernel runs before removing the last kernel worker. Split-role deployments (where coordinator and dispatcher run on separate hosts), supervised isolated worker routes, transaction observers, and independent recovery sessions use `DurableRecordStore`.
+Apply the `workflow` and `allocator` migrations before starting `4.2.0` hosts. Finish or cancel legacy `4.1.0` document-store runs before cutover; kernel runs from `4.1.0` continue after migration.
 
 Compare completed runs, tail latency and WAL bytes on your own route mix. Verify recovery with pending work before widening deployment. See the [kernel service](https://github.com/lvlup-sw/bifrost/blob/main/src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelService.cs) and [PostgreSQL recovery procedure](https://github.com/lvlup-sw/bifrost/blob/main/docs/operations/postgresql-recovery.md).
 

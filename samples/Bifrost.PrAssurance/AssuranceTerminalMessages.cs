@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
 using Bifrost.Services;
+using Npgsql;
 using Wolverine;
 
 namespace Bifrost.PrAssurance;
@@ -21,6 +23,100 @@ public sealed record AssuranceCaseUpdate(Guid Id, Guid RunId, string Schema, str
 
 /// <summary>The private candidate and winning authority retained for the trusted patch publisher.</summary>
 public sealed record PatchPublicationIntent(Guid Id, ReviewSnapshot Snapshot, ArtifactRefV1 Candidate, TerminalApproval Decision);
+
+internal static class AssuranceCaseStore
+{
+    internal static async Task MigrateAsync(NpgsqlDataSource dataSource, CancellationToken ct)
+    {
+        await using var cmd = dataSource.CreateCommand($"""
+            CREATE SCHEMA IF NOT EXISTS {AssuranceHostDefinition.DocumentSchema};
+            CREATE TABLE IF NOT EXISTS {AssuranceHostDefinition.DocumentSchema}.case_update (
+                id uuid PRIMARY KEY,
+                run_id uuid NOT NULL,
+                payload jsonb NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS {AssuranceHostDefinition.DocumentSchema}.patch_publication_intent (
+                id uuid PRIMARY KEY,
+                payload jsonb NOT NULL
+            );
+            """);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task<AssuranceCaseUpdate?> LoadCaseUpdateAsync(NpgsqlTransaction tx, Guid id, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            $"SELECT payload::text FROM {AssuranceHostDefinition.DocumentSchema}.case_update WHERE id = $1",
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteScalarAsync(ct) is string json
+            ? JsonSerializer.Deserialize<AssuranceCaseUpdate>(json, AssuranceJson.Options)
+            : null;
+    }
+
+    internal static async Task InsertCaseUpdateAsync(NpgsqlTransaction tx, AssuranceCaseUpdate update, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            $"INSERT INTO {AssuranceHostDefinition.DocumentSchema}.case_update (id, run_id, payload) VALUES ($1, $2, $3::jsonb)",
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(update.Id);
+        cmd.Parameters.AddWithValue(update.RunId);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(update, AssuranceJson.Options));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task InsertPublicationIntentAsync(NpgsqlTransaction tx, PatchPublicationIntent intent, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            $"INSERT INTO {AssuranceHostDefinition.DocumentSchema}.patch_publication_intent (id, payload) VALUES ($1, $2::jsonb)",
+            tx.Connection,
+            tx);
+        cmd.Parameters.AddWithValue(intent.Id);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(intent, AssuranceJson.Options));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task<AssuranceCaseUpdate?> FindCaseUpdateByRunAsync(NpgsqlDataSource dataSource, Guid runId, CancellationToken ct)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            $"SELECT payload::text FROM {AssuranceHostDefinition.DocumentSchema}.case_update WHERE run_id = $1 LIMIT 1");
+        cmd.Parameters.AddWithValue(runId);
+        return await cmd.ExecuteScalarAsync(ct) is string json
+            ? JsonSerializer.Deserialize<AssuranceCaseUpdate>(json, AssuranceJson.Options)
+            : null;
+    }
+
+    internal static async Task<PatchPublicationIntent?> LoadPublicationIntentAsync(NpgsqlDataSource dataSource, Guid id, CancellationToken ct)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            $"SELECT payload::text FROM {AssuranceHostDefinition.DocumentSchema}.patch_publication_intent WHERE id = $1");
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteScalarAsync(ct) is string json
+            ? JsonSerializer.Deserialize<PatchPublicationIntent>(json, AssuranceJson.Options)
+            : null;
+    }
+
+    internal static async Task<IReadOnlyList<WorkflowEmissionReceipt>> ListEmissionsAsync(NpgsqlDataSource dataSource, string serviceSchema, CancellationToken ct)
+    {
+        await using var cmd = dataSource.CreateCommand(
+            "SELECT payload::text FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 ORDER BY emission_id");
+        cmd.Parameters.AddWithValue(serviceSchema);
+        var list = new List<WorkflowEmissionReceipt>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var receipt = JsonSerializer.Deserialize<WorkflowEmissionReceipt>(reader.GetString(0), AssuranceJson.Options);
+            if (receipt is not null)
+            {
+                list.Add(receipt);
+            }
+        }
+
+        return list;
+    }
+}
 
 /// <summary>Accepts each committed terminal occurrence once for its current case.</summary>
 public static class AssuranceCaseHandler
@@ -56,7 +152,7 @@ public static class AssuranceCaseHandler
             }
 
             var update = new AssuranceCaseUpdate(receipt.Id, receipt.Completion.RunId, schema, receipt.PayloadDigest);
-            if (await context.Documents.LoadAsync<AssuranceCaseUpdate>(receipt.Id, token) is { } existing)
+            if (await AssuranceCaseStore.LoadCaseUpdateAsync(context.Transaction, receipt.Id, token) is { } existing)
             {
                 return existing == update ? false : throw new InvalidDataException("Conflicting terminal message.");
             }
@@ -70,10 +166,13 @@ public static class AssuranceCaseHandler
                     throw new InvalidDataException("The candidate and its approval must belong to this case.");
                 }
 
-                context.Documents.Insert(new PatchPublicationIntent(receipt.Id, patch.Snapshot, patch.Candidate, patch.Decision));
+                await AssuranceCaseStore.InsertPublicationIntentAsync(
+                    context.Transaction,
+                    new PatchPublicationIntent(receipt.Id, patch.Snapshot, patch.Candidate, patch.Decision),
+                    token);
             }
 
-            context.Documents.Insert(update);
+            await AssuranceCaseStore.InsertCaseUpdateAsync(context.Transaction, update, token);
             return true;
         }, ct);
 }

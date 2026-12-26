@@ -25,7 +25,7 @@ internal static class WorkerRunnerHost
         builder.Services.AddSingleton<IWorkerIsolationDeployments>(deployments);
         builder.Services.AddScoped(services => new TrustedWorkerRunner(
             workloadDataSource,
-            services.GetRequiredService<DurableRecordStore>(),
+            services.GetRequiredService<VisitAndResultStore>(),
             services.GetRequiredService<PostgresAllocator>(),
             runnerDataSource,
             services.GetRequiredService<IWorkerIsolationDeployments>(),

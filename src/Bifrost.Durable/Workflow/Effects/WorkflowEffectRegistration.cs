@@ -28,7 +28,7 @@ public static class WorkflowEffectRegistration
             provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<WorkflowEffectProtections>(),
             provider.GetService<IDurableResultReader>() is null ? null : provider.GetRequiredService<DurableOutcomeWriter>(),
-            provider.GetRequiredService<DurableRecordStore>(),
+            provider.GetRequiredService<VisitAndResultStore>(),
             provider.GetService<IWorkflowPreAdmissionCloser>()));
         return services;
     }

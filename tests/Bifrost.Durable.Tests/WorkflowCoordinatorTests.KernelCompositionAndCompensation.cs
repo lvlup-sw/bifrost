@@ -354,7 +354,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
-            var documents = host.Services.GetRequiredService<DurableRecordStore>();
+            var documents = host.Services.GetRequiredService<VisitAndResultStore>();
             var history = new WorkflowHistoryReader(documents);
             var handle = new WorkflowHandle<int>("kernel-firstchild-proof", "parent-set", 1, Schema);
 
@@ -1391,15 +1391,8 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        if (!useWorkflowKernel)
-        {
-            var store = host.Services.GetRequiredService<DurableRecordStore>();
-            await using var session = store.QuerySession();
-            var doc = await session.Query<WorkflowRunDocument>()
-                .FirstOrDefaultAsync(x => x.Run.Tenant == tenant && x.Run.Scope == receipt.Scope, ct);
-            return doc?.Rollback?.Completed == true;
-        }
-
+        _ = host;
+        _ = useWorkflowKernel;
         await using var conn = await source.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(
             """
@@ -1425,7 +1418,6 @@ public sealed partial class WorkflowCoordinatorTests
             """
             SELECT (SELECT count(*)::int FROM bifrost_allocation.visit_record WHERE service_schema = $1)
                  + (SELECT count(*)::int FROM bifrost_allocation.work_result WHERE service_schema = $1)
-                 + (SELECT count(*)::int FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind <> 'activation')
             """,
             conn);
         cmd.Parameters.AddWithValue(documentSchema);

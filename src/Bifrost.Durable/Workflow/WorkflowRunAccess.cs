@@ -50,7 +50,7 @@ internal sealed record RunPosition(WorkflowRunDocument Document, WorkflowRunStat
     }
 }
 
-internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTransactions transactions,
+internal sealed class WorkflowRunAccess(VisitAndResultStore documents, WorkflowTransactions transactions,
     WorkflowActivationCatalog catalog, RemoteJobPrincipal principal, AuthorizeRun authorize)
 {
     internal RemoteJobPrincipal Principal => principal;
@@ -124,32 +124,29 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         }
 
         var run = delivery.Run;
-        var document = await transactions.ReadDocumentAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
-        if (document is null)
+        WorkflowRunDocument? document = null;
+        var resolvedRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+        if (resolvedRow is not null &&
+            resolvedRow.Generation == run.Generation &&
+            string.Equals(resolvedRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
         {
-            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
-            if (kernelRow is not null &&
-                kernelRow.Generation == run.Generation &&
-                string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
+            document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(resolvedRow) with
             {
-                document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow) with
+                ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
+            };
+        }
+        else if (resolvedRow is null ||
+            (resolvedRow.Generation > run.Generation && string.Equals(resolvedRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal)))
+        {
+            await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            if (await EmbeddedWorkflowKernelStore.TryReadSupersededKernelRunAsync(conn, tx, run, cancellationToken) is { } superseded)
+            {
+                document = superseded with
                 {
                     ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
                 };
-            }
-            else if (kernelRow is null ||
-                (kernelRow.Generation > run.Generation && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal)))
-            {
-                await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
-                await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-                if (await EmbeddedWorkflowKernelStore.TryReadSupersededKernelRunAsync(conn, tx, run, cancellationToken) is { } superseded)
-                {
-                    document = superseded with
-                    {
-                        ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
-                    };
-                }
             }
         }
 
@@ -162,7 +159,6 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         await this.DemandAsync(run, RunOperation.Read, cancellationToken);
         await using var connection = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await using var session = documents.LightweightSession(transaction);
         await using var generation = new NpgsqlCommand(
             "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2", connection, transaction);
         generation.Parameters.AddWithValue(run.Tenant);
@@ -170,17 +166,6 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         if (await generation.ExecuteScalarAsync(cancellationToken) is not long active || active < run.Generation)
         {
             throw new UnauthorizedAccessException("Workflow unavailable.");
-        }
-
-        if (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken) is { } document)
-        {
-            if (document.Run != run)
-            {
-                throw new UnauthorizedAccessException("Workflow unavailable.");
-            }
-
-            var reviewing = await WorkflowRunStatus.AwaitingReviewAsync(session, document.CurrentInvocation, cancellationToken);
-            return new(document, RunPosition.Classify(document, active, reviewing));
         }
 
         var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(

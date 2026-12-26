@@ -29,8 +29,7 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, port));
         await using var app = builder.Build();
         await using var dataSource = NpgsqlDataSource.Create(database);
-        var store = new DurableRecordStore(dataSource, AssuranceHostDefinition.DocumentSchema);
-        AssuranceHostDefinition.RegisterCustomRecords(store);
+        var store = new VisitAndResultStore(dataSource, AssuranceHostDefinition.DocumentSchema);
         var reader = new WorkflowHistoryReader(store);
 
         app.Use(async (context, next) =>

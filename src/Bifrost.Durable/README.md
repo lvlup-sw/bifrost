@@ -91,7 +91,7 @@ public sealed partial class OrderExportDefinitionContinuationBindings
 }
 ```
 
-Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers share a read-committed Npgsql transaction boundary across the workflow kernel, `DurableRecordStore`, and the durable message transport (or Wolverine's PostgreSQL outbox and inbox when `LevelUp.Bifrost.Durable.Wolverine` is registered).
+Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers share a read-committed Npgsql transaction boundary across the workflow kernel, `VisitAndResultStore`, and the durable message transport (or Wolverine's PostgreSQL outbox and inbox when `LevelUp.Bifrost.Durable.Wolverine` is registered).
 
 
 ### Native allocation pool discovery

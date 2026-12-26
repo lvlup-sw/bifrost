@@ -27,7 +27,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var coordinator = services.GetRequiredService<DurableCoordinator>();
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = actor };
-        var access = new WorkflowRunAccess(services.GetRequiredService<DurableRecordStore>(),
+        var access = new WorkflowRunAccess(services.GetRequiredService<VisitAndResultStore>(),
             services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<WorkflowActivationCatalog>(),
             principal, authorize ?? (static (p, _, _, _) => ValueTask.FromResult(p.ActorId == "author")));
         return new(new DurableWorkflowClient(coordinator, new ProducerPolicy(), principal, JsonSerializerOptions.Web),

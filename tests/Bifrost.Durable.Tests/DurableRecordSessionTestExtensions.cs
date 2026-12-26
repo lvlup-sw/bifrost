@@ -1,30 +1,16 @@
 // =============================================================================
-// <copyright file="DurableRecordSessionTestExtensions.cs" company="Levelup Software">
+// <copyright file="VisitAndResultSessionTestExtensions.cs" company="Levelup Software">
 // Copyright (c) Levelup Software. All rights reserved.
 // </copyright>
 // =============================================================================
 
-using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using Bifrost.Durable.Workflow;
 
 namespace Bifrost.Durable.Tests;
 
-internal static class DurableRecordSessionTestExtensions
+internal static class VisitAndResultSessionTestExtensions
 {
-    private static readonly JsonSerializerOptions DefaultRecordOptions = new(JsonSerializerDefaults.General)
-    {
-        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
-    };
-
-    public static void RegisterTestRecord<T>(this DurableRecordStore store, Func<T, string> keySelector)
-        where T : class
-    {
-        var typeInfo = (JsonTypeInfo<T>)DefaultRecordOptions.GetTypeInfo(typeof(T));
-        store.RegisterCustomRecord(keySelector, typeInfo);
-    }
-
-    public static DurableRecordTestQuery<T> Query<T>(this DurableRecordSession session)
+    public static DurableRecordTestQuery<T> Query<T>(this VisitAndResultSession session)
         where T : class =>
         new(ct => session.ListAllAsync<T>(ct));
 }

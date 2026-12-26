@@ -48,7 +48,7 @@ builder.Services.AddBifrostDockerWorkerIsolation(options =>
 builder.Services.AddSingleton<IWorkerIsolationDeployments>(deployments);
 builder.Services.AddScoped(services => new TrustedWorkerRunner(
     workload,
-    services.GetRequiredService<DurableRecordStore>(),
+    services.GetRequiredService<VisitAndResultStore>(),
     services.GetRequiredService<PostgresAllocator>(),
     ledger,
     services.GetRequiredService<IWorkerIsolationDeployments>(),

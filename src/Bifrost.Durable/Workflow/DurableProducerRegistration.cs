@@ -65,7 +65,7 @@ public static class DurableProducerRegistration
         services.TryAddScoped(sp => new DurableStandaloneJobStore(sp.GetRequiredService<WorkflowTransactions>(),
             sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
             sp.GetRequiredService<DurableDispatchRoutes>(), sp.GetRequiredService<IJobStartPolicy>(),
-            sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<DurableRecordStore>(), DurableWorkflowRegistration.DataSource(sp), sp.GetRequiredService<DurableProducerCatalog>(),
+            sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<VisitAndResultStore>(), DurableWorkflowRegistration.DataSource(sp), sp.GetRequiredService<DurableProducerCatalog>(),
             sp.GetRequiredService<DurableDispatcher>(), window));
         services.AddHostedService<DurableBatchDispatcher>();
         services.TryAddScoped<IBatchItemStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());

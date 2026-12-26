@@ -165,7 +165,6 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await using (var query = fixture.Documents.QuerySession())
                 {
-                    await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
                     await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
                 }
 
@@ -311,8 +310,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             var finished = (await fixture.ReadRunOrKernelAsync(runIdentity))!;
             await Assert.That(finished.State.GetInt32()).IsEqualTo(24);
-            await using var query = fixture.Documents.QuerySession();
-            await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
         }
         finally
         {
@@ -425,7 +422,6 @@ public sealed partial class WorkflowCoordinatorTests
                 fixture.Documents.Options.DatabaseSchemaName))!;
             await Assert.That(relayed).IsEqualTo(2L);
             await using var query = fixture.Documents.QuerySession();
-            await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(0);
             await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
         }
         finally

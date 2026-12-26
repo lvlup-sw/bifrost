@@ -81,7 +81,7 @@ public sealed class WolverineDurableMessagingTests
     private const string TerminalEventSchema = "test.extracted-terminal.v1";
 
     [Test]
-    public async Task DurableRecordStoreAndPostgresTransportPersistAndDeduplicateInSql()
+    public async Task VisitAndResultStoreAndPostgresTransportPersistAndDeduplicateInSql()
     {
         if (Environment.GetEnvironmentVariable(ConnectionVariable) is not { Length: > 0 } connStr)
         {
@@ -95,7 +95,7 @@ public sealed class WolverineDurableMessagingTests
         string serviceSchema = "drs_" + Guid.NewGuid().ToString("N")[..16];
         try
         {
-            var store = new DurableRecordStore(dataSource, serviceSchema);
+            var store = new VisitAndResultStore(dataSource, serviceSchema);
             var run = new WorkflowRunIdentity("tenant-a", "scope-1", 1, new VersionedKey("flow", 1), Digest("graph"))
             {
                 ActivationId = "act-1",
@@ -484,7 +484,6 @@ public sealed class WolverineDurableMessagingTests
         {
             "bifrost_allocation.visit_record",
             "bifrost_allocation.work_result",
-            "bifrost_allocation.coordinator_record",
             "bifrost_allocation.internal_message",
             "bifrost_allocation.handled_message",
         })
@@ -509,7 +508,6 @@ public sealed class WolverineDurableMessagingTests
         {
             "bifrost_allocation.visit_record",
             "bifrost_allocation.work_result",
-            "bifrost_allocation.coordinator_record",
             "bifrost_allocation.internal_message",
             "bifrost_allocation.handled_message",
             "bifrost_allocation.supervisor_budget",

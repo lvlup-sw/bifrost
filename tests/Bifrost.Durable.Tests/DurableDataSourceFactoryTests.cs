@@ -11,6 +11,8 @@ using Npgsql;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
 using Wolverine;
 using Wolverine.Persistence.Durability;
@@ -282,8 +284,7 @@ public sealed class DurableDataSourceFactoryDatabaseTests
                         },
                         TimeSpan.FromMinutes(30),
                         TimeSpan.FromSeconds(1)),
-                    new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema },
-                    documents => documents.RegisterTestRecord<WorkflowTransactionVisit>(static v => v.Id.ToString("N")));
+                    new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = MessageSchema, Queues = QueueSchema });
                 options.Discovery.DisableConventionalDiscovery();
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));
                 options.ListenToPostgresqlQueue(NoticeQueue).UseDurableInbox();
@@ -300,9 +301,15 @@ public sealed class DurableDataSourceFactoryDatabaseTests
             await root.Services.GetRequiredService<IMessageBus>().PublishAsync(sent);
             var received = await probe.Notice.WaitAsync(TimeSpan.FromSeconds(30), shutdown);
 
-            await using (var session = root.Services.GetRequiredService<DurableRecordStore>().LightweightSession())
+            await using (var session = root.Services.GetRequiredService<VisitAndResultStore>().LightweightSession())
             {
-                session.Store(new WorkflowTransactionVisit { Id = sent.InvocationId });
+                session.Store(new WorkflowResultDocument(
+                    sent.WorkId.ToString("N") + ":1",
+                    new DispatchAddress("tenant", "scope", 1, sent.InvocationId),
+                    "act",
+                    "test.v1",
+                    "digest",
+                    "{}"));
                 await session.SaveChangesAsync(shutdown);
             }
 

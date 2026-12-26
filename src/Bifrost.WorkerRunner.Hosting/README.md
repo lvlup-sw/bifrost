@@ -5,7 +5,7 @@ The host maps the private HTTPS endpoints used by `HttpIsolatedWorkerLauncher`. 
 ## Role and configuration
 
 - Configure private HTTPS and a dedicated ASP.NET Core authorization policy for the trusted dispatcher identity. Authorize this runner installation only. The dispatcher uses a control-plane HTTPS credential and never forwards it to the worker.
-- Supply an `NpgsqlDataSource` for the workload and a `DurableRecordStore` reading its workflow records. Use a separate runner database for launch records. Protected operation requires a separate PostgreSQL cluster and permission to verify the system identifiers.
+- Supply an `NpgsqlDataSource` for the workload and a `VisitAndResultStore` reading its workflow records. Use a separate runner database for launch records. Protected operation requires a separate PostgreSQL cluster and permission to verify the system identifiers.
 - Load `PinnedWorkerIsolationDeployments` with the approved manifest path and SHA-256 from trusted deployment configuration. Its bindings select a digest-pinned OCI image and restricted worker identity for an exact tenant, activation and executable.
 - Register a provider-owned `IWorkerIsolationBackend` implementation explicitly. It must use the supplied launch ID for idempotent start and lookup, check authority at acceptance, enforce expiry, preserve stop tombstones across restarts, and report actual spend and provenance. With recovery enabled it also verifies the independently issued epoch before accepting launch, stop or application effects. `LevelUp.Bifrost.WorkerRunner.Docker` is a local backend. Check any backend with the `LevelUp.Bifrost.WorkerRunner.Testing` conformance kit.
 - When the worker's handler throws `JobDeferredException` (which `DurableWorkerHandlers.InvokeAsync` passes through), have the backend report `IsolatedWorkerObservation.Deferred(RetryAt, Reason)` from its lookup, with the current recovery epoch and no external reference. A backend that refuses to create the container for now returns the same from its start, before it asks for acceptance. The runner passes both to the dispatcher, which closes the launch with nothing held and no attempt spent. A lookup deferral works only for a launch that never had a provider reference: the dispatcher keeps a reference from an earlier `Running` observation, and a later deferral of that launch reads as `Unknown`, so the launch is not released and the retry time is lost. A backend that uses lookup deferrals must not publish an `ExternalReference` for those launches.
@@ -24,7 +24,7 @@ var deployments = await PinnedWorkerIsolationDeployments.LoadAsync(manifestPath,
 builder.Services.AddSingleton<IWorkerIsolationDeployments>(deployments);
 builder.Services.AddScoped(services => new TrustedWorkerRunner(
     workloadDataSource,
-    services.GetRequiredService<DurableRecordStore>(),
+    services.GetRequiredService<VisitAndResultStore>(),
     services.GetRequiredService<PostgresAllocator>(),
     runnerDataSource,
     services.GetRequiredService<IWorkerIsolationDeployments>(),

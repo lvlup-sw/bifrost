@@ -125,20 +125,6 @@
       "expires": "4.3.0"
     },
     {
-      "id": "EX-016",
-      "boundary": "src/Bifrost.Durable/Workflow/DurableRecordStore.cs",
-      "invariants": [
-        "U-10"
-      ],
-      "rules": [
-        "BFI001"
-      ],
-      "module": "Bifrost.Durable.Workflow.DurableRecordStore",
-      "reason": "The store of coordinator_record and the workflow document kinds. Task 4.4 deletes it with the document path, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
       "id": "EX-018",
       "boundary": "src/Bifrost.Durable/Allocation/PlannerPinnedCommand.cs",
       "invariants": [

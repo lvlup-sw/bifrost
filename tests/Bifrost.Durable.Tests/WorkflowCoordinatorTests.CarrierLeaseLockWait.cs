@@ -909,7 +909,7 @@ public sealed partial class WorkflowCoordinatorTests
                     $"""
                     SELECT (SELECT count(*) FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = $1),
                            (SELECT i.payload LIKE '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}%' FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.work_id = $2),
-                           (SELECT count(*) FROM bifrost_allocation.coordinator_record AS c WHERE c.service_schema = '{this.Prefix}doc' AND c.record_kind = 'carrier')
+                           (SELECT count(*) FROM bifrost_allocation.visit_record AS v WHERE v.service_schema = '{this.Prefix}doc')
                     """,
                     connection);
                 command.Parameters.AddWithValue(this.Tenant);
@@ -918,7 +918,7 @@ public sealed partial class WorkflowCoordinatorTests
                 if (!await route.ReadAsync() || route.GetInt64(0) != 1 || await route.IsDBNullAsync(1) || !route.GetBoolean(1) || route.GetInt64(2) != 0)
                 {
                     throw new LockWaitHarnessException(
-                        $"The run did not take the carrier route of the kernel: {route.GetInt64(0)} kernel runs, kernel payload {(await route.IsDBNullAsync(1) ? "none" : route.GetBoolean(1))}, {route.GetInt64(2)} document records.");
+                        $"The run did not take the carrier route of the kernel: {route.GetInt64(0)} kernel runs, kernel payload {(await route.IsDBNullAsync(1) ? "none" : route.GetBoolean(1))}, {route.GetInt64(2)} visit records.");
                 }
             }
 
@@ -2041,7 +2041,7 @@ public sealed partial class WorkflowCoordinatorTests
             string routeSql = $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run'))::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc')::text
                 """;
             string route;
 
@@ -2190,7 +2190,7 @@ public sealed partial class WorkflowCoordinatorTests
             string routeSql = $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run') AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc' AND strpos(payload::text, $1) > 0)::text
                 """;
             string route;
 
@@ -2320,7 +2320,7 @@ public sealed partial class WorkflowCoordinatorTests
                 $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.supervisor_launch WHERE tenant = $1)::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run'))::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc')::text
                 """,
                 ct,
                 tenant);
@@ -2422,7 +2422,7 @@ public sealed partial class WorkflowCoordinatorTests
             string routeSql = $"""
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = $2 AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = '{schema}doc' AND record_kind IN ('visit', 'run') AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc' AND strpos(payload::text, $1) > 0)::text
                 """;
             if (kind == "caller")
             {

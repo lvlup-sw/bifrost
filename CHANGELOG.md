@@ -11,12 +11,13 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ### Breaking changes
 
-- **LevelUp.Bifrost.Durable** now stores workflow records in PostgreSQL without Marten.
-  Pass a `DurableRecordStore` in place of `Marten.IDocumentStore` to the constructors of
+- **LevelUp.Bifrost.Durable** now stores workflow runs exclusively in the `bifrost_server` kernel tables and stores standalone visit and result records in `VisitAndResultStore` (`bifrost_allocation.visit_record` and `bifrost_allocation.work_result`) without Marten or `coordinator_record`.
+  Pass a `VisitAndResultStore` in place of `Marten.IDocumentStore` to the constructors of
   `WorkflowTransactions`, `WorkflowHistoryReader`, `DurableStandaloneJobStore`, `WorkflowEffectJournal`,
   both `AttemptSupervisor` overloads, `TrustedWorkerRunner` and `InProcessWorkerLauncher`.
-  `WorkflowTransactionContext.Documents` now returns a `DurableRecordSession`.
-- Remove `DurableWorkflowDocuments.Configure`, `MartenDefinition`, `DocumentMapping` and `Document<T>` from host setup.
+  `WorkflowTransactionContext.Documents` now returns a `VisitAndResultSession`.
+  Allocator migration `54` drops `bifrost_allocation.coordinator_record` and `bifrost_allocation.legacy_import`, and workflow migration `11` projects `bifrost_server.workflow_run` into the operations run index.
+- Remove `DurableWorkflowDocuments.Configure`, `MartenDefinition`, `DocumentMapping`, `Document<T>` and the `configureRecords` callback from host setup.
   Use `MigrateBifrostWorkflowStorageAsync` for workflow storage. Omit the Marten configuration callback
   from all three `UseBifrostWorkflowPostgresql` overloads and configure application documents separately.
 

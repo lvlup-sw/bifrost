@@ -875,7 +875,7 @@ public sealed partial class WorkflowCoordinatorTests
                 bench.Coordinator = new DurableCoordinator(
                     new WorkflowTransactions(
                         bench.Operations.DataSource,
-                        host.Services.GetRequiredService<DurableRecordStore>(),
+                        host.Services.GetRequiredService<VisitAndResultStore>(),
                         new WithoutThePoolKernel(host.Services),
                         host.Services.GetRequiredService<ILogger<WorkflowTransactions>>()),
                     host.Services.GetRequiredService<PostgresAllocator>(),

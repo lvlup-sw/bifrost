@@ -27,6 +27,7 @@
             "Bifrost.Durable.Workflow.SqlDeliveryAndEmissionStore",
             "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper",
             "Bifrost.Durable.Workflow.DirectStepExecutionService",
+            "Bifrost.Durable.Workflow.VisitAndResultStore",
             "Bifrost.Server.ServerStepStore",
             "Bifrost.Server.ServerDeploymentRegistry",
             "Bifrost.Server.OperationsStore",
@@ -163,6 +164,10 @@
               "bifrost_allocation.intent",
               "bifrost_allocation.read_attempt_journal"
             ],
+            "Bifrost.Durable.Workflow.VisitAndResultStore": [
+              "bifrost_allocation.visit_record",
+              "bifrost_allocation.work_result"
+            ],
             "Bifrost.Server.ServerStepStore": [
               "bifrost_allocation.intent",
               "bifrost_effects.attempt_step_memo",
@@ -181,14 +186,12 @@
             "Bifrost.Server.OperationsStore": [
               "bifrost_allocation.attempt_event",
               "bifrost_allocation.claim_replica",
-              "bifrost_allocation.coordinator_record",
               "bifrost_allocation.generation",
               "bifrost_allocation.inline_operation",
               "bifrost_allocation.intent",
               "bifrost_allocation.operations_index",
               "bifrost_allocation.operations_run",
               "bifrost_allocation.operator_queue",
-              "bifrost_allocation.project_operations_run",
               "bifrost_allocation.project_operations_workflow_run",
               "bifrost_allocation.supervisor_launch",
               "bifrost_allocation.visit_record",
@@ -197,6 +200,8 @@
               "bifrost_diagnostics.task_log",
               "bifrost_producer.delivery",
               "bifrost_schedule.occurrence",
+              "bifrost_server.workflow_child_link",
+              "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_run"
             ],
             "Bifrost.Server.ServerWorkflowStore": [

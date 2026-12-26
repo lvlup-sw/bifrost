@@ -146,11 +146,11 @@ public sealed partial class WorkflowTransactions
 
     internal NpgsqlDataSource DataSource => this.dataSource;
 
-    internal DurableRecordStore DocumentStore => this.documents;
+    internal VisitAndResultStore DocumentStore => this.documents;
 
-    internal DurableRecordSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
+    internal VisitAndResultSession OpenTransactionDocuments(NpgsqlTransaction transaction) =>
         this.documents.LightweightSession(transaction);
-    private readonly DurableRecordStore documents;
+    private readonly VisitAndResultStore documents;
     private readonly bool recordHistory;
     private readonly IServiceProvider services;
     private readonly ILogger<WorkflowTransactions> logger;
@@ -162,7 +162,7 @@ public sealed partial class WorkflowTransactions
 
     /// <summary>Initializes the workflow transaction owner for a private PostgreSQL database.</summary>
     /// <param name="dataSource">The Bifrost data source for the shared PostgreSQL database.</param>
-    /// <param name="documents">The durable record store for the service schema.</param>
+    /// <param name="documents">The visit and result store for the service schema.</param>
     /// <param name="services">The host service provider with durable PostgreSQL storage and routes.</param>
     /// <param name="logger">The logger for post-commit recovery diagnostics.</param>
     /// <param name="clock">The clock for retaining acknowledged inbox messages.</param>
@@ -170,7 +170,7 @@ public sealed partial class WorkflowTransactions
     /// <param name="recovery">The independently issued recovery epoch, when configured.</param>
     public WorkflowTransactions(
         NpgsqlDataSource dataSource,
-        DurableRecordStore documents,
+        VisitAndResultStore documents,
         IServiceProvider services,
         ILogger<WorkflowTransactions> logger,
         TimeProvider? clock = null,
@@ -220,12 +220,6 @@ public sealed partial class WorkflowTransactions
         ReferenceEquals(this.observer, other.observer);
 
     internal bool RecoveryEnabled => this.recovery is not null;
-
-    internal async ValueTask<T?> ReadDocumentAsync<T>(Guid id, CancellationToken cancellationToken) where T : class
-    {
-        await using var query = this.documents.QuerySession();
-        return await query.LoadAsync<T>(id, cancellationToken);
-    }
 
     internal RecoveryEpoch? RecoveryEpoch => this.recovery?.Epoch;
 
@@ -301,8 +295,6 @@ public sealed partial class WorkflowTransactions
             };
 
             result = await work(context, cancellationToken);
-            await context.WriteHistoryAsync(cancellationToken);
-
             await session.SaveChangesAsync(cancellationToken);
             await context.ObserveWriteAsync("documents", cancellationToken);
             if (incoming is not null)

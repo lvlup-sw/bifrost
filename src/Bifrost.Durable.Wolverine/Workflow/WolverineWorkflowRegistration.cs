@@ -151,15 +151,13 @@ namespace Bifrost.Durable.Workflow
         public static WolverineOptions UseBifrostWorkflowPostgresql(
             this WolverineOptions options,
             string connectionString,
-            DurableWorkflowSchemas schemas,
-            Action<DurableRecordStore>? configureRecords = null)
+            DurableWorkflowSchemas schemas)
         {
             ArgumentNullException.ThrowIfNull(options);
             string normalizedConnectionString = DurableWorkflowRegistration.PrepareManagedConnectionString(options.Services, connectionString);
             return options.UseBifrostWorkflowPostgresqlCore(
                 DurableWorkflowRegistration.CreateManagedDataSourceFactory(normalizedConnectionString),
                 schemas,
-                configureRecords,
                 wolverine => wolverine.UsePostgresqlPersistenceAndTransport(normalizedConnectionString, schemas.Messages, schemas.Queues));
         }
 
@@ -168,15 +166,13 @@ namespace Bifrost.Durable.Workflow
             this WolverineOptions options,
             string connectionString,
             Action<IServiceProvider, NpgsqlDataSourceBuilder> configureDataSource,
-            DurableWorkflowSchemas schemas,
-            Action<DurableRecordStore>? configureRecords = null)
+            DurableWorkflowSchemas schemas)
         {
             ArgumentNullException.ThrowIfNull(options);
             var factory = DurableWorkflowRegistration.PrepareConfiguredDataSourceFactory(options.Services, connectionString, configureDataSource);
             return options.UseBifrostWorkflowPostgresqlCore(
                 factory,
                 schemas,
-                configureRecords,
                 UseContainerDataSourceForMessaging(schemas));
         }
 
@@ -184,8 +180,7 @@ namespace Bifrost.Durable.Workflow
         public static WolverineOptions UseBifrostWorkflowPostgresql(
             this WolverineOptions options,
             Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
-            DurableWorkflowSchemas schemas,
-            Action<DurableRecordStore>? configureRecords = null)
+            DurableWorkflowSchemas schemas)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(dataSourceFactory);
@@ -193,7 +188,6 @@ namespace Bifrost.Durable.Workflow
                 services => dataSourceFactory(services)
                     ?? throw new InvalidOperationException("The durable workflow data source factory returned null."),
                 schemas,
-                configureRecords,
                 UseContainerDataSourceForMessaging(schemas));
         }
 
@@ -206,10 +200,9 @@ namespace Bifrost.Durable.Workflow
             this WolverineOptions options,
             Func<IServiceProvider, NpgsqlDataSource> dataSourceFactory,
             DurableWorkflowSchemas schemas,
-            Action<DurableRecordStore>? configureRecords,
             Action<WolverineOptions> useMessaging)
         {
-            options.Services.AddBifrostWorkflowPostgresqlCore(dataSourceFactory, schemas, configureRecords);
+            options.Services.AddBifrostWorkflowPostgresqlCore(dataSourceFactory, schemas);
             options.AddBifrostWolverineMessaging();
             options.AutoBuildMessageStorageOnStartup = AutoCreate.None;
             if (options.CodeGeneration.TypeLoadMode != TypeLoadMode.Static)

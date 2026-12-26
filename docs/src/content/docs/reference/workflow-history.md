@@ -28,7 +28,7 @@ var page = await history.ReadAsync(tenant, scope, runId, after, limit: 100, canc
 
 Start with `after = 0`. Each page includes the run identity with its graph digest, the current node, ordered entries, and `HasMore` from one repeatable-read snapshot. A page accepts 1–256 entries. Advance `after` to the last sequence received, drain available pages, then poll with that cursor. Use sequence for ordering. Two operations can overlap in wall-clock time and commit in a different order. Replaying the same approval decision preserves the original occurrence. Reopening the same run after a host or dashboard restart reads the committed records from PostgreSQL.
 
-`LevelUp.Bifrost.Schema` stores one row per event in `bifrost_server.workflow_history_entry` with a primary key on `(tenant, scope, run_id, sequence)`. Recording takes a transaction-scoped lock per run, so a slower writer cannot publish behind a cursor a reader already consumed. History is independent of telemetry sampling and Aspire session retention. The reader supports both kernel runs, which it derives, and `DurableRecordStore` runs, which it reads from this table. Set the application's retention period for runs and history together and purge a completed run's history as a unit. There is no automatic history expiration or backfill.
+`LevelUp.Bifrost.Schema` derives workflow history directly from the committed kernel tables in `bifrost_server`. History is independent of telemetry sampling and Aspire session retention. Set the application's retention period for runs and related kernel rows together and purge a completed run as a unit. There is no automatic history expiration or backfill.
 
 ### History of a kernel run
 

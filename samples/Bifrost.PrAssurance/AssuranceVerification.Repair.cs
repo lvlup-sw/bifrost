@@ -61,10 +61,9 @@ internal static partial class AssuranceVerification
             return row.NextNode == "approve-patch" ? row : null;
         }, "repair candidate awaiting approval", ct);
         await viewer.ObserveAsync("ApprovalOpened", "approve-patch", ct);
-        await using (var session = host.Services.GetRequiredService<DurableRecordStore>().QuerySession())
         {
             var key = WorkflowRunDocument.Key(patch.Run);
-            var emissions = await session.ListAllAsync<WorkflowEmissionReceipt>(ct);
+            var emissions = await AssuranceCaseStore.ListEmissionsAsync(host.DataSource, AssuranceHostDefinition.DocumentSchema, ct);
             Require(!emissions.Any(item => item.Completion.RunId == key),
                 "Spend approval must park at the apply gate before emitting a terminal message.");
         }
@@ -118,15 +117,13 @@ internal static partial class AssuranceVerification
     private static async Task<(T Message, WorkflowEmissionReceipt Receipt)> ReadDeliveryAsync<T>(AssuranceHost host,
         WorkflowRunIdentity run, string schema, CancellationToken ct) where T : class, IWorkflowTerminalMessage
     {
-        var documents = host.Services.GetRequiredService<DurableRecordStore>();
         var runId = WorkflowRunDocument.Key(run);
-        var update = await WaitForAsync(async () =>
-        {
-            await using var read = documents.QuerySession();
-            return (await read.ListAllAsync<AssuranceCaseUpdate>(ct)).SingleOrDefault(row => row.RunId == runId);
-        }, schema, ct);
-        await using var session = documents.QuerySession();
-        var receipt = (await session.ListAllAsync<WorkflowEmissionReceipt>(ct)).Single(row => row.Completion.RunId == runId);
+        var update = await WaitForAsync(
+            () => AssuranceCaseStore.FindCaseUpdateByRunAsync(host.DataSource, runId, ct),
+            schema,
+            ct);
+        var emissions = await AssuranceCaseStore.ListEmissionsAsync(host.DataSource, AssuranceHostDefinition.DocumentSchema, ct);
+        var receipt = emissions.Single(row => row.Completion.RunId == runId);
         var message = JsonSerializer.Deserialize<T>(receipt.Payload, AssuranceJson.Options)!;
         Require(message.EmissionId == update.Id && receipt.Id == update.Id && update.Schema == schema &&
             receipt is { MessageVersion: 1 } && receipt.Schema == schema && receipt.PayloadDigest == update.PayloadDigest &&
@@ -135,7 +132,7 @@ internal static partial class AssuranceVerification
             receipt.Completion.Workflow == run.Workflow && receipt.Completion.GraphDigest == host.Service.Digest &&
             receipt.Completion.ActivationId == host.Services.GetRequiredService<WorkflowActivationCatalog>().Current.Manifest.Identity,
             "The case handler and emitting coordinator must agree on the immutable terminal occurrence.");
-        var intent = await session.LoadAsync<PatchPublicationIntent>(receipt.Id, ct);
+        var intent = await AssuranceCaseStore.LoadPublicationIntentAsync(host.DataSource, receipt.Id, ct);
         Require(message is PatchAuthorized patch
             ? intent == new PatchPublicationIntent(receipt.Id, patch.Snapshot, patch.Candidate, patch.Decision)
             : intent is null, "Only an authorized candidate may create a patch publication intent.");

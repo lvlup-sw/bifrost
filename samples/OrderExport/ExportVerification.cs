@@ -85,7 +85,7 @@ internal static partial class ExportVerification
             await using var scope = host.Services.CreateAsyncScope();
             var services = scope.ServiceProvider;
             var runtime = new ExportRuntime(
-                new WorkflowHistoryReader(services.GetRequiredService<DurableRecordStore>()),
+                new WorkflowHistoryReader(services.GetRequiredService<VisitAndResultStore>()),
                 services.GetRequiredService<DurableDispatcher>(), pool);
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
             var runner = services.GetRequiredService<LocalExportWorker>();

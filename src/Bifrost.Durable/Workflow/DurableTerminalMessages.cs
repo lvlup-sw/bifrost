@@ -127,7 +127,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
             this,
             outboxEmitter,
             DurableWorkflowRegistration.DataSource(services),
-            SqlDeliveryAndEmissionStore.SchemaOf(services.GetRequiredService<DurableRecordStore>()),
+            SqlDeliveryAndEmissionStore.SchemaOf(services.GetRequiredService<VisitAndResultStore>()),
             services.GetService<TimeProvider>() ?? TimeProvider.System,
             (services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance).CreateLogger<TerminalMessageRelay>()));
     }
@@ -150,21 +150,6 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         {
             _ = this.Resolve(activation, emission);
         }
-    }
-
-    internal async Task StageAsync(WorkflowTransactionContext context, WorkflowActivation activation, IContinuationBindings bindings, TerminalEmission emission,
-        WorkflowTerminalArrival arrival, CancellationToken cancellationToken)
-    {
-        var (codec, receipt) = this.ProjectEmission(activation, bindings, emission, arrival);
-        await SqlDeliveryAndEmissionStore.InsertEmissionAsync(context, receipt, cancellationToken);
-        if (context.RecordHistory)
-        {
-            var at = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
-            context.Record(arrival.Run.Run, "TerminalEmitted", arrival.End, at, receipt.Id, detail: codec.Schema);
-        }
-
-        await context.ObserveWriteAsync("terminal-receipt", cancellationToken);
-        WorkflowTransactions.RegisterPostCommitFlushHandle(context, this.Relay.WakeHandle);
     }
 
     /// <summary>
@@ -312,7 +297,7 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
             return;
         }
 
-        var documents = services.GetRequiredService<DurableRecordStore>();
+        var documents = services.GetRequiredService<VisitAndResultStore>();
         _ = await SqlDeliveryAndEmissionStore.CountEmissionsAsync(documents, cancellationToken);
         var messages = services.GetRequiredService<DurableTerminalMessages>();
         var emitter = services.GetRequiredService<ITerminalOutboxEmitter>();

@@ -429,16 +429,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settledKernelTxSnap.Revision).IsEqualTo(3);
             await Assert.That(settledKernelTxState).IsEqualTo(kernelSucceeded!.State);
 
-            var store = host.Services.GetRequiredService<DurableRecordStore>();
-            await using (var verifyQuery = store.QuerySession())
-            {
-                int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
-                await Assert.That(supervisorLaunches).IsEqualTo(0);
-                int kernelDocCount = await verifyQuery.Query<WorkflowRunDocument>()
-                    .Where(d => d.Run.Scope == kernelAccepted.Receipt.Scope || d.Run.Scope == kernelTxIdentity.Scope)
-                    .CountAsync(ct);
-                await Assert.That(kernelDocCount).IsEqualTo(0);
-            }
+            var store = host.Services.GetRequiredService<VisitAndResultStore>();
+            int supervisorLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(store, ct);
+            await Assert.That(supervisorLaunches).IsEqualTo(0);
 
             await host.StopAsync(ct);
 
@@ -483,10 +476,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(await run!.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<KernelRetryOrder>.Succeeded>();
             }
 
-            var fallbackStore = fallbackHost.Services.GetRequiredService<DurableRecordStore>();
-            await using var query = fallbackStore.QuerySession();
-            await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync(ct)).IsEqualTo(0);
-
             await Assert.That(attemptCounts.Count).IsEqualTo(6);
             foreach (var visit in attemptCounts)
             {
@@ -506,6 +495,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settledTxDoc.Revision).IsEqualTo(3);
             await Assert.That(txFinalState).IsEqualTo(kernelSucceeded.State);
 
+            var fallbackStore = fallbackHost.Services.GetRequiredService<VisitAndResultStore>();
             int fallbackLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(fallbackStore, ct);
             await Assert.That(fallbackLaunches).IsEqualTo(0)
                 .Because("caller-transaction retries run in-place on the workflow kernel while SupervisorPollingService remains dormant");
@@ -1308,14 +1298,12 @@ public sealed partial class WorkflowCoordinatorTests
         bool useWorkflowKernel,
         CancellationToken ct)
     {
-        var store = host.Services.GetRequiredService<DurableRecordStore>();
+        var store = host.Services.GetRequiredService<VisitAndResultStore>();
         int martenDocs = 0;
         await using (var query = store.QuerySession())
         {
-            martenDocs += await query.Query<WorkflowRunDocument>().CountAsync(ct);
             martenDocs += await query.Query<WorkflowVisitDocument>().CountAsync(ct);
             martenDocs += await query.Query<WorkflowResultDocument>().CountAsync(ct);
-            martenDocs += await query.Query<WorkflowRunSeedDocument>().CountAsync(ct);
         }
 
         await using var conn = await source.OpenConnectionAsync(ct);
@@ -1606,10 +1594,9 @@ public sealed partial class WorkflowCoordinatorTests
 
             int martenRunDocs = 0;
             int martenVisitDocs = 0;
-            var docStore = host.Services.GetRequiredService<DurableRecordStore>();
+            var docStore = host.Services.GetRequiredService<VisitAndResultStore>();
             await using (var query = docStore.QuerySession())
             {
-                martenRunDocs = await query.Query<WorkflowRunDocument>().CountAsync(ct);
                 martenVisitDocs = await query.Query<WorkflowVisitDocument>().CountAsync(ct);
             }
 

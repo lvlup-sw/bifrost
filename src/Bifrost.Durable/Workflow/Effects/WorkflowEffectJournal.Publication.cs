@@ -152,7 +152,7 @@ public sealed partial class WorkflowEffectJournal
     }
 
     /// <summary>A superseded generation may reconcile an authorized send. Only the active generation can authorize a new one.</summary>
-    private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, DurableRecordSession session,
+    private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, VisitAndResultSession session,
         WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
