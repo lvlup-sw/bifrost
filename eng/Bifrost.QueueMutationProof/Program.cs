@@ -13,7 +13,7 @@ internal static class Program
     private const string TestProject = "tests/Bifrost.Concurrency.Tests";
     private const string Enqueue = "ConcurrentPriorityQueue.Enqueue.cs";
     private const string Clear = "ConcurrentPriorityQueue.Collection.cs";
-    private const string Push = "if (stripe.TryLockedPush(element, priority))\n                {\n                    return true;";
+    private const string BoundedPush = "PushWithResample(handle, mask, element, priority, useLocality, initialAttemptMissed: false)";
     private sealed record Mutation(string Id, string File, string Before, string After, string Test);
     private static readonly Mutation[] Cases =
     [
@@ -21,7 +21,7 @@ internal static class Program
         new("Q2", "ConcurrentPriorityQueue.Batch.cs", "int avail = cap - current;", "int avail = cap - current + 1;", "Q2GeneratedCapacityBoundariesRejectWithoutChangeAndRefill"),
         new("Q3", "ConcurrentPriorityQueue.Inspect.cs", "if (found && CompareEffective(top, minimum) >= 0)", "if (found && CompareEffective(top, minimum) <= 0)", "Q3LawfulComparerMinimaAtQuiescence"),
         new("Q4", Enqueue, "Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);", "Interlocked.Add(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot], 0);", "Q4ReachableFaultPositionsPreserveSnapshotAndRecover"),
-        new("Q5", Enqueue, Push, Push.Replace("return true;", "stripe.TryLockedPush(element, priority);\n                    return true;", StringComparison.Ordinal), "Q5ControlledActorSchedulesHaveNoInventedEffects"),
+        new("Q5", Enqueue, BoundedPush, $"{BoundedPush} && {BoundedPush}", "Q5ControlledActorSchedulesHaveNoInventedEffects"),
         new("M", Clear, "t.LockedClear();", "continue;", "MetamorphicQuiescentRelations"),
     ];
 
