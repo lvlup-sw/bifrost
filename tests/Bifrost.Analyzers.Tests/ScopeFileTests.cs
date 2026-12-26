@@ -37,6 +37,7 @@ public sealed class ScopeFileTests
                 BfiCatalog.Bfi007,
                 BfiCatalog.Bfi008,
                 BfiCatalog.Bfi009,
+                BfiCatalog.Bfi010,
                 BfiCatalog.Bfi011,
                 BfiCatalog.Bfi012,
                 BfiCatalog.Bfi015,
@@ -134,7 +135,7 @@ public sealed class ScopeFileTests
         var problems = ExceptionFile.TryParse(File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)), out var file);
 
         await Assert.That(problems).IsEmpty();
-        await Assert.That(file!.Exceptions).IsNotEmpty();
+        await Assert.That(file!.Exceptions).IsEmpty();
     }
 
     [Test]

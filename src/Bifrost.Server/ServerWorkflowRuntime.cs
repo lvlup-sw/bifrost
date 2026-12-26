@@ -36,6 +36,10 @@ namespace Bifrost.Server;
 /// driving standalone jobs and multi-step workflows over <see cref="PostgresWorkDispatcher"/>,
 /// <see cref="HttpStepExecutor"/>, and <see cref="HttpRemoteContinuationBindings"/>.
 /// </summary>
+[Bifrost.Conventions.WorkflowVerb(
+    "recover-in-flight",
+    RequiredMember = nameof(RecoverInFlightWorkflowsAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
 public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";

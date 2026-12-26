@@ -7,7 +7,11 @@
         "Bifrost.Durable.EntityFrameworkCore",
         "Bifrost.Durable.Wolverine",
         "Bifrost.Durable.RabbitMQ",
-        "Bifrost.Quartz"
+        "Bifrost.Quartz",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool"
       ],
       "restrictions": [
         {
@@ -95,7 +99,15 @@
             "Bifrost.Quartz.PortableScheduleHandoverSnapshotReader",
             "Bifrost.Quartz.PostgresQuartzRecoveryFence",
             "Bifrost.Quartz.QuartzStorageMigration",
-            "Bifrost.Quartz.QuartzWakeRegistration"
+            "Bifrost.Quartz.QuartzWakeRegistration",
+            "Bifrost.Agents.AgentFramework.PostgresDurableAgentSessionStore",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider",
+            "Bifrost.Schema.LegacySchemaRename",
+            "Bifrost.Schema.LegacyStoreData",
+            "Bifrost.Schema.SchemaMigrator",
+            "Bifrost.Schema.Tool.LegacyApprovalDrain",
+            "Bifrost.Schema.Tool.LegacyDependencyDrain",
+            "Bifrost.Schema.Tool.Program"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -564,7 +576,22 @@
               "bifrost_recovery_control.quartz_login"
             ],
             "Bifrost.Quartz.QuartzStorageMigration": [],
-            "Bifrost.Quartz.QuartzWakeRegistration": []
+            "Bifrost.Quartz.QuartzWakeRegistration": [],
+            "Bifrost.Agents.AgentFramework.PostgresDurableAgentSessionStore": [
+              "bifrost_effects.agent_session"
+            ],
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider": [],
+            "Bifrost.Schema.LegacySchemaRename": [
+              "bifrost_server.workflow"
+            ],
+            "Bifrost.Schema.LegacyStoreData": [],
+            "Bifrost.Schema.SchemaMigrator": [],
+            "Bifrost.Schema.Tool.LegacyApprovalDrain": [
+              "bifrost_durable.workflow_intent",
+              "bifrost_durable.workflow_outcome"
+            ],
+            "Bifrost.Schema.Tool.LegacyDependencyDrain": [],
+            "Bifrost.Schema.Tool.Program": []
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
         }
@@ -735,7 +762,11 @@
         "Bifrost.Durable.Redis",
         "Bifrost.WorkerRunner.Hosting",
         "Bifrost.WorkerRunner.Docker",
-        "Bifrost.Caching.Fusion"
+        "Bifrost.Caching.Fusion",
+        "Bifrost.Agents.AgentFramework.Npgsql",
+        "Bifrost.Ontology.Npgsql",
+        "Bifrost.Schema",
+        "Bifrost.Schema.Tool"
       ],
       "owners": [
         "Bifrost.Execution.LocalBatchProducer`2",
@@ -779,7 +810,17 @@
       "entryPoint": "TrackedLoopOwner.StartLoop / BatchDrainRunner.ForEachIsolatedAsync"
     },
     "BFI010": {
-      "projects": []
+      "projects": [
+        "Bifrost",
+        "Bifrost.Durable",
+        "Bifrost.Server",
+        "Bifrost.Durable.Redis",
+        "Bifrost.Quartz",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Durable.EntityFrameworkCore"
+      ],
+      "entryPoint": "[ProviderCapability] / [WorkflowVerb] with RequiredMember and TestBinding"
     },
     "BFI011": {
       "projects": [

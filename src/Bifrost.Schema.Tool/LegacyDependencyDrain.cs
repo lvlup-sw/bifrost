@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text;
 using Npgsql;
 
+namespace Bifrost.Schema.Tool;
+
 internal static class LegacyDependencyDrain
 {
     internal static async Task<object> VerifyAsync(NpgsqlConnection connection, string schema, string key,

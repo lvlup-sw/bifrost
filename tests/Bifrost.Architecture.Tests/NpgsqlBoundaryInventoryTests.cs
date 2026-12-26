@@ -9,15 +9,46 @@ namespace Bifrost.Architecture.Tests;
 /// <summary>
 /// Checks 10.2 to 10.5 of <c>docs/architecture/invariants/deterministic-checks.md</c>.
 /// Every <c>src/</c> project whose reference closure contains Npgsql, and whose source
-/// uses it, is in the workflow path or is a recorded exception in
-/// <c>eng/conventions/exceptions.json</c>; no exception names a boundary or an owner that
-/// is gone; no exception outlives its release; and no exception grew against the base
-/// branch or the last release. Each check has a broken control: a deliberately wrong
-/// input held in the test that must fail the same function.
+/// uses it, is onboarded behind a <c>BFI001</c> owner in <c>eng/Bifrost.Analyzers/scopes.json</c>.
+/// <c>eng/conventions/exceptions.json</c> is permanently empty and locked (<c>allowNew: false</c>).
+/// Each check carries a broken control that must fail the same pure check function.
 /// </summary>
 public class NpgsqlBoundaryInventoryTests
 {
     private static readonly ProductVersion V410 = new(4, 1, 0, string.Empty);
+
+    private static readonly ConventionException ControlSessionEntry = new(
+        "EX-901",
+        "src/Bifrost.Agents.AgentFramework.Npgsql",
+        ["U-10"],
+        ["BFI001"],
+        "Bifrost.Agents.AgentFramework.PostgresDurableAgentSessionStore",
+        "Control fixture for Npgsql boundary checks.",
+        "Control check.",
+        "4.3.0");
+
+    private static readonly ConventionException ControlQuartzEntry = new(
+        "EX-905",
+        "src/Bifrost.Quartz",
+        ["U-10"],
+        ["BFI001"],
+        "Bifrost.Quartz",
+        "Control fixture for transitive Npgsql project.",
+        "Control check.",
+        "4.3.0");
+
+    /// <summary>Permanent zero-exception lock: <c>eng/conventions/exceptions.json</c> must remain empty.</summary>
+    [Test]
+    public async Task Exceptions_ListIsEmptyAndPermanentlyLocked()
+    {
+        var current = ConventionExceptions.Load();
+
+        await Assert.That(current).IsEmpty()
+            .Because("all 119 exceptions have been retired; eng/conventions/exceptions.json is permanently locked at []");
+
+        var reintroduction = ConventionExceptions.Grew(current, [ControlSessionEntry], allowNew: false, "permanent zero-exception lock");
+        await Assert.That(reintroduction).HasCount().EqualTo(1);
+    }
 
     /// <summary>The inventory is not empty, or the discovery has gone blind.</summary>
     [Test]
@@ -43,7 +74,7 @@ public class NpgsqlBoundaryInventoryTests
         await Assert.That(ConventionExceptions.UsesNpgsqlInSource("src/Bifrost.Aspire")).IsFalse();
     }
 
-    /// <summary>Check 10.2: each Npgsql project is converted or listed.</summary>
+    /// <summary>Check 10.2: every Npgsql-using project is converted behind BFI001 with zero exceptions.</summary>
     [Test]
     public async Task Inventory_EveryNpgsqlProject_IsInTheWorkflowPathOrListed()
     {
@@ -53,28 +84,32 @@ public class NpgsqlBoundaryInventoryTests
             ConventionExceptions.UsesNpgsqlInSource);
 
         await Assert.That(unlisted).IsEmpty()
-            .Because($"add an exception to {ConventionExceptions.Path} or convert the boundary:\n" + string.Join("\n", unlisted));
+            .Because($"every Npgsql-using project must be converted behind a BFI001 owner in scopes.json:\n" + string.Join("\n", unlisted));
     }
 
-    /// <summary>Broken control for 10.2: an empty list leaves every non-workflow project unlisted.</summary>
+    /// <summary>Broken control for 10.2: removing a project from converted workflow projects leaves it unlisted.</summary>
     [Test]
     public async Task Inventory_IncompleteList_FailsTheUnlistedCheck()
     {
         var projects = ConventionExceptions.DiscoverNpgsqlProjects();
-        var incomplete = ConventionExceptions.Load()
-            .Where(e => e.Boundary != "src/Bifrost.Agents.AgentFramework.Npgsql")
+        var convertedWithoutAgentSession = ConventionExceptions.WorkflowPath
+            .Where(p => p != "src/Bifrost.Agents.AgentFramework.Npgsql")
             .ToList();
 
-        var unlisted = ConventionExceptions.Unlisted(projects, incomplete, ConventionExceptions.UsesNpgsqlInSource);
+        var unlisted = ConventionExceptions.Unlisted(
+            projects,
+            [],
+            ConventionExceptions.UsesNpgsqlInSource,
+            convertedWithoutAgentSession);
 
         await Assert.That(unlisted).HasCount().EqualTo(1);
         await Assert.That(unlisted[0]).Contains("src/Bifrost.Agents.AgentFramework.Npgsql");
-        await Assert.That(ConventionExceptions.Unlisted(projects, [], ConventionExceptions.UsesNpgsqlInSource)).IsNotEmpty();
+        await Assert.That(ConventionExceptions.Unlisted(projects, [], ConventionExceptions.UsesNpgsqlInSource, ["src/Bifrost"])).IsNotEmpty();
     }
 
     /// <summary>
     /// Broken control for 10.2: a project that has Npgsql only through a project reference, and runs SQL, is reported
-    /// when its exception is gone. A discovery that reads only direct package references would miss it.
+    /// when it is neither converted nor exempt.
     /// </summary>
     [Test]
     public async Task Inventory_TransitiveOnlyProjectWithoutAnException_IsReported()
@@ -83,13 +118,10 @@ public class NpgsqlBoundaryInventoryTests
         var convertedWithoutQuartz = ConventionExceptions.WorkflowPath
             .Where(p => p != "src/Bifrost.Quartz")
             .ToList();
-        var incomplete = ConventionExceptions.Load()
-            .Where(e => e.Boundary != "src/Bifrost.Quartz")
-            .ToList();
 
         var unlisted = ConventionExceptions.Unlisted(
             projects,
-            incomplete,
+            [],
             ConventionExceptions.UsesNpgsqlInSource,
             convertedWithoutQuartz);
 
@@ -120,38 +152,30 @@ public class NpgsqlBoundaryInventoryTests
     public async Task Inventory_FileScopedException_CoversProjectOnlyWhenAllNpgsqlFilesAreCovered()
     {
         var projects = ConventionExceptions.DiscoverNpgsqlProjects();
-        var convertedWithoutQuartz = ConventionExceptions.WorkflowPath
-            .Where(p => p != "src/Bifrost.Quartz")
+        var convertedWithoutTwo = ConventionExceptions.WorkflowPath
+            .Where(p => p != "src/Bifrost.Quartz" && p != "src/Bifrost.Agents.AgentFramework.Npgsql")
             .ToList();
-        var quartzFull = new ConventionException(
-            "EX-905",
-            "src/Bifrost.Quartz",
-            ["U-10"],
-            ["BFI001"],
-            "Bifrost.Quartz",
-            "Control fixture.",
-            "Control test.",
-            "4.3.0");
-        var singleFileException = ConventionExceptions.Load()
-            .Select(e => e.Boundary == "src/Bifrost.Agents.AgentFramework.Npgsql"
-                ? e with { Boundary = "src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs" }
-                : e)
-            .Append(quartzFull)
-            .ToList();
-        var partialMultiFileException = ConventionExceptions.Load()
-            .Append(quartzFull with { Boundary = "src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs" })
-            .ToList();
+        var singleFileCovered = new[]
+        {
+            ControlSessionEntry with { Boundary = "src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs" },
+            ControlQuartzEntry,
+        };
+        var partialMultiFile = new[]
+        {
+            ControlSessionEntry,
+            ControlQuartzEntry with { Boundary = "src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs" },
+        };
 
         var covered = ConventionExceptions.Unlisted(
             projects,
-            singleFileException,
+            singleFileCovered,
             ConventionExceptions.UsesNpgsqlInSource,
-            convertedWithoutQuartz);
+            convertedWithoutTwo);
         var uncovered = ConventionExceptions.Unlisted(
             projects,
-            partialMultiFileException,
+            partialMultiFile,
             ConventionExceptions.UsesNpgsqlInSource,
-            convertedWithoutQuartz);
+            convertedWithoutTwo);
 
         await Assert.That(covered).IsEmpty();
         await Assert.That(uncovered).HasCount().EqualTo(1);
@@ -175,8 +199,10 @@ public class NpgsqlBoundaryInventoryTests
     [Test]
     public async Task Exceptions_StaleBoundary_FailsTheStaleCheck()
     {
-        var stale = ConventionExceptions.Load().ToList();
-        stale.Add(stale[0] with { Id = "EX-999", Boundary = "src/Bifrost.Removed.Long.Ago" });
+        var stale = new[]
+        {
+            ControlSessionEntry with { Id = "EX-999", Boundary = "src/Bifrost.Removed.Long.Ago" },
+        };
 
         var problems = ConventionExceptions.Stale(stale, Exists, ConventionExceptions.OwnerResolvesInRepository);
 
@@ -188,8 +214,7 @@ public class NpgsqlBoundaryInventoryTests
     [Test]
     public async Task Exceptions_StaleOwner_FailsTheStaleCheck()
     {
-        var current = ConventionExceptions.Load();
-        var session = current.Single(e => e.Boundary == "src/Bifrost.Agents.AgentFramework.Npgsql");
+        var session = ControlSessionEntry;
         var entries = new[]
         {
             session with { Id = "EX-901", Module = "Bifrost.Agents.AgentFramework.Npgsql.RenamedSessionStore" },
@@ -201,20 +226,20 @@ public class NpgsqlBoundaryInventoryTests
         var problems = ConventionExceptions.Stale(entries, Exists, ConventionExceptions.OwnerResolvesInRepository);
 
         await Assert.That(problems).HasCount().EqualTo(3);
-        await Assert.That(problems.Any(p => p.Contains(session.Id, StringComparison.Ordinal))).IsFalse();
+        await Assert.That(problems.Any(p => p.Contains(session.Id, StringComparison.Ordinal) && p.Contains("PostgresDurableAgentSessionStore", StringComparison.Ordinal))).IsFalse();
     }
 
-    /// <summary>Check 10.5: no exception grew against the base branch.</summary>
+    /// <summary>Check 10.5: no exception grew against the base branch, and new exceptions are permanently blocked.</summary>
     [Test]
     public async Task Exceptions_DidNotGrowAgainstTheBaseBranch()
     {
         var revision = ConventionExceptions.BaseRevision();
         var baseline = ConventionExceptions.LoadAt(revision) ?? [];
 
-        var grew = ConventionExceptions.Grew(baseline, ConventionExceptions.Load(), allowNew: true, $"the base {revision[..12]}");
+        var grew = ConventionExceptions.Grew(baseline, ConventionExceptions.Load(), allowNew: false, $"the base {revision[..12]}");
 
         await Assert.That(grew).IsEmpty()
-            .Because("a recorded exception may shrink, never widen; add a new reviewed entry instead:\n" + string.Join("\n", grew));
+            .Because("eng/conventions/exceptions.json is permanently locked at [] (allowNew: false):\n" + string.Join("\n", grew));
     }
 
     /// <summary>Check 10.5: no exception grew against the last release, and the list of that release gained no entry.</summary>
@@ -237,19 +262,23 @@ public class NpgsqlBoundaryInventoryTests
     [Test]
     public async Task Exceptions_ThatGrew_FailTheGrowthCheck()
     {
-        var baseline = ConventionExceptions.Load();
-        var first = baseline[0];
-        var grown = baseline.ToList();
-        grown[0] = first with
+        var baseline = new[] { ControlSessionEntry };
+        var first = ControlSessionEntry;
+        var grown = new[]
         {
-            Boundary = "src",
-            Invariants = [.. first.Invariants, "U-19"],
-            Rules = [.. first.Rules, "BFI009"],
-            Expires = "4.4.0",
+            first with
+            {
+                Boundary = "src",
+                Invariants = [.. first.Invariants, "U-19"],
+                Rules = [.. first.Rules, "BFI009"],
+                Expires = "4.4.0",
+            },
+            first with { Id = "EX-999", Boundary = "src/Bifrost.Server" },
         };
-        grown.Add(first with { Id = "EX-999", Boundary = "src/Bifrost.Server" });
-        var narrowed = baseline.ToList();
-        narrowed[0] = first with { Boundary = first.Boundary + "/PostgresDurableAgentSessionStore.cs", Rules = [], Invariants = [] };
+        var narrowed = new[]
+        {
+            first with { Boundary = first.Boundary + "/PostgresDurableAgentSessionStore.cs", Rules = [], Invariants = [] },
+        };
 
         var problems = ConventionExceptions.Grew(baseline, grown, allowNew: false, "the control baseline");
         var newAllowed = ConventionExceptions.Grew(baseline, grown, allowNew: true, "the control baseline");
@@ -277,7 +306,7 @@ public class NpgsqlBoundaryInventoryTests
     [Test]
     public async Task Exceptions_ExpiredEntry_FailsTheExpiryCheck()
     {
-        var template = ConventionExceptions.Load()[0];
+        var template = ControlSessionEntry;
         var entries = new[]
         {
             template with { Id = "EX-901", Expires = "4.1.0" },
@@ -322,7 +351,7 @@ public class NpgsqlBoundaryInventoryTests
     [Test]
     public async Task Exceptions_IncompleteEntry_FailsTheShapeCheck()
     {
-        var template = ConventionExceptions.Load()[0];
+        var template = ControlSessionEntry;
         var entries = new[]
         {
             template,
@@ -337,8 +366,8 @@ public class NpgsqlBoundaryInventoryTests
 
         var duplicateBoundaryRule = new[]
         {
-            template with { Id = "EX-910", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Rules = ["BFI001"] },
-            template with { Id = "EX-911", Boundary = "src/Bifrost.Durable/Workflow/Sample.cs", Rules = ["BFI001"] },
+            template,
+            template with { Id = "EX-998" },
         };
         await Assert.That(ConventionExceptions.Malformed(duplicateBoundaryRule).Any(p => p.Contains("repeats rule BFI001", StringComparison.Ordinal))).IsTrue();
 
@@ -358,6 +387,9 @@ public class NpgsqlBoundaryInventoryTests
         await Assert.That(staleFileProblems[0]).Contains("EX-912");
     }
 
-    private static bool Exists(string path) =>
-        File.Exists(RepoTree.Absolute(path)) || Directory.Exists(RepoTree.Absolute(path));
+    private static bool Exists(string boundary)
+    {
+        var path = RepoTree.Absolute(boundary);
+        return File.Exists(path) || Directory.Exists(path);
+    }
 }

@@ -7,6 +7,10 @@ using Npgsql;
 namespace Bifrost.Durable.EntityFrameworkCore;
 
 /// <summary>Runs application writes and durable submissions on a single trusted tenant data source.</summary>
+[Bifrost.Conventions.ProviderCapability(
+    "efcore-transactional-producer",
+    RequiredMember = nameof(InstallAsync),
+    TestBinding = "Bifrost.Durable.Tests.ProducerTests")]
 public sealed partial class ProducerStore
 {
     private static readonly ConcurrentDictionary<string, byte> AmbientScopes = new(StringComparer.Ordinal);

@@ -28,6 +28,10 @@ namespace Bifrost.Durable.Wolverine;
 /// The terminal relay of <c>LevelUp.Bifrost.Durable</c> calls it after the commit of the transition, in the transaction that
 /// marks the receipt as sent. Each envelope carries the emission id as its <see cref="Envelope.DeduplicationId"/>.
 /// </remarks>
+[Bifrost.Conventions.ProviderCapability(
+    "terminal-outbox",
+    RequiredMember = nameof(ValidateRoute),
+    TestBinding = "Bifrost.Durable.Wolverine.Tests.WolverineDurableMessagingTests")]
 public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
 {
     private readonly IWolverineRuntime runtime;
