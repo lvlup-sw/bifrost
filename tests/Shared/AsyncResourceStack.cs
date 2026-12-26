@@ -92,11 +92,9 @@ internal sealed class AsyncResourceStack : IAsyncDisposable
             }
             catch (InvalidOperationException)
             {
-                // Process already exited before Kill was invoked.
             }
             catch (OperationCanceledException)
             {
-                // Exit wait timed out after SIGKILL; dispose handle regardless.
             }
             finally
             {

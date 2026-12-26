@@ -389,7 +389,7 @@ internal sealed class PostgresWorkflowInspectionSource(
             DurableApprovalOutcome.Approved => "Approved",
             DurableApprovalOutcome.Rejected => "Rejected",
             DurableApprovalOutcome.TimedOut => "TimedOut",
-            _ => "Pending",
+            _ => throw new ArgumentOutOfRangeException(nameof(doc), doc.Outcome, "Unknown durable approval outcome."),
         };
 
         return new WorkflowInspectedApproval(

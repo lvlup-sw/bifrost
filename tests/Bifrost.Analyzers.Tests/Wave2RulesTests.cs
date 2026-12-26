@@ -176,7 +176,6 @@ public sealed class Wave2RulesTests
         var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        // BadDetached fires both Task.Run + _ = <Task> (2), BadBlocking (1), BadBlockingResult (1), BadEventHandler (1), BadDiscardCatch (1) = 6.
         await Assert.That(result.Ids).IsEquivalentTo([
             BfiCatalog.Bfi008,
             BfiCatalog.Bfi008,
@@ -237,7 +236,6 @@ public sealed class Wave2RulesTests
         var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        // Missing member + missing TestBinding = 2 diagnostics on BadProvider.
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi010, BfiCatalog.Bfi010]);
     }
 
@@ -377,7 +375,6 @@ public sealed class Wave2RulesTests
         var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        // Defaulted parameter + optional init + unannotated outcome = 3.
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi015, BfiCatalog.Bfi015, BfiCatalog.Bfi015]);
     }
 
@@ -473,7 +470,6 @@ public sealed class Wave2RulesTests
         var result = await AnalyzerHarness.RunAsync(source, scope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        // volatile bool wakePending + split TryRemove + unordered First = 3.
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi018, BfiCatalog.Bfi018, BfiCatalog.Bfi018]);
     }
 }

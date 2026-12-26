@@ -200,7 +200,7 @@ internal static class CrossDomainRelayAndEpochRouting
             });
         }
 
-        group.MapPost("/domains/invocations", async (HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/domains/invocations", async (HttpContext http, CancellationToken ct) =>
         {
             (CrossDomainInvocationHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
             if (bodyFailure is not null)
@@ -310,7 +310,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Ok(payload);
         });
 
-        group.MapPost("/domains/replies", async (HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/domains/replies", async (HttpContext http, CancellationToken ct) =>
         {
             (CrossDomainReplyHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
             if (bodyFailure is not null)
@@ -353,7 +353,7 @@ internal static class CrossDomainRelayAndEpochRouting
             };
         });
 
-        group.MapPost("/escrow/borrow", async (HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/escrow/borrow", async (HttpContext http, CancellationToken ct) =>
         {
             (EscrowBorrowHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowBorrowHttpRequest>(http.Request, ct);
             if (bodyFailure is not null)
@@ -401,7 +401,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Ok(payload);
         });
 
-        group.MapPost("/escrow/credit", async (HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/escrow/credit", async (HttpContext http, CancellationToken ct) =>
         {
             (EscrowCreditHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<EscrowCreditHttpRequest>(http.Request, ct);
             if (bodyFailure is not null)
@@ -447,7 +447,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Ok(payload);
         });
 
-        group.MapPost("/escrow/resize", async (HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/escrow/resize", async (HttpContext http, CancellationToken ct) =>
         {
             if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
             {
@@ -482,7 +482,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
         });
 
-        group.MapGet("/escrow/audit/{pool}", async (string pool, HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedGet("/escrow/audit/{pool}", async (string pool, HttpContext http, CancellationToken ct) =>
         {
             if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
             {
@@ -506,7 +506,7 @@ internal static class CrossDomainRelayAndEpochRouting
             });
         });
 
-        group.MapGet("/buckets/{bucketId}/directory", async (string bucketId, HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedGet("/buckets/{bucketId}/directory", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
             if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
             {
@@ -526,7 +526,7 @@ internal static class CrossDomainRelayAndEpochRouting
             return Results.Ok(entry);
         });
 
-        group.MapPost("/buckets/{bucketId}/move", async (string bucketId, HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/buckets/{bucketId}/move", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
             if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
             {
@@ -562,7 +562,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Json(new { error = "bucket_move_rejected", current = updated }, statusCode: StatusCodes.Status409Conflict);
         });
 
-        group.MapPost("/buckets/{bucketId}/recover", async (string bucketId, HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/buckets/{bucketId}/recover", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
             if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
             {
@@ -603,7 +603,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Json(result, statusCode: StatusCodes.Status409Conflict);
         });
 
-        group.MapPost("/buckets/{bucketId}/reconcile", async (string bucketId, HttpContext http, CancellationToken ct) =>
+        group.MapPeerAuthenticatedPost("/buckets/{bucketId}/reconcile", async (string bucketId, HttpContext http, CancellationToken ct) =>
         {
             if (await AuthorizeR14OperatorRouteAsync(http, options) is { } authFailure)
             {
@@ -679,23 +679,11 @@ internal static class CrossDomainRelayAndEpochRouting
     private static async ValueTask<(T? Body, IResult? Failure)> TryReadJsonBodyAsync<T>(HttpRequest request, CancellationToken ct)
         where T : class
     {
-        try
-        {
-            T? parsed = await request.ReadFromJsonAsync<T>(cancellationToken: ct);
-            return parsed is null ? (null, Results.BadRequest()) : (parsed, null);
-        }
-        catch (JsonException)
-        {
-            return (null, Results.BadRequest());
-        }
-        catch (BadHttpRequestException badReq)
-        {
-            return (
-                null,
-                badReq.StatusCode == StatusCodes.Status400BadRequest
-                    ? Results.BadRequest()
-                    : Results.StatusCode(badReq.StatusCode));
-        }
+        var read = await BoundedIngress.ReadAsync<T>(request, cancellationToken: ct);
+        return read.Match<(T?, IResult?)>(
+            accepted => (accepted.Value, null),
+            _ => (null, Results.BadRequest()),
+            _ => (null, Results.StatusCode(StatusCodes.Status413PayloadTooLarge)));
     }
 
     private static bool TryDecodeBase64(string? encoded, out byte[] bytes)
@@ -922,7 +910,7 @@ internal static class CrossDomainRelayAndEpochRouting
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(workflowDataSource);
 
-        endpoints.MapPost(InvocationsRoute, async (HttpContext http, CancellationToken ct) =>
+        endpoints.MapPeerAuthenticatedPost(InvocationsRoute, async (HttpContext http, CancellationToken ct) =>
         {
             (CrossDomainInvocationHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainInvocationHttpRequest>(http.Request, ct);
             if (bodyFailure is not null)
@@ -981,7 +969,7 @@ internal static class CrossDomainRelayAndEpochRouting
                 : Results.Ok(payload);
         });
 
-        endpoints.MapPost(RepliesRoute, async (HttpContext http, CancellationToken ct) =>
+        endpoints.MapPeerAuthenticatedPost(RepliesRoute, async (HttpContext http, CancellationToken ct) =>
         {
             (CrossDomainReplyHttpRequest? req, IResult? bodyFailure) = await TryReadJsonBodyAsync<CrossDomainReplyHttpRequest>(http.Request, ct);
             if (bodyFailure is not null)
@@ -1567,12 +1555,7 @@ internal sealed class CrossDomainHttpRelayClient : IDisposable
             {
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attemptCts.CancelAfter(PerAttemptTimeout);
-                using var request = new HttpRequestMessage(HttpMethod.Post, uri)
-                {
-                    Version = HttpVersion.Version20,
-                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                    Content = JsonContent.Create(payload),
-                };
+                using var request = Http2RelayClient.CreateRequest(HttpMethod.Post, uri, JsonContent.Create(payload));
 
                 using HttpResponseMessage response = await this.httpClient.SendAsync(request, attemptCts.Token);
                 if ((int)response.StatusCode >= 500 && attempt < limit)

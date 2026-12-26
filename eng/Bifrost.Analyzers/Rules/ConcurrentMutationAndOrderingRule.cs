@@ -107,7 +107,6 @@ internal static class ConcurrentMutationAndOrderingRule
 
         var target = invocation.TargetMethod;
 
-        // 1. Unordered .First() / .FirstOrDefault() on Dictionary / HashSet / ConcurrentDictionary.
         if ((target.Name == "First" || target.Name == "FirstOrDefault")
             && BfiSymbolCache.IsOriginal(target.ContainingType, symbols.Enumerable)
             && invocation.Arguments.Length >= 1
@@ -123,7 +122,6 @@ internal static class ConcurrentMutationAndOrderingRule
             return;
         }
 
-        // 2. Split TryGetValue + single-key TryRemove(key, out _) on the same ConcurrentDictionary in the same block.
         if (target.Name == "TryRemove"
             && BfiSymbolCache.IsOriginal(target.ContainingType, symbols.ConcurrentDictionary)
             && target.Parameters.Length == 2
@@ -148,7 +146,6 @@ internal static class ConcurrentMutationAndOrderingRule
             source = conversion.Operand;
         }
 
-        // Allow through .Values / .Keys on unordered dictionaries.
         if (source is IPropertyReferenceOperation prop
             && (prop.Property.Name == "Values" || prop.Property.Name == "Keys")
             && prop.Instance is not null)
@@ -160,7 +157,6 @@ internal static class ConcurrentMutationAndOrderingRule
             }
         }
 
-        // Allow through .Where(...) chained directly over an unordered dictionary/set without ordering.
         if (source is IInvocationOperation { TargetMethod.Name: "Where" } whereCall
             && BfiSymbolCache.IsOriginal(whereCall.TargetMethod.ContainingType, symbols.Enumerable)
             && whereCall.Arguments.Length >= 1)

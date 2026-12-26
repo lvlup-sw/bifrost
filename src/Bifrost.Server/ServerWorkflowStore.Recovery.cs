@@ -1040,6 +1040,7 @@ internal sealed partial class ServerWorkflowStore
             new(RecoveredIntentClaimKind.Claimed, admittedAt, expiresAt, recoveredAttempt);
     }
 
+    [Bifrost.Conventions.ClosedOutcome]
     internal enum UnadmittedCheckResult
     {
         Missing,

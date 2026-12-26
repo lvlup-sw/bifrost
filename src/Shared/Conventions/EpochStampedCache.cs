@@ -97,7 +97,6 @@ internal sealed class EpochStampedCache<TKey, TValue>
 
         if (!this.IsCurrent(key, sampled))
         {
-            // Value-comparing removal honors BFI018 and never removes a newer entry written concurrently.
             this.entries.TryRemove(new KeyValuePair<TKey, CacheEntry>(key, candidate));
             return false;
         }

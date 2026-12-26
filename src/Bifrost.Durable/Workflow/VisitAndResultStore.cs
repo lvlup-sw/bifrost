@@ -58,6 +58,24 @@ public sealed class VisitAndResultStore
         this.TestOverride = testOverride;
     }
 
+    internal static async ValueTask<NpgsqlTransaction> BeginReadOnlySnapshotAsync(
+        NpgsqlConnection connection,
+        CancellationToken cancellationToken)
+    {
+        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        try
+        {
+            await using var command = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
+    }
+
     internal ITestRecordOverride? TestOverride { get; }
 
     /// <summary>Gets the PostgreSQL data source.</summary>

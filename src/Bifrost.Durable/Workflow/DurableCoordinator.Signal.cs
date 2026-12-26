@@ -15,6 +15,7 @@ using Npgsql;
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>A committed terminal disposition for a durable signal wait cursor.</summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum DurableSignalOutcome
 {
     /// <summary>An external signal matching the declared name and payload schema arrived before expiration.</summary>

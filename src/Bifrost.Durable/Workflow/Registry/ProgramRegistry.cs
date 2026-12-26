@@ -128,6 +128,7 @@ internal sealed record ProgramActivation(
 }
 
 /// <summary>The outcome of <see cref="ProgramRegistry.PublishAsync"/>. A closed type: decide with <see cref="Match{T}"/> (U-19).</summary>
+[Bifrost.Conventions.ClosedOutcome]
 internal abstract class ProgramPublishOutcome
 {
     private ProgramPublishOutcome()
@@ -190,6 +191,7 @@ internal abstract class ProgramPublishOutcome
 }
 
 /// <summary>The outcome of <see cref="ProgramRegistry.ActivateAsync"/>. A closed type: decide with <see cref="Match{T}"/> (U-19).</summary>
+[Bifrost.Conventions.ClosedOutcome]
 internal abstract class ProgramActivationOutcome
 {
     private ProgramActivationOutcome()
@@ -263,6 +265,7 @@ internal abstract class ProgramActivationOutcome
 }
 
 /// <summary>The outcome of <see cref="ProgramRegistry.RetireAsync"/>. A closed type: decide with <see cref="Match{T}"/> (U-19).</summary>
+[Bifrost.Conventions.ClosedOutcome]
 internal abstract class ProgramRetireOutcome
 {
     private ProgramRetireOutcome()
@@ -306,6 +309,7 @@ internal abstract class ProgramRetireOutcome
 }
 
 /// <summary>The outcome of <see cref="ProgramRegistry.PublishAdapterAsync"/>. A closed type: decide with <see cref="Match{T}"/> (U-19).</summary>
+[Bifrost.Conventions.ClosedOutcome]
 internal abstract class SchemaAdapterPublishOutcome
 {
     private SchemaAdapterPublishOutcome()

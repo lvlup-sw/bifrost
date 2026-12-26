@@ -49,7 +49,6 @@ internal static class DetachedLaunchAndDrainRule
             }
         }
 
-        // Sync-over-async enforcement across Rings 1 and 3.
         SyncOverAsyncChecker.Register(start, symbols, BfiCatalog.DetachedLaunch, reporter);
 
         start.RegisterOperationAction(

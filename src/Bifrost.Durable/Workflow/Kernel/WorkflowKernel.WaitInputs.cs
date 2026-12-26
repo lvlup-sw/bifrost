@@ -1207,6 +1207,7 @@ internal abstract partial class WorkflowKernel
     }
 
     /// <summary>The outcome of an approval decision.</summary>
+    [Bifrost.Conventions.ClosedOutcome]
     internal enum ApprovalOutcome
     {
         /// <summary>The actor approved.</summary>

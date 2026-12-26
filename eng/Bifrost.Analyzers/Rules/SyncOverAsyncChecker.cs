@@ -134,7 +134,6 @@ internal static class SyncOverAsyncChecker
 
     private static ISymbol? UnwrapAwaitableReceiver(IOperation? instance)
     {
-        // Expects receiver.GetAwaiter().GetResult() or receiver.ConfigureAwait(false).GetAwaiter().GetResult().
         if (instance is IInvocationOperation { TargetMethod.Name: "GetAwaiter" } getAwaiter)
         {
             var awaitable = getAwaiter.Instance;
@@ -170,7 +169,6 @@ internal static class SyncOverAsyncChecker
     {
         for (var current = usage; current is not null; current = current.Parent)
         {
-            // Never cross lambda or local-function boundaries when checking syntactic dominance.
             if (current is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
             {
                 return false;

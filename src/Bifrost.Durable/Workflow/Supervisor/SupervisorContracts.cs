@@ -440,6 +440,7 @@ public interface IWorkerEffectReconciler
 }
 
 /// <summary>The authoritative next action after a supervisor poll.</summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum SupervisorDisposition
 {
     /// <summary>Observe the existing claim again.</summary>

@@ -67,8 +67,6 @@ internal sealed class MonotonicWakeSignal
             }
         }
 
-        // Full memory barrier via Interlocked.Read ensures any concurrent Publish() that raced with
-        // the drainedSequence update is observed here and forces one more drain pass.
         return Interlocked.Read(ref this.publishedSequence) == observed.Sequence;
     }
 

@@ -157,7 +157,7 @@ public sealed partial class ManagedRecoveryRuntimeGate : IRecoveryRuntimeGate
 
     /// <summary>Gets the longest time that a caller waits for a renewal: twice the drain timeout and 30 seconds.</summary>
     private TimeSpan RenewalBound =>
-        TimeSpan.FromMilliseconds(Math.Min(2 * this.options.DrainTimeout.TotalMilliseconds + 30_000, int.MaxValue));
+        this.options.DrainTimeout + this.options.DrainTimeout + TimeSpan.FromSeconds(30);
 
     /// <summary>Waits for a renewal that another caller runs, and refuses the caller when the renewal passes its bound.</summary>
     private async Task WaitRenewalAsync(Task renewal, CancellationToken cancellationToken)

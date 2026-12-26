@@ -26,7 +26,6 @@ public sealed class Wave2PrimitivesTests
         var observed = signal.Observe();
         await Assert.That(signal.HasPendingWork).IsTrue();
 
-        // Forced interleaving: producer publishes while drain is in flight.
         signal.Publish();
         await Assert.That(signal.TryCompleteDrain(observed)).IsFalse();
         await Assert.That(signal.HasPendingWork).IsTrue();
@@ -42,18 +41,15 @@ public sealed class Wave2PrimitivesTests
         var cache = new EpochStampedCache<string, string>(StringComparer.Ordinal);
         var stamp1 = cache.SampleEpoch("k1");
 
-        // Concurrent key invalidation before loader finishes publishing.
         cache.Invalidate("k1");
         await Assert.That(cache.TryPublish("k1", "stale-v1", stamp1)).IsFalse();
         await Assert.That(cache.TryGet("k1", out _)).IsFalse();
 
-        // Fresh sample publishes cleanly.
         var stamp2 = cache.SampleEpoch("k1");
         await Assert.That(cache.TryPublish("k1", "fresh-v2", stamp2)).IsTrue();
         await Assert.That(cache.TryGet("k1", out var value)).IsTrue();
         await Assert.That(value).IsEqualTo("fresh-v2");
 
-        // Concurrent global invalidation blocks in-flight write on another key.
         var stamp3 = cache.SampleEpoch("k2");
         cache.InvalidateAll();
         await Assert.That(cache.TryPublish("k2", "stale-global", stamp3)).IsFalse();
@@ -113,7 +109,6 @@ public sealed class Wave2PrimitivesTests
             counter.RecordExchange();
             var background = Task.Run(() =>
             {
-                // Independent async flow with a different scope cannot pollute run-A.
                 using var other = counter.EnterScope("bg-sweeper");
                 counter.RecordExchange();
                 latch.Release();

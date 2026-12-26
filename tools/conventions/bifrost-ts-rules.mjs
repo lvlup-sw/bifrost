@@ -191,14 +191,14 @@ export function checkSource(filePath, sourceText, ts = loadTypeScript(repoRoot))
       }
 
       if (
-        (method === "respond" || method === "end" || method === "close") &&
-        looksLikeHttp2StreamName(targetText) &&
-        !insideAny(ts, node, responderOwners)
+        ((method === "respond" && !insideAny(ts, node, responderOwners)) ||
+          ((method === "end" || method === "close") && !insideAny(ts, node, streamOwners))) &&
+        looksLikeHttp2StreamName(targetText)
       ) {
         push(
           "BFT004",
           node,
-          `Direct '${targetText}.${method}(...)' outside Http2Responder risks post-header crashes or undrained 413 streams.`,
+          `Direct '${targetText}.${method}(...)' outside Http2Responder/BoundedUtf8StreamReader risks post-header crashes or undrained 413 streams.`,
         );
       }
     }

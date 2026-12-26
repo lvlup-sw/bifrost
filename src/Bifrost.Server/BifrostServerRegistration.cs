@@ -159,15 +159,15 @@ public static class BifrostServerRegistration
         if (startup is not null || drain is not null)
         {
             bool Ready() => startup is not { Ready: false } && drain is not { IsAccepting: false };
-            root.MapGet("/health/live", () => Results.Ok());
-            root.MapGet("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
+            root.MapExplicitlyPublicHealth("/health/live", () => Results.Ok());
+            root.MapExplicitlyPublicHealth("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
             group = root.MapGroup("");
             group.AddEndpointFilter((context, next) => Ready()
                 ? next(context)
                 : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
         }
 
-        group.MapPost("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorRoute("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_start");
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
@@ -213,7 +213,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/jobs:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorRoute("/jobs:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_start_batch");
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
@@ -251,7 +251,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapGet("/jobs/{id:guid}", async (Guid id, HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorGetRoute("/jobs/{id:guid}", async (Guid id, HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.job_status");
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
@@ -266,7 +266,7 @@ public static class BifrostServerRegistration
                 : Results.Json(status, WireOptions);
         });
 
-        group.MapPost("/workflows:start-with-deadline", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorRoute("/workflows:start-with-deadline", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
             if (authFailure is not null)
@@ -331,7 +331,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorRoute("/workflows:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_start");
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
@@ -365,7 +365,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorRoute("/workflows:start-batch", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.workflow_start_batch");
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants, cachedServerOptions);
@@ -405,7 +405,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:signal-with-start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
+        group.MapOperatorRoute("/workflows:signal-with-start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.ingress.signal_with_start");
             var (tenant, authFailure) = await AuthorizeTenantAsync(http, tenants);
@@ -439,7 +439,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:signal", async (
+        group.MapOperatorRoute("/workflows:signal", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -483,7 +483,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapGet("/workflows/{workflowName}/{version:int}:query", async (
+        group.MapOperatorGetRoute("/workflows/{workflowName}/{version:int}:query", async (
             string workflowName,
             int version,
             HttpContext http,
@@ -510,7 +510,7 @@ public static class BifrostServerRegistration
                 : Results.Json(snapshot, WireOptions);
         });
 
-        group.MapGet("/workflows/{workflowName}/{version:int}:attach", async (
+        group.MapOperatorGetRoute("/workflows/{workflowName}/{version:int}:attach", async (
             string workflowName,
             int version,
             HttpContext http,
@@ -537,7 +537,7 @@ public static class BifrostServerRegistration
                 : Results.Json(snapshot, WireOptions);
         });
 
-        group.MapPost("/workflows:pause", async (
+        group.MapOperatorRoute("/workflows:pause", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -577,7 +577,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:resume", async (
+        group.MapOperatorRoute("/workflows:resume", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -625,7 +625,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:restart", async (
+        group.MapOperatorRoute("/workflows:restart", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -676,7 +676,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapPost("/workflows:migrate", async (
+        group.MapOperatorRoute("/workflows:migrate", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -715,7 +715,7 @@ public static class BifrostServerRegistration
                 ReviewRefusalResult);
         });
 
-        group.MapPost("/workflows:abandon", async (
+        group.MapOperatorRoute("/workflows:abandon", async (
             HttpContext http,
             ServerWorkflowRuntime runtime,
             IBifrostTenantContextAccessor tenants,
@@ -753,7 +753,7 @@ public static class BifrostServerRegistration
                 ReviewRefusalResult);
         });
 
-        group.MapPost("/awakeables:create", async (
+        group.MapWorkerAuthenticatedPost("/awakeables:create", async (
             HttpContext http,
             BifrostServerOptions serverOptions,
             ServerWorkflowRuntime runtime,
@@ -785,7 +785,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/awakeables:resolve", async (
+        group.MapWorkerAuthenticatedPost("/awakeables:resolve", async (
             HttpContext http,
             BifrostServerOptions serverOptions,
             ServerWorkflowRuntime runtime,
@@ -831,7 +831,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/awakeables:reject", async (
+        group.MapWorkerAuthenticatedPost("/awakeables:reject", async (
             HttpContext http,
             BifrostServerOptions serverOptions,
             ServerWorkflowRuntime runtime,
@@ -877,7 +877,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/memos:write", async (
+        group.MapWorkerAuthenticatedPost("/memos:write", async (
             HttpContext http,
             BifrostServerOptions serverOptions,
             ServerStepStore stepStore,
@@ -907,7 +907,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/operations:advance", async (
+        group.MapOperatorRoute("/operations:advance", async (
             HttpContext http, BifrostServerOptions serverOptions, ServerStepStore stepStore, CancellationToken cancellationToken) =>
         {
             using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.operation");
@@ -922,7 +922,7 @@ public static class BifrostServerRegistration
             return await stepStore.AdvanceOperationAsync(http.RequestServices, request, cancellationToken);
         });
 
-        group.MapPost("/effects:authorize", async (
+        group.MapWorkerAuthenticatedPost("/effects:authorize", async (
             HttpContext http,
             BifrostServerOptions serverOptions,
             ServerStepStore stepStore,
@@ -952,7 +952,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/effects:observe", async (
+        group.MapWorkerAuthenticatedPost("/effects:observe", async (
             HttpContext http,
             BifrostServerOptions serverOptions,
             ServerStepStore stepStore,
@@ -982,7 +982,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapPost("/deployments", async (
+        group.MapOperatorRoute("/deployments", async (
             HttpContext http,
             ServerDeploymentRegistry deployments,
             IBifrostTenantContextAccessor tenants,
@@ -1016,7 +1016,7 @@ public static class BifrostServerRegistration
             }
         });
 
-        group.MapGet("/deployments", async (
+        group.MapOperatorGetRoute("/deployments", async (
             HttpContext http,
             ServerDeploymentRegistry deployments,
             IBifrostTenantContextAccessor tenants,
@@ -1033,7 +1033,7 @@ public static class BifrostServerRegistration
             return Results.Json(list, WireOptions);
         });
 
-        group.MapGet("/deployments/{deploymentId}", async (
+        group.MapOperatorGetRoute("/deployments/{deploymentId}", async (
             string deploymentId,
             HttpContext http,
             ServerDeploymentRegistry deployments,
@@ -1051,7 +1051,7 @@ public static class BifrostServerRegistration
             return status is null ? Results.NotFound() : Results.Json(status, WireOptions);
         });
 
-        group.MapGet("/deployments/{deploymentId}/drain", async (
+        group.MapOperatorGetRoute("/deployments/{deploymentId}/drain", async (
             string deploymentId,
             HttpContext http,
             ServerDeploymentRegistry deployments,
@@ -1069,7 +1069,7 @@ public static class BifrostServerRegistration
             return status is null ? Results.NotFound() : Results.Json(status, WireOptions);
         });
 
-        group.MapPost("/deployments/{deploymentId}:drain", async (
+        group.MapOperatorRoute("/deployments/{deploymentId}:drain", async (
             string deploymentId,
             HttpContext http,
             ServerDeploymentRegistry deployments,
@@ -1107,7 +1107,7 @@ public static class BifrostServerRegistration
     /// </summary>
     private static void MapProgramRoutes(RouteGroupBuilder group)
     {
-        group.MapPost("/programs:publish", async (
+        group.MapOperatorRoute("/programs:publish", async (
             HttpContext http,
             ProgramRegistry programs,
             ServerProgramPlanner planner,
@@ -1144,7 +1144,7 @@ public static class BifrostServerRegistration
                 forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
         });
 
-        group.MapPost("/programs:activate", async (
+        group.MapOperatorRoute("/programs:activate", async (
             HttpContext http,
             ProgramRegistry programs,
             ServerProgramPlanner planner,
@@ -1211,7 +1211,7 @@ public static class BifrostServerRegistration
                 forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
         });
 
-        group.MapPost("/adapters:publish", async (
+        group.MapOperatorRoute("/adapters:publish", async (
             HttpContext http,
             ProgramRegistry programs,
             IBifrostTenantContextAccessor tenants,
@@ -1241,7 +1241,7 @@ public static class BifrostServerRegistration
                 forbidden: static () => Results.StatusCode(StatusCodes.Status403Forbidden));
         });
 
-        group.MapPost("/programs:retire", async (
+        group.MapOperatorRoute("/programs:retire", async (
             HttpContext http,
             ProgramRegistry programs,
             ServerProgramPlanner planner,
@@ -1325,7 +1325,7 @@ public static class BifrostServerRegistration
     /// </summary>
     private static void MapApprovalRoute(RouteGroupBuilder group)
     {
-        group.MapPost("/approvals/{approvalId:guid}/decisions", async (
+        group.MapOperatorRoute("/approvals/{approvalId:guid}/decisions", async (
             Guid approvalId,
             HttpContext http,
             ServerWorkflowRuntime runtime,
@@ -1584,11 +1584,7 @@ public static class BifrostServerRegistration
                 handler = new SocketsHttpHandler { AllowAutoRedirect = false, EnableMultipleHttp2Connections = true };
             }
 
-            var client = new HttpClient(handler, disposeHandler: true)
-            {
-                DefaultRequestVersion = HttpVersion.Version20,
-                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            };
+            var client = Http2RelayClient.CreateClient(handler, disposeHandler: true);
             return new CrossDomainHttpRelayClient(
                 client,
                 ownsClient: true,
@@ -2020,12 +2016,7 @@ public static class BifrostServerRegistration
             handler = new HandlerAddressGuardHandler(handler, allowlist);
         }
 
-        return new HttpClient(handler, disposeHandler: true)
-        {
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        return Http2RelayClient.CreateClient(handler, disposeHandler: true, timeout: Timeout.InfiniteTimeSpan);
     }
 
     private static string NormalizeConnectionString(string connectionString)

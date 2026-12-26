@@ -21,7 +21,7 @@ public static class RuntimeCalendarEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(bindings);
-        return endpoints.MapPost("/bifrost/calendars", async (HttpContext context) =>
+        return endpoints.MapOperatorRoute("/bifrost/calendars", async (HttpContext context) =>
         {
             if (context.User.Identity?.IsAuthenticated != true)
             {

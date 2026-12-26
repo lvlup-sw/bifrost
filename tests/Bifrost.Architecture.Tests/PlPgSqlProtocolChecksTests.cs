@@ -127,7 +127,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
         await Assert.That(violations).IsEmpty()
             .Because("PG002: C# SELECT * FROM <schema>.<fn>($1..$N) arity must match Bifrost.Schema definitions:\n" + string.Join("\n", violations));
 
-        // Broken control: call a real schema function with 999 positional parameters.
         var sampleFn = defined.Keys.Order(StringComparer.Ordinal).First();
         var brokenCall = $"SELECT * FROM {sampleFn}({string.Join(", ", Enumerable.Range(1, 99).Select(i => $"${i}"))})";
         var brokenHits = CheckCallArities("BrokenCaller.cs", brokenCall, defined);
@@ -263,7 +262,6 @@ public sealed partial class PlPgSqlProtocolChecksTests
             }
 
             var args = match.Groups[2].Value.Trim();
-            // Skip interpolated or dynamic SQL expressions that do not list literal positional placeholders.
             if (args.Contains('{') || !args.Contains('$'))
             {
                 continue;

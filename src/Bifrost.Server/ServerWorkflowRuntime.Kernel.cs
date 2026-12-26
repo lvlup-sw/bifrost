@@ -265,6 +265,7 @@ public sealed partial class ServerWorkflowRuntime
     /// goes through a lane: it commits with its visit through <c>register_wait_v1</c> or <c>apply_wait_inputs_v1</c>,
     /// so this type gives a lane no wake time and no sleep ticket.
     /// </summary>
+    [Bifrost.Conventions.CanonicalTransition]
     private sealed class ServerTransition : ServerKernel.Transition
     {
         private readonly ServerWorkflowRuntime runtime;
@@ -281,19 +282,40 @@ public sealed partial class ServerWorkflowRuntime
             ServerWorkflowRuntime runtime,
             SpeculativeContinuationV1 continuation,
             ValidatedStateEnvelope validatedState,
-            ServerWorkflowRunStatus? status = null,
-            WorkflowKernel.DecisionFailure? failure = null,
-            IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords = null)
+            ServerWorkflowRunStatus status,
+            WorkflowKernel.DecisionFailure? failure,
+            IReadOnlyList<WorkflowKernel.KernelSideRecord>? sideRecords,
+            string? pool,
+            TimeSpan? sleepDelay,
+            DateTimeOffset? admissionDeadline)
         {
             this.runtime = runtime;
             this.continuation = continuation;
             this.validatedState = validatedState;
-            this.resolvedStatus = status ?? DetermineStatusFromContinuation(continuation);
+            this.resolvedStatus = status;
             this.snappedLoops = SnapshotLoopIterations(continuation.LoopIterations);
             this.Failure = failure;
             this.sideRecords = sideRecords;
-            this.SleepDelay = SleepDelayFromMs(continuation.SleepDurationMs);
+            this.Pool = pool;
+            this.SleepDelay = sleepDelay;
+            this.AdmissionDeadline = admissionDeadline;
         }
+
+        public static ServerTransition FromContinuation(
+            ServerWorkflowRuntime runtime,
+            SpeculativeContinuationV1 continuation,
+            ValidatedStateEnvelope validatedState,
+            DateTimeOffset? admissionDeadline = null) =>
+            new(
+                runtime,
+                continuation,
+                validatedState,
+                DetermineStatusFromContinuation(continuation),
+                failure: null,
+                sideRecords: null,
+                pool: null,
+                sleepDelay: SleepDelayFromMs(continuation.SleepDurationMs),
+                admissionDeadline: admissionDeadline);
 
         /// <summary>Gets the checked state of the transition.</summary>
         internal ValidatedStateEnvelope ValidatedState => this.validatedState;
@@ -302,7 +324,7 @@ public sealed partial class ServerWorkflowRuntime
         /// Gets the served pool of the next dispatch, or null for the default pool. The planner of a published program
         /// sets it from the pool that the program states for the job (DR-12).
         /// </summary>
-        internal string? Pool { get; init; }
+        internal string? Pool { get; }
 
         /// <summary>
         /// Gets or sets the served pool whose timers hold a wait that the transition enters, or null for the default
@@ -311,7 +333,7 @@ public sealed partial class ServerWorkflowRuntime
         internal string? WaitPool { get; set; }
 
         /// <summary>Gets the full sleep duration of a sleep wait, without clamping to <see cref="int.MaxValue"/> milliseconds.</summary>
-        internal TimeSpan? SleepDelay { get; init; }
+        internal TimeSpan? SleepDelay { get; }
 
         /// <summary>Gets the continuation that the transition commits.</summary>
         internal SpeculativeContinuationV1 Continuation => this.continuation;

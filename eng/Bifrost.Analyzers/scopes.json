@@ -239,6 +239,7 @@
     },
     "BFI004": {
       "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "checkDurationNarrowing": true,
       "boundaries": [
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitRegistration",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitTarget",
@@ -348,7 +349,12 @@
       "projects": []
     },
     "BFI012": {
-      "projects": []
+      "projects": ["Bifrost.Server"],
+      "owners": [
+        "Bifrost.Server.BoundedIngress",
+        "Bifrost.Server.Http2RelayClient"
+      ],
+      "entryPoint": "BoundedIngress.ReadAsync or Http2RelayClient"
     },
     "BFI013": {
       "projects": []
@@ -357,16 +363,22 @@
       "projects": []
     },
     "BFI015": {
-      "projects": []
+      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "entryPoint": "[CanonicalTransition] primary constructor or [ClosedOutcome]"
     },
     "BFI016": {
       "projects": []
     },
     "BFI017": {
-      "projects": []
+      "projects": ["Bifrost.Server"],
+      "owners": [
+        "Bifrost.Server.AuthenticatedRouteBuilders"
+      ],
+      "entryPoint": "AuthenticatedRouteBuilders (MapPeer/Worker/Operator/ExplicitlyPublicHealth)"
     },
     "BFI018": {
-      "projects": []
+      "projects": ["Bifrost", "Bifrost.Durable", "Bifrost.Server"],
+      "entryPoint": "MonotonicWakeSignal, value-comparing TryRemove, or explicit ordering"
     }
   }
 }

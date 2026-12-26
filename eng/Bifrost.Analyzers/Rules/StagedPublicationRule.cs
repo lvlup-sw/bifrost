@@ -85,7 +85,6 @@ internal static class StagedPublicationRule
             return;
         }
 
-        // Passing a committed receipt satisfies U-11 post-commit publication.
         if (receipts.Count > 0 && HasReceiptArgument(invocation, receipts))
         {
             return;

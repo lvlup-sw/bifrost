@@ -113,7 +113,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal TimeProvider Clock => clock;
 
-    internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier)?.PoolName;
+    internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Values
+        .Where(static kernel => !kernel.NeedsCarrier)
+        .MinBy(static kernel => kernel.PoolName, StringComparer.Ordinal)?.PoolName;
 
     internal static string QueuedCarrierWakeKey(string pool) => "__queued_carrier:" + pool;
 
@@ -840,7 +842,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
         if (!activeWorkflowStack.Add(workflowKey))
         {
-            var cyclePool = this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier);
+            var cyclePool = this.poolKernels.Values
+                .Where(static kernel => !kernel.NeedsCarrier)
+                .MinBy(static kernel => kernel.PoolName, StringComparer.Ordinal);
             return cyclePool is null
                 ? ineligible
                 : new KernelGraphEligibility(true, cyclePool.PoolName, cyclePool.ConfiguredPendingLimits, cyclePool.ConfiguredAllocationLimits);
@@ -1017,7 +1021,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     return new KernelGraphEligibility(true, ctrlKernel.PoolName, ctrlKernel.ConfiguredPendingLimits, ctrlKernel.ConfiguredAllocationLimits, hasCompensations, usesCarrier, hasEmittingTerminalEnd);
                 }
 
-                var firstKernel = this.poolKernels.Values.FirstOrDefault(static kernel => !kernel.NeedsCarrier);
+                var firstKernel = this.poolKernels.Values
+                    .Where(static kernel => !kernel.NeedsCarrier)
+                    .MinBy(static kernel => kernel.PoolName, StringComparer.Ordinal);
                 return firstKernel is null
                     ? ineligible
                     : new KernelGraphEligibility(true, firstKernel.PoolName, firstKernel.ConfiguredPendingLimits, firstKernel.ConfiguredAllocationLimits, hasCompensations, usesCarrier, hasEmittingTerminalEnd);
@@ -1544,7 +1550,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             poolKernel.CompleteCarrierHintObservation(hintSnapshot, intake.Waiting || intake.Steps.Count > 0);
             if (intake.EarliestLiveExpiry is { } expiry)
             {
-                poolKernel.ReclaimAtWake = true;
+                poolKernel.MarkReclaimAtWake();
                 poolKernel.ArmLocalWakeTimer(expiry, notifyPeers: false);
             }
 
@@ -1748,13 +1754,22 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     private async Task RefreshPoolTimedWakeHorizonAsync(EmbeddedPoolKernel poolKernel, CancellationToken cancellationToken)
     {
+        var reclaimToken = poolKernel.ObserveReclaimAtWake();
         var activeSnapshot = this.activeLeases.Values.Where(static entry => !entry.IsCanceled).Select(static entry => (entry.WorkId, entry.LeaseId)).ToArray();
         var horizon = await poolKernel.ReadTimedHorizonAsync(
             poolKernel.PoolName,
             [.. activeSnapshot.Select(static item => item.WorkId)],
             [.. activeSnapshot.Select(static item => item.LeaseId)],
             cancellationToken);
-        poolKernel.ReclaimAtWake = horizon.LeaseExpiresAt is not null;
+        if (horizon.LeaseExpiresAt is not null)
+        {
+            poolKernel.MarkReclaimAtWake();
+        }
+        else
+        {
+            poolKernel.TryClearReclaimAtWake(reclaimToken);
+        }
+
         DateTimeOffset? earliest = horizon switch
         {
             { DueAt: { } due, LeaseExpiresAt: { } lease } => due < lease ? due : lease,
@@ -4355,7 +4370,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         private readonly Lock wakeTimerGate = new();
         private ITimer? wakeTimer;
         private long armedWakeUtcTicks = long.MaxValue;
-        private volatile bool reclaimAtWake;
+        private readonly Bifrost.Conventions.Shared.MonotonicWakeSignal reclaimAtWakeSignal = new();
         private bool timersDisposed;
         private long carrierIntakes;
         private long carrierHintSequence = 1;
@@ -4585,11 +4600,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         /// Gets or sets a value indicating whether the last timed read of the pool saw a lease of another host. The sweep
         /// that the pool timer starts then also takes back the leases that expired (DR-15: no new poll).
         /// </summary>
-        internal bool ReclaimAtWake
-        {
-            get => this.reclaimAtWake;
-            set => this.reclaimAtWake = value;
-        }
+        internal bool ReclaimAtWake => this.reclaimAtWakeSignal.HasPendingWork;
+
+        internal Bifrost.Conventions.Shared.MonotonicWakeSignal.WakeObservation ObserveReclaimAtWake() =>
+            this.reclaimAtWakeSignal.Observe();
+
+        internal void MarkReclaimAtWake() => this.reclaimAtWakeSignal.Publish();
+
+        internal void TryClearReclaimAtWake(Bifrost.Conventions.Shared.MonotonicWakeSignal.WakeObservation observed) =>
+            this.reclaimAtWakeSignal.TryCompleteDrain(observed);
 
         internal void ArmLocalWakeTimer(DateTimeOffset wakeAtUtc, bool notifyPeers)
         {

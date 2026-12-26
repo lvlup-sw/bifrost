@@ -43,6 +43,7 @@ public sealed record WorkflowEffectCase(
     string? Owner, WorkflowEffectObservation? Observation, TimeSpan Age);
 
 /// <summary>Whether an effect can send or records a different disposition.</summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum WorkflowEffectDisposition
 {
     /// <summary>The journal committed permission for one send.</summary>

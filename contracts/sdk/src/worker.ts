@@ -29,6 +29,7 @@ import {
   type StepStreamFrameV1,
 } from "@lvlup-sw/bifrost-contracts/platform";
 import {
+  bindSessionListener,
   checkTransportKeys,
   defaultMaxInboundBytes,
   headerText,
@@ -418,28 +419,125 @@ async function* lines(stream: ServerHttp2Stream, maxBytes: number): AsyncGenerat
   }
 }
 
+/**
+ * Single owner of server-side HTTP/2 response lifecycles (DR-28, BFT004).
+ * Drains refused inbound streams, serializes JSON before committing headers, and resets
+ * post-header errors via `NGHTTP2_INTERNAL_ERROR`.
+ */
+class Http2Responder {
+  /** True when a server HTTP/2 stream can still send response headers. */
+  static canRespond(stream: ServerHttp2Stream): boolean {
+    return !stream.destroyed && !stream.closed && !stream.headersSent;
+  }
+
+  /** Ends a server HTTP/2 stream when it is still writable. */
+  static safeEnd(stream: ServerHttp2Stream, payload?: string): void {
+    if (!stream.destroyed && !stream.closed && !stream.writableEnded) {
+      if (payload === undefined) {
+        stream.end();
+      } else {
+        stream.end(payload);
+      }
+    }
+  }
+
+  /** Answers a request with a status and no body, draining any unread inbound data. */
+  static answer(stream: ServerHttp2Stream, status: number): void {
+    if (Http2Responder.canRespond(stream)) {
+      stream.respond({ [constants.HTTP2_HEADER_STATUS]: status }, { endStream: true });
+      stream.resume();
+    }
+  }
+
+  /** Serializes a JSON payload before committing 200 headers. */
+  static respondJson(stream: ServerHttp2Stream, value: unknown): void {
+    if (!Http2Responder.canRespond(stream)) {
+      return;
+    }
+    const payload = JSON.stringify(value);
+    stream.respond({
+      [constants.HTTP2_HEADER_STATUS]: 200,
+      [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/json; charset=utf-8",
+    });
+    Http2Responder.safeEnd(stream, payload);
+  }
+
+  /** Commits 200 NDJSON response headers when the stream is still open. */
+  static startNdjson(stream: ServerHttp2Stream): boolean {
+    if (!Http2Responder.canRespond(stream)) {
+      return false;
+    }
+    stream.respond({
+      [constants.HTTP2_HEADER_STATUS]: 200,
+      [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/x-ndjson",
+    });
+    return true;
+  }
+
+  /** Handles an uncaught stream error safely whether headers were sent or not. */
+  static failStream(stream: ServerHttp2Stream, error: unknown): void {
+    if (stream.headersSent) {
+      if (!stream.destroyed && !stream.closed) {
+        stream.close(constants.NGHTTP2_INTERNAL_ERROR);
+      }
+      return;
+    }
+    if (error instanceof RequestBodyTooLargeError) {
+      Http2Responder.answer(stream, 413);
+      return;
+    }
+    Http2Responder.answer(stream, 500);
+  }
+}
+
+/**
+ * Enforces pre- and post-`await` cancellation and lease fencing around user job execution (DR-28, BFT002).
+ */
+class AttemptController {
+  readonly #controller: AbortController;
+  readonly #stopped: Promise<never>;
+
+  constructor(controller: AbortController) {
+    this.#controller = controller;
+    this.#stopped = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(controller.signal.reason as Error), {
+        once: true,
+      });
+      if (controller.signal.aborted) {
+        reject(controller.signal.reason as Error);
+      }
+    });
+    this.#stopped.catch(() => undefined);
+  }
+
+  /** Executes an operation fenced before and after `await` against the attempt abort signal. */
+  async runFenced<T>(operation: (signal: AbortSignal) => Promise<T> | T): Promise<T> {
+    this.#controller.signal.throwIfAborted();
+    const value = await Promise.race([
+      Promise.resolve().then(() => {
+        this.#controller.signal.throwIfAborted();
+        return operation(this.#controller.signal);
+      }),
+      this.#stopped,
+    ]);
+    this.#controller.signal.throwIfAborted();
+    return value;
+  }
+}
+
 /** True when a server HTTP/2 stream can still send response headers. */
 function canRespond(stream: ServerHttp2Stream): boolean {
-  return !stream.destroyed && !stream.closed && !stream.headersSent;
+  return Http2Responder.canRespond(stream);
 }
 
 /** Ends a server HTTP/2 stream when it is still writable. */
 function safeEnd(stream: ServerHttp2Stream, payload?: string): void {
-  if (!stream.destroyed && !stream.closed && !stream.writableEnded) {
-    if (payload === undefined) {
-      stream.end();
-    } else {
-      stream.end(payload);
-    }
-  }
+  Http2Responder.safeEnd(stream, payload);
 }
 
 /** Answers a request with a status and no body. */
 function answer(stream: ServerHttp2Stream, status: number): void {
-  if (canRespond(stream)) {
-    stream.respond({ [constants.HTTP2_HEADER_STATUS]: status }, { endStream: true });
-    stream.resume();
-  }
+  Http2Responder.answer(stream, status);
 }
 
 /** Gives a frame writer for one NDJSON stream. */
@@ -871,22 +969,12 @@ export class BifrostWorker {
     this.server = options.tls === undefined ? createServer() : createSecureServer(options.tls);
     this.server.on("session", (session: Http2Session) => {
       this.connections.add(session);
-      session.on("close", () => this.connections.delete(session));
+      bindSessionListener(session, "close", () => this.connections.delete(session));
     });
     this.server.on("stream", (stream, headers) => {
       stream.on("error", () => undefined);
       void this.serve(stream, headers).catch((error: unknown) => {
-        if (stream.headersSent) {
-          if (!stream.destroyed && !stream.closed) {
-            stream.close(constants.NGHTTP2_INTERNAL_ERROR);
-          }
-          return;
-        }
-        if (error instanceof RequestBodyTooLargeError) {
-          answer(stream, 413);
-          return;
-        }
-        answer(stream, 500);
+        Http2Responder.failStream(stream, error);
       });
     });
   }
@@ -965,14 +1053,7 @@ export class BifrostWorker {
         answer(stream, 401);
         return;
       }
-      if (!canRespond(stream)) {
-        return;
-      }
-      stream.respond({
-        [constants.HTTP2_HEADER_STATUS]: 200,
-        [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/json; charset=utf-8",
-      });
-      safeEnd(stream, JSON.stringify(this.manifest));
+      Http2Responder.respondJson(stream, this.manifest);
       return;
     }
     if (method === "POST" && route === `${handlerPrefix}/steps:execute`) {
@@ -1033,14 +1114,10 @@ export class BifrostWorker {
       return;
     }
     const cancelled = this.streamSignal(stream);
-    if (!canRespond(stream)) {
+    if (!Http2Responder.startNdjson(stream)) {
       this.tally.cancelledAttempts += 1;
       return;
     }
-    stream.respond({
-      [constants.HTTP2_HEADER_STATUS]: 200,
-      [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/x-ndjson",
-    });
     const sink = frameSink(stream);
     const terminal = await this.attempt(request.data, job, sink, cancelled);
     if (terminal !== undefined) {
@@ -1082,13 +1159,9 @@ export class BifrostWorker {
         answer(stream, 409);
         return;
       }
-      if (!canRespond(stream)) {
+      if (!Http2Responder.startNdjson(stream)) {
         return;
       }
-      stream.respond({
-        [constants.HTTP2_HEADER_STATUS]: 200,
-        [constants.HTTP2_HEADER_CONTENT_TYPE]: "application/x-ndjson",
-      });
       const sink = frameSink(stream);
       for (;;) {
         this.tally.sessionAttempts += 1;
@@ -1243,24 +1316,8 @@ export class BifrostWorker {
     let preSerializedLine: string | undefined;
     try {
       const context = new Attempt(request, deadline, controller.signal, this.callbacks, own);
-      const stopped = new Promise<never>((_, reject) => {
-        controller.signal.addEventListener(
-          "abort",
-          () => reject(controller.signal.reason as Error),
-          { once: true },
-        );
-        if (controller.signal.aborted) {
-          reject(controller.signal.reason as Error);
-        }
-      });
-      stopped.catch(() => undefined);
-      const result = await Promise.race([
-        Promise.resolve().then(() => {
-          controller.signal.throwIfAborted();
-          return job.run(request.input, context);
-        }),
-        stopped,
-      ]);
+      const attemptController = new AttemptController(controller);
+      const result = await attemptController.runFenced(() => job.run(request.input, context));
       if (result === undefined) {
         throw new TypeError(
           `Job '${jobKey(request.jobName, request.jobVersion)}' returned undefined, which is not a JSON value.`,

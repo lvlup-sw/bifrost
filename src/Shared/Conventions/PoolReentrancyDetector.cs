@@ -90,7 +90,6 @@ internal static class PoolReentrancyDetector
             rebuilt = rebuilt.Push(item);
         }
 
-        // Preserve stack order after removing an out-of-order entry.
         var ordered = ImmutableStack<string>.Empty;
         foreach (var item in rebuilt)
         {

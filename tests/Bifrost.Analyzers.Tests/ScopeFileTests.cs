@@ -26,7 +26,8 @@ public sealed class ScopeFileTests
 
         await Assert.That(problems).IsEmpty();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
-        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key)).IsEquivalentTo([BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi005, BfiCatalog.Bfi007, BfiCatalog.Bfi009]);
+        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key))
+            .IsEquivalentTo([BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi005, BfiCatalog.Bfi007, BfiCatalog.Bfi009, BfiCatalog.Bfi012, BfiCatalog.Bfi015, BfiCatalog.Bfi017, BfiCatalog.Bfi018]);
     }
 
     [Test]

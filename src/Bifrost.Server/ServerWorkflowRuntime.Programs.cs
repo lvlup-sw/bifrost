@@ -459,8 +459,8 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         TimeSpan? sleepDelay = planned.WaitKind == KernelWaitKind.Sleep ? planned.WaitDelay : null;
-        int? sleepMs = sleepDelay is { } delay
-            ? (int)Math.Clamp(Math.Ceiling(delay.TotalMilliseconds), 0, int.MaxValue)
+        int? sleepMs = sleepDelay is { } delay && delay >= TimeSpan.Zero && delay <= TimeSpan.FromMilliseconds(int.MaxValue)
+            ? checked((int)((delay.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond))
             : null;
         var continuation = new SpeculativeContinuationV1
         {
@@ -471,11 +471,16 @@ public sealed partial class ServerWorkflowRuntime
             NextDispatch = dispatch,
             SleepDurationMs = sleepMs,
         };
-        return new ServerTransition(this, continuation, this.ValidateAndPrepareStateEnvelope(next), status, planned.Failure, planned.SideRecords)
-        {
-            Pool = planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
-            SleepDelay = sleepDelay,
-        };
+        return new ServerTransition(
+            this,
+            continuation,
+            this.ValidateAndPrepareStateEnvelope(next),
+            status,
+            planned.Failure,
+            planned.SideRecords,
+            planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
+            sleepDelay,
+            admissionDeadline: null);
     }
 
     /// <summary>
