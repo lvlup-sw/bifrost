@@ -210,6 +210,11 @@ public sealed partial class LocalExecutionTests
         await Assert.That(host.FindPoolHealth("shared")!.Value.Pending).IsEqualTo(0);
     }
 
+    /// <summary>Both jobs share the supplier's rate limit and replay without sending again.</summary>
+    /// <remarks>
+    /// A send is visible before the dispatcher arms its refill timer. Wait for both jobs to park or finish
+    /// before advancing the clock so the next refill observes exactly one interval.
+    /// </remarks>
     [Test]
     public async Task MeteredOperationsShareCreditAcrossTwoJobsAndReplayWithoutSending()
     {
@@ -261,6 +266,12 @@ public sealed partial class LocalExecutionTests
             var send = await sends.Reader.ReadAsync(deadline.Token);
             await Assert.That(send.Sent).IsEqualTo(Start.AddMilliseconds(i * 500));
             await Assert.That(seen.Add((send.Effect, send.Step))).IsTrue();
+            while (host.ReadPoolConcurrency("shared").Active != 0)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                await Task.Yield();
+            }
+
             await Assert.That(sends.Reader.TryPeek(out _)).IsFalse();
             if (i < 5) clock.Advance(TimeSpan.FromMilliseconds(500));
         }
