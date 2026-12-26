@@ -2734,6 +2734,28 @@ public sealed partial class BifrostServerTests
             return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
         }
 
+        public static async Task<PrivateDatabase> CloneFromAsync(string baseConnectionString, PrivateDatabase source)
+        {
+            using (var pooled = new NpgsqlConnection(source.ConnectionString))
+            {
+                NpgsqlConnection.ClearPool(pooled);
+            }
+
+            string dbName = $"bifrost_srv_restore_{Guid.NewGuid():N}";
+            await using (var conn = new NpgsqlConnection(baseConnectionString))
+            {
+                await conn.OpenAsync();
+                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\" TEMPLATE \"{source.dbName}\"", conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
+            {
+                Database = dbName,
+            };
+            return new PrivateDatabase(baseConnectionString, dbName, builder.ConnectionString);
+        }
+
         public async ValueTask DisposeAsync()
         {
             using (var pooled = new NpgsqlConnection(this.ConnectionString))
