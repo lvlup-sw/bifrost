@@ -3,8 +3,12 @@
     {
       "id": "EX-001",
       "boundary": "src/Bifrost.Agents.AgentFramework.Npgsql",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Agents.AgentFramework.PostgresDurableAgentSessionStore",
       "reason": "The agent session store is outside the workflow path, so its commit and renew writes stay outside BFI001 until the second stack converts the agent boundary.",
       "compensatingCheck": "The lease cases of plan task 0.3 for session commit and session renew (live lease, expired at entry, lock-wait expiry, replaced owner, wrong revision), run in tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.",
@@ -13,8 +17,14 @@
     {
       "id": "EX-002",
       "boundary": "src/Bifrost.Durable.EntityFrameworkCore",
-      "invariants": ["U-11", "U-14"],
-      "rules": ["BFI002", "BFI006"],
+      "invariants": [
+        "U-11",
+        "U-14"
+      ],
+      "rules": [
+        "BFI002",
+        "BFI006"
+      ],
       "module": "Bifrost.Durable.EntityFrameworkCore.ProducerAdmission",
       "reason": "The Entity Framework Core provider enlists in caller transactions and admits producers, which belong to the second stack with the other providers.",
       "compensatingCheck": "The Entity Framework Core cases in tests/Bifrost.Durable.Tests, which exercise the enlisted and batched transaction cases.",
@@ -23,8 +33,14 @@
     {
       "id": "EX-003",
       "boundary": "src/Bifrost.Ontology.Npgsql",
-      "invariants": ["U-10", "U-11"],
-      "rules": ["BFI001", "BFI002"],
+      "invariants": [
+        "U-10",
+        "U-11"
+      ],
+      "rules": [
+        "BFI001",
+        "BFI002"
+      ],
       "module": "Bifrost.Ontology.Npgsql.PostgresScopedOntologyActionDispatcher",
       "reason": "Scoped actions, grants and query cursors are converted in the second stack, after the workflow path.",
       "compensatingCheck": "The existing tests/Bifrost.Ontology.Npgsql.Tests project, which covers scoped action binding and grants.",
@@ -33,8 +49,12 @@
     {
       "id": "EX-004",
       "boundary": "src/Bifrost.Schema",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Schema",
       "reason": "Bifrost.Schema holds versioned DDL and adoption code. It is converted with the second stack, because its runtime writers are the same store operations that the workflow path owns.",
       "compensatingCheck": "The installed-function parity tests in tests/Bifrost.Durable.Tests/InlineAllocatorSqlParityTests.cs and the shape digest checks, which fail when an installed function drifts.",
@@ -43,8 +63,16 @@
     {
       "id": "EX-005",
       "boundary": "src/Bifrost.Quartz",
-      "invariants": ["U-10", "U-12", "U-16"],
-      "rules": ["BFI001", "BFI005", "BFI007"],
+      "invariants": [
+        "U-10",
+        "U-12",
+        "U-16"
+      ],
+      "rules": [
+        "BFI001",
+        "BFI005",
+        "BFI007"
+      ],
       "module": "Bifrost.Quartz.PostgresQuartzRecoveryFence",
       "reason": "The Quartz schedule provider fences recovery and reads schedule handovers with its own SQL. Schedule providers are converted in the second stack.",
       "compensatingCheck": "The existing tests/Bifrost.Quartz.Tests project, which covers the recovery fence, the wake registration and the portable schedule handover.",
@@ -53,8 +81,14 @@
     {
       "id": "EX-006",
       "boundary": "src/Bifrost.Durable.Wolverine",
-      "invariants": ["U-10", "U-11"],
-      "rules": ["BFI001", "BFI002"],
+      "invariants": [
+        "U-10",
+        "U-11"
+      ],
+      "rules": [
+        "BFI001",
+        "BFI002"
+      ],
       "module": "Bifrost.Durable.Wolverine.WolverineTransactionOutbox",
       "reason": "The opt-in Wolverine outbox and inbox adapter enlists in the Npgsql transaction of the host. Delivery providers are converted in the second stack.",
       "compensatingCheck": "The existing tests/Bifrost.Durable.Wolverine.Tests project, which covers the terminal outbox emitter and the durable inbox transaction.",
@@ -63,8 +97,14 @@
     {
       "id": "EX-007",
       "boundary": "src/Bifrost.Durable.RabbitMQ",
-      "invariants": ["U-10", "U-11"],
-      "rules": ["BFI001", "BFI002"],
+      "invariants": [
+        "U-10",
+        "U-11"
+      ],
+      "rules": [
+        "BFI001",
+        "BFI002"
+      ],
       "module": "Bifrost.Durable.RabbitMQ.DeliveryWorker",
       "reason": "The RabbitMQ delivery worker claims and settles deliveries with its own SQL. Delivery providers are converted in the second stack.",
       "compensatingCheck": "The producer delivery cases in tests/Bifrost.Durable.Tests (ProducerTests.Delivery.cs and the other ProducerTests files), which run the delivery worker on PostgreSQL.",
@@ -73,98 +113,40 @@
     {
       "id": "EX-008",
       "boundary": "src/Bifrost.Schema.Tool",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Schema.Tool",
       "reason": "The schema tool runs migrations and the legacy approval and dependency drains. Tooling that mutates real state is converted with Bifrost.Schema in the second stack.",
       "compensatingCheck": "The schema tool steps of scripts/ci/durable-validation.sh and the drain check in tests/legacy-approval-drain/verify.sh.",
       "expires": "4.3.0"
     },
     {
-      "id": "EX-010",
-      "boundary": "src/Bifrost.Durable/Workflow/DurableCoordinator.FirstChild.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-011",
-      "boundary": "src/Bifrost.Durable/Workflow/DurableCoordinator.Kernel.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-012",
-      "boundary": "src/Bifrost.Durable/Workflow/DurableCoordinator.Partition.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-013",
-      "boundary": "src/Bifrost.Durable/Workflow/DurableStartBatch.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-014",
-      "boundary": "src/Bifrost.Durable/Workflow/WorkflowAdmission.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
-      "id": "EX-015",
-      "boundary": "src/Bifrost.Durable/Workflow/WorkflowRunCancellation.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
       "id": "EX-016",
       "boundary": "src/Bifrost.Durable/Workflow/DurableRecordStore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableRecordStore",
       "reason": "The store of coordinator_record and the workflow document kinds. Task 4.4 deletes it with the document path, and task 4.5 removes this entry.",
       "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
       "expires": "4.2.0"
     },
     {
-      "id": "EX-017",
-      "boundary": "src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.WorkflowActivationStore",
-      "reason": "The activation store of the document path, over coordinator_record. Task 4.4 deletes it with the document path, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
       "id": "EX-018",
       "boundary": "src/Bifrost.Durable/Allocation/PlannerPinnedCommand.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PlannerPinnedCommand",
       "reason": "PlannerPinnedCommand runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -173,8 +155,12 @@
     {
       "id": "EX-019",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.ActionAudit.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -183,8 +169,12 @@
     {
       "id": "EX-020",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.AttemptHistory.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -193,8 +183,12 @@
     {
       "id": "EX-021",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -203,8 +197,12 @@
     {
       "id": "EX-022",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.Capacity.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -213,8 +211,12 @@
     {
       "id": "EX-023",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.CapacityAdministration.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -223,8 +225,12 @@
     {
       "id": "EX-024",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.Fairness.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -233,8 +239,12 @@
     {
       "id": "EX-025",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.FusedWorkflow.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: CompleteLeaseBatchAsync, which supersedes the carrier of a kernel run whose run moved on (WorkflowKernel.ReadCarriedStepAsync). It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier and WorkflowCoordinatorTests.AFreshHostTakesACarriedStepOfAKernelRunAndRunsItOnce.",
@@ -243,8 +253,12 @@
     {
       "id": "EX-026",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.OutcomeHistory.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -253,8 +267,12 @@
     {
       "id": "EX-027",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.Outcomes.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: ClaimAsync, which takes the carrier lease of a granted intent of a kernel run in the carrier intake and in the reclaim of a lost carrier (WorkflowKernel.ClaimCarriedStepsAsync). It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier, WorkflowCoordinatorTests.AFreshHostTakesACarriedStepOfAKernelRunAndRunsItOnce and the kernel cases of CarrierLeaseLockWaitTests.",
@@ -263,8 +281,12 @@
     {
       "id": "EX-028",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.PoolOrdering.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -273,8 +295,12 @@
     {
       "id": "EX-029",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.RemoteAdmission.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -283,8 +309,12 @@
     {
       "id": "EX-030",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.Statistics.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -293,8 +323,12 @@
     {
       "id": "EX-031",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.Supervision.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: RenewLeaseBatchAsync, which renews the carrier leases of kernel runs (EmbeddedWorkflowKernelService.RenewActiveLeasesAsync). Its batch statement locks with SKIP LOCKED, samples the clock one time after the locks and derives the new expiry from that sample; a skipped row is renewed alone after its lock. It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowCoordinatorTests.BatchedRenewalReleasesPeersBeforeWaitingForAContendedClaim (live, superseded and expired leases behind a held row) and BatchedDirectLeaseRenewalRenewsLiveClaimsAndDropsSupersededClaimsInOneStatement.",
@@ -303,8 +337,12 @@
     {
       "id": "EX-032",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.WarmPlans.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -313,8 +351,12 @@
     {
       "id": "EX-033",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkSearch.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -323,8 +365,12 @@
     {
       "id": "EX-034",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkStop.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -333,8 +379,12 @@
     {
       "id": "EX-035",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: GrantAuthorizedWorkflowAsync, ConfigureWorkflowPoolAsync and DueRetryHasPlaceAsync, which grant the carrier intents of kernel runs, configure a carrier pool at host start and admit a due carried retry (WorkflowKernel.ClaimCarriedStepsAsync, EmbeddedWorkflowKernelStore.TryConfigureCarrierPoolAsync). It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.TheCarrierRouteReservesWhatTheAllocatorReserves, APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier and EachLeaseOperationOfACarriedStepSettlesOnItsCarrierUnderTheExpectedClaim, and WorkflowCoordinatorTests.ACarriedStepThatFailsRetriesOnItsCarrierWithOneEffectId.",
@@ -343,8 +393,12 @@
     {
       "id": "EX-036",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresAllocator.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresAllocator",
       "reason": "PostgresAllocator runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. Since task 4.1 it also carries workflow-path writes of the kernel carrier route: the grant under the pool locks that GrantAuthorizedWorkflowAsync uses for the carrier intents of kernel runs. It is not an owner of task 3.13, so the file is listed by name until task 4.5 moves these statements behind a classified workflow-path owner (BFI001).",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list. For the kernel carrier route: WorkflowKernelLaneProtocolTests.APoolKernelTakesOnlyTheIntentsOfKernelRunsAndAFreshKernelTakesBackALostCarrier and WorkflowCoordinatorTests.ASuccessorInAPoolThatNeedsACarrierGetsItsIntentInTheCommitOfTheStep.",
@@ -353,8 +407,12 @@
     {
       "id": "EX-037",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresWakeNotifier.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresWakeNotifier",
       "reason": "PostgresWakeNotifier runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -363,8 +421,12 @@
     {
       "id": "EX-038",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.Drain.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
       "reason": "PostgresWorkDispatcher runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -373,8 +435,12 @@
     {
       "id": "EX-039",
       "boundary": "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
       "reason": "PostgresWorkDispatcher runs SQL in this file for the allocator and its dispatcher, which own bifrost_allocation.intent and the pool counters of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The allocator cases of tests/Bifrost.Durable.Tests (PostgresAllocatorTests and the allocator lease and plan cases), which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -383,8 +449,12 @@
     {
       "id": "EX-040",
       "boundary": "src/Bifrost.Durable/Hosting/DurableHealth.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Hosting.DurableHealthCheck",
       "reason": "DurableHealthCheck runs SQL in this file for a health check, which only reads. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The health check cases of tests/Bifrost.Durable.Tests. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -393,8 +463,12 @@
     {
       "id": "EX-041",
       "boundary": "src/Bifrost.Durable/Hosting/PostgresScheduleHealth.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Hosting.PostgresScheduleHealthCheck",
       "reason": "PostgresScheduleHealthCheck runs SQL in this file for a health check, which only reads. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The health check cases of tests/Bifrost.Durable.Tests. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -403,8 +477,12 @@
     {
       "id": "EX-042",
       "boundary": "src/Bifrost.Durable/Scaling/PostgresWorkerDemandSource.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.PostgresWorkerDemandSource",
       "reason": "PostgresWorkerDemandSource runs SQL in this file for the demand source of worker scaling, which only reads. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The worker demand cases of tests/Bifrost.Durable.Tests. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -413,8 +491,12 @@
     {
       "id": "EX-043",
       "boundary": "src/Bifrost.Durable/Selection/PostgresBeliefStore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Selection.PostgresBeliefStore",
       "reason": "PostgresBeliefStore runs SQL in this file for the belief store of agent selection, outside the workflow path. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The belief store cases of tests/Bifrost.Durable.Tests. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -423,8 +505,12 @@
     {
       "id": "EX-044",
       "boundary": "src/Bifrost.Durable/Workflow/DurableCapacityWakes.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableCapacityWakes",
       "reason": "DurableCapacityWakes runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -433,8 +519,12 @@
     {
       "id": "EX-045",
       "boundary": "src/Bifrost.Durable/Workflow/DurableDependencyHistory.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableDependencyHistory",
       "reason": "DurableDependencyHistory runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -443,8 +533,12 @@
     {
       "id": "EX-046",
       "boundary": "src/Bifrost.Durable/Workflow/DurableDispatcher.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableDispatcher",
       "reason": "DurableDispatcher runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -453,8 +547,12 @@
     {
       "id": "EX-048",
       "boundary": "src/Bifrost.Durable/Workflow/DurableRemoteJobAdmission.LegacyWorkStatus.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableRemoteJobAdmission",
       "reason": "DurableRemoteJobAdmission runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -463,8 +561,12 @@
     {
       "id": "EX-049",
       "boundary": "src/Bifrost.Durable/Workflow/DurableRemoteJobAdmission.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableRemoteJobAdmission",
       "reason": "DurableRemoteJobAdmission runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -473,8 +575,12 @@
     {
       "id": "EX-050",
       "boundary": "src/Bifrost.Durable/Workflow/DurableSchemaPreflight.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableSchemaPreflight",
       "reason": "DurableSchemaPreflight runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -483,8 +589,12 @@
     {
       "id": "EX-051",
       "boundary": "src/Bifrost.Durable/Workflow/DurableStandaloneJobStore.Batches.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableStandaloneJobStore",
       "reason": "DurableStandaloneJobStore runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -493,8 +603,12 @@
     {
       "id": "EX-052",
       "boundary": "src/Bifrost.Durable/Workflow/DurableStandaloneJobStore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableStandaloneJobStore",
       "reason": "DurableStandaloneJobStore runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -503,8 +617,12 @@
     {
       "id": "EX-053",
       "boundary": "src/Bifrost.Durable/Workflow/DurableTenantCounts.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableTenantCounts",
       "reason": "DurableTenantCounts runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -513,8 +631,12 @@
     {
       "id": "EX-054",
       "boundary": "src/Bifrost.Durable/Workflow/DurableWorkflowRegistration.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.DurableWorkflowRegistration",
       "reason": "DurableWorkflowRegistration runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -523,8 +645,12 @@
     {
       "id": "EX-055",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/DurablePeerMailbox.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.DurablePeerMailbox",
       "reason": "DurablePeerMailbox runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -533,8 +659,12 @@
     {
       "id": "EX-056",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.Budgets.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -543,8 +673,12 @@
     {
       "id": "EX-057",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.Groups.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -553,8 +687,12 @@
     {
       "id": "EX-058",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.Outcome.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -563,8 +701,12 @@
     {
       "id": "EX-059",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.ProviderRecovery.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -573,8 +715,12 @@
     {
       "id": "EX-060",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.Publication.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -583,8 +729,12 @@
     {
       "id": "EX-061",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.Review.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -593,8 +743,12 @@
     {
       "id": "EX-062",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.SharedCommands.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -603,8 +757,12 @@
     {
       "id": "EX-063",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.Supervision.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -613,8 +771,12 @@
     {
       "id": "EX-064",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.WorkRerun.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -623,8 +785,12 @@
     {
       "id": "EX-065",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.WorkerOwnership.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -633,8 +799,12 @@
     {
       "id": "EX-066",
       "boundary": "src/Bifrost.Durable/Workflow/Effects/WorkflowEffectJournal.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
       "reason": "WorkflowEffectJournal runs SQL in this file for the effect journal or the peer mailbox, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The effect journal cases of tests/Bifrost.Durable.Tests, with the lease-decision cases of task 3.15 (B-16). ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -643,8 +813,12 @@
     {
       "id": "EX-067",
       "boundary": "src/Bifrost.Durable/Workflow/ExecutionDiagnostics.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.ExecutionDiagnostics",
       "reason": "ExecutionDiagnostics runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -653,8 +827,12 @@
     {
       "id": "EX-068",
       "boundary": "src/Bifrost.Durable/Workflow/Memoization/PostgresAttemptStepMemoizer.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer",
       "reason": "PostgresAttemptStepMemoizer runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -663,8 +841,12 @@
     {
       "id": "EX-069",
       "boundary": "src/Bifrost.Durable/Workflow/PostgresDurableMessageTransport.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.PostgresDurableMessageTransport",
       "reason": "PostgresDurableMessageTransport runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -673,8 +855,12 @@
     {
       "id": "EX-070",
       "boundary": "src/Bifrost.Durable/Workflow/PostgresWorkflowInspectionSource.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.PostgresWorkflowInspectionSource",
       "reason": "PostgresWorkflowInspectionSource runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -683,8 +869,12 @@
     {
       "id": "EX-071",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/ManagedRecoveryRuntimeGate.Epoch.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate",
       "reason": "ManagedRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -693,8 +883,12 @@
     {
       "id": "EX-072",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/ManagedRecoveryRuntimeGate.Restore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate",
       "reason": "ManagedRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -703,8 +897,12 @@
     {
       "id": "EX-073",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/ManagedRecoveryRuntimeGate.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate",
       "reason": "ManagedRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -713,8 +911,12 @@
     {
       "id": "EX-074",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/PostgresRecoveryCatalog.Artifacts.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryCatalog",
       "reason": "PostgresRecoveryCatalog runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -723,8 +925,12 @@
     {
       "id": "EX-075",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/PostgresRecoveryCatalog.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryCatalog",
       "reason": "PostgresRecoveryCatalog runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -733,8 +939,12 @@
     {
       "id": "EX-076",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RuntimeRecoveryPostgres.EffectSends.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate",
       "reason": "PostgresRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -743,8 +953,12 @@
     {
       "id": "EX-077",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RuntimeRecoveryPostgres.Persistence.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate",
       "reason": "PostgresRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -753,8 +967,12 @@
     {
       "id": "EX-078",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RuntimeRecoveryPostgres.Scopes.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate",
       "reason": "PostgresRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -763,8 +981,12 @@
     {
       "id": "EX-079",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RuntimeRecoveryPostgres.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate",
       "reason": "PostgresRecoveryRuntimeGate runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -773,8 +995,12 @@
     {
       "id": "EX-080",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RecoveryPartition.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RecoveryPartition",
       "reason": "RecoveryPartition runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -783,8 +1009,12 @@
     {
       "id": "EX-081",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RecoveryPostgresSnapshot.Components.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot",
       "reason": "RecoveryPostgresSnapshot runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -793,8 +1023,12 @@
     {
       "id": "EX-082",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RecoveryPostgresSnapshot.Storage.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot",
       "reason": "RecoveryPostgresSnapshot runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -803,8 +1037,12 @@
     {
       "id": "EX-083",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RecoveryPostgresSnapshot.Supervisor.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot",
       "reason": "RecoveryPostgresSnapshot runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -813,8 +1051,12 @@
     {
       "id": "EX-084",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RecoveryPostgresSnapshot.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot",
       "reason": "RecoveryPostgresSnapshot runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -823,8 +1065,12 @@
     {
       "id": "EX-085",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RestoredEffectCensus.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RestoredEffectCensus",
       "reason": "RestoredEffectCensus runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -833,8 +1079,12 @@
     {
       "id": "EX-086",
       "boundary": "src/Bifrost.Durable/Workflow/Recovery/RestoredMutationCensus.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Recovery.RestoredMutationCensus",
       "reason": "RestoredMutationCensus runs SQL in this file for the catalog, gates and censuses of managed recovery, outside the workflow kernel. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The recovery cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -843,8 +1093,12 @@
     {
       "id": "EX-087",
       "boundary": "src/Bifrost.Durable/Workflow/Registry/WorkflowCatalogChangeListener.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Registry.WorkflowCatalogChangeListener",
       "reason": "WorkflowCatalogChangeListener runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -853,8 +1107,12 @@
     {
       "id": "EX-088",
       "boundary": "src/Bifrost.Durable/Workflow/DurableImportedWorkStop.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.RetainedBifrostJournal",
       "reason": "RetainedBifrostJournal runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -863,8 +1121,12 @@
     {
       "id": "EX-089",
       "boundary": "src/Bifrost.Durable/Workflow/RetainedBifrostJournal.Discovery.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.RetainedBifrostJournal",
       "reason": "RetainedBifrostJournal runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -873,8 +1135,12 @@
     {
       "id": "EX-090",
       "boundary": "src/Bifrost.Durable/Workflow/RetainedBifrostJournal.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.RetainedBifrostJournal",
       "reason": "RetainedBifrostJournal runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -883,8 +1149,12 @@
     {
       "id": "EX-091",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Archive.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -893,8 +1163,12 @@
     {
       "id": "EX-092",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Changes.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -903,8 +1177,12 @@
     {
       "id": "EX-093",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Delivery.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -913,8 +1191,12 @@
     {
       "id": "EX-094",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Discovery.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -923,8 +1205,12 @@
     {
       "id": "EX-095",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Operations.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -933,8 +1219,12 @@
     {
       "id": "EX-096",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Overlap.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -943,8 +1233,12 @@
     {
       "id": "EX-097",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Recovery.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -953,8 +1247,12 @@
     {
       "id": "EX-098",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Retention.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -963,8 +1261,12 @@
     {
       "id": "EX-099",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.Runtime.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -973,8 +1275,12 @@
     {
       "id": "EX-100",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/PostgresWorkflowScheduleJournal.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
       "reason": "PostgresWorkflowScheduleJournal runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -983,8 +1289,12 @@
     {
       "id": "EX-101",
       "boundary": "src/Bifrost.Durable/Workflow/Scheduling/ScheduledVisitIssuer.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Scheduling.ScheduledVisitIssuer",
       "reason": "ScheduledVisitIssuer runs SQL in this file for the schedule journal or its visit issuer, which the second stack converts. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The schedule cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -993,8 +1303,12 @@
     {
       "id": "EX-102",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/DurableDependencyAdministration.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.DurableDependencyAdministration",
       "reason": "DurableDependencyAdministration runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1003,8 +1317,12 @@
     {
       "id": "EX-103",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/RecoveryWorkerArtifactRegistrar.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.RecoveryWorkerArtifactRegistrar",
       "reason": "RecoveryWorkerArtifactRegistrar runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1013,8 +1331,12 @@
     {
       "id": "EX-104",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/Runner/TrustedWorkerRunner.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner",
       "reason": "TrustedWorkerRunner runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1023,8 +1345,12 @@
     {
       "id": "EX-105",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/Runner/WorkerRunnerAuthority.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.Runner.WorkerRunnerAuthority",
       "reason": "WorkerRunnerAuthority runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1033,8 +1359,12 @@
     {
       "id": "EX-106",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/Runner/WorkerRunnerLedger.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.Runner.WorkerRunnerLedger",
       "reason": "WorkerRunnerLedger runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1043,8 +1373,12 @@
     {
       "id": "EX-107",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/SqlSupervisorAndBatchStore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.SqlSupervisorAndBatchStore",
       "reason": "SqlSupervisorAndBatchStore runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1053,8 +1387,12 @@
     {
       "id": "EX-108",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Operations.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.SupervisorStore",
       "reason": "SupervisorStore runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1063,8 +1401,12 @@
     {
       "id": "EX-109",
       "boundary": "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.Supervisor.SupervisorStore",
       "reason": "SupervisorStore runs SQL in this file for the supervisor or the worker runner of the second stack. It is not an owner of task 3.13, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The supervisor and worker runner cases of tests/Bifrost.Durable.Tests, which run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1073,8 +1415,12 @@
     {
       "id": "EX-110",
       "boundary": "src/Bifrost.Durable/Workflow/TaskLogJournal.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.TaskLogJournal",
       "reason": "TaskLogJournal runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1083,8 +1429,12 @@
     {
       "id": "EX-111",
       "boundary": "src/Bifrost.Durable/Workflow/DurableStandaloneJobStore.Batches.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.WorkflowBatchGroup",
       "reason": "WorkflowBatchGroup runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1093,8 +1443,12 @@
     {
       "id": "EX-112",
       "boundary": "src/Bifrost.Durable/Workflow/WorkflowHistory.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.WorkflowHistoryReader",
       "reason": "WorkflowHistoryReader runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
@@ -1103,28 +1457,26 @@
     {
       "id": "EX-113",
       "boundary": "src/Bifrost.Durable/Workflow/WorkflowHistory.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.WorkflowHistoryRecorder",
       "reason": "WorkflowHistoryRecorder runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
       "expires": "4.3.0"
     },
     {
-      "id": "EX-114",
-      "boundary": "src/Bifrost.Durable/Workflow/WorkflowRecoveryControl.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.WorkflowRecoveryControl",
-      "reason": "WorkflowRecoveryControl runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
-      "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",
-      "expires": "4.3.0"
-    },
-    {
       "id": "EX-115",
       "boundary": "src/Bifrost.Durable/Workflow/WorkflowRunAccess.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
+      "invariants": [
+        "U-10"
+      ],
+      "rules": [
+        "BFI001"
+      ],
       "module": "Bifrost.Durable.Workflow.WorkflowRunAccess",
       "reason": "WorkflowRunAccess runs SQL in this file of the workflow directory and is not an owner of task 3.13. It reads the workflow tables or writes its own rows, so the file is listed by name until the second stack moves it behind an owner.",
       "compensatingCheck": "The cases of tests/Bifrost.Durable.Tests that run this file on PostgreSQL. ScopeFileTests.ANonOwnerWritesNoKernelTable fails a write from this file to a kernel table that the check does not list.",

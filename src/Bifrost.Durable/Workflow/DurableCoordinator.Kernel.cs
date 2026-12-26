@@ -10,6 +10,7 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -43,16 +44,73 @@ public sealed partial class DurableCoordinator
         DurableWorkflowStartGrant grant,
         Guid runDocumentId,
         WorkflowRunIdentity run,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        NpgsqlTransaction? existingTransaction = null)
     {
         var currentActivation = this.ResolveStartActivation(job.Service);
         if (currentActivation is null ||
             !transactions.KernelPathEnabled ||
             !kernelService.IsReady ||
-            grant.Generation != 1 ||
+            grant.Generation < 1 ||
             !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
         {
             return null;
+        }
+
+        if (grant.Generation > 1)
+        {
+            var deliveryId = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
+            if (existingTransaction is not null)
+            {
+                var stagedExisting = await this.TryStartProducerOnKernelInCallerTransactionAsync(
+                    kernelService,
+                    existingTransaction,
+                    principal,
+                    job,
+                    key,
+                    stateSchema,
+                    state,
+                    deliveryKey,
+                    grant,
+                    deliveryId,
+                    runDocumentId,
+                    run,
+                    cancellationToken);
+                if (stagedExisting is not { } committedExisting)
+                {
+                    return null;
+                }
+
+                await existingTransaction.CommitAsync(cancellationToken);
+                await committedExisting.Commit.AfterCommitAsync();
+                return committedExisting.Result;
+            }
+
+            await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+            var staged = await this.TryStartProducerOnKernelInCallerTransactionAsync(
+                kernelService,
+                tx,
+                principal,
+                job,
+                key,
+                stateSchema,
+                state,
+                deliveryKey,
+                grant,
+                deliveryId,
+                runDocumentId,
+                run,
+                cancellationToken);
+            if (staged is not { } committed)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return null;
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            await committed.Commit.AfterCommitAsync();
+            return committed.Result;
         }
 
         var eligibility = kernelService.EvaluateGraphEligibility(currentActivation, key);
@@ -151,7 +209,8 @@ public sealed partial class DurableCoordinator
             firstCursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
             DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey),
-            SubmittedState: DistinctSubmittedState(state, execution.Table.Entry, cursor));
+            SubmittedState: DistinctSubmittedState(state, execution.Table.Entry, cursor),
+            ExecutionDeadline: inputs.ExecutionDeadline);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -277,7 +336,7 @@ public sealed partial class DurableCoordinator
         var currentActivation = activations.Current;
         if (!transactions.KernelPathEnabled ||
             !kernelService.IsReady ||
-            requested.Generation != 1 ||
+            requested.Generation < 1 ||
             currentActivation.Manifest.GraphDigest != requested.GraphDigest ||
             (requested.ActivationId is not null && requested.ActivationId != currentActivation.Manifest.Identity))
         {
@@ -379,7 +438,8 @@ public sealed partial class DurableCoordinator
             firstIntent?.InvocationId,
             firstCursorId,
             EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
-            SubmittedState: DistinctSubmittedState(initialState, execution.Table.Entry, cursor));
+            SubmittedState: DistinctSubmittedState(initialState, execution.Table.Entry, cursor),
+            ExecutionDeadline: inputs.ExecutionDeadline);
         string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
         var transition = new EmbeddedKernelTransition(
@@ -418,6 +478,71 @@ public sealed partial class DurableCoordinator
             execution.Table.Nodes.TryGetValue(immediateCoordEnd, out var immediateCoordEndDef) &&
             immediateCoordEndDef.Emit is not null;
 
+        // A protected start must commit its ingress receipt with the run. A generation
+        // advance must also roll back retirement of the preceding run on any refusal.
+        if (run.Generation > 1 || transactions.RecoveryEnabled || (ingressActor is not null && transactions.Observer is not null))
+        {
+            string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
+            var (applied, relayWakes) = await transactions.ExecuteScopedAsync(
+                ExecutionTransaction.Request, runDocumentId, null, new RecoveryScope(run.Tenant, run.Scope),
+                async (context, ct) =>
+                {
+                    var tx = context.Transaction;
+                    var conn = tx.Connection!;
+                    var advancedAt = await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
+                        transactions.DataSource, conn, tx, serviceSchema, run.Tenant, run.Scope,
+                        run.Workflow.Name, run.Workflow.Version, run.Generation, ct);
+                    if (advancedAt is not { } commitNow)
+                    {
+                        var (found, previous) = await this.TryResolveExistingKernelCoordinatorStartAsync(
+                            conn, tx, requested, initialState, inputs, ct);
+                        if (!found)
+                        {
+                            throw new WorkflowStartConflictException();
+                        }
+
+                        return (new EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome(false, previous, null, null, false),
+                            (IReadOnlyList<IOutboxFlushHandle>)Array.Empty<IOutboxFlushHandle>());
+                    }
+
+                    if (firstIntent is not null && !poolKernel.NeedsCarrier && !poolKernel.Supervised &&
+                        !await EmbeddedWorkflowKernelStore.TryReserveKernelPoolCapacityAsync(
+                            conn, tx, poolKernel.PoolName, run.Tenant, poolKernel.ConfiguredPendingLimits.Pool,
+                            poolKernel.ConfiguredPendingLimits.PerTenant, ct))
+                    {
+                        throw new WorkflowKernel.QueueFullException(poolKernel.PoolName, run.Tenant);
+                    }
+
+                    var staged = await EmbeddedWorkflowKernelStore.TryStageKernelStartOnExistingTransactionAsync(
+                        transactions, activations, routes, conn, tx, serviceSchema, poolKernel.PoolName, run.Tenant, kernelRun,
+                        operationKey: null, transition, initialState.GetRawText(), Guid.Empty, commitNow, ct);
+                    if (!staged.Outcome.Applied)
+                    {
+                        if (staged.Outcome.PendingOverloaded)
+                        {
+                            throw new WorkflowKernel.QueueFullException(poolKernel.PoolName, run.Tenant);
+                        }
+
+                        throw new WorkflowStartConflictException();
+                    }
+
+                    return staged;
+                }, cancellationToken);
+            if (applied.Applied)
+            {
+                if (run.Generation > 1)
+                {
+                    kernelService.NotifyRunCancelled(run);
+                }
+
+                await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
+                    relayWakes, error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+                EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
+            }
+
+            return (true, applied.FirstIntent);
+        }
+
         if (hasImmediateCoordEmission ||
             startWaitKind is KernelWaitKind.Sleep or KernelWaitKind.Signal or KernelWaitKind.Approval or KernelWaitKind.Subworkflow or KernelWaitKind.Fork)
         {
@@ -446,22 +571,23 @@ public sealed partial class DurableCoordinator
         try
         {
             var outcome = await kernelService.StartKernelRunAsync(
-                poolKernel,
-                run.Tenant,
-                kernelRun,
-                operationKey: null,
-                transition,
-                cancellationToken);
-            if (!outcome.Inserted)
-            {
-                return (false, null);
-            }
-
-            return (true, outcome.FirstIntent);
+                poolKernel, run.Tenant, kernelRun, operationKey: null, transition, cancellationToken);
+            return outcome.Inserted ? (true, outcome.FirstIntent) : (false, null);
         }
         catch (WorkflowKernel.QueueFullException)
         {
-            return (false, null);
+            // The allocator can refuse the reservation before it reaches the existing
+            // run. A replay must return its original intent even at the watermark.
+            await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+            await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+            var (found, previous) = await this.TryResolveExistingKernelCoordinatorStartAsync(
+                conn, tx, requested, initialState, inputs, cancellationToken);
+            if (!found)
+            {
+                throw;
+            }
+
+            return (true, previous);
         }
     }
 
@@ -485,7 +611,7 @@ public sealed partial class DurableCoordinator
             transactions.RecoveryEnabled ||
             !transactions.KernelPathEnabled ||
             !kernelService.IsReady ||
-            grant.Generation != 1 ||
+            grant.Generation < 1 ||
             !HasMatchingWorkflow(currentActivation.Coordinator.Workflows, key, stateSchema))
         {
             return null;
@@ -511,11 +637,7 @@ public sealed partial class DurableCoordinator
         await transaction.SaveAsync(callerKernelSavepoint, cancellationToken);
         try
         {
-            await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", conn, transaction))
-            {
-                lockCmd.Parameters.AddWithValue($"workflow-delivery-{deliveryId:N}");
-                await lockCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
+            await EmbeddedWorkflowKernelStore.AcquireDeliveryLockAsync(conn, transaction, deliveryId, cancellationToken);
 
             var saved = await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(conn, transaction, serviceSchema, deliveryId, cancellationToken);
             if (saved is not null)
@@ -543,7 +665,7 @@ public sealed partial class DurableCoordinator
                     saved.Run.Scope == run.Scope &&
                     saved.Run.Generation == grant.Generation &&
                     saved.Service == job.Service &&
-                    (kernelPrior is null || (kernelPrior.Generation == saved.Run.Generation && string.Equals(kernelPrior.ServiceSchema, serviceSchema, StringComparison.Ordinal))) &&
+                    (kernelPrior is null || (kernelPrior.Generation >= saved.Run.Generation && string.Equals(kernelPrior.ServiceSchema, serviceSchema, StringComparison.Ordinal))) &&
                     stateMatches;
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
                 return validReplay
@@ -575,26 +697,21 @@ public sealed partial class DurableCoordinator
                 return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
             }
 
-            DateTimeOffset now;
-            await using (var genCmd = new NpgsqlCommand(
-                """
-                INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-                VALUES ($1, $2, 1)
-                ON CONFLICT (tenant, scope) DO NOTHING
-                RETURNING clock_timestamp()
-                """,
+            var insertedNow = await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
+                transactions.DataSource,
                 conn,
-                transaction))
+                transaction,
+                serviceSchema,
+                principal.TenantId,
+                run.Scope,
+                key.Name,
+                key.Version,
+                run.Generation,
+                cancellationToken);
+            if (insertedNow is not { } now)
             {
-                genCmd.Parameters.AddWithValue(principal.TenantId);
-                genCmd.Parameters.AddWithValue(run.Scope);
-                if (await genCmd.ExecuteScalarAsync(cancellationToken) is not DateTime nowUtc)
-                {
-                    await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
-                    return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
-                }
-
-                now = new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
+                await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
+                return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
             }
 
             var inputs = WorkflowActivationInputs.Capture(now, grant.Facts);
@@ -673,8 +790,7 @@ public sealed partial class DurableCoordinator
                 }
             }
 
-            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel) ||
-                (firstIntent is not null && poolKernel.NeedsCarrier && kernelService.CarrierRestsOnDocumentPath))
+            if (!kernelService.TryGetPoolKernel(startPoolName, out var poolKernel))
             {
                 await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -683,33 +799,15 @@ public sealed partial class DurableCoordinator
 
             if (firstIntent is not null)
             {
-                await using (var poolLock = new NpgsqlCommand(
-                    "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE",
+                bool hasCapacity = await EmbeddedWorkflowKernelStore.TryReserveKernelPoolCapacityAsync(
                     conn,
-                    transaction))
-                {
-                    poolLock.Parameters.AddWithValue(startPoolName);
-                    await poolLock.ExecuteNonQueryAsync(cancellationToken);
-                }
-
-                await using var capCmd = new NpgsqlCommand(
-                    """
-                    SELECT ($3::integer <= 0 OR count(*) < $3)
-                       AND ($4::integer <= 0 OR count(*) FILTER (WHERE tenant = $2) < $4)
-                    FROM (
-                        SELECT tenant FROM bifrost_allocation.workflow_pending WHERE pool = $1
-                        UNION ALL
-                        SELECT tenant FROM bifrost_server.workflow_queue
-                        WHERE pool = $1 AND queue_kind = 0 AND not_before IS NULL
-                    ) AS pending
-                    """,
-                    conn,
-                    transaction);
-                capCmd.Parameters.AddWithValue(startPoolName);
-                capCmd.Parameters.AddWithValue(principal.TenantId);
-                capCmd.Parameters.AddWithValue(poolKernel.ConfiguredPendingLimits.Pool);
-                capCmd.Parameters.AddWithValue(poolKernel.ConfiguredPendingLimits.PerTenant);
-                if (await capCmd.ExecuteScalarAsync(cancellationToken) is not true)
+                    transaction,
+                    startPoolName,
+                    principal.TenantId,
+                    poolKernel.ConfiguredPendingLimits.Pool,
+                    poolKernel.ConfiguredPendingLimits.PerTenant,
+                    cancellationToken);
+                if (!hasCapacity)
                 {
                     await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
                     await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -728,7 +826,8 @@ public sealed partial class DurableCoordinator
                 firstCursorId,
                 EmbeddedKernelStagedDispatch.CompactKey(firstIntent?.InvocationId, firstIntent?.OperationKey),
                 deliveryId,
-                SubmittedState: DistinctSubmittedState(state, execution.Table.Entry, cursor));
+                SubmittedState: DistinctSubmittedState(state, execution.Table.Entry, cursor),
+                ExecutionDeadline: inputs.ExecutionDeadline);
             string originJson = JsonSerializer.Serialize(origin, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
 
             var transition = new EmbeddedKernelTransition(
@@ -783,7 +882,8 @@ public sealed partial class DurableCoordinator
             {
                 await transaction.RollbackAsync(callerKernelSavepoint, CancellationToken.None);
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
-                return (new WorkflowStartResult.Rejected(JobStartFailure.Conflict), CallerTransactionCommit.None);
+                var failure = applied.PendingOverloaded ? JobStartFailure.Full : JobStartFailure.Conflict;
+                return (new WorkflowStartResult.Rejected(failure), CallerTransactionCommit.None);
             }
 
             var receipt = Receipt(run, job.Service, applied.FirstIntent?.InvocationId);
@@ -812,6 +912,11 @@ public sealed partial class DurableCoordinator
             await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
             var commit = new CallerTransactionCommit(async () =>
             {
+                if (run.Generation > 1)
+                {
+                    kernelService.NotifyRunCancelled(run);
+                }
+
                 await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(
                     relayWakes, error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
                 EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, applied);
@@ -947,7 +1052,8 @@ public sealed partial class DurableCoordinator
     }
 
     internal async ValueTask<(bool Found, DispatchIntent? FirstIntent)> TryResolveExistingKernelCoordinatorStartAsync(
-        WorkflowTransactionContext context,
+        Npgsql.NpgsqlConnection conn,
+        Npgsql.NpgsqlTransaction tx,
         WorkflowRunIdentity requested,
         JsonElement initialState,
         WorkflowActivationInputs inputs,
@@ -955,8 +1061,8 @@ public sealed partial class DurableCoordinator
     {
         var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
             transactions.DataSource,
-            context.Transaction.Connection!,
-            context.Transaction,
+            conn,
+            tx,
             requested.Tenant,
             requested.Workflow.Name,
             requested.Workflow.Version,
@@ -980,7 +1086,7 @@ public sealed partial class DurableCoordinator
                 ActivationId = row.ActivationId,
             };
             var existingInputs = row.Origin is { } origin
-                ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+                ? origin.ToActivationInputs()
                 : new WorkflowActivationInputs(row.StartedAt, "{}");
 
             using var savedInitialDoc = JsonDocument.Parse(row.InitialStateJson);
@@ -1028,8 +1134,8 @@ public sealed partial class DurableCoordinator
 
         if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
             transactions.DataSource,
-            context.Transaction.Connection!,
-            context.Transaction,
+            conn,
+            tx,
             requested.Tenant,
             requested.Scope,
             requested.Generation,
@@ -1070,7 +1176,7 @@ public sealed partial class DurableCoordinator
             ActivationId = row.ActivationId,
         };
         var inputs = row.Origin is { } origin
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
         using var stateDoc = JsonDocument.Parse(work.StepStateJson);
         Guid cursorId = work.StepStaged?.CursorId ?? work.InvocationId;
@@ -1265,7 +1371,7 @@ public sealed partial class DurableCoordinator
         EmbeddedKernelRunOrigin? origin = string.IsNullOrWhiteSpace(runOriginJson)
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
-        var inputs = origin is not null ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson) : new WorkflowActivationInputs(now, "{}");
+        var inputs = origin is not null ? origin.ToActivationInputs() : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         return WorkflowKernel.DecisionFailureOutcome.Review(failure).Match(
             review: evidence => new EmbeddedKernelTransition(
@@ -1473,7 +1579,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(sleep.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
 
@@ -1603,7 +1709,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -1684,7 +1790,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -1792,7 +1898,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(due.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -1918,7 +2024,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -2164,7 +2270,7 @@ public sealed partial class DurableCoordinator
             ? null
             : JsonSerializer.Deserialize(runOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(now, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         var plan = DurableActivationExecutionCache.ResolveCurrent(
@@ -2516,6 +2622,8 @@ public sealed partial class DurableCoordinator
         /// Gets the time that a sleep waits, or the authored timeout of a signal wait or of an approval. The kernel function
         /// adds it to its own clock sample, so the clock of the host moves no due time.
         /// </summary>
+        internal WorkflowWorkClass? WorkClass => this.workClass;
+
         internal TimeSpan? WaitDelay => this.waitKind == KernelWaitKind.Sleep ? this.sleepDuration : this.waitTimeout;
 
         internal string? TerminalEndNode => this.terminalEndNode;

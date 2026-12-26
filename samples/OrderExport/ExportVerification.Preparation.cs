@@ -29,13 +29,6 @@ internal static partial class ExportVerification
             var state = first.State.Deserialize(ExportJson.Default.PrepareExportState)!;
             Require(state is { RowCount: 4, TotalQuantity: 10, GroupCount: 3, CheckedRows: 4 },
                 "The join, grouping child and paging loop must finish before the first dispatch.");
-            await using (var read = documents.QuerySession())
-            {
-                var call = (await read.ListAllAsync<WorkflowChildCallDocument>(ct)).Single(x => x.Parent.Scope == run.Scope);
-                var terminal = await read.LoadAsync<WorkflowChildTerminalDocument>(call.Id, ct);
-                Require(call.Parent == first.Run && call.Child.Workflow.Name == "group-orders" && terminal?.Child == call.Child &&
-                    terminal.State.Deserialize(ExportJson.Default.GroupingState)?.Count == 3, "Grouping must return its persisted child result.");
-            }
 
             var write = first;
             if (preview)

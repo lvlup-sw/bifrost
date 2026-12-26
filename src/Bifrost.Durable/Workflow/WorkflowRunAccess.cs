@@ -129,12 +129,27 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
         {
             var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
                 transactions.DataSource, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
-            if (kernelRow is not null && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
+            if (kernelRow is not null &&
+                kernelRow.Generation == run.Generation &&
+                string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
             {
                 document = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow) with
                 {
                     ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
                 };
+            }
+            else if (kernelRow is null ||
+                (kernelRow.Generation > run.Generation && string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal)))
+            {
+                await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
+                await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+                if (await EmbeddedWorkflowKernelStore.TryReadSupersededKernelRunAsync(conn, tx, run, cancellationToken) is { } superseded)
+                {
+                    document = superseded with
+                    {
+                        ProducerOrigin = new WorkflowProducerOrigin(delivery.DeliveryKey, handle.StateSchema),
+                    };
+                }
             }
         }
 
@@ -177,17 +192,25 @@ internal sealed class WorkflowRunAccess(DurableRecordStore documents, WorkflowTr
             run.Workflow.Version,
             run.Scope,
             cancellationToken);
-        if (kernelRow is null || !string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal))
+        if (kernelRow is not null &&
+            string.Equals(kernelRow.ServiceSchema, documents.Options.DatabaseSchemaName, StringComparison.Ordinal) &&
+            kernelRow.Generation == run.Generation)
         {
-            throw new UnauthorizedAccessException("Workflow unavailable.");
+            var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+            if (kernelDoc.Run != run)
+            {
+                throw new UnauthorizedAccessException("Workflow unavailable.");
+            }
+
+            return new(kernelDoc, RunPosition.Classify(kernelDoc, active, false));
         }
 
-        var kernelDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-        if (kernelDoc.Run != run)
+        if (run.Generation < active &&
+            await EmbeddedWorkflowKernelStore.TryReadSupersededKernelRunAsync(connection, transaction, run, cancellationToken) is { } superseded)
         {
-            throw new UnauthorizedAccessException("Workflow unavailable.");
+            return new(superseded, RunPosition.Classify(superseded, active, false));
         }
 
-        return new(kernelDoc, RunPosition.Classify(kernelDoc, active, false));
+        throw new UnauthorizedAccessException("Workflow unavailable.");
     }
 }

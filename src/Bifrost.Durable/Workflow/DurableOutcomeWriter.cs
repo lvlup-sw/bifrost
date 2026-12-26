@@ -9,6 +9,8 @@ using System.Text.Json;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -50,7 +52,6 @@ public sealed partial class DurableOutcomeWriter(
     WorkflowActivationCatalog? activations)
 {
     private readonly DurableDispatcher dispatcher = new(transactions, allocator);
-    private DurableCoordinator? fusedCoordinator;
 
     /// <summary>Creates a writer for a host without an activation catalog.</summary>
     public DurableOutcomeWriter(WorkflowTransactions transactions, PostgresAllocator allocator, IDurableResultReader readers)
@@ -80,12 +81,10 @@ public sealed partial class DurableOutcomeWriter(
         CancellationToken cancellationToken)
     {
         var claim = claimed.Claim;
-        var allocatorClaim = claimed.AllocatorClaim;
         ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
         return this.WriteAsync(claim.Address, claim.WorkId, outcome, result,
-            this.LeaseWrite(allocatorClaim.Address, allocatorClaim.WorkId, allocatorClaim.LeaseId),
-            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document,
-            carrier: claimed.Carrier);
+            this.LeaseWrite(claim.Address, claim.WorkId, claim.LeaseId),
+            cancellationToken, batchLeaseCompletion: true, fastLeaseId: claim.LeaseId, preloadedVisit: claimed.Document);
     }
 
     /// <summary>Stages an outcome from the active worker lease in a PostgreSQL transaction that the caller owns.</summary>
@@ -157,6 +156,105 @@ public sealed partial class DurableOutcomeWriter(
             (context, activeGeneration, staged, cancellationToken) => allocator.CompleteLockedScopeAsync(
                 context.Transaction, admission.Address, activeGeneration, admission.WorkId, admission.LeaseId, staged, cancellationToken),
             cancellationToken, effect, inference, recoveryFence: recoveryFence);
+    }
+
+    /// <summary>
+    /// Settle a supervised carrier and its evidence in one transaction. Plan the continuation
+    /// first. The kernel checks the revision and live lease again when applying that plan.
+    /// An unverified result must never advance a workflow or leave a compensation entry.
+    /// </summary>
+    internal async Task<OutcomeStatus> CompleteSupervisedEvidenceAsync(
+        SupervisedClaim claim, DurableTypedResult result, InferenceCompletion? inference,
+        WorkflowEffectIntent? effect, RecoveryEpoch? recoveryFence, CancellationToken cancellationToken)
+    {
+        if (transactions.EmbeddedKernel is not { } kernel || transactions.DispatchRoutes is not { } routes ||
+            activations is null || await kernel.ReadSupervisedStepAsync(claim, cancellationToken) is not { } step ||
+            !kernel.TryGetPoolKernel(step.View.Route.Pool, out var pool))
+        {
+            return OutcomeStatus.Stale;
+        }
+
+        var payload = step.Payload;
+        if ((step.RequiresInferenceEvidence && inference is null) ||
+            (inference is not null && (inference.Candidate.Actor != payload.IngressActor ||
+                !JsonElement.DeepEquals(inference.Candidate.Output, result.Value))))
+        {
+            return OutcomeStatus.Conflict;
+        }
+
+        var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded);
+        _ = this.ValidateAndDigestResult(payload.Intent, success, result, out _);
+        var now = kernel.DatabaseNow;
+        var (transition, plannedOutcome) = DurableCoordinator.PlanEmbeddedKernelContinuationOrReview(
+            activations, routes, payload, claim.WorkId, success, result, now, resultAlreadyCloned: false);
+        if (transition is null || plannedOutcome.Kind != AllocationOutcomeKind.Succeeded)
+        {
+            return OutcomeStatus.Conflict;
+        }
+
+        if (effect is not null &&
+            activations.Find(payload.RunIdentity.ActivationId!)?.FindWorkflow(payload.RunIdentity.Workflow) is { } workflow &&
+            workflow.Nodes.TryGetValue(payload.Intent.Node, out var node) && node.Compensation is not null)
+        {
+            var id = WorkflowEffectJournal.Identity(claim.Address, effect.Key);
+            transition.Carry([EmbeddedWorkflowKernelStore.AppliedLedgerEntry(
+                payload.RunIdentity, payload.Intent.Node, claim.Address.InvocationId, claim.WorkId, id.ToString("N"))]);
+        }
+
+        string origin = JsonSerializer.Serialize(
+            new EmbeddedKernelRunOrigin(payload.Inputs.CapturedAt, payload.Inputs.FactsJson, payload.IngressActor,
+                payload.WorkClass is { } workClass ? (int)workClass : null, ExecutionDeadline: payload.Inputs.ExecutionDeadline),
+            DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
+        var plan = EmbeddedWorkflowKernelStore.PlanContinuation(
+            pool.PoolName, step.ExpectedRevision, origin, transition, activations, routes, transactions, now);
+        EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome? committed = null;
+        var outcome = await transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Outcome, claim.Address.InvocationId, null, new RecoveryScope(claim.Address.Tenant, claim.Address.Scope),
+            (context, ct) => this.WriteInTransactionAsync(context, claim.Address, claim.WorkId, success, result,
+                CommitAsync, ct, effect, inference, recoveryFence, refill: false, preloadedVisit: step.View),
+            cancellationToken);
+
+        if (outcome.Status == OutcomeStatus.Applied && committed is { Applied: true })
+        {
+            await EmbeddedWorkflowKernelStore.FlushRelayWakesAsync(plan.Wakes,
+                error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, claim.Address.InvocationId, error));
+            EmbeddedWorkflowKernelStore.NotifyKernelAfterTransitionCommit(transactions, committed);
+        }
+
+        return outcome.Status;
+
+        async Task<OutcomeResult> CommitAsync(
+            WorkflowTransactionContext context, long generation, AllocationOutcome staged, CancellationToken ct)
+        {
+            // Verification can reject the result, including after a rollback to the effect
+            // savepoint. Leave the claim intact for the supervisor's review transition.
+            if (staged.Kind != AllocationOutcomeKind.Succeeded)
+            {
+                return new(OutcomeStatus.Conflict);
+            }
+
+            if (generation != claim.Address.Generation)
+            {
+                return new(OutcomeStatus.Stale);
+            }
+
+            committed = await EmbeddedWorkflowKernelStore.CommitKernelTransitionAsync(
+                pool, pool.PoolName, claim.Address.Tenant, step.Run, step.ExpectedRevision, null,
+                plan.Transition, plan.Sides, context.Transaction, ct, plannedComposition: plan.Composition,
+                carrierClaim: step.ClaimFor(claim).Claim, carriers: kernel);
+            if (!committed.Applied)
+            {
+                return new(OutcomeStatus.Stale);
+            }
+
+            var receipt = await allocator.FindOutcomeAsync(context.Transaction, claim.Address.Tenant, claim.WorkId, 1, ct);
+            if (receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
+            {
+                throw new InvalidOperationException("The carrier transition did not record its release.");
+            }
+
+            return new(OutcomeStatus.Applied, receipt);
+        }
     }
 
     /// <summary>Records a revision-checked decision from an authorized operator.</summary>
@@ -281,13 +379,12 @@ public sealed partial class DurableOutcomeWriter(
         context.Documents.Store(document with { Visit = document.Visit with { Phase = phase, LastOutcomeRevision = receipt.Revision } });
     }
 
-    /// <remarks>A carried step completes its run's carrier allocator row while recording results and continuations under its own step identity.</remarks>
     private Task<OutcomeResult> WriteAsync(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
         bool batchLeaseCompletion = false, RecoveryEpoch? recoveryFence = null, Guid? fastLeaseId = null,
-        WorkflowVisitDocument? preloadedVisit = null, AllocatorCarrier? carrier = null)
+        WorkflowVisitDocument? preloadedVisit = null)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
@@ -305,13 +402,12 @@ public sealed partial class DurableOutcomeWriter(
                 effect,
                 inference,
                 recoveryFence,
-                preloadedVisit: preloadedVisit,
-                carrier: carrier);
+                preloadedVisit: preloadedVisit);
 
         if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
         {
             FastBatchLeaseCompletion? fastCompletion = fastLeaseId is { } validLease && effect is null && inference is null && recoveryFence is null
-                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit, carrier)
+                ? new FastBatchLeaseCompletion(this, address, workId, validLease, outcome, result, Stage, preloadedVisit)
                 : null;
             return DurableExecutionTelemetry.ObserveOutcomeAsync(
                 () => batch.SubmitAsync(transactions, address, Stage, cancellationToken, fastCompletion));
@@ -327,8 +423,7 @@ public sealed partial class DurableOutcomeWriter(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
         DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
-        RecoveryEpoch? recoveryFence = null, bool refill = true, WorkflowVisitDocument? preloadedVisit = null,
-        AllocatorCarrier? carrier = null)
+        RecoveryEpoch? recoveryFence = null, bool refill = true, WorkflowVisitDocument? preloadedVisit = null)
     {
         if (recoveryFence is not null && outcome.Kind == AllocationOutcomeKind.Succeeded && context.PermitEpoch != recoveryFence)
         {
@@ -338,26 +433,19 @@ public sealed partial class DurableOutcomeWriter(
             inference = null;
         }
 
-        var allocatorAddress = carrier is { } carrierRow ? address with { InvocationId = carrierRow.InvocationId } : address;
-        Guid allocatorWorkId = carrier?.WorkId ?? workId;
         var observed = await allocator.ObserveVisitAsync(
             context.Transaction,
-            allocatorAddress.Tenant,
-            allocatorAddress.Scope,
-            allocatorAddress.InvocationId,
+            address.Tenant,
+            address.Scope,
+            address.InvocationId,
             cancellationToken);
-        if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != allocatorWorkId)
+        if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
         }
 
-        var storedDocument = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
-        var document = storedDocument;
-        if (document is not null && carrier is null)
-        {
-            document = WorkflowActivationStore.ReconcileVisit(document, observed);
-        }
-        else if (document is null && preloadedVisit?.Id == address.InvocationId)
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        if (document is null && preloadedVisit?.Id == address.InvocationId)
         {
             document = preloadedVisit;
         }
@@ -369,7 +457,7 @@ public sealed partial class DurableOutcomeWriter(
 
         var intent = document.Visit.Intent;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && inference is null &&
-            await this.RequiresInferenceAsync(context, document, cancellationToken))
+            this.RequiresInference(document))
         {
             return new(OutcomeStatus.Conflict);
         }
@@ -462,13 +550,13 @@ public sealed partial class DurableOutcomeWriter(
         {
             context.Documents.Insert(WorkflowResultDocument.ForResult(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
-                intent.ResultSchema, receipt.Outcome.ResultReference!, result.Value));
+                intent.ResultSchema, resultDigest!, result.Value));
             await context.ObserveWriteAsync("workflow-result", cancellationToken);
         }
 
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, document, allocatorWorkId, this.dispatcher, allocator, refill ? transactions.RefillSlot : null, cancellationToken);
+            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, refill ? transactions.RefillSlot : null, cancellationToken);
         }
 
         if (document.Origin is not null)
@@ -477,91 +565,10 @@ public sealed partial class DurableOutcomeWriter(
             return committed;
         }
 
-        var notice = new OutcomeNotification(address, workId, receipt.Revision);
-        if ((carrier is not null ||
-             (transactions.CanFuseWithObserver && transactions.EagerBridge?.CanFuseContinuation(intent.Run) == true)) &&
-            this.TryGetFusedCoordinator() is { } coordinator)
-        {
-            ResidentContinuationSnapshot resident = default;
-            bool hasResident = WorkflowActivationStore.TryTakeResidentContinuation(
-                transactions.DocumentStore,
-                address.InvocationId,
-                out resident);
-            bool reconstructedElided = !hasResident &&
-                WorkflowActivationStore.TryConsumeReconstructedElidedVisit(
-                    transactions.DocumentStore,
-                    address.InvocationId);
-            ImmutableArray<WorkflowVisitDocument> carryDeferred = hasResident && !resident.DeferredVisits.IsDefault
-                ? resident.DeferredVisits
-                : ImmutableArray<WorkflowVisitDocument>.Empty;
-            bool currentVisitElided = storedDocument is null ||
-                (hasResident && resident.CurrentVisitElided) ||
-                reconstructedElided;
-            if (currentVisitElided &&
-                transactions.FastPathEnabled &&
-                receipt.Outcome.Kind != AllocationOutcomeKind.ReviewRequired &&
-                document.Origin is null &&
-                document.ForkArm is null &&
-                document.CompensationOf is null &&
-                transactions.DirectStepHub?.IsDirectPool(document.Route.Pool) == true)
-            {
-                var completedCurrent = document with
-                {
-                    Visit = document.Visit with
-                    {
-                        Phase = DispatchPhase.Completed,
-                        LastOutcomeRevision = Math.Max(document.Visit.LastOutcomeRevision, receipt.Revision),
-                    },
-                };
-                carryDeferred = carryDeferred.Add(completedCurrent);
-            }
-
-            var verifiedOutcome = BuildVerifiedOutcome(notice, receipt, intent.ResultSchema, result);
-            List<PendingDirectSuccessor>? singleCollector = transactions.FastPathEnabled && observed.CurrentOutcome is null
-                ? []
-                : null;
-            context.BatchDirectLeaseCollector = singleCollector;
-            try
-            {
-                await coordinator.ResumeInOutcomeTransactionAsync(
-                    context,
-                    document,
-                    activeGeneration,
-                    notice,
-                    receipt,
-                    verifiedOutcome,
-                    cancellationToken,
-                    priorDeferredVisits: carryDeferred);
-            }
-            finally
-            {
-                context.BatchDirectLeaseCollector = null;
-            }
-
-            if (singleCollector is { Count: > 0 })
-            {
-                var freed = new Dictionary<(string Pool, string Tenant), int>
-                {
-                    [(document.Route.Pool, address.Tenant)] = 1,
-                };
-                await coordinator.FlushDirectLeaseBatchAsync(context, singleCollector, freed, cancellationToken);
-            }
-
-            return committed;
-        }
-
-        await context.SendTracedAsync(new DurableOutcomeMessage(notice));
-        await context.ObserveWriteAsync("outcome-notice", cancellationToken);
-        if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
-        {
-            context.StageEagerOutcomeResume(notice);
-        }
-
         return committed;
     }
 
-    private async ValueTask<bool> RequiresInferenceAsync(
-        WorkflowTransactionContext context, WorkflowVisitDocument visit, CancellationToken cancellationToken)
+    private bool RequiresInference(WorkflowVisitDocument visit)
     {
         var intent = visit.Visit.Intent;
         if (visit.Origin is { } origin)
@@ -574,24 +581,8 @@ public sealed partial class DurableOutcomeWriter(
             return false;
         }
 
-        if (activations?.Find(activationId) is { } active)
-        {
-            return InferenceCompletion.RequiresEvidence(active.Manifest, intent.Job);
-        }
-
-        var saved = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(intent.Run), cancellationToken);
-        if (saved?.Run != intent.Run)
-        {
-            return true;
-        }
-
-        string? manifestJson = await WorkflowActivationStore.ReadManifestJsonAsync(
-            context.Documents,
-            saved,
-            activations,
-            cancellationToken);
-        return manifestJson is null || InferenceCompletion.RequiresEvidence(manifestJson, intent.Job);
+        return activations?.Find(activationId) is not { } active
+            || InferenceCompletion.RequiresEvidence(active.Manifest, intent.Job);
     }
 
     private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(

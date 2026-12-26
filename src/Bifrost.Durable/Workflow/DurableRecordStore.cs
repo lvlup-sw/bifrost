@@ -883,104 +883,6 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         return merged;
     }
 
-    internal Task<IReadOnlyList<WorkflowChildWait>> QueryChildWaitsByParentAsync(Guid parentId, CancellationToken cancellationToken = default)
-    {
-        var stagedMatches = new Dictionary<Guid, WorkflowChildWait>();
-        var deletedIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var m in this.mutations)
-        {
-            if (m.Meta.Kind != "child_wait")
-            {
-                continue;
-            }
-
-            if (m.Deleted)
-            {
-                deletedIds.Add(m.Meta.Key);
-                if (Guid.TryParse(m.Meta.Key, out Guid delGuid))
-                {
-                    stagedMatches.Remove(delGuid);
-                }
-            }
-            else if (m.Entity is WorkflowChildWait wait && wait.ParentId == parentId)
-            {
-                deletedIds.Remove(m.Meta.Key);
-                stagedMatches[wait.Id] = wait;
-            }
-        }
-
-        return this.WithConnectionAsync<IReadOnlyList<WorkflowChildWait>>(
-            async (conn, tx, ct) =>
-            {
-                await using var cmd = new NpgsqlCommand(
-                    """
-                    SELECT record_id, payload::text
-                    FROM bifrost_allocation.coordinator_record
-                    WHERE service_schema = $1 AND record_kind = 'child_wait' AND parent_id = $2
-                    ORDER BY record_id ASC
-                    """,
-                    conn,
-                    tx);
-                cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
-                cmd.Parameters.AddWithValue(parentId);
-                await using var reader = await cmd.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                    string recId = reader.GetString(0);
-                    if (deletedIds.Contains(recId))
-                    {
-                        continue;
-                    }
-
-                    var item = DeserializeRecord<WorkflowChildWait>(reader.GetString(1));
-                    if (!stagedMatches.ContainsKey(item.Id))
-                    {
-                        stagedMatches[item.Id] = item;
-                    }
-                }
-
-                return [.. stagedMatches.Values];
-            },
-            cancellationToken);
-    }
-
-    internal Task<IReadOnlyList<WorkflowBufferedSignalDocument>> QueryBufferedSignalsAsync(
-        string tenant,
-        string scope,
-        string? signalName = null,
-        CancellationToken cancellationToken = default) =>
-        this.WithConnectionAsync<IReadOnlyList<WorkflowBufferedSignalDocument>>(
-            async (conn, tx, ct) =>
-            {
-                await using var cmd = new NpgsqlCommand(
-                    """
-                    SELECT payload::text
-                    FROM bifrost_allocation.coordinator_record
-                    WHERE service_schema = $1
-                      AND record_kind = 'buffered_signal'
-                      AND tenant = $2
-                      AND scope = $3
-                      AND ($4::text IS NULL OR signal_name = $4)
-                    ORDER BY sequence ASC NULLS LAST, record_id ASC
-                    """,
-                    conn,
-                    tx);
-                cmd.Parameters.AddWithValue(this.DocumentStore.SchemaName);
-                cmd.Parameters.AddWithValue(tenant);
-                cmd.Parameters.AddWithValue(scope);
-                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)signalName ?? DBNull.Value });
-
-                var list = new List<WorkflowBufferedSignalDocument>();
-                await using var reader = await cmd.ExecuteReaderAsync(ct);
-                while (await reader.ReadAsync(ct))
-                {
-                    list.Add(DeserializeRecord<WorkflowBufferedSignalDocument>(reader.GetString(0)));
-                }
-
-                return list;
-            },
-            cancellationToken);
-
     /// <inheritdoc />
     public void Dispose() => this.EjectAllPendingChanges();
 
@@ -1297,22 +1199,6 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)mutation.Meta.SignalName ?? DBNull.Value });
         cmd.Parameters.AddWithValue(json);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
-
-        if (mutation.Entity is WorkflowRunDocument startedRun &&
-            startedRun.TerminalOutcome is null &&
-            startedRun.Revision == 1 &&
-            startedRun.CurrentInvocation is { } firstInvId)
-        {
-            bool firstVisitElided = WorkflowActivationStore.TryConsumeDirectStartVisitElided(this.DocumentStore, firstInvId) ||
-                WorkflowActivationStore.IsResidentContinuationVisitElided(this.DocumentStore, firstInvId);
-            WorkflowActivationStore.StageResidentContinuation(
-                this.DocumentStore,
-                firstInvId,
-                new ResidentContinuationSnapshot(
-                    startedRun,
-                    System.Collections.Immutable.ImmutableArray<WorkflowVisitDocument>.Empty,
-                    CurrentVisitElided: firstVisitElided));
-        }
     }
 
     private async Task<TResult> WithConnectionAsync<TResult>(
@@ -1347,7 +1233,6 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
     private static string NormalizeStringKey<T>(string id) =>
         typeof(T) != typeof(WorkflowActivationDocument) &&
         typeof(T) != typeof(WorkflowResultDocument) &&
-        typeof(T) != typeof(WorkflowPartitionOwner) &&
         Guid.TryParse(id, out Guid g)
             ? g.ToString("N", CultureInfo.InvariantCulture)
             : id;
@@ -1361,20 +1246,9 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         if (t == typeof(WorkflowActivationDocument)) return "activation";
         if (t == typeof(WorkflowRunSeedDocument)) return "run_seed";
         if (t == typeof(WorkflowHistoryDocument)) return "history";
-        if (t == typeof(WorkflowForkDocument)) return "fork";
-        if (t == typeof(WorkflowChildCallDocument)) return "child_call";
-        if (t == typeof(WorkflowChildTerminalDocument)) return "child_terminal";
-        if (t == typeof(WorkflowChildWait)) return "child_wait";
-        if (t == typeof(WorkflowChildConsumption)) return "child_consumption";
-        if (t == typeof(WorkflowChildSequence)) return "child_sequence";
         if (t == typeof(WorkflowApprovalDocument)) return "approval";
-        if (t == typeof(WorkflowSleepDocument)) return "sleep";
         if (t == typeof(WorkflowSignalCursorDocument)) return "signal_cursor";
-        if (t == typeof(WorkflowBufferedSignalDocument)) return "buffered_signal";
-        if (t == typeof(WorkflowSignalMailboxDocument)) return "signal_mailbox";
         if (t == typeof(WorkflowCompensationDocument)) return "compensation";
-        if (t == typeof(WorkflowCompensationDecisionDocument)) return "compensation_decision";
-        if (t == typeof(WorkflowPartitionOwner)) return "partition_owner";
         if (this.DocumentStore.TryGetCustomCodec(t, out var custom)) return custom.Kind;
         throw new NotSupportedException($"Unsupported durable record type '{t.FullName}'.");
     }
@@ -1387,20 +1261,9 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         WorkflowActivationDocument a => new("activation", a.Id, Guid.Empty, null, null, null, null, null, null),
         WorkflowRunSeedDocument s => new("run_seed", s.Id.ToString("N"), s.Id, s.Run.Tenant, s.Run.Scope, s.Id, null, null, null),
         WorkflowHistoryDocument h => new("history", h.Id.ToString("N"), h.Id, null, null, h.RunId, h.Entry.Sequence, null, null),
-        WorkflowForkDocument f => new("fork", f.Id.ToString("N"), f.Id, f.Run.Tenant, f.Run.Scope, null, null, null, null),
-        WorkflowChildCallDocument c => new("child_call", c.Id.ToString("N"), c.Id, c.Parent.Tenant, c.Parent.Scope, null, null, null, null),
-        WorkflowChildTerminalDocument ct => new("child_terminal", ct.Id.ToString("N"), ct.Id, ct.Child.Tenant, ct.Child.Scope, null, null, null, null),
-        WorkflowChildWait cw => new("child_wait", cw.Id.ToString("N"), cw.Id, null, null, null, cw.Revision, cw.ParentId, null),
-        WorkflowChildConsumption cc => new("child_consumption", cc.Id.ToString("N"), cc.Id, null, null, null, null, cc.WaitId, null),
-        WorkflowChildSequence cs => new("child_sequence", cs.Id.ToString("N"), cs.Id, null, null, cs.Id, cs.Last, null, null),
         WorkflowApprovalDocument ap => new("approval", ap.Id.ToString("N"), ap.Id, ap.Run.Tenant, ap.Run.Scope, null, null, null, null),
-        WorkflowSleepDocument sl => new("sleep", sl.Id.ToString("N"), sl.Id, sl.Run.Tenant, sl.Run.Scope, null, null, null, null),
         WorkflowSignalCursorDocument sc => new("signal_cursor", sc.Id.ToString("N"), sc.Id, sc.Run.Tenant, sc.Run.Scope, null, null, null, null),
-        WorkflowBufferedSignalDocument bs => new("buffered_signal", bs.Id.ToString("N"), bs.Id, bs.Run.Tenant, bs.Run.Scope, null, bs.Sequence, null, bs.SignalName),
-        WorkflowSignalMailboxDocument sm => new("signal_mailbox", sm.Id.ToString("N"), sm.Id, sm.Run.Tenant, sm.Run.Scope, null, sm.NextSequence, null, sm.SignalName),
         WorkflowCompensationDocument co => new("compensation", co.Id.ToString("N"), co.Id, co.Run.Tenant, co.Run.Scope, null, null, null, null),
-        WorkflowCompensationDecisionDocument cd => new("compensation_decision", cd.Id.ToString("N"), cd.Id, null, null, null, null, cd.CompensationId, null),
-        WorkflowPartitionOwner po => new("partition_owner", po.Id, Guid.Empty, null, null, null, null, null, null),
         _ when this.DocumentStore.TryGetCustomCodec(entity.GetType(), out var custom) =>
             new(custom.Kind, NormalizeCustomKey(custom.KeyOf(entity)), Guid.Empty, null, null, null, null, null, null),
         _ => throw new NotSupportedException($"Unsupported durable record type '{entity.GetType().FullName}'."),
@@ -1415,20 +1278,9 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
         WorkflowActivationDocument a => JsonSerializer.Serialize(a, DurableDefaultJsonContext.Default.WorkflowActivationDocument),
         WorkflowRunSeedDocument s => JsonSerializer.Serialize(s, DurableDefaultJsonContext.Default.WorkflowRunSeedDocument),
         WorkflowHistoryDocument h => JsonSerializer.Serialize(h, DurableDefaultJsonContext.Default.WorkflowHistoryDocument),
-        WorkflowForkDocument f => JsonSerializer.Serialize(f, DurableDefaultJsonContext.Default.WorkflowForkDocument),
-        WorkflowChildCallDocument c => JsonSerializer.Serialize(c, DurableDefaultJsonContext.Default.WorkflowChildCallDocument),
-        WorkflowChildTerminalDocument ct => JsonSerializer.Serialize(ct, DurableDefaultJsonContext.Default.WorkflowChildTerminalDocument),
-        WorkflowChildWait cw => JsonSerializer.Serialize(cw, DurableDefaultJsonContext.Default.WorkflowChildWait),
-        WorkflowChildConsumption cc => JsonSerializer.Serialize(cc, DurableDefaultJsonContext.Default.WorkflowChildConsumption),
-        WorkflowChildSequence cs => JsonSerializer.Serialize(cs, DurableDefaultJsonContext.Default.WorkflowChildSequence),
         WorkflowApprovalDocument ap => JsonSerializer.Serialize(ap, DurableDefaultJsonContext.Default.WorkflowApprovalDocument),
-        WorkflowSleepDocument sl => JsonSerializer.Serialize(sl, DurableDefaultJsonContext.Default.WorkflowSleepDocument),
         WorkflowSignalCursorDocument sc => JsonSerializer.Serialize(sc, DurableDefaultJsonContext.Default.WorkflowSignalCursorDocument),
-        WorkflowBufferedSignalDocument bs => JsonSerializer.Serialize(bs, DurableDefaultJsonContext.Default.WorkflowBufferedSignalDocument),
-        WorkflowSignalMailboxDocument sm => JsonSerializer.Serialize(sm, DurableDefaultJsonContext.Default.WorkflowSignalMailboxDocument),
         WorkflowCompensationDocument co => JsonSerializer.Serialize(co, DurableDefaultJsonContext.Default.WorkflowCompensationDocument),
-        WorkflowCompensationDecisionDocument cd => JsonSerializer.Serialize(cd, DurableDefaultJsonContext.Default.WorkflowCompensationDecisionDocument),
-        WorkflowPartitionOwner po => JsonSerializer.Serialize(po, DurableDefaultJsonContext.Default.WorkflowPartitionOwner),
         _ when this.DocumentStore.TryGetCustomCodec(entity.GetType(), out var custom) => custom.Serialize(entity),
         _ => throw new NotSupportedException($"Unsupported coordinator record type '{entity.GetType().FullName}'."),
     };
@@ -1453,20 +1305,9 @@ public sealed class DurableRecordSession : IAsyncDisposable, IDisposable
             : t == typeof(WorkflowActivationDocument) ? DurableDefaultJsonContext.Default.WorkflowActivationDocument
             : t == typeof(WorkflowRunSeedDocument) ? DurableDefaultJsonContext.Default.WorkflowRunSeedDocument
             : t == typeof(WorkflowHistoryDocument) ? DurableDefaultJsonContext.Default.WorkflowHistoryDocument
-            : t == typeof(WorkflowForkDocument) ? DurableDefaultJsonContext.Default.WorkflowForkDocument
-            : t == typeof(WorkflowChildCallDocument) ? DurableDefaultJsonContext.Default.WorkflowChildCallDocument
-            : t == typeof(WorkflowChildTerminalDocument) ? DurableDefaultJsonContext.Default.WorkflowChildTerminalDocument
-            : t == typeof(WorkflowChildWait) ? DurableDefaultJsonContext.Default.WorkflowChildWait
-            : t == typeof(WorkflowChildConsumption) ? DurableDefaultJsonContext.Default.WorkflowChildConsumption
-            : t == typeof(WorkflowChildSequence) ? DurableDefaultJsonContext.Default.WorkflowChildSequence
             : t == typeof(WorkflowApprovalDocument) ? DurableDefaultJsonContext.Default.WorkflowApprovalDocument
-            : t == typeof(WorkflowSleepDocument) ? DurableDefaultJsonContext.Default.WorkflowSleepDocument
             : t == typeof(WorkflowSignalCursorDocument) ? DurableDefaultJsonContext.Default.WorkflowSignalCursorDocument
-            : t == typeof(WorkflowBufferedSignalDocument) ? DurableDefaultJsonContext.Default.WorkflowBufferedSignalDocument
-            : t == typeof(WorkflowSignalMailboxDocument) ? DurableDefaultJsonContext.Default.WorkflowSignalMailboxDocument
             : t == typeof(WorkflowCompensationDocument) ? DurableDefaultJsonContext.Default.WorkflowCompensationDocument
-            : t == typeof(WorkflowCompensationDecisionDocument) ? DurableDefaultJsonContext.Default.WorkflowCompensationDecisionDocument
-            : t == typeof(WorkflowPartitionOwner) ? DurableDefaultJsonContext.Default.WorkflowPartitionOwner
             : throw new NotSupportedException($"No JSON type info for '{t.FullName}'.");
         return (JsonTypeInfo<T>)info;
     }

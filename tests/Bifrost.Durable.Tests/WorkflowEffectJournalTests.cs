@@ -123,7 +123,6 @@ public sealed partial class WorkflowCoordinatorTests
         var two = (await fixture.Effects.AuthorizeExternalAsync(claim, secondEffect)).Case!;
         var review = await fixture.Writer.CompleteAsync(intent.Address, claim.WorkId, claim.LeaseId,
             new(AllocationOutcomeKind.ReviewRequired, Reason: "unresolved write"));
-        await fixture.Coordinator.ResumeAsync(new(intent.Address, claim.WorkId, review.Receipt!.Revision));
         var firstDecision = Decision(one, Applied(one));
         var secondDecision = Decision(two, Applied(two));
         var complete = new WorkflowEffectCompletion(claim.WorkId, 1, WorkflowEffectResolution.ConfirmResult, new(Schema, Json(37)));
@@ -182,8 +181,6 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That((await fixture.Effects.FindAsync(intent.Address, two.Id))!.Owner).IsEqualTo("review-owner");
-        var next = await fixture.Coordinator.ResumeAsync(new(intent.Address, claim.WorkId, durable.WorkRevision!.Value));
-        await Assert.That(next.Mutation?.NextIntent).IsNotNull();
     }
 
     [Test]
@@ -213,7 +210,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync(effects: true);
         var run = fixture.NewRun();
-        var expired = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-1))))!;
+        var expired = await StageEffectIntentAsync(fixture, run, DateTimeOffset.UtcNow.AddMinutes(-1));
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(expired.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
         var reviewed = (await fixture.Effects.OpenPreAdmissionReviewAsync(expired.Address)).Case!;
         await Assert.That(reviewed.Intent).IsNull();
@@ -233,7 +230,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync(effects: true);
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-1))))!;
+        var intent = await StageEffectIntentAsync(fixture, run, DateTimeOffset.UtcNow.AddMinutes(-1));
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
 
         await fixture.ExecuteEffectFixtureSqlAsync("""
@@ -268,11 +265,66 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(result);
     }
 
+    private static async Task<DispatchIntent> StageEffectIntentAsync(Fixture fixture, WorkflowRunIdentity run, DateTimeOffset admissionDeadline, bool reservePending = false)
+    {
+        var started = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        return await StageIssuedIntentAsync(fixture, started with { AdmissionDeadline = admissionDeadline }, reservePending);
+    }
+
+    private static async Task<DispatchIntent> StageIssuedIntentAsync(Fixture fixture, DispatchIntent intent, bool reservePending = false)
+    {
+        await using var scope = fixture.OpenEffectScope();
+        var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
+        var routes = scope.ServiceProvider.GetRequiredService<DurableDispatchRoutes>();
+        var route = routes.Find(intent.Run.GraphDigest, intent.Job)!;
+        var visit = new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission, null, 0, false), route, PendingReserved: reservePending);
+        await using var conn = await fixture.Database.OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        await using (var batch = new NpgsqlBatch(conn, tx))
+        {
+            var delQueue = new NpgsqlBatchCommand("DELETE FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2");
+            delQueue.Parameters.AddWithValue(intent.Run.Tenant);
+            delQueue.Parameters.AddWithValue(intent.Run.Scope);
+            batch.BatchCommands.Add(delQueue);
+
+            var delSlot = new NpgsqlBatchCommand("DELETE FROM bifrost_server.workflow_slot WHERE tenant = $1 AND scope = $2");
+            delSlot.Parameters.AddWithValue(intent.Run.Tenant);
+            delSlot.Parameters.AddWithValue(intent.Run.Scope);
+            batch.BatchCommands.Add(delSlot);
+
+            var resetPool = new NpgsqlBatchCommand("UPDATE bifrost_allocation.pool SET active_count = 0 WHERE pool = $1");
+            resetPool.Parameters.AddWithValue(route.Pool);
+            batch.BatchCommands.Add(resetPool);
+
+            var resetTenantActive = new NpgsqlBatchCommand("DELETE FROM bifrost_allocation.pool_tenant_active WHERE pool = $1");
+            resetTenantActive.Parameters.AddWithValue(route.Pool);
+            batch.BatchCommands.Add(resetTenantActive);
+
+            await batch.ExecuteNonQueryAsync();
+        }
+
+        await allocator.SetGenerationAsync(tx, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation);
+        var request = DurableDispatchRoutes.Request(visit);
+        var recorded = reservePending
+            ? await allocator.RecordWorkflowIntentAsync(tx, request, route.Pending, route.Priority, route.Limits)
+            : await allocator.RecordIntentAsync(tx, request);
+        await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+        await using (var session = fixture.Documents.LightweightSession(tx))
+        {
+            session.Store(visit);
+            await session.SaveChangesAsync();
+        }
+
+        await tx.CommitAsync();
+        return intent;
+    }
+
     private static async Task<(DispatchIntent Intent, WorkflowEffectClaim Claim)> StartEffectVisitAsync(Fixture fixture)
     {
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
+        var intent = await StageEffectIntentAsync(fixture, run, DateTimeOffset.UtcNow.AddMinutes(5));
+        var admitted = await fixture.Dispatcher.AdmitAsync(new(intent.Address));
+        var work = (admitted.Receipt ?? throw new InvalidOperationException($"Expected admission receipt, got {admitted.Status}.")).WorkId;
         var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
         return (intent, new(intent.Address, work, lease.LeaseId));
     }

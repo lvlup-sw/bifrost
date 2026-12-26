@@ -13,6 +13,7 @@ using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Tests;
@@ -84,9 +85,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(repeated?.InvocationId).IsEqualTo(intent.InvocationId);
         await Assert.That((await fixture.ReadRunAsync(run))!.IngressActor).IsEqualTo(principal.ActorId);
 
-        var workId = await fixture.WaitForAsync("authenticated visit admission", async () =>
-            (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
-        var claim = (await fixture.Supervisor.ClaimAsync(intent.Address, workId))!;
+        var claim = await ClaimSupervisedAsync(fixture, intent);
+        var workId = claim.WorkId;
         var launched = await fixture.Supervisor.AdvanceAsync(claim);
         var request = runner.Assignment(launched.LaunchId!.Value);
         await Assert.That(request.IngressActor).IsEqualTo(principal.ActorId);
@@ -107,14 +107,19 @@ public sealed partial class WorkflowCoordinatorTests
 
         if (verified)
         {
-            fixture.Fault.Cut(ExecutionTransaction.Outcome, "outcome-notice");
+            fixture.Fault.Cut(ExecutionTransaction.Outcome, "workflow-result");
             await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
             await Assert.That(await fixture.FindOutcomeAsync(run.Tenant, workId, 1)).IsNull();
             await Assert.That((await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Count).IsZero();
+            await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsNull();
         }
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        // A released carrier records a successful handoff. The workflow owns
+        // the business result, including a referral to review.
         var outcome = (await fixture.FindOutcomeAsync(run.Tenant, workId, 1))!;
+        await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+        var saved = (await fixture.ReadRunAsync(run))!;
         if (observation is "wrong-storage-tenant" or "wrong-storage-version")
         {
             await Assert.That(authority!.Opened).IsNull();
@@ -127,7 +132,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         if (verified)
         {
-            await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+            await Assert.That(saved.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(saved.State.GetInt32()).IsEqualTo(27);
             var recorded = (await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Single();
             await Assert.That(recorded.IsolatedLaunchId).IsEqualTo(request.LaunchId);
             await Assert.That(recorded.Provenance.Actor).IsEqualTo(principal.ActorId);
@@ -137,7 +143,8 @@ public sealed partial class WorkflowCoordinatorTests
         }
         else
         {
-            await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+            await Assert.That(saved.TerminalOutcome).IsEqualTo(EdgeKind.ReviewRequired);
+            await Assert.That(saved.State.GetInt32()).IsEqualTo(2);
             await Assert.That((await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Count).IsZero();
         }
 

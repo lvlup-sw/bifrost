@@ -134,8 +134,10 @@ public sealed partial class WorkflowCoordinatorTests
         var replay = (WorkflowStartResult.Accepted)await fresh.StartWorkflowAsync(handle, 42, "invoice");
         await Assert.That(replay.Replayed).IsTrue();
         await Assert.That(replay.Receipt).IsEqualTo(staged.Receipt);
-        await using var query = fixture.Documents.QuerySession();
-        await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(1);
+        long runCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
+            fixture.Documents.SchemaName))!;
+        await Assert.That(runCount).IsEqualTo(1L);
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
     }
 
@@ -217,11 +219,20 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task AssertDeliveredOnceAsync(Fixture fixture, WorkflowStartReceipt receipt)
     {
         var invocation = receipt.FirstInvocation!.Value;
-        await fixture.WaitForAsync("staged admission", async () => (await fixture.ReadVisitAsync(invocation))?.Visit.WorkId);
-        await using var query = fixture.Documents.QuerySession();
-        var run = await query.Query<WorkflowRunDocument>().SingleAsync();
-        await Assert.That(run!.CurrentInvocation).IsEqualTo(invocation);
+        var identity = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation, new(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
+        await fixture.WaitForAsync("staged admission", async () => (await fixture.ReadRunAsync(identity))?.CurrentInvocation);
+        var run = (await fixture.ReadRunAsync(identity))!;
+        await Assert.That(run.CurrentInvocation).IsEqualTo(invocation);
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
-        await Assert.That(await fixture.CountIntentsAsync(run.Run)).IsEqualTo(1L);
+        long runs = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+            receipt.Tenant,
+            receipt.Scope))!;
+        await Assert.That(runs).IsEqualTo(1L);
+        long pending = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            "SELECT (SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2) + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1 AND scope = $2)",
+            receipt.Tenant,
+            receipt.Scope))!;
+        await Assert.That(pending).IsEqualTo(1L);
     }
 }

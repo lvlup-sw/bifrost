@@ -158,36 +158,59 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
             run.Scope,
             runId,
             cancellationToken);
+        bool derivedHistory;
+        bool terminal;
+        int anchor = after == 0 ? 0 : 1;
+        IReadOnlyList<WorkflowHistoryEntry> rows;
         if (kernelRow is null)
         {
-            throw new UnauthorizedAccessException("Workflow unavailable.");
-        }
+            if (run.Generation >= activeGeneration ||
+                await EmbeddedWorkflowKernelStore.TryReadSupersededKernelRunAsync(connection, transaction, run, cancellationToken) is not { } superseded)
+            {
+                throw new UnauthorizedAccessException("Workflow unavailable.");
+            }
 
-        var kernelDocument = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-        if (kernelDocument.Run != run)
+            derivedHistory = true;
+            terminal = true;
+            rows = await EmbeddedWorkflowKernelStore.ReadSupersededKernelEntriesAsync(
+                connection,
+                transaction,
+                documents.Options.DatabaseSchemaName,
+                run,
+                runId,
+                superseded.Inputs.CapturedAt,
+                after == 0 ? 0 : after - 1,
+                anchor + limit + 1,
+                cancellationToken);
+        }
+        else
         {
-            throw new UnauthorizedAccessException("Workflow unavailable.");
+            var kernelDocument = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+            if (kernelDocument.Run != run)
+            {
+                throw new UnauthorizedAccessException("Workflow unavailable.");
+            }
+
+            var classified = WorkflowRunStatus.Classify(
+                run.Generation,
+                activeGeneration,
+                kernelDocument.NextNode,
+                kernelDocument.CurrentInvocation,
+                kernelDocument.TerminalOutcome,
+                kernelDocument.Rollback,
+                awaitingReview: false);
+            derivedHistory = kernelRow.DerivedHistory;
+            terminal = classified is WorkflowRunStatus.Terminal;
+            rows = await EmbeddedWorkflowKernelStore.ReadDerivedKernelEntriesAsync(
+                connection,
+                transaction,
+                kernelRow,
+                classified,
+                after == 0 ? 0 : after - 1,
+                anchor + limit + 1,
+                cancellationToken);
         }
 
-        var classified = WorkflowRunStatus.Classify(
-            run.Generation,
-            activeGeneration,
-            kernelDocument.NextNode,
-            kernelDocument.CurrentInvocation,
-            kernelDocument.TerminalOutcome,
-            kernelDocument.Rollback,
-            awaitingReview: false);
-        bool terminal = classified is WorkflowRunStatus.Terminal;
-
-        int anchor = after == 0 ? 0 : 1;
-        var rows = await EmbeddedWorkflowKernelStore.ReadDerivedKernelEntriesAsync(
-            connection,
-            transaction,
-            kernelRow,
-            classified,
-            after == 0 ? 0 : after - 1,
-            anchor + limit + 1,
-            cancellationToken);
         if (anchor == 0)
         {
             if (rows is [{ Sequence: > 1 }, ..])
@@ -195,7 +218,7 @@ public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
                 throw new WorkflowHistoryGapException();
             }
 
-            if (!kernelRow.DerivedHistory && rows is not [{ Sequence: 1, Kind: "WorkflowStarted" }, ..])
+            if (!derivedHistory && rows is not [{ Sequence: 1, Kind: "WorkflowStarted" }, ..])
             {
                 throw new NotSupportedException("History from admission cannot be verified. Enable AddWorkflowHistory on all roles before starting the run.");
             }

@@ -50,8 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await fixture.WaitForAsync("two-step workflow completion", async () =>
         {
-            await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == Bifrost.Services.EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
@@ -96,8 +95,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await fixture.WaitForAsync("supervised spend-budget workflow completion", async () =>
         {
-            await using var query = fixture.Documents.QuerySession();
-            var doc = await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var doc = await fixture.ReadRunAsync(run);
             return doc?.TerminalOutcome == Bifrost.Services.EdgeKind.Success ? doc.LastTerminalInvocation : null;
         });
 
@@ -115,19 +113,16 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task BatchedDirectLeaseRenewalRenewsLiveClaimsAndDropsSupersededClaimsInOneStatement()
     {
-        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
+        await using var fixture = await Fixture.StartAsync(
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
+            pending: new WorkflowPendingLimits { Pool = 16, PerTenant = 16, ClassWatermarks = new() { Batch = 0.5, Default = 0.75 } });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var runA = fixture.NewRun();
         var runB = fixture.NewRun();
         await fixture.Coordinator.StartAsync(runA, Json(1), inputs);
         await fixture.Coordinator.StartAsync(runB, Json(2), inputs);
 
-        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(
-            fixture.PhysicalPool,
-            [DispatcherRole()],
-            TimeSpan.FromSeconds(5),
-            4,
-            default))!;
+        var claims = await ClaimCarriedIntentsAsync(fixture, TimeSpan.FromSeconds(5), 4);
         await Assert.That(claims.Count).IsEqualTo(2);
 
         var claimB = claims.Single(c => c.Address.Scope == runB.Scope);
@@ -153,12 +148,13 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments("expired")]
     public async Task BatchedRenewalReleasesPeersBeforeWaitingForAContendedClaim(string state)
     {
-        await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
+        await using var fixture = await Fixture.StartAsync(
+            allocationLimits: new() { Pool = 4, PerTenant = 4 },
+            pending: new WorkflowPendingLimits { Pool = 16, PerTenant = 16, ClassWatermarks = new() { Batch = 0.5, Default = 0.75 } });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
-        var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(
-            fixture.PhysicalPool, [DispatcherRole()], TimeSpan.FromSeconds(30), 4, default))!;
+        var claims = await ClaimCarriedIntentsAsync(fixture, TimeSpan.FromSeconds(30), 4);
         await Assert.That(claims.Count).IsEqualTo(2);
         var free = claims[0];
         var busy = claims[1];
@@ -221,5 +217,23 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(renewed.Contains(free.WorkId)).IsTrue();
         await Assert.That(renewed.Contains(busy.WorkId)).IsEqualTo(state == "live");
+    }
+
+    private static async Task<IReadOnlyList<SupervisedClaim>> ClaimCarriedIntentsAsync(Fixture fixture, TimeSpan duration, int limit)
+    {
+        var kernelService = fixture.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        if (!kernelService.TryGetPoolKernel(fixture.PhysicalPool, out var poolKernel))
+        {
+            throw new InvalidOperationException($"Pool '{fixture.PhysicalPool}' is not enrolled on the embedded kernel.");
+        }
+
+        var intake = await poolKernel.ClaimCarriedStepsAsync(
+            poolKernel.PoolName,
+            poolKernel.ConfiguredAllocationLimits,
+            poolKernel.CarrierPoolCeiling,
+            duration,
+            limit,
+            CancellationToken.None);
+        return intake.Steps.Select(step => new SupervisedClaim(step.Address, step.Claim.Work.Value, step.Claim.Lease.Value)).ToArray();
     }
 }

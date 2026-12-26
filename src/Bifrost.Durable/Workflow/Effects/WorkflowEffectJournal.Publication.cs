@@ -154,7 +154,20 @@ public sealed partial class WorkflowEffectJournal
     private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, DurableRecordSession session,
         WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
-        var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            dataSource,
+            tx.Connection!,
+            tx,
+            run.Tenant,
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.Scope,
+            cancellationToken);
+        WorkflowRunDocument? document = kernelRow is not null &&
+            string.Equals(kernelRow.ServiceSchema, session.DocumentStore.SchemaName, StringComparison.Ordinal) &&
+            kernelRow.Generation == run.Generation
+            ? EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow)
+            : null;
         if (document?.TerminalOutcome != EdgeKind.Success || document.LastTerminalInvocation is not Guid invocation ||
             document.NextNode is not null || document.CursorId is not null || document.CurrentInvocation is not null ||
             document.Run.ActivationId is null || document.Run != run)
@@ -167,7 +180,6 @@ public sealed partial class WorkflowEffectJournal
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (visit is not null)
         {
-            visit = WorkflowActivationStore.ReconcileVisit(visit, observed, document);
             if (visit.Visit is not { Phase: DispatchPhase.Completed, WorkId: Guid visitedWorkId, LastOutcomeRevision: > 0 } completed ||
                 completed.Intent.Run != run || completed.Intent.Address != address)
             {

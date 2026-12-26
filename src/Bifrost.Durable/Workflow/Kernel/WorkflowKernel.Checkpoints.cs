@@ -20,33 +20,13 @@ internal abstract partial class WorkflowKernel
     /// the late hand-off of the step. The intent, queue and slot rows that this call changes belong to that run, so a
     /// kernel write that needs them waits for the run row first and cannot hold one of them here.
     /// </remarks>
-    internal static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
+    internal static async Task SupersedeOpenAllocatorWorkAsync(
         NpgsqlTransaction tx,
         string tenant,
-        string workflowName,
-        int workflowVersion,
-        string runScope,
         string scope,
         long maxSupersededGeneration,
-        long newGeneration,
         CancellationToken cancellationToken)
     {
-        await using (var genCmd = new NpgsqlCommand(
-            """
-            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (tenant, scope) DO UPDATE
-            SET generation = GREATEST(bifrost_allocation.generation.generation + 1, EXCLUDED.generation)
-            """,
-            tx.Connection,
-            tx))
-        {
-            genCmd.Parameters.AddWithValue(tenant);
-            genCmd.Parameters.AddWithValue(scope);
-            genCmd.Parameters.AddWithValue(newGeneration);
-            await genCmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-
         await using (var delPendingCmd = new NpgsqlCommand(
             """
             WITH dropped AS (
@@ -75,21 +55,30 @@ internal abstract partial class WorkflowKernel
             await delPendingCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        // read_work_outcomes reads a first fast-lease result directly from the intent.
+        // Every other retired lease needs a durable outcome row in this transaction.
         await using (var supersedeCmd = new NpgsqlCommand(
             """
-            UPDATE bifrost_allocation.intent AS i
-            SET lease_id = NULL,
-                lease_expires_at = NULL,
-                outcome_kind = 5,
-                revision = i.revision + 1,
-                completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN clock_timestamp() ELSE i.completed_at END,
-                result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULL ELSE i.result_reference END,
-                outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN 'SupersededByOperator' ELSE i.outcome_reason END
-            WHERE i.tenant = $1
-              AND i.scope = $2
-              AND i.generation <= $3
-              AND i.work_id IS NOT NULL
-              AND i.outcome_kind IS NULL
+            WITH retired AS (
+                UPDATE bifrost_allocation.intent AS i
+                SET lease_id = NULL,
+                    lease_expires_at = NULL,
+                    outcome_kind = 5,
+                    revision = i.revision + 1,
+                    completed_at = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN clock_timestamp() ELSE i.completed_at END,
+                    result_reference = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN NULL ELSE i.result_reference END,
+                    outcome_reason = CASE WHEN i.revision = 0 AND i.fast_claim AND i.fast_lease_id IS NOT NULL THEN 'SupersededByOperator' ELSE i.outcome_reason END
+                WHERE i.tenant = $1
+                  AND i.scope = $2
+                  AND i.generation <= $3
+                  AND i.work_id IS NOT NULL
+                  AND i.outcome_kind IS NULL
+                RETURNING i.tenant, i.work_id, i.revision, i.completed_at, i.fast_lease_id
+            )
+            INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
+            SELECT tenant, work_id, revision, 5, 'SupersededByOperator', clock_timestamp()
+            FROM retired
+            WHERE revision <> 1 OR completed_at IS NULL OR fast_lease_id IS NULL
             """,
             tx.Connection,
             tx))
@@ -99,6 +88,36 @@ internal abstract partial class WorkflowKernel
             supersedeCmd.Parameters.AddWithValue(maxSupersededGeneration);
             await supersedeCmd.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
+
+    internal static async Task AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(
+        NpgsqlTransaction tx,
+        string tenant,
+        string workflowName,
+        int workflowVersion,
+        string runScope,
+        string scope,
+        long maxSupersededGeneration,
+        long newGeneration,
+        CancellationToken cancellationToken)
+    {
+        await using (var genCmd = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_allocation.generation (tenant, scope, generation)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (tenant, scope) DO UPDATE
+            SET generation = GREATEST(bifrost_allocation.generation.generation + 1, EXCLUDED.generation)
+            """,
+            tx.Connection,
+            tx))
+        {
+            genCmd.Parameters.AddWithValue(tenant);
+            genCmd.Parameters.AddWithValue(scope);
+            genCmd.Parameters.AddWithValue(newGeneration);
+            await genCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await SupersedeOpenAllocatorWorkAsync(tx, tenant, scope, maxSupersededGeneration, cancellationToken);
 
         await using (var releaseQueueCmd = new NpgsqlCommand(
             """

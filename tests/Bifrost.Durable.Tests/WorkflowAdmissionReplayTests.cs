@@ -17,140 +17,6 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
-    [Arguments("approval")]
-    [Arguments("sleep")]
-    [Arguments("signal")]
-    [Arguments("child")]
-    [Arguments("dispatch")]
-    public async Task AdmissionReplayKeepsTheOriginalReceiptAfterProgress(string entry)
-    {
-        var service = entry switch
-        {
-            "approval" => Compile(approvalFirst: true),
-            "sleep" => CompileDurableSleepAndSignalWorkflow(false),
-            "signal" => CompileDurableSleepAndSignalWorkflow(true),
-            "child" => CompileChildWorkflow(),
-            _ => Compile(terminalFirst: true),
-        };
-        await using var fixture = await Fixture.StartAsync(service: service,
-            customBindings: entry is "sleep" or "signal" ? InvokeSleepAndSignalBindings : null);
-        await using var scope = fixture.OpenEffectScope();
-        var client = RunClient(scope.ServiceProvider, Guid.NewGuid().ToString("N"));
-        var handle = RunHandle(service);
-        var first = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 2, "delivery");
-        var r = first.Receipt;
-        var run = new WorkflowRunIdentity(r.Tenant, r.Scope, r.Generation, new(r.Workflow, r.Version), r.GraphDigest) { ActivationId = r.ActivationId };
-        var open = (await fixture.ReadRunAsync(run))!;
-        if (entry == "approval")
-        {
-            await Assert.That(r.FirstInvocation).IsNull();
-            await fixture.Coordinator.DecideApprovalAsync(run, open.CursorId!.Value,
-                new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" }));
-        }
-        else if (entry == "sleep")
-        {
-            await Assert.That(r.FirstInvocation).IsNull();
-            var ticket = (await ReadSleepAsync(fixture, open.CursorId!.Value))!;
-            await StoreDocumentAsync(fixture, ticket with { WakeAt = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
-            await fixture.Coordinator.CompleteSleepAsync(new DurableSleepWake(run, open.CursorId.Value, ticket.WakeToken));
-        }
-        else
-        {
-            var intent = (await fixture.ReadVisitAsync(r.FirstInvocation!.Value))!.Visit.Intent;
-            await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, intent, true, 7));
-            if (entry == "child")
-            {
-                await fixture.Coordinator.ResumeChildAsync(new DurableChildOutcomeMessage(run, open.CursorId!.Value));
-            }
-            else if (entry == "signal")
-            {
-                await fixture.Coordinator.DeliverSignalAsync(run,
-                    new WorkflowSignal { Name = "payment.captured", DeliveryKey = "event", PayloadSchema = Schema }, Json(25));
-            }
-        }
-
-        var progressed = (await fixture.ReadRunAsync(run))!;
-        if (entry != "dispatch")
-        {
-            await Assert.That(progressed.CurrentInvocation).IsNotNull();
-            var next = (await fixture.ReadVisitAsync(progressed.CurrentInvocation!.Value))!.Visit.Intent;
-            await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, next, true, 9));
-        }
-
-        await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        var replay = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 2, "delivery");
-        await Assert.That(replay.Replayed).IsTrue();
-        await Assert.That(replay.Receipt).IsEqualTo(first.Receipt);
-        await Assert.That(replay.Run.Id).IsEqualTo(first.Run.Id);
-    }
-
-    [Test]
-    public async Task AdmissionReplayReauthorizesTheWinnerOutsideTheDeliveryLock()
-    {
-        var service = Compile();
-        var handle = RunHandle(service);
-        await using var fixture = await Fixture.StartAsync(service: service);
-        await using var left = fixture.OpenEffectScope();
-        await using var right = fixture.OpenEffectScope();
-        var tenant = Guid.NewGuid().ToString("N");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int checks = 0;
-        var loser = RunClient(left.ServiceProvider, tenant, async (_, _, _, token) =>
-        {
-            if (Interlocked.Increment(ref checks) != 1)
-            {
-                return false;
-            }
-
-            observed.SetResult();
-            await release.Task.WaitAsync(token);
-            return true;
-        });
-        var pending = loser.StartAsync(handle, 1, "race", timeout.Token).AsTask();
-        await observed.Task.WaitAsync(timeout.Token);
-        var winner = RunClient(right.ServiceProvider, tenant);
-        var admitted = (WorkflowStartResult<int>.Accepted)await winner.StartAsync(handle, 1, "race", timeout.Token);
-        release.SetResult();
-        await Assert.That(admitted.Replayed).IsFalse();
-        var denied = (WorkflowStartResult<int>.Rejected)await pending;
-        await Assert.That(denied.Reason).IsEqualTo(JobStartFailure.NotFound);
-        await Assert.That(checks).IsEqualTo(2);
-        var conflict = (WorkflowStartResult<int>.Rejected)await winner.StartAsync(handle, 2, "race", timeout.Token);
-        await Assert.That(conflict.Reason).IsEqualTo(JobStartFailure.Conflict);
-        await using var query = fixture.Documents.QuerySession();
-        await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
-        await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync()).IsEqualTo(1);
-        await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(1);
-    }
-
-    [Test]
-    public async Task AdmissionReplayRefusesMissingOrUnknownEvidenceWithoutReplacingTheRun()
-    {
-        var service = Compile();
-        await using var fixture = await Fixture.StartAsync(service: service);
-        await using var scope = fixture.OpenEffectScope();
-        var client = RunClient(scope.ServiceProvider, Guid.NewGuid().ToString("N"));
-        var handle = RunHandle(service);
-        var first = (WorkflowStartResult<int>.Accepted)await client.StartAsync(handle, 1, "key");
-        var saved = (await SqlDeliveryAndEmissionStore.ListDeliveriesAsync(fixture.Documents)).Single();
-        await Assert.That(saved.AdmissionReceipt).IsEqualTo(first.Receipt);
-        foreach (var invalid in new[]
-        {
-            new WorkflowDeliveryDocument(saved.Id, saved.Run, saved.DeliveryKey, saved.StateSchema, saved.Service),
-            saved with { AdmissionVersion = 2 },
-            saved with { AdmissionReceipt = first.Receipt with { ActivationId = "wrong" } },
-        })
-        {
-            await SqlDeliveryAndEmissionStore.StoreDeliveryAsync(fixture.Documents, invalid);
-            var rejected = (WorkflowStartResult<int>.Rejected)await client.StartAsync(handle, 1, "key");
-            await Assert.That(rejected.Reason).IsEqualTo(JobStartFailure.Conflict);
-            await Assert.That(await fixture.CountIntentsAsync(saved.Run)).IsEqualTo(1L);
-        }
-    }
-
-    [Test]
     public async Task AdmissionReplayPoliciesUseOneConnectionAndLeaveTheCallerInControl()
     {
         var service = Compile();
@@ -269,11 +135,6 @@ public sealed partial class WorkflowCoordinatorTests
         await commit.AfterCommitAsync();
 
         var accepted = (WorkflowStartResult.Accepted)stagedResult;
-        var run = new WorkflowRunIdentity(accepted.Receipt.Tenant, accepted.Receipt.Scope, accepted.Receipt.Generation,
-            new VersionedKey(accepted.Receipt.Workflow, accepted.Receipt.Version), accepted.Receipt.GraphDigest)
-        { ActivationId = accepted.Receipt.ActivationId };
-        var firstVisit = (await fixture.ReadVisitAsync(accepted.Receipt.FirstInvocation!.Value))!.Visit.Intent;
-        await fixture.Coordinator.ResumeAsync(await CompleteDispatchAsync(fixture, firstVisit, true, 7));
 
         var recovered = await client.ReadDeliveryAsync(handle, "staged-replay");
         await Assert.That(recovered).IsNotNull();
@@ -291,25 +152,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(((WorkflowStartResult.Rejected)replayChanged).Reason).IsEqualTo(JobStartFailure.Conflict);
             await replayTx.CommitAsync();
         }
-
-        var deliveryId = DurableStandaloneJobStore.DeliveryId(tenant, "workflow",
-            new Bifrost.Contracts.JobKeyV1(handle.Service, handle.Workflow, handle.Version), "staged-replay");
-        var deliveryDoc = (await SqlDeliveryAndEmissionStore.LoadDeliveryAsync(fixture.Documents, deliveryId))!;
-
-        await SqlDeliveryAndEmissionStore.StoreDeliveryAsync(fixture.Documents, deliveryDoc with { InitialState = null });
-        var runDoc = (await fixture.ReadRunAsync(run))!;
-        await StoreDocumentAsync(fixture, runDoc with { InitialState = "42" });
-
-        var fromRunInline = await client.ReadDeliveryAsync(handle, "staged-replay");
-        await Assert.That(fromRunInline).IsNotNull();
-        await Assert.That(fromRunInline!.InitialState).IsEqualTo(42);
-
-        await StoreDocumentAsync(fixture, runDoc with { InitialState = string.Empty });
-        await StoreDocumentAsync(fixture, new WorkflowRunSeedDocument(runDoc.Id, run, Json(42)));
-
-        var fromSeparateSeed = await client.ReadDeliveryAsync(handle, "staged-replay");
-        await Assert.That(fromSeparateSeed).IsNotNull();
-        await Assert.That(fromSeparateSeed!.InitialState).IsEqualTo(42);
 
         var otherTenantClient = new DurableWorkflowClient(fixture.Coordinator, new ProducerPolicy(),
             new RemoteJobPrincipal { TenantId = "other-tenant", ActorId = "actor-2" }, JsonSerializerOptions.Web);

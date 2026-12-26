@@ -4,6 +4,7 @@ using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
 namespace Bifrost.Durable.Tests;
 
@@ -17,7 +18,9 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             effects: true, effectPlan: plan, terminalFirst: true, exactEvidence: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
-        var claim = await StartSupervisedAsync(fixture);
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var claim = await ClaimSupervisedAsync(fixture, intent);
         var launched = await fixture.Supervisor.AdvanceAsync(claim);
         var effectOccurrence = runner.EffectIdFor(launched.LaunchId!.Value);
         var selected = await ApplyExactEffectAsync(fixture, claim, effectOccurrence, "first");
@@ -25,12 +28,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(selected.Id).IsNotEqualTo(sibling.Id);
 
         var proof = new OutcomeNotification(claim.Address, claim.WorkId, 1);
-        var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
         var compensate = new DurableCompensationRequest(Guid.NewGuid(), "operator",
             new HashSet<string> { DurableCoordinator.CompensationGrant }, proof);
         plan.Selected = "second";
         runner.Succeed(launched.LaunchId.Value, 27);
-        fixture.Fault.Cut(ExecutionTransaction.Outcome, "outcome-notice");
+        fixture.Fault.Cut(ExecutionTransaction.Outcome, "workflow-result");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
         await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
         await Assert.That(await fixture.ReadExactEffectAsync(proof)).IsNull();
@@ -65,13 +67,17 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             effects: true, effectPlan: plan, terminalFirst: true, exactEvidence: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
-        var claim = await StartSupervisedAsync(fixture);
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var claim = await ClaimSupervisedAsync(fixture, intent);
         var launched = await fixture.Supervisor.AdvanceAsync(claim);
         await ApplyExactEffectAsync(fixture, claim, runner.EffectIdFor(launched.LaunchId!.Value), "second");
         runner.Succeed(launched.LaunchId.Value, 27);
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
-            .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+        await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsEqualTo(EdgeKind.ReviewRequired);
+        await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(2);
+        using var documents = fixture.Documents.QuerySession();
+        await Assert.That(await documents.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(claim.WorkId, 1))).IsNull();
         await Assert.That(await fixture.ReadExactEffectAsync(new(claim.Address, claim.WorkId, 1))).IsNull();
     }
 

@@ -38,9 +38,6 @@ public static class DurableWorkflowRegistration
     /// <summary>The PostgreSQL queue for persisted admission wakes.</summary>
     public const string AdmissionQueue = "bifrost_workflow_admit";
 
-    /// <summary>The PostgreSQL queue for committed outcome notices.</summary>
-    public const string OutcomeQueue = "bifrost_workflow_outcome";
-
     /// <summary>Registers durable workflow storage, pure-SQL message routes and the selected role services.</summary>
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
@@ -190,8 +187,7 @@ public static class DurableWorkflowRegistration
         }
 
         useStorage(services);
-        bool useWorkflowKernel = configuredWorkflowOptions?.UseWorkflowKernel ?? true;
-        if (roles.Any(role => role.Role == ServiceRole.Coordinator))
+        if (roles.Any(role => role.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher))
         {
             DurableSchemaPreflight.Register(services, "workflow");
         }
@@ -200,11 +196,8 @@ public static class DurableWorkflowRegistration
         AddDefaultPoolWakeNotifier(services);
         services.TryAddSingleton(provider => new DurableEagerCoordinatorBridge(
             provider.GetServices<HostActivationCheck>(),
-            provider.GetRequiredService<IServiceScopeFactory>(),
-            provider.GetRequiredService<ILogger<DurableEagerCoordinatorBridge>>(),
             provider.GetService<DurableWorkflowOptions>()));
         services.TryAddSingleton(provider => new DurableCompletionBatch(provider.GetService<DurableCompletionBatchOptions>()));
-        services.TryAddSingleton<DurableStartBatch>();
         services.TryAddSingleton(provider => new ProgramRegistry(
             DataSource(provider), provider.GetService<AuthorizeProgramOperation>(), provider.GetService<ProgramPublicationLimits>()));
         services.TryAddSingleton(provider => WorkflowProgramResolver.Attach(
@@ -246,8 +239,7 @@ public static class DurableWorkflowRegistration
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DirectStepExecutionService>());
         }
 
-        if (useWorkflowKernel
-            && roles.Any(role => role.Role == ServiceRole.Coordinator))
+        if (roles.Any(role => role.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher))
         {
             services.TryAddSingleton<EmbeddedWorkflowKernelService>();
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EmbeddedWorkflowKernelService>(
@@ -415,15 +407,10 @@ public static class DurableWorkflowRegistration
         services.TryAddSingleton(provider =>
         {
             var roles = provider.GetServices<HostActivationCheck>().ToArray();
-            var queues = new List<string>(2);
+            var queues = new List<string>(1);
             if (roles.Length == 0 || roles.Any(r => r.Role == ServiceRole.Dispatcher))
             {
                 queues.Add(AdmissionQueue);
-            }
-
-            if (roles.Length == 0 || roles.Any(r => r.Role == ServiceRole.Coordinator))
-            {
-                queues.Add(OutcomeQueue);
             }
 
             return new PostgresDurableMessageTransport(
@@ -472,9 +459,13 @@ public static class DurableWorkflowRegistration
             throw new InvalidOperationException("Configure Bifrost durable workflow storage before adding a role.");
         }
 
-        if (activation.Role == ServiceRole.Coordinator)
+        if (activation.Role is ServiceRole.Coordinator or ServiceRole.Dispatcher)
         {
             DurableSchemaPreflight.Register(services, "workflow");
+        }
+
+        if (activation.Role == ServiceRole.Coordinator)
+        {
             services.AddSingleton(new TerminalCoordinatorRole(activation.GraphDigest, activation.RoleSchemaVersion));
             services.AddHostedService<TerminalMessagePreflight>();
         }
@@ -537,11 +528,6 @@ public static class DurableWorkflowRegistration
         await Supervisor.SqlSupervisorAndBatchStore.MigrateLegacyMartenDocumentsAsync(
             DataSource(services),
             documents.SchemaName,
-            cancellationToken);
-        await WorkflowActivationStore.PreseedCatalogAsync(
-            DataSource(services),
-            documents,
-            services.GetService<Bifrost.Execution.Continuation.WorkflowActivationCatalog>(),
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         foreach (var step in services.GetServices<IDurableStorageMigration>())

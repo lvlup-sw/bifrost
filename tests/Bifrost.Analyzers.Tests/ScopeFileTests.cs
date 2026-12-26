@@ -311,7 +311,7 @@ public sealed class ScopeFileTests
     [Test]
     [Arguments("Bifrost.Durable.Workflow", "SqlDeliveryAndEmissionStore", "src/Bifrost.Durable/Workflow/Probe.cs")]
     [Arguments("Bifrost.Durable.Workflow.Registry", "ProgramRegistry", "src/Bifrost.Durable/Workflow/Probe.cs")]
-    [Arguments("Bifrost.Durable.Workflow.Probe", "Planner", "src/Bifrost.Durable/Workflow/WorkflowActivationStore.cs")]
+    [Arguments("Bifrost.Durable.Workflow.Probe", "Planner", "src/Bifrost.Durable/Workflow/DurableRecordStore.cs")]
     public async Task ARawCommandInAnOwnerOrADocumentPathFileIsValid(string space, string type, string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path);
@@ -692,19 +692,16 @@ public sealed class ScopeFileTests
         "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.Drain.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Operations.cs",
-        "src/Bifrost.Durable/Workflow/WorkflowRecoveryControl.cs",
     ];
 
     private static readonly Regex KernelTableWrite = new(
         @"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(bifrost_server\.workflow_(?:run|queue|slot)|bifrost_allocation\.intent)\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    /// <summary>The types of the document path that task 4.4 deletes.</summary>
+    /// <summary>The remaining document-path type deleted in the final coordinator_record removal layer.</summary>
     private static readonly string[] DocumentPathModules =
     [
-        "Bifrost.Durable.Workflow.DurableCoordinator",
         "Bifrost.Durable.Workflow.DurableRecordStore",
-        "Bifrost.Durable.Workflow.WorkflowActivationStore",
     ];
 
     private static string RawCommandIn(string space, string type) => $$"""

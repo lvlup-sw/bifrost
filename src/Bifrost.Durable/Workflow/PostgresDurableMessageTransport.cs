@@ -53,7 +53,6 @@ internal sealed class NoOpTerminalOutboxEmitter : ITerminalOutboxEmitter
 public sealed partial class PostgresDurableMessageTransport : IDurableTransactionOutbox, IDurableInboxTransaction, IHostedService, IDisposable
 {
     private const string AdmissionQueueName = DurableWorkflowRegistration.AdmissionQueue;
-    private const string OutcomeQueueName = DurableWorkflowRegistration.OutcomeQueue;
     private static readonly TimeSpan ListeningEmptyQueueIdleDelay = TimeSpan.FromSeconds(5);
 
     private readonly NpgsqlDataSource dataSource;
@@ -91,7 +90,7 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         this.logger = logger;
         this.scopeFactory = scopeFactory;
         this.customDispatcher = customDispatcher;
-        this.subscribedQueues = subscribedQueues is null ? [AdmissionQueueName, OutcomeQueueName] : [.. subscribedQueues];
+        this.subscribedQueues = subscribedQueues is null ? [AdmissionQueueName] : [.. subscribedQueues];
         this.KeepAfterHandling = keepAfterHandling ?? TimeSpan.FromMinutes(5);
     }
 
@@ -505,26 +504,6 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
                 JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableAdmissionMessage)!,
                 envelope,
                 cancellationToken),
-            "outcome" => provider.GetRequiredService<DurableCoordinator>().ResumeAsync(
-                JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableOutcomeMessage)!.Notification,
-                envelope,
-                cancellationToken),
-            "child_outcome" => provider.GetRequiredService<DurableCoordinator>().ResumeChildAsync(
-                JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableChildOutcomeMessage)!,
-                envelope,
-                cancellationToken),
-            "approval_timeout" => provider.GetRequiredService<DurableCoordinator>().ExpireApprovalAsync(
-                JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableApprovalTimeout)!,
-                envelope,
-                cancellationToken),
-            "sleep_wake" => provider.GetRequiredService<DurableCoordinator>().CompleteSleepAsync(
-                JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableSleepWake)!,
-                envelope,
-                cancellationToken),
-            "signal_timeout" => provider.GetRequiredService<DurableCoordinator>().ExpireSignalAsync(
-                JsonSerializer.Deserialize(payloadJson, DurableDefaultJsonContext.Default.DurableSignalTimeout)!,
-                envelope,
-                cancellationToken),
             _ => throw new NotSupportedException($"Unsupported internal durable message kind '{messageKind}'."),
         };
 
@@ -564,11 +543,6 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
     private (string Queue, string Kind, string Json) ClassifyAndSerialize<T>(T message) where T : class => message switch
     {
         DurableAdmissionMessage m => (AdmissionQueueName, "admission", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableAdmissionMessage)),
-        DurableOutcomeMessage m => (OutcomeQueueName, "outcome", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableOutcomeMessage)),
-        DurableChildOutcomeMessage m => (OutcomeQueueName, "child_outcome", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableChildOutcomeMessage)),
-        DurableApprovalTimeout m => (OutcomeQueueName, "approval_timeout", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableApprovalTimeout)),
-        DurableSleepWake m => (OutcomeQueueName, "sleep_wake", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableSleepWake)),
-        DurableSignalTimeout m => (OutcomeQueueName, "signal_timeout", JsonSerializer.Serialize(m, DurableDefaultJsonContext.Default.DurableSignalTimeout)),
         _ when this.customDispatcher is not null && this.subscribedQueues.Contains("custom", StringComparer.Ordinal) =>
             ("custom", typeof(T).FullName ?? typeof(T).Name, JsonSerializer.Serialize(message)),
         _ => throw new InvalidOperationException(

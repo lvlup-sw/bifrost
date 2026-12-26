@@ -86,7 +86,6 @@ public sealed class DurableDefaultAlignmentTests
             new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
             workflow =>
             {
-                workflow.UseWorkflowKernel = false;
                 if (overrideBatch)
                 {
                     workflow.BatchDispatch = true;
@@ -98,9 +97,7 @@ public sealed class DurableDefaultAlignmentTests
         var configured = provider.GetRequiredService<DurableWorkflowOptions>();
         await Assert.That(configured.BatchDispatch).IsEqualTo(overrideBatch);
         await Assert.That(configured.EnableEagerAdmission).IsFalse();
-        await Assert.That(configured.UseWorkflowKernel).IsFalse();
         await Assert.That(defaults.BatchDispatch).IsFalse();
-        await Assert.That(defaults.UseWorkflowKernel).IsTrue();
     }
 
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>
@@ -121,12 +118,9 @@ public sealed class DurableDefaultAlignmentTests
 
         var runtime = host.Services.GetRequiredService<IWolverineRuntime>();
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
-        var outcomeQueue = transport.Queues[DurableWorkflowRegistration.OutcomeQueue];
         var admissionQueue = transport.Queues[DurableWorkflowRegistration.AdmissionQueue];
-        outcomeQueue.Compile(runtime);
         admissionQueue.Compile(runtime);
 
-        await Assert.That(outcomeQueue.PollingInterval).IsEqualTo(TimeSpan.FromMilliseconds(100));
         await Assert.That(admissionQueue.PollingInterval).IsEqualTo(TimeSpan.FromMilliseconds(100));
         await Assert.That(host.Services.GetService<IAssemblyGenerator>()).IsNotNull();
 

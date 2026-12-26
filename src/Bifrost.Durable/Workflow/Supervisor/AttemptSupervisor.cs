@@ -613,29 +613,33 @@ public sealed class AttemptSupervisor
 
     internal const string ExternalDeadlineElapsed = "ExternalDeadlineElapsed";
 
-    /// <summary>
-    /// Gives the outcome of a closed launch that carried a step of a kernel run to the outcome sink (task 4.1 step (v-d)).
-    /// A launch whose completion needs inference evidence or records a compensable effect has no carrier form yet, so it
-    /// settles as review and the eligibility of the kernel keeps such steps on the document path.
-    /// </summary>
-    private Task<SupervisorResult> FinishKernelAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch, AllocationOutcome outcome,
-        DurableTypedResult? result, CancellationToken cancellationToken)
+    /// <summary>Commit the verified evidence with the kernel transition, or refer an unverified result to review.</summary>
+    private async Task<SupervisorResult> FinishKernelAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
+        AllocationOutcome outcome, DurableTypedResult? result, CancellationToken cancellationToken)
     {
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && (this.RequiresInference(launch) || launch.CompensableEffect is not null))
         {
-            outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The kernel has no carrier form for the evidence or the compensable effect of this launch.");
+            var inference = this.RequiresInference(launch) && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
+                ? this.inference?.PrepareIsolated(claim, launch.Request, candidate, artifact)
+                : null;
+            if (result is not null && (!this.RequiresInference(launch) || inference is not null))
+            {
+                var fence = this.recovery is null ? null : launch.Request.RecoveryEpoch;
+                var status = await this.outcomes.CompleteSupervisedEvidenceAsync(
+                    claim, result, inference, launch.CompensableEffect, fence, cancellationToken);
+                if (status != OutcomeStatus.Conflict)
+                {
+                    return new(status == OutcomeStatus.Applied ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
+                }
+            }
+
+            outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated result has no matching proof for this launch.");
             result = null;
         }
 
-        return this.SettleKernelAsync(claim, outcome, result, launch.Id, cancellationToken);
+        return await this.SettleKernelAsync(claim, outcome, result, launch.Id, cancellationToken);
     }
 
-    /// <summary>
-    /// Commits the outcome of a step of a kernel run through the outcome sink of the kernel as a detached caller (task 4.1
-    /// step (v-d)), and maps what the sink committed. A terminal transition, or a successor with its own intent or queue
-    /// row, commits the claim. A stale claim writes nothing and loses it. A transition with no carrier form writes nothing
-    /// and keeps the claim.
-    /// </summary>
     private async Task<SupervisorResult> SettleKernelAsync(SupervisedClaim claim, AllocationOutcome outcome, DurableTypedResult? result,
         Guid? launchId, CancellationToken cancellationToken)
     {

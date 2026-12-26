@@ -46,6 +46,7 @@
               "bifrost_allocation.generation",
               "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
+              "bifrost_allocation.outcome",
               "bifrost_allocation.pool_ordinary_cursor",
               "bifrost_allocation.workflow_pending",
               "bifrost_effects.review_case",

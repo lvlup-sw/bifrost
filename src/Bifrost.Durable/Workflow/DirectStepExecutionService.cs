@@ -726,28 +726,11 @@ internal sealed partial class DirectStepExecutionService(
 
         var allocator = scopedServices.GetRequiredService<PostgresAllocator>();
         var documents = scopedServices.GetRequiredService<DurableRecordStore>();
-        var activations = scopedServices.GetService<WorkflowActivationCatalog>();
-        var routes = scopedServices.GetService<DurableDispatchRoutes>();
         await using var query = documents.QuerySession(tx);
         foreach (var candidate in candidates)
         {
             var visit = await query.LoadAsync<WorkflowVisitDocument>(candidate.Address.InvocationId, cancellationToken);
-            var (reconstructed, carrier, runSettled) = await WorkflowActivationStore.TryReconstructDirectVisitAsync(
-                dataSource,
-                tx,
-                query,
-                documents.Options.DatabaseSchemaName,
-                candidate.Address,
-                candidate.WorkId,
-                activations,
-                routes,
-                cancellationToken,
-                carrierOnly: visit is not null);
-            if (visit is null || carrier is not null)
-            {
-                visit = reconstructed;
-            }
-            else if (visit.Visit.WorkId is null && visit.PendingReserved)
+            if (visit is not null && visit.Visit.WorkId is null && visit.PendingReserved)
             {
                 visit = visit with
                 {
@@ -758,25 +741,7 @@ internal sealed partial class DirectStepExecutionService(
                 };
             }
 
-            if (runSettled)
-            {
-                var settledLease = await allocator.ClaimAsync(tx, candidate.Address.Tenant, candidate.WorkId, leaseDuration, cancellationToken);
-                if (settledLease is null)
-                {
-                    continue;
-                }
-
-                await PostgresAllocator.CompleteLeaseBatchAsync(
-                    tx,
-                    [new CompleteLeaseBatchEntry(candidate.Address, candidate.WorkId, settledLease.LeaseId, AllocationOutcomeKind.Superseded, null, "RunSettled")],
-                    cancellationToken);
-                await tx.CommitAsync(cancellationToken);
-                return null;
-            }
-
-            var stepAddress = carrier is null ? candidate.Address : candidate.Address with { InvocationId = visit?.Id ?? Guid.Empty };
-            if (visit is null || visit.Visit.Intent.Address != stepAddress || visit.Visit.WorkId is not { } stepWorkId
-                || (carrier is null && stepWorkId != candidate.WorkId)
+            if (visit is null || visit.Visit.Intent.Address != candidate.Address || visit.Visit.WorkId != candidate.WorkId
                 || !DurableDispatcher.CanDispatch(this.roles, visit))
             {
                 continue;
@@ -809,17 +774,12 @@ internal sealed partial class DirectStepExecutionService(
             bool refusesReplay = visit.Submission is { ReplayExpiredClaims: false } &&
                 await SupervisorStore.HasExpiredGrantAsync(tx, reclaimed, cancellationToken);
             int reclaimedAttempt = await AdvanceReclaimedAttemptAsync(
-                dataSource,
                 tx,
-                documents,
-                documents.Options.DatabaseSchemaName,
                 candidate.Address.Tenant,
                 candidate.WorkId,
-                visit,
-                carrier,
                 cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            return new ClaimedStepVisit(new SupervisedClaim(stepAddress, stepWorkId, lease.LeaseId), visit, carrier)
+            return new ClaimedStepVisit(reclaimed, visit)
             {
                 LeaseExpiresAt = lease.ExpiresAt,
                 RefusesReplay = refusesReplay,
@@ -935,7 +895,6 @@ internal sealed partial class DirectStepExecutionService(
 
             var effectPlan = rootServices.GetService<IWorkerEffectPlan>();
             bool enforceEffectPlan = effectPlan is not null && !await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
-            var documentStore = rootServices.GetService<DurableRecordStore>();
             int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
             int currentAttempt = Math.Max(1, item.Attempt);
             Guid effectId = visit.InheritedEffectId ?? claim.WorkId;
@@ -1056,7 +1015,6 @@ internal sealed partial class DirectStepExecutionService(
                     bool parked = await TryParkDirectLeaseForTimedRetryAsync(
                         dataSource,
                         allocatorClaim,
-                        item.Carrier,
                         retryDelay,
                         stoppingToken);
                     if (parked)
@@ -1078,10 +1036,7 @@ internal sealed partial class DirectStepExecutionService(
                 {
                     rotated = await TryRotateDirectLeaseForRetryAsync(
                         dataSource,
-                        documentStore,
                         allocatorClaim,
-                        visit,
-                        item.Carrier,
                         leaseDuration,
                         stoppingToken);
                 }
@@ -1204,44 +1159,6 @@ internal sealed partial class DirectStepExecutionService(
         FROM rotated AS r
         """;
 
-    /// <summary>
-    /// Rotates the lease of a carrier row for the next attempt of a carried step. The statement follows the
-    /// ownership protocol of U-10, as <see cref="RotateDirectIntentLeaseWithAttemptSql"/> does for a step's own row.
-    /// The first step locks the unsettled row by tenant, work, generation and lease. The second step samples
-    /// <c>clock_timestamp()</c> once, after the lock. The update applies only when the expiry is later than that
-    /// sample, so an expiry equal to the sample is stale, and the new expiry derives from the same sample. A lease
-    /// that expires during the lock wait returns no row and rotates nothing. A check of the expiry in the scan that
-    /// finds the row runs before the lock and is not enough. The lock is the one that the update takes, so the
-    /// statement holds no stronger lock than before.
-    /// </summary>
-    private const string RotateDirectCarrierLeaseSql = """
-        WITH locked_carrier AS MATERIALIZED (
-            SELECT i.lease_expires_at
-            FROM bifrost_allocation.intent AS i
-            WHERE i.tenant = $1
-              AND i.work_id = $2
-              AND i.generation = $5
-              AND i.outcome_kind IS NULL
-              AND i.lease_id = $6
-            FOR NO KEY UPDATE
-        ),
-        live_carrier AS MATERIALIZED (
-            SELECT locked_carrier.lease_expires_at, clock_timestamp() AS now FROM locked_carrier
-        )
-        UPDATE bifrost_allocation.intent AS i
-        SET lease_id = $3,
-            fast_lease_id = CASE WHEN i.fast_claim AND i.fast_lease_id IS NOT NULL THEN $3 ELSE i.fast_lease_id END,
-            lease_expires_at = live_carrier.now + $4
-        FROM live_carrier
-        WHERE i.tenant = $1
-          AND i.work_id = $2
-          AND i.generation = $5
-          AND i.outcome_kind IS NULL
-          AND i.lease_id = $6
-          AND live_carrier.lease_expires_at > live_carrier.now
-        RETURNING i.lease_expires_at
-        """;
-
     private static bool IsDirectEffectFree(
         IWorkerEffectPlan effectPlan,
         DispatchAddress address,
@@ -1280,33 +1197,11 @@ internal sealed partial class DirectStepExecutionService(
     }
 
     private static async Task<int> AdvanceReclaimedAttemptAsync(
-        NpgsqlDataSource dataSource,
         NpgsqlTransaction tx,
-        DurableRecordStore documents,
-        string schema,
         string tenant,
         Guid allocatorWorkId,
-        WorkflowVisitDocument visit,
-        AllocatorCarrier? carrier,
         CancellationToken cancellationToken)
     {
-        _ = dataSource;
-        _ = documents;
-        if (carrier is not null)
-        {
-            Guid runId = WorkflowRunDocument.Key(visit.Visit.Intent.Run);
-            if (await WorkflowActivationStore.TryAdvanceCarrierStepAttemptAsync(
-                    tx.Connection!,
-                    tx,
-                    schema,
-                    runId,
-                    visit.Id,
-                    cancellationToken) is int cursorAttempt)
-            {
-                return Math.Max(1, cursorAttempt + 1);
-            }
-        }
-
         await using var journalCmd = new NpgsqlCommand(
             "SELECT COALESCE(MAX(attempt), 1)::integer FROM bifrost_allocation.read_attempt_journal($1, $2)",
             tx.Connection,
@@ -1318,12 +1213,9 @@ internal sealed partial class DirectStepExecutionService(
             : 1;
     }
 
-    private static async Task<(Guid LeaseId, DateTimeOffset ExpiresAt)?> TryRotateDirectLeaseForRetryAsync(
+    internal static async Task<(Guid LeaseId, DateTimeOffset ExpiresAt)?> TryRotateDirectLeaseForRetryAsync(
         NpgsqlDataSource dataSource,
-        DurableRecordStore? documents,
         SupervisedClaim allocatorClaim,
-        WorkflowVisitDocument visit,
-        AllocatorCarrier? carrier,
         TimeSpan leaseDuration,
         CancellationToken cancellationToken)
     {
@@ -1331,7 +1223,7 @@ internal sealed partial class DirectStepExecutionService(
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using var rotateCmd = new NpgsqlCommand(
-            carrier is null ? RotateDirectIntentLeaseWithAttemptSql : RotateDirectCarrierLeaseSql,
+            RotateDirectIntentLeaseWithAttemptSql,
             connection,
             tx);
         rotateCmd.Parameters.AddWithValue(allocatorClaim.Address.Tenant);
@@ -1350,20 +1242,6 @@ internal sealed partial class DirectStepExecutionService(
         if (expiresAt is not { } confirmedExpiry)
         {
             return null;
-        }
-
-        if (carrier is not null &&
-            documents is not null &&
-            documents.Options.DatabaseSchemaName is { Length: > 0 } schema)
-        {
-            Guid runId = WorkflowRunDocument.Key(visit.Visit.Intent.Run);
-            _ = await WorkflowActivationStore.TryAdvanceCarrierStepAttemptAsync(
-                connection,
-                tx,
-                schema,
-                runId,
-                visit.Id,
-                cancellationToken);
         }
 
         await tx.CommitAsync(cancellationToken);
@@ -1429,72 +1307,20 @@ internal sealed partial class DirectStepExecutionService(
         SELECT EXISTS (SELECT 1 FROM parked)
         """;
 
-    /// <summary>
-    /// Parks a carrier row for a delayed retry of a carried step: it clears the lease and sets the due time. The
-    /// statement follows the ownership protocol of U-10, as <see cref="ParkDirectIntentForTimedRetrySql"/> does for
-    /// a step's own row. The first step locks the unsettled row by tenant, work, generation and lease. The second
-    /// step samples <c>clock_timestamp()</c> once, after the lock. The update applies only when the expiry is later
-    /// than that sample, so an expiry equal to the sample is stale, and both due times derive from the same sample.
-    /// A lease that expires during the lock wait changes no row, so the caller schedules no wake. The lock is the
-    /// one that the update takes, so the statement holds no stronger lock than before.
-    /// </summary>
-    /// <remarks>
-    /// The parking also writes <c>supervisor_waiting = false</c>, as <see cref="ParkDirectIntentForTimedRetrySql"/>
-    /// does. The fast path leaves that column null, and the check <c>intent_check4</c> accepts a due retry only when
-    /// the column is false, so without it each parking of a row that the fast path wrote failed with SQLSTATE 23514
-    /// (defect B-17). A parked retry is not a supervised wait, so false is the true value.
-    /// </remarks>
-    private const string ParkDirectCarrierForTimedRetrySql = """
-        WITH locked_carrier AS MATERIALIZED (
-            SELECT i.lease_expires_at
-            FROM bifrost_allocation.intent AS i
-            WHERE i.tenant = $1
-              AND i.work_id = $2
-              AND i.generation = $4
-              AND i.outcome_kind IS NULL
-              AND i.lease_id = $5
-            FOR NO KEY UPDATE
-        ),
-        live_carrier AS MATERIALIZED (
-            SELECT locked_carrier.lease_expires_at, clock_timestamp() AS now FROM locked_carrier
-        )
-        UPDATE bifrost_allocation.intent AS i
-        SET lease_id = NULL,
-            lease_expires_at = NULL,
-            external_recheck_at = live_carrier.now + $3,
-            supervisor_retry_at = live_carrier.now + $3,
-            supervisor_waiting = false
-        FROM live_carrier
-        WHERE i.tenant = $1
-          AND i.work_id = $2
-          AND i.generation = $4
-          AND i.outcome_kind IS NULL
-          AND i.lease_id = $5
-          AND live_carrier.lease_expires_at > live_carrier.now
-        """;
-
-    private static async Task<bool> TryParkDirectLeaseForTimedRetryAsync(
+    internal static async Task<bool> TryParkDirectLeaseForTimedRetryAsync(
         NpgsqlDataSource dataSource,
         SupervisedClaim allocatorClaim,
-        AllocatorCarrier? carrier,
         TimeSpan retryDelay,
         CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(
-            carrier is null ? ParkDirectIntentForTimedRetrySql : ParkDirectCarrierForTimedRetrySql,
-            connection);
+        await using var cmd = new NpgsqlCommand(ParkDirectIntentForTimedRetrySql, connection);
         cmd.Parameters.AddWithValue(allocatorClaim.Address.Tenant);
         cmd.Parameters.AddWithValue(allocatorClaim.WorkId);
         cmd.Parameters.AddWithValue(retryDelay);
         cmd.Parameters.AddWithValue(allocatorClaim.Address.Generation);
         cmd.Parameters.AddWithValue(allocatorClaim.LeaseId);
-        if (carrier is null)
-        {
-            return await cmd.ExecuteScalarAsync(cancellationToken) is true;
-        }
-
-        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+        return await cmd.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     private static async Task<bool> HasPendingRetryMarkAsync(

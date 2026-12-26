@@ -8,6 +8,3 @@ public sealed record DurableAdmissionMessage(DispatchAddress Address, DateTimeOf
     /// <summary>The committed work whose released capacity permits a new fair selection.</summary>
     public Guid? ReleasedWorkId { get; init; }
 }
-
-/// <summary>Identifies a committed outcome revision for the coordinator.</summary>
-public sealed record DurableOutcomeMessage(OutcomeNotification Notification);

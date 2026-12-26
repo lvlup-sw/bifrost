@@ -10,15 +10,10 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
-/// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
-internal readonly record struct AllocatorCarrier(Guid InvocationId, Guid WorkId);
-
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document, AllocatorCarrier? Carrier = null)
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
 {
-    /// <summary>Gets the claim as the allocator knows it: the carrier row when the step is carried, else the step's own row.</summary>
-    internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
-        ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
-        : this.Claim;
+    /// <summary>Gets the claim as the allocator knows it.</summary>
+    internal SupervisedClaim AllocatorClaim => this.Claim;
 
     /// <summary>Gets the database lease expiry confirmed when the step was claimed, when known.</summary>
     internal DateTimeOffset? LeaseExpiresAt { get; init; }

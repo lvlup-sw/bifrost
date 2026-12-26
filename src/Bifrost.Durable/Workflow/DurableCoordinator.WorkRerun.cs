@@ -289,52 +289,28 @@ public sealed partial class DurableCoordinator
         }
 
         var original = parent.Visit.Intent;
-        var run = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(original.Run), cancellationToken);
-        parent = WorkflowActivationStore.ReconcileVisit(parent, observed, run);
         var origin = parent.Origin;
-        string? expectedManifest = origin?.ActivationManifest ?? (run is null || string.IsNullOrEmpty(run.ActivationManifest) ? null : run.ActivationManifest);
-        if ((origin is null ? run?.Run != original.Run : run is not null) || original.Executable is null ||
+        if (origin is null || original.Executable is null ||
             original.Run.ActivationId is not { } activationId || activations.Find(activationId) is not { } activation ||
-            (expectedManifest is not null && activation.Manifest.CanonicalJson != expectedManifest) ||
+            (origin.ActivationManifest is { Length: > 0 } expectedManifest && activation.Manifest.CanonicalJson != expectedManifest) ||
             !activation.Manifest.Workers.Contains(original.Executable))
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        var frame = parent.ForkArm is { } arm ? await FindCurrentArmAsync(context, run, original, arm, cancellationToken) : null;
-        bool current = parent.ForkArm is not null
-            ? frame is not null
-            : origin is not null || run!.CurrentInvocation == original.InvocationId && run.CursorId == original.CursorId && run.NextNode == original.Node;
         var latestLaunch = await Supervisor.SqlSupervisorAndBatchStore.FindLatestLaunchByWorkAsync(
             context, request.ParentWorkId, cancellationToken);
         if (observed.CurrentOutcome.Outcome.Kind == AllocationOutcomeKind.Cancelled)
         {
-            if (run is null || parent.ForkArm is not null || request.ExternalEffect is not null || latestLaunch is not null || parent.StopDecisionId is null ||
-                parent.EffectTransfer is not null || !parent.Visit.CancellationRequested || parent.StoppedCursor is null ||
-                await WorkflowEffectJournal.HasVisitEffectCasesAsync(context, address, cancellationToken, unclaimed: true))
-            {
-                return new(WorkflowWorkRerunStatus.Ineligible);
-            }
-
-            bool terminal = run is { TerminalOutcome: EdgeKind.Cancelled, CurrentInvocation: null, NextNode: null, ParentCallId: null } &&
-                run.LastTerminalInvocation == original.InvocationId && parent.Visit.Phase == DispatchPhase.Completed;
-            var execution = this.RestoreExecution(run, observed.CurrentOutcome.RecordedAt);
-            if (execution.Table.FindEdge(original.Node, EdgeKind.Cancelled)?.Target is not null ||
-                (!(current && parent.Visit.Phase == DispatchPhase.AwaitingOutcome) && !terminal))
-            {
-                return new(WorkflowWorkRerunStatus.Ineligible);
-            }
-
-            return await this.StageRerunAsync(context, principal, request, parent, run, parent.InheritedEffectId ?? original.InvocationId,
-                null, cancellationToken, cancelled: true, forkRun: terminal);
+            return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        var approved = origin is not null && parent.RepeatApproval is { } approval &&
+        var approved = parent.RepeatApproval is { } approval &&
             approval.Revision == request.ExpectedWorkRevision && observed.CurrentOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
             parent.Visit.Phase == DispatchPhase.Completed && request.ExternalEffect is null;
         bool awaitingReview = observed.CurrentOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired &&
-            parent.Visit.Phase == DispatchPhase.AwaitingReview && (origin is null || request.ExternalEffect is not null);
-        if (!current || (!approved && !awaitingReview) || (parent.Visit.CancellationRequested && !(awaitingReview && parent.StopDecisionId is not null)) ||
+            parent.Visit.Phase == DispatchPhase.AwaitingReview && request.ExternalEffect is not null;
+        if ((!approved && !awaitingReview) || (parent.Visit.CancellationRequested && !(awaitingReview && parent.StopDecisionId is not null)) ||
             effects is null || journal is null)
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
@@ -371,23 +347,7 @@ public sealed partial class DurableCoordinator
             return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        return await this.StageRerunAsync(context, principal, request, parent, run, latestLaunch.Request.EffectId, transfer, cancellationToken, frame: frame);
-    }
-
-    private static async Task<WorkflowForkDocument?> FindCurrentArmAsync(
-        WorkflowTransactionContext context, WorkflowRunDocument? run, DispatchIntent original, WorkflowForkArmAddress address,
-        CancellationToken cancellationToken)
-    {
-        if (run is null || run.CursorId != address.Fork || run.Rollback is not null)
-        {
-            return null;
-        }
-
-        var frame = await context.Documents.LoadAsync<WorkflowForkDocument>(address.Fork, cancellationToken);
-        return frame is { Joined: false } && frame.Run == run.Run && address.Index >= 0 && address.Index < frame.Arms.Length &&
-            frame.Arms[address.Index] is { Terminal: null } state && state.Invocation == original.InvocationId &&
-            state.Cursor == original.CursorId && state.Node == original.Node
-            ? frame : null;
+        return await this.StageRerunAsync(context, principal, request, parent, latestLaunch.Request.EffectId, transfer, cancellationToken);
     }
 
     private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
@@ -398,15 +358,17 @@ public sealed partial class DurableCoordinator
 
     private async Task<WorkflowWorkRerunResult> StageRerunAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, WorkflowWorkRerun request,
-        WorkflowVisitDocument parent, WorkflowRunDocument? run, Guid effectId, WorkflowEffectTransfer? transfer, CancellationToken cancellationToken,
-        bool cancelled = false, bool forkRun = false, WorkflowForkDocument? frame = null)
+        WorkflowVisitDocument parent, Guid effectId, WorkflowEffectTransfer? transfer, CancellationToken cancellationToken)
     {
         var original = parent.Visit.Intent;
         var invocation = Guid.NewGuid();
-        var target = forkRun ? original.Run with { Scope = $"{ChildScopePrefix}rerun:{invocation:N}", Generation = 1 } : original.Run;
-        var replacement = original with { Run = target, InvocationId = invocation, CursorId = Guid.NewGuid(), OperationKey = invocation.ToString("N") };
-        if (routes.Find(original.Run.GraphDigest, original.Job) is null) return new(WorkflowWorkRerunStatus.Ineligible);
-        var child = routes.CreateVisit(replacement, parent.ForkArm, replay: parent) with { Origin = parent.Origin };
+        var replacement = original with { InvocationId = invocation, CursorId = Guid.NewGuid(), OperationKey = invocation.ToString("N") };
+        if (routes.Find(original.Run.GraphDigest, original.Job) is null)
+        {
+            return new(WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        var child = routes.CreateVisit(replacement, replay: parent) with { Origin = parent.Origin };
         if (child.Route != parent.Route || child.FairnessKey != parent.FairnessKey)
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
@@ -415,15 +377,6 @@ public sealed partial class DurableCoordinator
         var tx = context.Transaction;
         const string savepoint = "bifrost_distinct_work_rerun";
         await tx.SaveAsync(savepoint, cancellationToken);
-        IRecoveryMutationPermit? scopePermit = null;
-        if (forkRun)
-        {
-            scopePermit = await context.EnlistChildScopeAsync(new RecoveryScope(target.Tenant, target.Scope), invocation, cancellationToken);
-            if (!await allocator.SetGenerationAsync(tx, target.Tenant, target.Scope, target.Generation, cancellationToken))
-            {
-                throw new InvalidOperationException("The replacement scope has an unexpected generation.");
-            }
-        }
 
         var allocation = DurableDispatchRoutes.Request(child);
         var recorded = await allocator.RecordWorkflowIntentAsync(tx, allocation, child.Route.Pending, child.Route.Priority, child.Route.Limits, cancellationToken);
@@ -434,7 +387,6 @@ public sealed partial class DurableCoordinator
         {
             await tx.RollbackAsync(savepoint, cancellationToken);
             await tx.ReleaseAsync(savepoint, cancellationToken);
-            await context.ReleaseRolledBackChildScopeAsync(scopePermit);
             return new(admission.Status switch
             {
                 AdmissionStatus.Full => WorkflowWorkRerunStatus.Full,
@@ -443,19 +395,15 @@ public sealed partial class DurableCoordinator
             });
         }
 
-        var outcome = cancelled ? new AllocationOutcome(AllocationOutcomeKind.Cancelled, Reason: "The unclaimed work was replaced.")
-            : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "The reviewed work was replaced.");
+        var outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "The reviewed work was replaced.");
         var decision = new AllocationDecision(request.DecisionId, request.ExpectedWorkRevision, principal.ActorId, request.Reason, outcome);
-        var stopped = cancelled
-            ? await allocator.RecordUnstartedReplacementAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, launchFree: true, cancellationToken)
-            : parent.RepeatApproval is { } review
+        var stopped = parent.RepeatApproval is { } review
             ? await allocator.RecordReviewedReplacementAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, review.Decision.DecisionId, cancellationToken)
             : await allocator.DecideAsync(tx, request.Parent.Tenant, request.ParentWorkId, decision, cancellationToken);
         if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { } parentReceipt })
         {
             await tx.RollbackAsync(savepoint, cancellationToken);
             await tx.ReleaseAsync(savepoint, cancellationToken);
-            await context.ReleaseRolledBackChildScopeAsync(scopePermit);
             return new(WorkflowWorkRerunStatus.Conflict);
         }
 
@@ -474,29 +422,6 @@ public sealed partial class DurableCoordinator
             InheritedEffectId = effectId,
             EffectTransfer = transfer,
         });
-        if (forkRun && run is not null)
-        {
-            var cursor = parent.StoppedCursor!;
-            Guid forkRunId = WorkflowRunDocument.Key(target);
-            context.Documents.Insert(new WorkflowRunSeedDocument(forkRunId, target, cursor.State.Clone()));
-            context.Documents.Insert(new WorkflowRunDocument(forkRunId, target, run.Inputs, run.ActivationManifest,
-                string.Empty, cursor.State, 1, invocation, invocation, original.Node, replacement.CursorId, cursor.LoopIterations)
-            {
-                IngressActor = run.IngressActor,
-            });
-        }
-        else if (frame is not null && parent.ForkArm is { Index: var index } && run is not null)
-        {
-            context.Documents.Store(frame with
-            {
-                Arms = frame.Arms.SetItem(index, frame.Arms[index] with { Invocation = invocation, Cursor = replacement.CursorId }),
-            });
-            context.Documents.Store(run with { Revision = checked(run.Revision + 1) });
-        }
-        else if (run is not null)
-        {
-            context.Documents.Store(run with { Revision = checked(run.Revision + 1), CurrentInvocation = invocation, CursorId = replacement.CursorId });
-        }
 
         await context.ObserveWriteAsync("workflow-rerun-issued", cancellationToken);
         return new(WorkflowWorkRerunStatus.Issued, issued);

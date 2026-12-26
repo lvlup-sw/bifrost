@@ -70,13 +70,19 @@ public sealed class DurableInferenceCompletion(
         SupervisedClaim claim, IsolatedWorkerRequest request, WorkerInferenceCandidate candidate, WorkerResultArtifact artifact,
         WorkflowEffectIntent? effect, CancellationToken cancellationToken, RecoveryEpoch? recoveryFence = null)
     {
+        return writer.CompleteInferenceAsync(
+            PrepareIsolated(claim, request, candidate, artifact), cancellationToken, effect, recoveryFence);
+    }
+
+    internal InferenceCompletion PrepareIsolated(
+        SupervisedClaim claim, IsolatedWorkerRequest request, WorkerInferenceCandidate candidate, WorkerResultArtifact artifact)
+    {
         var admission = new WorkerInferenceAdmission(claim.Address, claim.WorkId, claim.LeaseId,
             request.ActivationId, request.Executable, request.ResultSchema)
         {
             IsolatedLaunchId = request.LaunchId,
         };
-        return writer.CompleteInferenceAsync(
-            new InferenceCompletion(admission, candidate, activations, authority, artifact), cancellationToken, effect, recoveryFence);
+        return new InferenceCompletion(admission, candidate, activations, authority, artifact);
     }
 }
 
@@ -306,11 +312,21 @@ internal sealed class PersistedInferenceAuthority : IDurableInferenceAuthority
     public async ValueTask<string?> FindAdmittedActorAsync(
         WorkflowTransactionContext context, DispatchIntent intent, Guid workId, CancellationToken cancellationToken)
     {
-        var stored = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(intent.Run), cancellationToken);
-        if (stored?.Run == intent.Run)
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            context.Documents.DocumentStore.DataSource,
+            context.Transaction.Connection!,
+            context.Transaction,
+            intent.Run.Tenant,
+            intent.Run.Workflow.Name,
+            intent.Run.Workflow.Version,
+            intent.Run.Scope,
+            cancellationToken);
+        if (kernelRow is not null &&
+            string.Equals(kernelRow.ServiceSchema, context.Documents.DocumentStore.SchemaName, StringComparison.Ordinal) &&
+            kernelRow.Generation == intent.Run.Generation &&
+            EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow).Run == intent.Run)
         {
-            return stored.IngressActor;
+            return kernelRow.Origin?.IngressActor;
         }
 
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(intent.InvocationId, cancellationToken);

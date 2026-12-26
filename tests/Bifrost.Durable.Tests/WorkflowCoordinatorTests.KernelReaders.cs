@@ -302,22 +302,21 @@ public sealed partial class WorkflowCoordinatorTests
             var gen2FirstIntent = await host.Coordinator.StartAsync(gen2Run, Json(100), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
             await Assert.That(gen2FirstIntent).IsNotNull();
 
-            string? gen1KernelStatus = (string?)await host.ExecuteEffectFixtureSqlAsync(
-                "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
+            long? activeKernelGeneration = (long?)await host.ExecuteEffectFixtureSqlAsync(
+                "SELECT generation FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
                 gen1Run.Tenant,
                 gen1Run.Scope);
-            await Assert.That(gen1KernelStatus).IsEqualTo("Superseded")
-                .Because("generation-2 start closes the generation-1 kernel run row in the same transaction");
+            await Assert.That(activeKernelGeneration).IsEqualTo(2L)
+                .Because("generation-2 start supersedes generation 1 and installs generation 2 on the kernel in the same transaction");
 
             releaseGen1Step2.TrySetResult(true);
             await gen1Step2Exited.Task.WaitAsync(ct);
-            await host.WaitForAsync(
-                "superseded gen1 open kernel slots drained",
-                async () => await OpenKernelSlotCountAsync(baseConn, gen1Run) == 0 ? Guid.NewGuid() : (Guid?)null);
-
-            var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, useWorkflowKernel: false, ct);
+            var gen2Settled = await WaitForSettledRunAsync(host, gen2Run, useWorkflowKernel: true, ct);
             await Assert.That(gen2Settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(gen2Settled.State.GetInt32()).IsEqualTo(130);
+            await host.WaitForAsync(
+                "superseded gen1 and gen2 open kernel slots drained",
+                async () => await OpenKernelSlotCountAsync(baseConn, gen1Run) == 0 ? Guid.NewGuid() : (Guid?)null);
 
             var fenceFlushRun = host.NewRun();
             await Assert.That(await host.Coordinator.StartAsync(fenceFlushRun, Json(1000), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
@@ -539,10 +538,6 @@ public sealed partial class WorkflowCoordinatorTests
                 "operator-1",
                 ct);
             await Assert.That(sigRes.Status).IsEqualTo(DurableSignalDeliveryStatus.Ignored);
-            await using (var query = host.Documents.QuerySession())
-            {
-                await Assert.That(await query.Query<WorkflowBufferedSignalDocument>().CountAsync(ct)).IsEqualTo(0);
-            }
 
             int overdueUpdated = await ExecuteAsync(
                 baseConn,
