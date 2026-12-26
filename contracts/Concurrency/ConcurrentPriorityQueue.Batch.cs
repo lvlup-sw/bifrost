@@ -4,7 +4,6 @@
 // </copyright>
 // =============================================================================
 
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -16,6 +15,12 @@ namespace Bifrost.Concurrency;
 public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 {
     private const int MaxBatchStripeChunk = 32;
+
+    [InlineArray(MaxBatchStripeChunk)]
+    private struct IndirectBatchScratch
+    {
+        internal (int Handle, TPriority Priority) Element0;
+    }
 
     /// <summary>
     /// Adds every <c>(Element, Priority)</c> pair in <paramref name="items"/> to the queue, amortizing
@@ -32,17 +37,36 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             return;
         }
 
-        if (_boundedCapacity <= 0)
+        ThreadHandle handle = ThreadHandle.Current;
+        int clusterIndex = 0;
+        int topoRank = 0;
+        bool useLocality;
+        if (IsAutoLocalityEnabled)
         {
-            EnqueueRangeCore(ThreadHandle.Current, items);
-            return;
+            topoRank = handle.GetProcessorHints(out clusterIndex, out int op);
+            ObserveProducerCluster(clusterIndex, op);
+            if (_isElastic && (op & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+
+            useLocality = IsLocalityActiveFast;
+        }
+        else
+        {
+            if (_isElastic && (handle.NextOpCounter() & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+
+            useLocality = IsLocalityActiveFast;
+            if (useLocality)
+            {
+                topoRank = handle.GetProcessorHints(out clusterIndex, out _);
+            }
         }
 
-        int admitted = TryEnqueueRangeBounded(ThreadHandle.Current, items, requireAll: true);
-        if (admitted < items.Length)
-        {
-            throw new InvalidOperationException("The queue is full and cannot accept all elements in the batch.");
-        }
+        EnqueueRangeWithSeed(ref handle.SeedRef, topoRank, clusterIndex, items, useLocality);
     }
 
     /// <summary>
@@ -60,13 +84,35 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         ThreadHandle handle = ThreadHandle.Current;
-        if (_boundedCapacity <= 0)
+        int clusterIndex = 0;
+        int topoRank = 0;
+        bool useLocality;
+        if (IsAutoLocalityEnabled)
         {
-            EnqueueRangeCore(handle, items);
-            return items.Length;
+            topoRank = handle.GetProcessorHints(out clusterIndex, out int op);
+            ObserveProducerCluster(clusterIndex, op);
+            if (_isElastic && (op & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+
+            useLocality = IsLocalityActiveFast;
+        }
+        else
+        {
+            if (_isElastic && (handle.NextOpCounter() & LocalityWindowMask) == 0)
+            {
+                OnElasticWindowTick();
+            }
+
+            useLocality = IsLocalityActiveFast;
+            if (useLocality)
+            {
+                topoRank = handle.GetProcessorHints(out clusterIndex, out _);
+            }
         }
 
-        return TryEnqueueRangeBounded(handle, items, requireAll: false);
+        return TryEnqueueRangeWithSeed(ref handle.SeedRef, topoRank, clusterIndex, items, useLocality);
     }
 
     /// <summary>
@@ -83,10 +129,86 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <c>Bifrost.DequeuedCount</c> gives the length of the prefix already removed and written.</remarks>
     public int TryDequeueRange(Span<(TElement Element, TPriority Priority)> destination)
     {
+        if (destination.IsEmpty)
+        {
+            return 0;
+        }
+
+        ThreadHandle handle = ThreadHandle.Current;
+        bool useLocality = IsLocalityActiveFast;
+        int clusterIndex = 0;
+        int opCounter = 0;
+        int topoRank = useLocality ? handle.GetProcessorHints(out clusterIndex, out opCounter) : 0;
+        return TryDequeueRangeWithSeed(
+            ref handle.SeedRef,
+            topoRank,
+            clusterIndex,
+            opCounter,
+            ref handle.HotClusterBaseRef,
+            ref handle.StealBudgetRef,
+            destination,
+            useLocality);
+    }
+
+    internal void EnqueueRangeWithSeed(
+        ref ulong seed,
+        int topoRank,
+        int clusterIndex,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> items,
+        bool useLocality)
+    {
+        if (_boundedCapacity <= 0)
+        {
+            EnqueueRangeCore(ref seed, topoRank, clusterIndex, items, useLocality);
+            return;
+        }
+
+        int admitted = TryEnqueueRangeBounded(ref seed, topoRank, clusterIndex, items, requireAll: true, useLocality);
+        if (admitted < items.Length)
+        {
+            throw new InvalidOperationException("The queue is full and cannot accept all elements in the batch.");
+        }
+    }
+
+    internal int TryEnqueueRangeWithSeed(
+        ref ulong seed,
+        int topoRank,
+        int clusterIndex,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> items,
+        bool useLocality)
+    {
+        if (_boundedCapacity <= 0)
+        {
+            EnqueueRangeCore(ref seed, topoRank, clusterIndex, items, useLocality);
+            return items.Length;
+        }
+
+        return TryEnqueueRangeBounded(ref seed, topoRank, clusterIndex, items, requireAll: false, useLocality);
+    }
+
+    internal int TryDequeueRangeWithSeed(
+        ref ulong seed,
+        int topoRank,
+        int clusterIndex,
+        int opCounter,
+        ref int hotClusterBase,
+        ref int stealBudget,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool useLocality)
+    {
         int totalPopped = 0;
         try
         {
-            return TryDequeueRangeCore(ThreadHandle.Current, destination, ref totalPopped);
+            return TryDequeueRangeCore(
+                ref seed,
+                topoRank,
+                clusterIndex,
+                opCounter,
+                ref hotClusterBase,
+                ref stealBudget,
+                destination,
+                useLocality,
+                ref totalPopped);
         }
         catch (Exception exception)
         {
@@ -95,11 +217,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
     }
 
-    internal void EnqueueRangeCore(ThreadHandle handle, ReadOnlySpan<(TElement Element, TPriority Priority)> items)
+    private void EnqueueRangeCore(
+        ref ulong seed,
+        int topoRank,
+        int clusterIndex,
+        ReadOnlySpan<(TElement Element, TPriority Priority)> items,
+        bool useLocality)
     {
-        SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
-        SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
+        int mask = ReadEnqueueStripeMask();
+        int localityConfig = useLocality ? ReadLocalityConfig() : 0;
         int offset = 0;
 
         while (offset < items.Length)
@@ -110,17 +236,24 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             while (true)
             {
-                int index = handle.NextIndex(mask);
-                SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
-                if (stripe == emptyStripe)
-                {
-                    stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
-                }
+                int index = useLocality && misses == 0
+                    ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, clusterIndex, mask, localityConfig)
+                    : (int)(ThreadHandle.AdvanceSeed(ref seed) & (ulong)mask);
 
-                if (stripe.TryLockedPushBatch(chunk, out int pushed))
+                if (TryPushBatchAt(index, chunk, out int pushed))
                 {
                     offset += pushed;
                     break;
+                }
+
+                if (_isElastic)
+                {
+                    RecordElasticContention();
+                    mask = Volatile.Read(ref _enqueueStripeMask);
+                    if (useLocality)
+                    {
+                        localityConfig = Volatile.Read(ref _localityConfig);
+                    }
                 }
 
                 if ((++misses & 3) == 0)
@@ -132,9 +265,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     }
 
     private int TryEnqueueRangeBounded(
-        ThreadHandle handle,
+        ref ulong seed,
+        int topoRank,
+        int clusterIndex,
         ReadOnlySpan<(TElement Element, TPriority Priority)> items,
-        bool requireAll)
+        bool requireAll,
+        bool useLocality)
     {
         int reserved = _returns?.TryTake(items.Length) == true
             ? items.Length
@@ -144,9 +280,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             return 0;
         }
 
-        SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
-        SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
+        int mask = ReadEnqueueStripeMask();
+        int localityConfig = useLocality ? ReadLocalityConfig() : 0;
         int committed = 0;
 
         try
@@ -159,17 +294,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                 while (true)
                 {
-                    int index = handle.NextIndex(mask);
-                    SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
-                    if (stripe == emptyStripe)
-                    {
-                        stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
-                    }
+                    int index = useLocality && misses == 0
+                        ? ThreadHandle.NextLocalityEnqueueIndex(ref seed, topoRank, clusterIndex, mask, localityConfig)
+                        : (int)(ThreadHandle.AdvanceSeed(ref seed) & (ulong)mask);
 
                     int pushed = 0;
                     try
                     {
-                        if (stripe.TryLockedPushBatch(chunk, out pushed))
+                        if (TryPushBatchAt(index, chunk, out pushed))
                         {
                             committed += pushed;
                             break;
@@ -179,6 +311,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     {
                         committed += pushed;
                         throw;
+                    }
+
+                    if (_isElastic)
+                    {
+                        RecordElasticContention();
+                        mask = Volatile.Read(ref _enqueueStripeMask);
+                        if (useLocality)
+                        {
+                            localityConfig = Volatile.Read(ref _localityConfig);
+                        }
                     }
 
                     if ((++misses & 3) == 0)
@@ -213,12 +355,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return ReserveAfterSweep(_returns, requested, requireAll);
     }
 
-    /// <summary>
-    /// Freeze the buckets so releases use the shared counter. Exchanging that counter for the
-    /// capacity claims all remaining free slots at one instant. Keep the requested share and
-    /// redistribute the rest before another sweep can reject an admission. No stripe lock or
-    /// user comparison participates. A preceding sweep may already have refilled this bucket.
-    /// </summary>
     private int ReserveAfterSweep(BoundedSlotCache cache, int requested, bool requireAll)
     {
         lock (cache.SweepLock)
@@ -263,18 +399,26 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
     }
 
-    private int TryDequeueRangeCore(ThreadHandle handle, Span<(TElement Element, TPriority Priority)> destination, ref int totalPopped)
+    private int TryDequeueRangeCore(
+        ref ulong seed,
+        int topoRank,
+        int clusterIndex,
+        int opCounter,
+        ref int hotClusterBase,
+        ref int stealBudget,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool useLocality,
+        ref int totalPopped)
     {
         if (destination.IsEmpty)
         {
             return 0;
         }
 
-        SubQueue<TElement, TPriority>[] queues = _queues;
-        int mask = _subQueueMask;
+        int mask = ReadDequeueStripeMask();
+        int localityConfig = useLocality ? ReadLocalityConfig() : 0;
         ulong[]? arena = _topArena;
         int arenaBaseOffset = _topArenaBase;
-        bool eagerStripes = _emptyStripe is null;
         int lastSampledI = 0;
 
         while (totalPopped < destination.Length)
@@ -286,19 +430,40 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 int i;
                 int j;
+                int localBase = 0;
+                int localMask = 0;
+                bool probedRemote = false;
+
                 if (mask == 0)
                 {
                     i = 0;
                     j = 0;
                 }
+                else if (useLocality && round == 0)
+                {
+                    localBase = ThreadHandle.ResolveLocalBase(topoRank, clusterIndex, mask, localityConfig, out localMask);
+                    ThreadHandle.SampleTargetedLocalityPair(
+                        ref seed,
+                        opCounter++,
+                        localBase,
+                        mask,
+                        localMask,
+                        ref hotClusterBase,
+                        ref stealBudget,
+                        out i,
+                        out j,
+                        out probedRemote);
+                }
                 else
                 {
-                    handle.NextTwoDistinct(mask, out i, out j);
+                    ThreadHandle.NextTwoDistinct(ref seed, mask, out i, out j);
                 }
 
                 lastSampledI = i;
                 bool iFinite;
                 bool jFinite;
+                bool emptyI;
+                bool emptyJ;
                 TPriority topI;
                 TPriority topJ;
 
@@ -308,18 +473,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     iFinite = TopSlot<TPriority>.TryReadInline(
                         ref Unsafe.Add(ref arenaBase, i << TopSlotArena.StrideShift),
                         out topI,
-                        out bool emptyI) && !emptyI;
+                        out emptyI) && !emptyI;
                     jFinite = TopSlot<TPriority>.TryReadInline(
                         ref Unsafe.Add(ref arenaBase, j << TopSlotArena.StrideShift),
                         out topJ,
-                        out bool emptyJ) && !emptyJ;
+                        out emptyJ) && !emptyJ;
                 }
                 else
                 {
-                    SubQueue<TElement, TPriority> qI = eagerStripes ? queues[i] : Volatile.Read(ref queues[i]);
-                    SubQueue<TElement, TPriority> qJ = eagerStripes ? queues[j] : Volatile.Read(ref queues[j]);
-                    iFinite = qI.TryReadTop(out topI, out bool emptyI) && !emptyI;
-                    jFinite = qJ.TryReadTop(out topJ, out bool emptyJ) && !emptyJ;
+                    iFinite = TryReadStripeTopAt(i, out topI, out emptyI) && !emptyI;
+                    jFinite = TryReadStripeTopAt(j, out topJ, out emptyJ) && !emptyJ;
                 }
 
                 int chosenIndex;
@@ -342,16 +505,61 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 {
                     chosenIndex = j;
                 }
+                else if (emptyI && emptyJ)
+                {
+                    if (useLocality && round == 0 && mask > 0)
+                    {
+                        ThreadHandle.ObserveTargetedLocalityOutcome(-1, j, localBase, mask, localMask, probedRemote, ref hotClusterBase, ref stealBudget);
+                    }
+
+                    continue;
+                }
                 else
                 {
                     chosenIndex = i;
                 }
 
-                SubQueue<TElement, TPriority> chosen = eagerStripes ? queues[chosenIndex] : Volatile.Read(ref queues[chosenIndex]);
-                if (chosen.TryLockedPopBatch(destination.Slice(totalPopped, sliceCap), hasBound, bound, ref totalPopped) == SubQueuePopStatus.Success)
+                if (useLocality && round == 0 && mask > 0)
+                {
+                    ThreadHandle.ObserveTargetedLocalityOutcome(chosenIndex, j, localBase, mask, localMask, probedRemote, ref hotClusterBase, ref stealBudget);
+                }
+
+                SubQueuePopStatus popStatus = TryPopBatchAt(chosenIndex, destination.Slice(totalPopped, sliceCap), hasBound, bound, ref totalPopped);
+                if (popStatus == SubQueuePopStatus.Success)
                 {
                     roundMadeProgress = true;
                     break;
+                }
+
+                if (popStatus == SubQueuePopStatus.Contended)
+                {
+                    if (TryRecoverContendedBatch(
+                        ref seed,
+                        round,
+                        mask,
+                        i,
+                        j,
+                        chosenIndex,
+                        hasBound,
+                        bound,
+                        chosenIndex == i ? jFinite : iFinite,
+                        chosenIndex == i ? emptyJ : emptyI,
+                        chosenIndex == i ? topJ : topI,
+                        destination.Slice(totalPopped, sliceCap),
+                        ref totalPopped))
+                    {
+                        roundMadeProgress = true;
+                        break;
+                    }
+
+                    if (_isElastic)
+                    {
+                        mask = Volatile.Read(ref _dequeueStripeMask);
+                        if (useLocality)
+                        {
+                            localityConfig = Volatile.Read(ref _localityConfig);
+                        }
+                    }
                 }
             }
 
@@ -372,6 +580,11 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             return totalPopped;
         }
 
+        if (_isElastic && Volatile.Read(ref _dequeueStripeMask) > Volatile.Read(ref _enqueueStripeMask))
+        {
+            TryTightenDequeueHorizon();
+        }
+
         if (TryDequeueVerificationScan(out TElement? scanElem, out TPriority? scanPrio))
         {
             destination[0] = (scanElem!, scanPrio!);
@@ -379,5 +592,292 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryPushBatchAt(int index, ReadOnlySpan<(TElement Element, TPriority Priority)> chunk, out int pushed)
+    {
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
+            StripeStorage<TElement, TPriority> stripe = empty is null ? direct[index] : Volatile.Read(ref direct[index]);
+            if (stripe == empty)
+            {
+                stripe = MaterializeDeferredDirectStripe(direct, index, empty!);
+            }
+
+            return stripe.TryLockedPushBatch(chunk, out pushed);
+        }
+
+        return TryPushBatchIndirectAt(index, chunk, out pushed);
+    }
+
+    private bool TryPushBatchIndirectAt(int index, ReadOnlySpan<(TElement Element, TPriority Priority)> chunk, out int pushed)
+    {
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority>? empty = _emptyIndirectStripe;
+        StripeStorage<int, TPriority> stripe = empty is null ? indirect[index] : Volatile.Read(ref indirect[index]);
+        if (stripe == empty)
+        {
+            stripe = MaterializeDeferredIndirectStripe(indirect, index, empty!);
+        }
+
+        if (!stripe.TryEnterLock())
+        {
+            pushed = 0;
+            return false;
+        }
+
+        pushed = 0;
+        try
+        {
+            ref StripePayloadSlab<TElement> slab = ref _payloadSlabs![index];
+            if (stripe.HasNonThrowingComparer)
+            {
+                stripe.EnsurePushCapacityHeld(chunk.Length);
+                slab.EnsureCapacity(chunk.Length);
+                IndirectBatchScratch scratchBuf;
+                if (RuntimeHelpers.IsReferenceOrContainsReferences<TPriority>())
+                {
+                    scratchBuf = default;
+                }
+                else
+                {
+                    Unsafe.SkipInit(out scratchBuf);
+                }
+
+                Span<(int Handle, TPriority Priority)> handles = ((Span<(int Handle, TPriority Priority)>)scratchBuf).Slice(0, chunk.Length);
+                for (int k = 0; k < chunk.Length; k++)
+                {
+                    handles[k] = (slab.Allocate(in chunk[k].Element), chunk[k].Priority);
+                }
+
+                stripe.PushBatchHeldTrusted(handles);
+                pushed = chunk.Length;
+                return true;
+            }
+
+            for (int k = 0; k < chunk.Length; k++)
+            {
+                PushIndirectUntrustedHeld(stripe, ref slab, in chunk[k].Element, chunk[k].Priority);
+                pushed = k + 1;
+            }
+
+            return true;
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SubQueuePopStatus TryPopBatchAt(
+        int index,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        ref int totalPopped)
+    {
+        if (!UsesIndirectStorage)
+        {
+            bool directRead = !_isLazy && !_isElastic;
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority> stripe = directRead ? direct[index] : Volatile.Read(ref direct[index]);
+            return stripe.TryLockedPopBatch(destination, hasUpperBound, upperBound, ref totalPopped);
+        }
+
+        return TryPopBatchIndirectAt(index, destination, hasUpperBound, upperBound, politeRetry: false, ref totalPopped);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryRecoverContendedBatch(
+        ref ulong seed,
+        int round,
+        int mask,
+        int i,
+        int j,
+        int chosenIndex,
+        bool hasBound,
+        TPriority bound,
+        bool ruFinite,
+        bool ruEmpty,
+        TPriority ruTop,
+        Span<(TElement Element, TPriority Priority)> slice,
+        ref int totalPopped)
+    {
+        if (round == 0 && TryPopBatchPoliteRetryAt(chosenIndex, slice, hasBound, bound, ref totalPopped) == SubQueuePopStatus.Success)
+        {
+            return true;
+        }
+
+        if (_isElastic)
+        {
+            RecordElasticContention();
+            mask = Volatile.Read(ref _dequeueStripeMask);
+        }
+
+        if (round == 0 && i != j)
+        {
+            int runnerUp = chosenIndex == i ? j : i;
+            if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+            {
+                int k = ThreadHandle.NextThirdDistinct(ref seed, mask, chosenIndex, runnerUp);
+                bool kFinite;
+                bool emptyK;
+                TPriority topK;
+                ulong[]? arena = _topArena;
+                if (TopSlot<TPriority>.UsesInline && arena is not null)
+                {
+                    ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), _topArenaBase);
+                    kFinite = TopSlot<TPriority>.TryReadInlineFast(
+                        ref Unsafe.Add(ref arenaBase, k << TopSlotArena.StrideShift),
+                        out topK,
+                        out emptyK) && !emptyK;
+                }
+                else
+                {
+                    kFinite = TryReadStripeTopAt(k, out topK, out emptyK) && !emptyK;
+                }
+
+                if (!(ruEmpty && emptyK))
+                {
+                    int tourneyIndex;
+                    bool hasTourneyBound = ruFinite && kFinite;
+                    TPriority tourneyBound = default!;
+                    if (ruFinite && kFinite)
+                    {
+                        if (CompareEffective(ruTop, topK) <= 0)
+                        {
+                            tourneyIndex = runnerUp;
+                            tourneyBound = topK;
+                        }
+                        else
+                        {
+                            tourneyIndex = k;
+                            tourneyBound = ruTop;
+                        }
+                    }
+                    else if (kFinite)
+                    {
+                        tourneyIndex = k;
+                    }
+                    else
+                    {
+                        tourneyIndex = runnerUp;
+                    }
+
+                    if (TryPopBatchAt(tourneyIndex, slice, hasTourneyBound, tourneyBound, ref totalPopped) == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+                }
+            }
+            else if (ruFinite && TryPopBatchAt(runnerUp, slice, hasUpperBound: false, default!, ref totalPopped) == SubQueuePopStatus.Success)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SubQueuePopStatus TryPopBatchPoliteRetryAt(
+        int index,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        ref int totalPopped)
+    {
+        if (!UsesIndirectStorage)
+        {
+            bool directRead = !_isLazy && !_isElastic;
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority> stripe = directRead ? direct[index] : Volatile.Read(ref direct[index]);
+            return stripe.TryLockedPopBatchPoliteRetry(destination, hasUpperBound, upperBound, ref totalPopped);
+        }
+
+        return TryPopBatchIndirectAt(index, destination, hasUpperBound, upperBound, politeRetry: true, ref totalPopped);
+    }
+
+    private SubQueuePopStatus TryPopBatchIndirectAt(
+        int index,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        bool politeRetry,
+        ref int totalPopped)
+    {
+        bool directRead = !_isLazy && !_isElastic;
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority> stripe = directRead ? indirect[index] : Volatile.Read(ref indirect[index]);
+        if (!(politeRetry ? stripe.TryEnterLockPoliteRetry() : stripe.TryEnterLock()))
+        {
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            ref StripePayloadSlab<TElement> slab = ref _payloadSlabs![index];
+            if (stripe.HasNonThrowingComparer)
+            {
+                IndirectBatchScratch scratchBuf;
+                if (RuntimeHelpers.IsReferenceOrContainsReferences<TPriority>())
+                {
+                    scratchBuf = default;
+                }
+                else
+                {
+                    Unsafe.SkipInit(out scratchBuf);
+                }
+
+                Span<(int Handle, TPriority Priority)> handles = ((Span<(int Handle, TPriority Priority)>)scratchBuf).Slice(0, destination.Length);
+                int popped = 0;
+                SubQueuePopStatus status = stripe.PopBatchHeld(handles, hasUpperBound, upperBound, ref popped);
+                if (status == SubQueuePopStatus.Success)
+                {
+                    for (int k = 0; k < popped; k++)
+                    {
+                        destination[k] = (slab.Consume(handles[k].Handle), handles[k].Priority);
+                    }
+
+                    totalPopped += popped;
+                }
+
+                return status;
+            }
+
+            if (stripe.PopHeldRoot(out int firstHandle, out TPriority firstPrio) != SubQueuePopStatus.Success)
+            {
+                return SubQueuePopStatus.Empty;
+            }
+
+            destination[0] = (slab.Consume(firstHandle), firstPrio);
+            totalPopped++;
+            int total = 1;
+            while (total < destination.Length)
+            {
+                if (hasUpperBound && stripe.TryPeekLiveMin(out _, out TPriority nextMin) && CompareEffective(nextMin, upperBound) > 0)
+                {
+                    break;
+                }
+
+                if (stripe.PopHeldRoot(out int nextHandle, out TPriority nextPrio) != SubQueuePopStatus.Success)
+                {
+                    break;
+                }
+
+                destination[total++] = (slab.Consume(nextHandle), nextPrio);
+                totalPopped++;
+            }
+
+            return SubQueuePopStatus.Success;
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
     }
 }

@@ -20,7 +20,7 @@ public sealed class MovingItemEmptyScanTests
     [Test]
     public async Task TryDequeue_ItemMovesBehindScan_DoesNotReportEmpty()
     {
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 2, BufferCapacity = 0 });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 2, BufferCapacity = 0 });
         await Assert.That(queue.SubQueuesForTest[1].TryLockedPush(41, 1)).IsTrue();
 
         using var atLaterStripe = new ManualResetEventSlim(false);

@@ -44,7 +44,7 @@ public sealed class OntologyTraverseToolTests
         }
     }
 
-    private static (OntologyGraph Graph, InMemoryObjectSetProvider Provider) BuildSeeded()
+    private static async Task<(OntologyGraph Graph, InMemoryObjectSetProvider Provider)> BuildSeededAsync()
     {
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<TravOntology>();
@@ -56,14 +56,14 @@ public sealed class OntologyTraverseToolTests
         provider.Seed(new TravNode("y2"), "y2", nameof(TravNode));
 
         IObjectSetWriter writer = provider;
-        writer.RelateAsync(
+        await writer.RelateAsync(
             new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y1" },
             "TravEdge",
-            new TravEdge("e1", new TravNode("x"), new TravNode("y1"), "active")).GetAwaiter().GetResult();
-        writer.RelateAsync(
+            new TravEdge("e1", new TravNode("x"), new TravNode("y1"), "active"));
+        await writer.RelateAsync(
             new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = "y2" },
             "TravEdge",
-            new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive")).GetAwaiter().GetResult();
+            new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive"));
 
         return (graph, provider);
     }
@@ -78,7 +78,7 @@ public sealed class OntologyTraverseToolTests
     // w1/w2 (level 3), each hop a reified TravEdge so a depth-N request walks N hops
     // and reaches DISTINCT far endpoints per level. Every edge carries Status=active
     // so the depth tests are not filtered out.
-    private static (OntologyGraph Graph, InMemoryObjectSetProvider Provider) BuildChain()
+    private static async Task<(OntologyGraph Graph, InMemoryObjectSetProvider Provider)> BuildChainAsync()
     {
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<TravOntology>();
@@ -92,22 +92,21 @@ public sealed class OntologyTraverseToolTests
 
         IObjectSetWriter writer = provider;
         var edgeCounter = 0;
-        void Relate(string from, string to)
+        async Task RelateAsync(string from, string to)
         {
             edgeCounter++;
-            writer.RelateAsync(
+            await writer.RelateAsync(
                 new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = from, LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = to },
                 "TravEdge",
-                new TravEdge($"e{edgeCounter}", new TravNode(from), new TravNode(to), "active"))
-                .GetAwaiter().GetResult();
+                new TravEdge($"e{edgeCounter}", new TravNode(from), new TravNode(to), "active"));
         }
 
-        Relate("x", "y1");
-        Relate("x", "y2");
-        Relate("y1", "z1");
-        Relate("y2", "z2");
-        Relate("z1", "w1");
-        Relate("z2", "w2");
+        await RelateAsync("x", "y1");
+        await RelateAsync("x", "y2");
+        await RelateAsync("y1", "z1");
+        await RelateAsync("y2", "z2");
+        await RelateAsync("z1", "w1");
+        await RelateAsync("z2", "w2");
 
         return (graph, provider);
     }
@@ -121,7 +120,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_InstanceToAssociationToFarEndpoint_Succeeds()
     {
-        var (graph, provider) = BuildSeeded();
+        var (graph, provider) = await BuildSeededAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var result = await tool.TraverseAsync(new TraversalRequest(
@@ -146,7 +145,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_EdgeAttributeFilter_ParityWithInProcessObjectSet()
     {
-        var (graph, provider) = BuildSeeded();
+        var (graph, provider) = await BuildSeededAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var result = await tool.TraverseAsync(new TraversalRequest(
@@ -172,7 +171,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_FreeTextLinkArg_Rejected_ClosedVocabulary()
     {
-        var (graph, provider) = BuildSeeded();
+        var (graph, provider) = await BuildSeededAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var result = await tool.TraverseAsync(new TraversalRequest(
@@ -196,7 +195,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_DepthBeyondMax_Rejected()
     {
-        var (graph, provider) = BuildSeeded();
+        var (graph, provider) = await BuildSeededAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var result = await tool.TraverseAsync(new TraversalRequest(
@@ -230,7 +229,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_ReachedEndpoint_CarriesEdgeAttributes()
     {
-        var (graph, provider) = BuildSeeded();
+        var (graph, provider) = await BuildSeededAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var result = await tool.TraverseAsync(new TraversalRequest(
@@ -262,7 +261,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_Depth2_WalksTwoHops_DistinctFarEndpoints()
     {
-        var (graph, provider) = BuildChain();
+        var (graph, provider) = await BuildChainAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var depth1 = await tool.TraverseAsync(new TraversalRequest(
@@ -293,7 +292,7 @@ public sealed class OntologyTraverseToolTests
     [Test]
     public async Task TraversalTool_Depth3_WalksThreeHops_DistinctFarEndpoints()
     {
-        var (graph, provider) = BuildChain();
+        var (graph, provider) = await BuildChainAsync();
         var tool = new OntologyTraverseTool(graph, provider);
 
         var depth3 = await tool.TraverseAsync(new TraversalRequest(
@@ -339,11 +338,10 @@ public sealed class OntologyTraverseToolTests
             var farId = $"y{i:D4}";
             expectedIds.Add(farId);
             provider.Seed(new TravNode(farId), farId, nameof(TravNode));
-            writer.RelateAsync(
+            await writer.RelateAsync(
                 new RelateRequest { SourceDescriptor = nameof(TravNode), SourceId = "x", LinkName = "link", TargetDescriptor = nameof(TravNode), TargetId = farId },
                 "TravEdge",
-                new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"))
-                .GetAwaiter().GetResult();
+                new TravEdge($"e{i}", new TravNode("x"), new TravNode(farId), "active"));
         }
 
         expectedIds.Sort(StringComparer.Ordinal);

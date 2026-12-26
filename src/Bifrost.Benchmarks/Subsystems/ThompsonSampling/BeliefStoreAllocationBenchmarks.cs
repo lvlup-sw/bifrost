@@ -50,14 +50,14 @@ public class BeliefStoreAllocationBenchmarks
     /// Sets up the benchmark by pre-populating beliefs for cache-hit scenarios.
     /// </summary>
     [GlobalSetup]
-    public void Setup()
+    public async Task SetupAsync()
     {
         _store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         _cachedAgentId = "agent-cached";
         _cachedCategory = "code";
         var belief = AgentBelief.CreatePrior(_cachedAgentId, _cachedCategory);
-        _store.SaveBeliefAsync(belief, CancellationToken.None).GetAwaiter().GetResult();
+        await _store.SaveBeliefAsync(belief, CancellationToken.None);
 
         _newAgentId = "agent-update";
         _newCategory = "test";

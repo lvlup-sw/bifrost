@@ -78,10 +78,10 @@ public class HandAuthoredContractMergeTests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<ContractPositionOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "Position");
         await Assert.That(position.Actions.Count).IsEqualTo(1);
@@ -124,9 +124,9 @@ public class HandAuthoredContractMergeTests
         OntologyCompositionException? caught = null;
         try
         {
-            new OntologyGraphBuilder()
+            await new OntologyGraphBuilder()
                 .AddSources(new IOntologySource[] { source })
-                .Build();
+                .BuildAsync();
         }
         catch (OntologyCompositionException ex)
         {

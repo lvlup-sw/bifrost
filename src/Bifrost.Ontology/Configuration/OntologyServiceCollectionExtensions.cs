@@ -43,28 +43,22 @@ public static class OntologyServiceCollectionExtensions
         var options = new OntologyOptions();
         configure(options);
 
-        var graphBuilder = new OntologyGraphBuilder().WithOptions(options);
+        var domains = options.Domains.ToArray();
+        var workflowMetadata = options.WorkflowMetadata.ToArray();
 
-        foreach (var domain in options.Domains)
+        if (options.SourceFactories.Count == 0)
         {
-            graphBuilder.AddDomain(domain);
+            var graph = CreateGraphBuilder(options, domains, workflowMetadata).Build();
+            services.AddSingleton(graph);
         }
-
-        graphBuilder.AddWorkflowMetadata(options.WorkflowMetadata);
-
-        if (options.SourceFactories.Count > 0)
+        else
         {
-            var sources = new IOntologySource[options.SourceFactories.Count];
-            for (var i = 0; i < options.SourceFactories.Count; i++)
-            {
-                sources[i] = options.SourceFactories[i]();
-            }
-
-            graphBuilder.AddSources(sources);
+            var factories = options.SourceFactories.ToArray();
+            services.AddSingleton(_ => new DeferredOntologyGraphHolder(
+                () => CreateGraphBuilder(options, domains, workflowMetadata),
+                factories));
+            services.AddSingleton<OntologyGraph>(sp => sp.GetRequiredService<DeferredOntologyGraphHolder>().GetInitializedGraph());
         }
-
-        var graph = graphBuilder.Build();
-        services.AddSingleton(graph);
 
         services.AddSingleton<IOntologyQuery>(sp =>
         {
@@ -102,6 +96,90 @@ public static class OntologyServiceCollectionExtensions
         }
 
         return services;
+    }
+
+    /// <summary>
+    /// Asynchronously drains any <see cref="IOntologySource"/> implementations registered via
+    /// <see cref="OntologyOptions.AddSource{T}"/> and freezes the singleton <see cref="OntologyGraph"/>.
+    /// </summary>
+    /// <param name="services">The built service provider.</param>
+    /// <param name="cancellationToken">Cancels the asynchronous source drain.</param>
+    /// <returns>The composed <see cref="OntologyGraph"/>.</returns>
+    public static Task<OntologyGraph> InitializeOntologyAsync(
+        this IServiceProvider services,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        if (services.GetService<DeferredOntologyGraphHolder>() is { } holder)
+        {
+            return holder.InitializeAsync(cancellationToken);
+        }
+
+        return Task.FromResult(services.GetRequiredService<OntologyGraph>());
+    }
+
+    private static OntologyGraphBuilder CreateGraphBuilder(
+        OntologyOptions options,
+        DomainOntology[] domains,
+        Extensions.WorkflowMetadataBuilder[] workflowMetadata)
+    {
+        var graphBuilder = new OntologyGraphBuilder().WithOptions(options);
+        foreach (var domain in domains)
+        {
+            graphBuilder.AddDomain(domain);
+        }
+
+        graphBuilder.AddWorkflowMetadata(workflowMetadata);
+        return graphBuilder;
+    }
+
+    private sealed class DeferredOntologyGraphHolder(
+        Func<OntologyGraphBuilder> builderFactory,
+        Func<IOntologySource>[] sourceFactories) : IDisposable
+    {
+        private readonly SemaphoreSlim gate = new(1, 1);
+        private OntologyGraph? initializedGraph;
+
+        public OntologyGraph GetInitializedGraph() =>
+            Volatile.Read(ref this.initializedGraph)
+            ?? throw new InvalidOperationException(
+                "OntologyGraph has registered asynchronous IOntologySource instances that have not been drained yet. "
+                + "Call 'await serviceProvider.InitializeOntologyAsync(cancellationToken)' at startup before resolving OntologyGraph or IOntologyQuery.");
+
+        public async Task<OntologyGraph> InitializeAsync(CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref this.initializedGraph) is { } existing)
+            {
+                return existing;
+            }
+
+            await this.gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (this.initializedGraph is { } cached)
+                {
+                    return cached;
+                }
+
+                var builder = builderFactory();
+                var sources = new IOntologySource[sourceFactories.Length];
+                for (var i = 0; i < sourceFactories.Length; i++)
+                {
+                    sources[i] = sourceFactories[i]();
+                }
+
+                builder.AddSources(sources);
+                var built = await builder.BuildAsync(cancellationToken);
+                Volatile.Write(ref this.initializedGraph, built);
+                return built;
+            }
+            finally
+            {
+                this.gate.Release();
+            }
+        }
+
+        public void Dispose() => this.gate.Dispose();
     }
 
     // Preserve the original lifetime so callers that registered the

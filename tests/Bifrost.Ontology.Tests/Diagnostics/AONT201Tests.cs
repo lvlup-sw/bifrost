@@ -85,7 +85,7 @@ public class AONT201Tests
         OntologyCompositionException? caught = null;
         try
         {
-            graphBuilder.Build();
+            await graphBuilder.BuildAsync();
         }
         catch (OntologyCompositionException ex)
         {
@@ -134,10 +134,10 @@ public class AONT201Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT201"))
             .IsFalse();

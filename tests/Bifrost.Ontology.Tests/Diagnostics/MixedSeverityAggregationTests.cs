@@ -108,7 +108,7 @@ public class MixedSeverityAggregationTests
         OntologyCompositionException? caught = null;
         try
         {
-            graphBuilder.Build();
+            await graphBuilder.BuildAsync();
         }
         catch (OntologyCompositionException ex)
         {

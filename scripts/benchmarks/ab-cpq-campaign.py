@@ -130,7 +130,7 @@ static void RunLatency(string direction)
 
 static void MeasureIntPair(int pop, int buffer, int stickiness)
 {
-    var q = new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: stickiness, bufferCapacity: buffer);
+    var q = CreateBenchQueue<int, int>(buffer: buffer, stickiness: stickiness);
     var rng = new Random(42 + pop);
     for (int i = 0; i < pop; i++) q.Enqueue(i, rng.Next());
 
@@ -169,7 +169,7 @@ static void MeasureIntPair(int pop, int buffer, int stickiness)
 
 static void MeasureRefPair(int pop, int buffer, string[] payloads)
 {
-    var q = new ConcurrentPriorityQueue<string, long>(boundedCapacity: -1, stickiness: 1, bufferCapacity: buffer);
+    var q = CreateBenchQueue<string, long>(buffer: buffer);
     var rng = new Random(99 + pop);
     for (int i = 0; i < pop; i++) q.Enqueue(payloads[i & 4095], rng.NextInt64(0, long.MaxValue));
 
@@ -208,7 +208,7 @@ static void MeasureRefPair(int pop, int buffer, string[] payloads)
 
 static void MeasureRankPair(int pop, int buffer)
 {
-    var q = new ConcurrentPriorityQueue<int, Rank16>(boundedCapacity: -1, stickiness: 1, bufferCapacity: buffer);
+    var q = CreateBenchQueue<int, Rank16>(buffer: buffer);
     var rng = new Random(77 + pop);
     for (int i = 0; i < pop; i++) q.Enqueue(i, new Rank16(rng.NextInt64(0, 1_000_000_000L), i));
 
@@ -248,7 +248,7 @@ static void MeasureRankPair(int pop, int buffer)
 
 static void MeasureLargeStructPair(int pop, int buffer)
 {
-    var q = new ConcurrentPriorityQueue<WorkPayload64, long>(boundedCapacity: -1, stickiness: 1, bufferCapacity: buffer);
+    var q = CreateBenchQueue<WorkPayload64, long>(buffer: buffer);
     var rng = new Random(123 + pop);
     var samplePayload = new WorkPayload64(1, 2, 3, 4, 5, 6, 7, 8);
     for (int i = 0; i < pop; i++) q.Enqueue(samplePayload, rng.NextInt64(0, long.MaxValue));
@@ -352,7 +352,7 @@ static void RunProbes(string direction, TimeSpan window)
 
     // 4. Bounded queue 32-thread mixed throughput (Capacity = 131_072, prefill = 65_536)
     {
-        var q = new ConcurrentPriorityQueue<long, long>(boundedCapacity: 131_072, comparer: null);
+        var q = CreateBenchQueue<long, long>(buffer: 8, capacity: 131_072);
         var seedRng = new Random(777);
         for (int i = 0; i < 65_536; i++) q.TryEnqueue(i, seedRng.NextInt64(0, long.MaxValue));
         int threads = 32;
@@ -399,7 +399,7 @@ static void RunSota(string direction, TimeSpan window)
     // 1. High-stripe arena & scalar/multi-word top reads (P1 + P2)
 #if SUPPORTS_CREATE_OPTIONS
     {
-        var q32 = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1024, BufferCapacity = 16 });
+        var q32 = CreateBenchQueue<int, int>(stripes: 1024, buffer: 16);
         MeasureConcurrentLoop("sota,Top32_Stripes1024_T32", 32, window,
             seed: idx => { for (int i = 0; i < 2048; i++) q32.Enqueue(i, (idx * 2048 + i) * 17); },
             body: (ref ulong s) =>
@@ -410,7 +410,7 @@ static void RunSota(string direction, TimeSpan window)
                 return 2;
             });
 
-        var q64 = ConcurrentPriorityQueue<long, long>.Create(new() { SubQueueCount = 1024, BufferCapacity = 16 });
+        var q64 = CreateBenchQueue<long, long>(stripes: 1024, buffer: 16);
         MeasureConcurrentLoop("sota,Top64_Stripes1024_T32", 32, window,
             seed: idx => { for (int i = 0; i < 2048; i++) q64.Enqueue(i, (idx * 2048L + i) * 31L); },
             body: (ref ulong s) =>
@@ -433,7 +433,7 @@ static void RunSota(string direction, TimeSpan window)
     MeasureRank1MPair();
 
     {
-        var qFat = new ConcurrentPriorityQueue<WorkPayload64, long>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 0);
+        var qFat = CreateBenchQueue<WorkPayload64, long>(buffer: 0);
         MeasureConcurrentLoop("sota,Payload64_Mixed_C0_T32", 32, window,
             seed: idx => { for (int i = 0; i < 2048; i++) qFat.Enqueue(samplePayload, (idx * 2048L + i) * 19L); },
             body: (ref ulong s) =>
@@ -447,7 +447,7 @@ static void RunSota(string direction, TimeSpan window)
 
     // 3. Sparse boundary oscillation across 256 stripes (P4)
     {
-        var qSparse = new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 0);
+        var qSparse = CreateBenchQueue<int, int>(buffer: 0);
         for (int i = 0; i < 48; i++) qSparse.Enqueue(i, i * 13);
         MeasureConcurrentLoop("sota,SparseOscillation_T32", 32, window,
             seed: _ => { },
@@ -469,7 +469,7 @@ static void RunSota(string direction, TimeSpan window)
 
 #if SUPPORTS_CREATE_OPTIONS
     {
-        var qOver = ConcurrentPriorityQueue<long, long>.Create(new() { SubQueueCount = 8, BufferCapacity = 16 });
+        var qOver = CreateBenchQueue<long, long>(stripes: 8, buffer: 16);
         MeasureConcurrentLoop("sota,Oversubscribed_N8_C16_T32", 32, window,
             seed: idx => { for (int i = 0; i < 512; i++) qOver.Enqueue(i, (idx * 512L + i) * 23L); },
             body: (ref ulong s) =>
@@ -483,11 +483,7 @@ static void RunSota(string direction, TimeSpan window)
 
     // 5. Locality-biased routing (P6)
     {
-#if SUPPORTS_LOCALITY_BIAS
-        var qLoc = ConcurrentPriorityQueue<long, long>.Create(new() { SubQueueCount = 256, BufferCapacity = 16, LocalityBias = true });
-#else
-        var qLoc = ConcurrentPriorityQueue<long, long>.Create(new() { SubQueueCount = 256, BufferCapacity = 16 });
-#endif
+        var qLoc = CreateBenchQueue<long, long>(stripes: 256, buffer: 16, locality: true);
         MeasureConcurrentLoop("sota,LocalityMixed_N256_C16_T32", 32, window,
             seed: idx => { for (int i = 0; i < 1024; i++) qLoc.Enqueue(i, (idx * 1024L + i) * 29L); },
             body: (ref ulong s) =>
@@ -545,7 +541,7 @@ static void MeasureConcurrentLoop(string label, int threads, TimeSpan window, Ac
 
 static void MeasureLargeStructPairCustom(string kind, string name, int pop, int buffer, WorkPayload64 samplePayload)
 {
-    var q = new ConcurrentPriorityQueue<WorkPayload64, long>(boundedCapacity: -1, stickiness: 1, bufferCapacity: buffer);
+    var q = CreateBenchQueue<WorkPayload64, long>(buffer: buffer);
     var rng = new Random(123 + pop);
     for (int i = 0; i < pop; i++) q.Enqueue(samplePayload, rng.NextInt64(0, long.MaxValue));
 
@@ -582,7 +578,7 @@ static void MeasureLargeStructPairCustom(string kind, string name, int pop, int 
 
 static void MeasureRefStructPair(string kind, string name, int pop, int buffer, RefWorkItem64 sampleItem)
 {
-    var q = new ConcurrentPriorityQueue<RefWorkItem64, long>(boundedCapacity: -1, stickiness: 1, bufferCapacity: buffer);
+    var q = CreateBenchQueue<RefWorkItem64, long>(buffer: buffer);
     var rng = new Random(321 + pop);
     for (int i = 0; i < pop; i++) q.Enqueue(sampleItem, rng.NextInt64(0, long.MaxValue));
 
@@ -619,7 +615,7 @@ static void MeasureRefStructPair(string kind, string name, int pop, int buffer, 
 
 static void MeasureRank1MPair()
 {
-    var q = new ConcurrentPriorityQueue<int, Rank16>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 0);
+    var q = CreateBenchQueue<int, Rank16>(buffer: 0);
     var rng = new Random(888);
     for (int i = 0; i < 1_000_000; i++) q.Enqueue(i, new Rank16(rng.NextInt64(0, 1_000_000_000L), i));
 
@@ -657,7 +653,7 @@ static void MeasureRank1MPair()
 
 static void MeasureBatchThroughput(int k, int threads, TimeSpan window)
 {
-    var q = new ConcurrentPriorityQueue<long, long>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 16);
+    var q = CreateBenchQueue<long, long>(buffer: 16);
     var seedRng = new Random(900 + k);
     for (int i = 0; i < 65_536; i++) q.Enqueue(i, seedRng.NextInt64(0, long.MaxValue));
 
@@ -714,7 +710,7 @@ static void MeasureBatchThroughput(int k, int threads, TimeSpan window)
 
 static void MeasureWorkerSessionLatency()
 {
-    var q = new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 16);
+    var q = CreateBenchQueue<int, int>(buffer: 16);
     var rng = new Random(404);
     for (int i = 0; i < 1_000; i++) q.Enqueue(i, rng.Next());
 #if SUPPORTS_WORKER_SESSION
@@ -762,7 +758,7 @@ static void MeasureWorkerSessionLatency()
 
 static void MeasureWorkerSessionThroughput(TimeSpan window)
 {
-    var q = new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 16);
+    var q = CreateBenchQueue<int, int>(buffer: 16);
     var seedRng = new Random(505);
     for (int i = 0; i < 65_536; i++) q.Enqueue(i, seedRng.Next());
     int threads = 32;
@@ -810,7 +806,7 @@ static void MeasureWorkerSessionThroughput(TimeSpan window)
 
 static void MeasureDomainPriorityPair()
 {
-    var q = new ConcurrentPriorityQueue<int, DomainPriority24>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 16);
+    var q = CreateBenchQueue<int, DomainPriority24>(buffer: 16);
     var rng = new Random(606);
     for (int i = 0; i < 100_000; i++) q.Enqueue(i, new DomainPriority24(rng.NextInt64(0, 1_000_000_000L), i & 7, i));
 
@@ -844,6 +840,38 @@ static void MeasureDomainPriorityPair()
     Array.Sort(samples);
     double bytesPerPair = (double)(allocAfter - allocBefore) / (samples.Length * batchOps);
     Console.WriteLine($"sota,DomainPriority24_Pop100000_C16,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
+}
+
+static ConcurrentPriorityQueue<T, P> CreateBenchQueue<T, P>(
+    int buffer = 0,
+    int stickiness = 1,
+    int capacity = -1,
+    int? stripes = null,
+    bool locality = false)
+{
+#if SUPPORTS_REDESIGNED_OPTIONS
+    return ConcurrentPriorityQueue<T, P>.Create(new()
+    {
+        Capacity = capacity > 0 ? capacity : null,
+        Stickiness = stickiness,
+        BufferCapacity = buffer,
+        StripeCount = stripes,
+        LocalityMode = locality ? PriorityQueueLocalityMode.Enabled : PriorityQueueLocalityMode.Disabled,
+    });
+#elif SUPPORTS_CREATE_OPTIONS
+    return ConcurrentPriorityQueue<T, P>.Create(new()
+    {
+        Capacity = capacity,
+        Stickiness = stickiness,
+        BufferCapacity = buffer,
+        SubQueueCount = stripes,
+#if SUPPORTS_LOCALITY_BIAS
+        LocalityBias = locality,
+#endif
+    });
+#else
+    return new ConcurrentPriorityQueue<T, P>(boundedCapacity: capacity, stickiness: stickiness, bufferCapacity: buffer);
+#endif
 }
 
 delegate long LoopStep(ref ulong rngState);
@@ -918,6 +946,8 @@ def detect_defines(folder: Path) -> str:
         flags.append("SUPPORTS_TRUSTED_NONTHROWING")
     if "ConcurrentPriorityQueueOptions" in combined:
         flags.append("SUPPORTS_CREATE_OPTIONS")
+    if "StripeCount" in combined and "PriorityQueueLocalityMode" in combined:
+        flags.append("SUPPORTS_REDESIGNED_OPTIONS")
     if "EnqueueRange(" in combined and "TryDequeueRange(" in combined:
         flags.append("SUPPORTS_BATCH_RANGE")
     if "CreateSession(" in combined:

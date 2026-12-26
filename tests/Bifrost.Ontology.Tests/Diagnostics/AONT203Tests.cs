@@ -96,10 +96,10 @@ public class AONT203Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<StrictTradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var aont203 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT203");
         await Assert.That(aont203).IsNotNull();
@@ -140,10 +140,10 @@ public class AONT203Tests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<LooseTradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT203")).IsFalse();
     }
@@ -180,11 +180,11 @@ public class AONT203Tests
 
         var logger = new FakeLogger<OntologyGraphBuilder>();
 
-        _ = new OntologyGraphBuilder()
+        _ = await new OntologyGraphBuilder()
             .WithLogger(logger)
             .AddDomain<StrictTradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var warning = logger.Entries
             .FirstOrDefault(e => e.Level == LogLevel.Warning

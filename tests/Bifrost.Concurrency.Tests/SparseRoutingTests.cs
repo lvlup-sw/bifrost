@@ -29,9 +29,9 @@ public class SparseRoutingTests
     [Test]
     public async Task DeferredStripes_KeepLogicalTopologyWithoutAllocatingEveryHeap()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null, deferStripes: true);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0, StripeAllocation = PriorityQueueStripeAllocation.Lazy });
         var empty = queue.SubQueuesForTest[0];
-        await Assert.That(queue.SubQueueCount).IsEqualTo(256);
+        await Assert.That(queue.StripeCount).IsEqualTo(256);
         await Assert.That(queue.SubQueuesForTest.All(stripe => stripe == empty)).IsTrue();
         for (int i = 0; i < 4; ++i) queue.Enqueue(i, i);
         int physicalStripes = queue.SubQueuesForTest.Count(stripe => stripe != empty);
@@ -47,7 +47,7 @@ public class SparseRoutingTests
     public async Task DeferredStripes_ConcurrentFirstWritersKeepEveryItem()
     {
         const int count = 256;
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: -1, comparer: null, deferStripes: true);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, BufferCapacity = 0, StripeAllocation = PriorityQueueStripeAllocation.Lazy });
         Parallel.For(0, count, i => queue.Enqueue(i, i));
         for (int i = 0; i < count; ++i)
         {
@@ -72,7 +72,7 @@ public class SparseRoutingTests
     [Test]
     public async Task TryDequeue_OneItemAfterSamplingMiss_RoutesViaBitmaskWithoutFullScan()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         const int targetIndex = 70;
         await Assert.That(queue.SubQueuesForTest[targetIndex].TryLockedPush(element: 99, priority: 99)).IsTrue();
 
@@ -102,7 +102,7 @@ public class SparseRoutingTests
     [Test]
     public async Task TryDequeue_EmptyQueue_RoutingFindsNothing_VerificationScanReturnsFalse()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         long routingHitsBefore = queue.DebugRoutingHitCountForTest;
         long scanEntriesBefore = queue.DebugScanEntryCountForTest;
 
@@ -125,7 +125,7 @@ public class SparseRoutingTests
     [Test]
     public async Task TryDequeue_PublicPath_EmptyQueue_FallsThroughToScanAndReturnsFalse()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
 
         long scanEntriesBefore = queue.DebugScanEntryCountForTest;
         bool popped = queue.TryDequeue(out _, out _);
@@ -149,7 +149,7 @@ public class SparseRoutingTests
     [Test]
     public async Task TryDequeue_SamplingSucceeds_DoesNotEnterRoutingPhase()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 16, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 16, BufferCapacity = 0 });
         for (int i = 0; i < queue.SubQueueCountForTest; i++)
         {
             for (int j = 0; j < 1000; j++)
@@ -185,7 +185,7 @@ public class SparseRoutingTests
     [Test]
     public async Task Routing_StaleSetBitOverEmptySubQueue_FallsThroughSafely()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         const int staleIndex = 70;
         queue.DebugForceSetOccupancyBitForTest(staleIndex);
         await Assert.That(queue.DebugOccupancyForTest[1]).IsEqualTo(1UL << 6).Because("the stale bit is forced set");
@@ -219,7 +219,7 @@ public class SparseRoutingTests
     [Test]
     public async Task Routing_StaleSetBitBelowRealItem_SkipsStaleAndPopsReal()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
 
         const int staleIndex = 10;
         const int realIndex = 200;

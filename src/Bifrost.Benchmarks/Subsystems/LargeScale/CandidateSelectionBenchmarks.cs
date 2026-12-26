@@ -66,9 +66,9 @@ public class CandidateSelectionBenchmarks
     /// Sets up the benchmark by creating the selector with a populated belief store.
     /// </summary>
     [GlobalSetup]
-    public void GlobalSetup()
+    public async Task GlobalSetupAsync()
     {
-        var beliefStore = TestAgents.CreatePopulatedBeliefStore(this.CandidateCount, categoriesPerAgent: 5);
+        var beliefStore = await TestAgents.CreatePopulatedBeliefStoreAsync(this.CandidateCount, categoriesPerAgent: 5);
 
         this.selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
         this.contextualSelector = new ContextualAgentSelector(

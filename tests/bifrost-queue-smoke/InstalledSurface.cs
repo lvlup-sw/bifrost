@@ -7,13 +7,15 @@ internal static class InstalledSurface
         var comparer = Comparer<int>.Create((left, right) => right.CompareTo(left));
         var options = new ConcurrentPriorityQueueOptions<int>
         {
-            Capacity = 1, SubQueueCount = 1, Stickiness = 2, BufferCapacity = 4, Comparer = comparer,
+            Capacity = 1, StripeCount = 1, Stickiness = 2, BufferCapacity = 4, Comparer = comparer,
         };
         var queue = ConcurrentPriorityQueue<string, int>.Create(options);
-        Check(queue.Capacity == options.Capacity && queue.SubQueueCount == options.SubQueueCount &&
+        Check(queue.Capacity == options.Capacity && queue.StripeCount == options.StripeCount &&
+            queue.MaxStripeCount == options.StripeCount &&
             queue.Stickiness == options.Stickiness && queue.BufferCapacity == options.BufferCapacity &&
             ReferenceEquals(queue.Comparer, options.Comparer), "configuration");
-        Check(new ConcurrentPriorityQueue<string, int>().IsEmpty, "default construction");
+        var defaultQueue = new ConcurrentPriorityQueue<string, int>();
+        Check(defaultQueue.IsEmpty && defaultQueue.StripeCount <= defaultQueue.MaxStripeCount, "default construction");
         var ordered = new ConcurrentPriorityQueue<string, int>(comparer);
         ordered.Enqueue("lower", 1);
         ordered.Enqueue("higher", 2);
@@ -36,11 +38,25 @@ internal static class InstalledSurface
 
         var sotaQueue = ConcurrentPriorityQueue<int, AotTrustedRank>.Create(new()
         {
-            SubQueueCount = 16,
+            StripeCount = 16,
             BufferCapacity = 8,
-            LocalityBias = true,
+            LocalityMode = PriorityQueueLocalityMode.Enabled,
         });
-        Check(sotaQueue.LocalityBias, "locality option");
+        Check(sotaQueue.LocalityMode == PriorityQueueLocalityMode.Enabled && sotaQueue.IsLocalityActive && sotaQueue.IsStickinessAdaptive, "locality and adaptive stickiness option");
+        var pinnedOne = ConcurrentPriorityQueue<string, int>.Create(new() { StripeCount = 4, Stickiness = 1 });
+        Check(!pinnedOne.IsStickinessAdaptive && !queue.IsStickinessAdaptive, "pinned stickiness option");
+        ReadOnlySpan<(string Element, int Priority)> refBatch = [("alpha", 3), ("beta", 1), ("gamma", 2)];
+        pinnedOne.EnqueueRange(refBatch);
+        var refOut = new (string Element, int Priority)[3];
+        int refPopped = 0;
+        while (refPopped < 3)
+        {
+            int step = pinnedOne.TryDequeueRange(refOut.AsSpan(refPopped));
+            Check(step > 0, "indirect batch dequeue step");
+            refPopped += step;
+        }
+
+        Check(pinnedOne.IsEmpty && refPopped == 3, "indirect batch drain");
         var session = sotaQueue.CreateSession();
         ReadOnlySpan<(int Element, AotTrustedRank Priority)> batch =
         [
@@ -57,7 +73,22 @@ internal static class InstalledSurface
         }
 
         Check(sotaQueue.IsEmpty, "sota drain");
-        Console.WriteLine("All compiled queue declarations, including batch, session, locality, and NonThrowingComparable surfaces, passed.");
+
+        var adaptiveQueue = ConcurrentPriorityQueue<int, long>.Create(new() { StripeCount = 4 });
+        Check(adaptiveQueue.BufferCapacity == 8, "default buffer capacity");
+        for (int i = 0; i < 320; i++)
+        {
+            adaptiveQueue.Enqueue(i, i);
+        }
+
+        int adaptiveDrained = 0;
+        while (adaptiveQueue.TryDequeue(out _, out _))
+        {
+            adaptiveDrained++;
+        }
+
+        Check(adaptiveDrained == 320 && adaptiveQueue.IsEmpty, "adaptive ascending and deep drain");
+        Console.WriteLine("All compiled queue declarations, including batch, indirect slab, adaptive stickiness, session, locality, and NonThrowingComparable surfaces, passed.");
     }
 
     [NonThrowingComparable]

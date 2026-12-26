@@ -150,6 +150,34 @@ public sealed class OntologyGraphBuilder
     /// </param>
     public OntologyGraph Build(CancellationToken cancellationToken)
     {
+        if (_sources.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "Synchronous Build() cannot drain asynchronous IOntologySource instances. Call BuildAsync(CancellationToken) instead.");
+        }
+
+        var (buildersByDomain, handDomainNames) = BuildHandDomains(cancellationToken);
+        return ComposeGraph(buildersByDomain, handDomainNames);
+    }
+
+    /// <summary>
+    /// Asynchronously composes the immutable ontology graph, draining all registered
+    /// <see cref="IOntologySource"/> implementations without blocking calling threads.
+    /// </summary>
+    /// <param name="cancellationToken">
+    /// Cancels the source-drain loop and intermediate composition phases.
+    /// </param>
+    public async Task<OntologyGraph> BuildAsync(CancellationToken cancellationToken = default)
+    {
+        var (buildersByDomain, handDomainNames) = BuildHandDomains(cancellationToken);
+        await DrainSourcesAsync(buildersByDomain, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ComposeGraph(buildersByDomain, handDomainNames);
+    }
+
+    private (Dictionary<string, OntologyBuilder> BuildersByDomain, HashSet<string>? HandDomainNames) BuildHandDomains(
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         var handDomainCount = _domainOntologies.Count;
         var buildersByDomain = new Dictionary<string, OntologyBuilder>(handDomainCount, StringComparer.Ordinal);
@@ -170,8 +198,14 @@ public sealed class OntologyGraphBuilder
             handDomainNames!.Add(domainOntology.DomainName);
         }
 
-        DrainSources(buildersByDomain, cancellationToken);
+        return (buildersByDomain, handDomainNames);
+    }
 
+    private OntologyGraph ComposeGraph(
+        Dictionary<string, OntologyBuilder> buildersByDomain,
+        HashSet<string>? handDomainNames)
+    {
+        var handDomainCount = _domainOntologies.Count;
         var totalTypesEstimate = 0;
         var totalInterfacesEstimate = 0;
         foreach (var (_, b) in buildersByDomain)
@@ -2024,19 +2058,12 @@ public sealed class OntologyGraphBuilder
     /// DR-3 + DR-10 (Tasks 13, 17): drains each registered
     /// <see cref="IOntologySource"/>'s <c>LoadAsync</c> and applies each
     /// emitted delta to the per-domain <see cref="OntologyBuilder"/>.
-    /// <see cref="Build"/> drains sources synchronously during startup.
     /// Source-raised exceptions are wrapped in
     /// <see cref="OntologyCompositionException"/> with the offending
     /// <see cref="IOntologySource.SourceId"/> in the message so logs and
     /// incident reports attribute the failure to the right ingester.
     /// </summary>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Usage",
-        "VSTHRD002:Synchronously waiting on tasks or awaiters",
-        Justification =
-            "Build() drains sources synchronously during startup. Task.Run executes " +
-            "the async drain without depending on the calling thread's synchronization context.")]
-    private void DrainSources(
+    private async Task DrainSourcesAsync(
         Dictionary<string, OntologyBuilder> buildersByDomain,
         CancellationToken cancellationToken)
     {
@@ -2045,11 +2072,7 @@ public sealed class OntologyGraphBuilder
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                Task.Run(
-                    async () =>
-                        await DrainSourceCoreAsync(source, buildersByDomain, cancellationToken),
-                    cancellationToken)
-                    .GetAwaiter().GetResult();
+                await DrainSourceCoreAsync(source, buildersByDomain, cancellationToken);
             }
             catch (OperationCanceledException)
             {

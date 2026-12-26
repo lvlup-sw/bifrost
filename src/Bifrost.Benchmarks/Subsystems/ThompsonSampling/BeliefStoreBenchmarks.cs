@@ -59,7 +59,7 @@ public class BeliefStoreBenchmarks
     /// Sets up the benchmark by populating the belief store.
     /// </summary>
     [GlobalSetup]
-    public void Setup()
+    public async Task SetupAsync()
     {
         _store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
@@ -82,7 +82,7 @@ public class BeliefStoreBenchmarks
                     belief = belief.WithSuccess();
                 }
 
-                _store.SaveBeliefAsync(belief, CancellationToken.None).GetAwaiter().GetResult();
+                await _store.SaveBeliefAsync(belief, CancellationToken.None);
                 beliefIndex++;
             }
         }

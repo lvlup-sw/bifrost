@@ -223,7 +223,7 @@ public class ThreadChurnTests
     /// </summary>
     [Test]
     public async Task Operations_OnThreadPoolWithAsyncYields_WithStickiness_BehaveCorrectly()
-        => await AssertAsyncYieldChurnConserves(new ConcurrentPriorityQueue<long, long>(boundedCapacity: -1, stickiness: 4));
+        => await AssertAsyncYieldChurnConserves(ConcurrentPriorityQueue<long, long>.Create(new() { Stickiness = 4 }));
 
     /// <summary>
     /// The shared body of the async-yield churn proof, parameterized only by the supplied
@@ -405,7 +405,7 @@ public class ThreadChurnTests
     [Test]
     public async Task BoundedQueue_UnderChurn_NeverExceedsCapacity()
     {
-        var queue = new ConcurrentPriorityQueue<long, long>(boundedCapacity: BoundedCapacity);
+        var queue = ConcurrentPriorityQueue<long, long>.Create(new() { Capacity = BoundedCapacity });
         var observedHandles = new ConcurrentDictionary<int, byte>();
         ObserveCurrentHandle(observedHandles);
 

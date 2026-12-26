@@ -104,9 +104,9 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingested)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var resolved = graph.ObjectTypes.Single(ot => ot.Name == "IngestedOnly");
         await Assert.That(resolved.Source).IsEqualTo(DescriptorSource.Ingested);
@@ -150,10 +150,10 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingestedShadow)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<TradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
         await Assert.That(position.Source).IsEqualTo(DescriptorSource.HandAuthored);
@@ -199,10 +199,10 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingestedShadow)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<TradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
         var link = position.Links.Single(l => l.Name == "RelatedOrders");
@@ -253,10 +253,10 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingestedShadow)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<TradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
         await Assert.That(position.ClrType).IsEqualTo(typeof(HandPosition));
@@ -289,10 +289,10 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingestedShadow)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<TradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
         await Assert.That(position.SymbolKey)
@@ -327,10 +327,10 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingestedShadow)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<TradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
         await Assert.That(position.SymbolFqn).IsEqualTo("mod.HandPosition");
@@ -365,10 +365,10 @@ public class MergeMatrixTests
             Deltas = ImmutableArray.Create<OntologyDelta>(IngestedAdd(ingestedShadow)),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<TradingOntology>()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
         await Assert.That(position.LanguageId).IsEqualTo("dotnet");

@@ -36,7 +36,7 @@ public class CollectionSurfaceTests
     /// <param name="boundedCapacity">The bounded capacity, or <c>-1</c> for unbounded.</param>
     /// <returns>A pinned-size <c>(int, int)</c> queue.</returns>
     private static ConcurrentPriorityQueue<int, int> NewPinned(int subQueueCount, int boundedCapacity = -1)
-        => new(subQueueCount: subQueueCount, boundedCapacity: boundedCapacity, comparer: null);
+        => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = subQueueCount, Capacity = boundedCapacity > 0 ? boundedCapacity : null, BufferCapacity = 0 });
 
     /// <summary>
     /// <see cref="ConcurrentPriorityQueue{TElement, TPriority}.ToArray"/> on a populated queue returns

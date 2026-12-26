@@ -74,11 +74,11 @@ public class AONT206Tests
     {
         var options = new OntologyOptions { EnableHygieneHints = true };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .WithOptions(options)
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { BuildSourceWithOverlappingSymbol() })
-            .Build();
+            .BuildAsync();
 
         var aont206 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT206");
         await Assert.That(aont206).IsNotNull();
@@ -97,7 +97,8 @@ public class AONT206Tests
             options.AddDomain<HandPositionOntology>().AddSource<OverlappingSymbolSource>();
         });
 
-        var graph = (OntologyGraph)services.Single(service => service.ServiceType == typeof(OntologyGraph)).ImplementationInstance!;
+        await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+        var graph = await provider.InitializeOntologyAsync();
 
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT206")).IsTrue();
     }
@@ -118,10 +119,10 @@ public class AONT206Tests
     [Test]
     public async Task Build_HandPropertyAlsoIngested_NoAONT206ByDefault()
     {
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { BuildSourceWithOverlappingSymbol() })
-            .Build();
+            .BuildAsync();
 
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT206")).IsFalse();
     }

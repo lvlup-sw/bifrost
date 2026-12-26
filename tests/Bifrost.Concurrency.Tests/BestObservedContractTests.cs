@@ -16,10 +16,10 @@ public class BestObservedContractTests
     [Arguments(16)]
     public async Task BestObservedRespectsSignedExtremesAndCustomOrdering(int bufferCapacity)
     {
-        var queue = ConcurrentPriorityQueue<int, long>.Create(new() { SubQueueCount = 4, BufferCapacity = bufferCapacity });
+        var queue = ConcurrentPriorityQueue<int, long>.Create(new() { StripeCount = 4, BufferCapacity = bufferCapacity });
         var reverse = ConcurrentPriorityQueue<int, int>.Create(new()
         {
-            SubQueueCount = 4,
+            StripeCount = 4,
             BufferCapacity = bufferCapacity,
             Comparer = Comparer<int>.Create((x, y) => y.CompareTo(x)),
         });
@@ -48,7 +48,7 @@ public class BestObservedContractTests
     [Test]
     public async Task UnknownStripeIsSkippedWithoutClaimingExactMinimum()
     {
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 2 });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 2 });
         queue.SubQueuesForTest[0].TryLockedPush(1, 1);
         queue.SubQueuesForTest[1].TryLockedPush(10, 10);
         queue.SubQueuesForTest[0].DebugForceOddVersionForTest();
@@ -63,7 +63,7 @@ public class BestObservedContractTests
     [Test]
     public async Task ContendedInspectionCanReturnFalseOnNonemptyQueue()
     {
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1 });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1 });
         queue.Enqueue(1, 1);
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();

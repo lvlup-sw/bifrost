@@ -26,63 +26,44 @@ namespace Bifrost.Tests.Concurrency;
 public class StickinessTests
 {
     /// <summary>
-    /// The stickiness constructor resolves the <c>-1</c> sentinel to the default factor (<c>1</c>)
-    /// and honors an explicit positive factor, exposed through <c>StickinessForTest</c>.
+    /// Explicit stickiness values in <c>[1, 8]</c> are preserved by <see cref="ConcurrentPriorityQueue{TElement, TPriority}.Create"/>.
     /// </summary>
     [Test]
-    [Arguments(-1, 1)]
     [Arguments(1, 1)]
     [Arguments(4, 4)]
     [Arguments(7, 7)]
-    public async Task Ctor_StickinessResolution_HonorsDefaultAndExplicit(int requested, int expected)
+    [Arguments(8, 8)]
+    public async Task Create_Stickiness_HonorsValidRange(int requested, int expected)
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -1, comparer: null, stickiness: requested);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Stickiness = requested });
 
-        await Assert.That(queue.StickinessForTest).IsEqualTo(expected).Because(
-            $"stickiness {requested} must resolve to {expected} (-1 is the default sentinel, positives pass through)");
+        await Assert.That(queue.Stickiness).IsEqualTo(expected);
+        await Assert.That(queue.StickinessForTest).IsEqualTo(expected);
     }
 
     /// <summary>
-    /// The default-constructed and three-argument queues resolve to the default stickiness of
-    /// <c>1</c>, the contract-preserving resample-every-op behavior.
+    /// Default-constructed queues resolve to stickiness <c>1</c>.
     /// </summary>
     [Test]
     public async Task Ctor_DefaultOverloads_ResolveToDefaultStickiness()
     {
-        await Assert.That(new ConcurrentPriorityQueue<int, int>().StickinessForTest).IsEqualTo(1).Because(
-            "the parameterless constructor uses the default stickiness of 1");
-        await Assert.That(new ConcurrentPriorityQueue<int, int>(comparer: null).StickinessForTest).IsEqualTo(1).Because(
-            "the comparer-only constructor uses the default stickiness of 1");
+        await Assert.That(new ConcurrentPriorityQueue<int, int>().Stickiness).IsEqualTo(1);
+        await Assert.That(new ConcurrentPriorityQueue<int, int>(comparer: null).Stickiness).IsEqualTo(1);
     }
 
     /// <summary>
-    /// A stickiness below one (and not the <c>-1</c> default sentinel) is rejected with
-    /// <see cref="ArgumentOutOfRangeException"/> by <c>ResolveStickiness</c>, mirroring the
-    /// ConcurrentDictionary concurrency-level convention.
+    /// Stickiness values outside <c>[1, 8]</c> are rejected with <see cref="ArgumentOutOfRangeException"/>.
     /// </summary>
     [Test]
     [Arguments(0)]
+    [Arguments(-1)]
     [Arguments(-2)]
-    [Arguments(-100)]
-    public async Task Ctor_InvalidStickiness_Throws(int stickiness)
+    [Arguments(9)]
+    [Arguments(100)]
+    public async Task Create_InvalidStickiness_Throws(int stickiness)
     {
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -1, comparer: null, stickiness: stickiness))
-            .Throws<ArgumentOutOfRangeException>().Because(
-                $"stickiness {stickiness} is below one and not the -1 sentinel, so it must be rejected");
-    }
-
-    /// <summary>
-    /// The public <c>(boundedCapacity, stickiness, comparer)</c> constructor validates stickiness the
-    /// same way and accepts the <c>-1</c> sentinel and positive factors on an unbounded queue.
-    /// </summary>
-    [Test]
-    public async Task PublicStickinessCtor_ValidatesAndResolves()
-    {
-        await Assert.That(new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 4).StickinessForTest).IsEqualTo(4);
-        await Assert.That(new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: -1).StickinessForTest).IsEqualTo(1).Because(
-            "the -1 sentinel resolves to the default through the public stickiness constructor too");
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 0))
-            .Throws<ArgumentOutOfRangeException>().Because("stickiness 0 is invalid on the public constructor as well");
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Stickiness = stickiness }))
+            .Throws<ArgumentOutOfRangeException>();
     }
 
     /// <summary>
@@ -243,6 +224,202 @@ public class StickinessTests
             handle.NextStickyPair(mask: 1, stickiness: 1, out int i, out int j);
             await Assert.That(i).IsNotEqualTo(j).Because("with mask == 1 the only distinct pair is (0, 1)");
             await Assert.That(i + j).IsEqualTo(1).Because("the two distinct indices in [0, 1] sum to exactly 1");
+        }
+    }
+
+    /// <summary>
+    /// Omitted (<see langword="null"/>) <see cref="ConcurrentPriorityQueueOptions{TPriority}.Stickiness"/>
+    /// enables adaptive stickiness (<c>Stickiness == 1</c>, <c>IsStickinessAdaptive == true</c>) when multiple
+    /// stripes exist, whereas an explicit integer pins fixed stickiness (<c>IsStickinessAdaptive == false</c>).
+    /// </summary>
+    [Test]
+    public async Task AdaptiveStickinessOption_DistinguishesNullDefaultFromExplicitPinnedValues()
+    {
+        var defaultCtor = new ConcurrentPriorityQueue<int, int>();
+        await Assert.That(defaultCtor.Stickiness).IsEqualTo(1);
+        await Assert.That(defaultCtor.IsStickinessAdaptive).IsEqualTo(defaultCtor.MaxStripeCount > 1);
+
+        var adaptiveMulti = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8 });
+        await Assert.That(adaptiveMulti.Stickiness).IsEqualTo(1);
+        await Assert.That(adaptiveMulti.IsStickinessAdaptive).IsTrue();
+
+        var singleStripe = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1 });
+        await Assert.That(singleStripe.Stickiness).IsEqualTo(1);
+        await Assert.That(singleStripe.IsStickinessAdaptive).IsFalse();
+
+        var pinnedOne = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8, Stickiness = 1 });
+        await Assert.That(pinnedOne.Stickiness).IsEqualTo(1);
+        await Assert.That(pinnedOne.IsStickinessAdaptive).IsFalse();
+
+        var pinnedFour = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8, Stickiness = 4 });
+        await Assert.That(pinnedFour.Stickiness).IsEqualTo(4);
+        await Assert.That(pinnedFour.IsStickinessAdaptive).IsFalse();
+    }
+
+    /// <summary>
+    /// Adaptive stickiness stays <c>s = 1</c> below the stripe ceiling (preserving elastic expansion),
+    /// ignores isolated single collisions, ramps <c>1 → 2 → 4</c> after consecutive ceiling collisions,
+    /// and decays <c>4 → 2 → 1</c> across calm reuse periods.
+    /// </summary>
+    [Test]
+    public async Task AdaptiveStickinessStateMachine_RespectsHorizonGateStreakThresholdAndCalmDecay()
+    {
+        var handle = ThreadHandle.CreateForTesting(17, 29, 43, 71);
+        const int mask = 15;
+
+        for (int c = 0; c < 10; c++)
+        {
+            handle.OnAdaptiveEnqueueContended(atCeiling: false);
+            handle.OnAdaptiveDequeueContended(atCeiling: false);
+        }
+
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(1);
+        await Assert.That(handle.CurrentAdaptiveDequeueStickinessForTest).IsEqualTo(1);
+
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        await Assert.That(handle.HasActiveAdaptiveEnqueue).IsTrue();
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(1);
+        handle.OnAdaptiveEnqueueFirstTrySucceeded();
+        await Assert.That(handle.HasActiveAdaptiveEnqueue).IsFalse();
+
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(2);
+
+        handle.OnAdaptiveEnqueueRetrySucceeded(idx: 7, mask);
+        await Assert.That(handle.NextAdaptiveEnqueue(mask, localityConfig: 0, useLocality: false)).IsEqualTo(7);
+
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(4);
+
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        handle.OnAdaptiveEnqueueContended(atCeiling: true);
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(4);
+
+        for (int period = 0; period < 4; period++)
+        {
+            int chosen = handle.NextAdaptiveEnqueue(mask, localityConfig: 0, useLocality: false);
+            int expectedRemaining = handle.CurrentAdaptiveEnqueueStickinessForTest - 1;
+            for (int r = 0; r < expectedRemaining; r++)
+            {
+                await Assert.That(handle.NextAdaptiveEnqueue(mask, localityConfig: 0, useLocality: false)).IsEqualTo(chosen);
+            }
+        }
+
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(2);
+
+        for (int period = 0; period < 4; period++)
+        {
+            int chosen = handle.NextAdaptiveEnqueue(mask, localityConfig: 0, useLocality: false);
+            int expectedRemaining = handle.CurrentAdaptiveEnqueueStickinessForTest - 1;
+            for (int r = 0; r < expectedRemaining; r++)
+            {
+                await Assert.That(handle.NextAdaptiveEnqueue(mask, localityConfig: 0, useLocality: false)).IsEqualTo(chosen);
+            }
+        }
+
+        await Assert.That(handle.CurrentAdaptiveEnqueueStickinessForTest).IsEqualTo(1);
+        await Assert.That(handle.HasActiveAdaptiveEnqueue).IsFalse();
+
+        handle.OnAdaptiveDequeueContended(atCeiling: true);
+        handle.OnAdaptiveDequeueContended(atCeiling: true);
+        await Assert.That(handle.CurrentAdaptiveDequeueStickinessForTest).IsEqualTo(2);
+        handle.OnAdaptiveDequeueRetrySucceeded(3, 9, mask);
+        handle.NextAdaptiveDequeue(mask, localityConfig: 0, useLocality: false, out int di, out int dj, out _, out _, out _);
+        await Assert.That(di).IsEqualTo(3);
+        await Assert.That(dj).IsEqualTo(9);
+    }
+
+    /// <summary>
+    /// Fixed-ceiling contended queues with default adaptive stickiness conserve every item across both
+    /// <see cref="ThreadHandle"/> and <see cref="ConcurrentPriorityQueue{TElement, TPriority}.WorkerSession"/> callers.
+    /// </summary>
+    [Test]
+    public async Task AdaptiveStickiness_ContendedCeilingStress_ConservesAllElements()
+    {
+        var q = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            StripeCount = 4,
+            BufferCapacity = 8,
+        });
+        await Assert.That(q.IsStickinessAdaptive).IsTrue();
+
+        const int workerCount = 8;
+        const int itemsPerWorker = 1500;
+        const int totalItems = workerCount * itemsPerWorker;
+        var seen = new int[totalItems];
+        int remaining = totalItems;
+        int faulted = 0;
+        using var watchdog = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
+
+        Task[] tasks = new Task[workerCount];
+        for (int w = 0; w < workerCount; w++)
+        {
+            int workerId = w;
+            tasks[w] = Task.Run(() =>
+            {
+                try
+                {
+                    var session = q.CreateSession();
+                    int start = workerId * itemsPerWorker;
+                    for (int i = 0; i < itemsPerWorker; i++)
+                    {
+                        int id = start + i;
+                        if ((workerId & 1) == 0)
+                        {
+                            session.Enqueue(id, id ^ 0x3FF);
+                        }
+                        else
+                        {
+                            q.Enqueue(id, id ^ 0x3FF);
+                        }
+
+                        if ((i & 1) == 1)
+                        {
+                            bool got = (workerId & 1) == 0
+                                ? session.TryDequeue(out int popped, out _)
+                                : q.TryDequeue(out popped, out _);
+                            if (got)
+                            {
+                                Interlocked.Increment(ref seen[popped]);
+                                Interlocked.Decrement(ref remaining);
+                            }
+                        }
+                    }
+
+                    while (Volatile.Read(ref remaining) > 0
+                        && Volatile.Read(ref faulted) == 0
+                        && !watchdog.IsCancellationRequested)
+                    {
+                        bool got = (workerId & 1) == 0
+                            ? session.TryDequeue(out int popped, out _)
+                            : q.TryDequeue(out popped, out _);
+                        if (got)
+                        {
+                            Interlocked.Increment(ref seen[popped]);
+                            Interlocked.Decrement(ref remaining);
+                        }
+                        else
+                        {
+                            Thread.Yield();
+                        }
+                    }
+                }
+                catch
+                {
+                    Volatile.Write(ref faulted, 1);
+                    throw;
+                }
+            });
+        }
+
+        await Task.WhenAll(tasks).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(35)));
+        await Assert.That(watchdog.IsCancellationRequested).IsFalse();
+        await Assert.That(q.IsEmpty).IsTrue();
+        for (int i = 0; i < totalItems; i++)
+        {
+            await Assert.That(seen[i]).IsEqualTo(1);
         }
     }
 }

@@ -22,7 +22,7 @@ public sealed class BatchOperationsTests
         bool draining = false;
         var comparer = Comparer<int>.Create((a, b) =>
             draining && queue?.Count == 7 ? throw new InvalidOperationException() : a.CompareTo(b));
-        queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, BufferCapacity = 0, Comparer = comparer });
+        queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, BufferCapacity = 0, Comparer = comparer });
         queue.EnqueueRange(Enumerable.Range(1, 8).Select(i => (i, i)).ToArray());
         draining = true;
         var destination = new (int, int)[8];
@@ -39,7 +39,7 @@ public sealed class BatchOperationsTests
         {
             var q = ConcurrentPriorityQueue<int, int>.Create(new()
             {
-                SubQueueCount = 16,
+                StripeCount = 16,
                 BufferCapacity = buffer,
             });
 
@@ -101,7 +101,7 @@ public sealed class BatchOperationsTests
         var q = ConcurrentPriorityQueue<int, int>.Create(new()
         {
             Capacity = 100,
-            SubQueueCount = 4,
+            StripeCount = 4,
             BufferCapacity = 8,
             Comparer = comparer,
         });

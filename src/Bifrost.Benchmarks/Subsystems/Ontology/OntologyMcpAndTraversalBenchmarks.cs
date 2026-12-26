@@ -47,10 +47,10 @@ public class OntologyMcpAndTraversalBenchmarks
 
     /// <summary>Builds the benchmark ontology graph, seeded provider, and compiled MCP tool delegates.</summary>
     [GlobalSetup]
-    public void Setup()
+    public async Task SetupAsync()
     {
         deltaSource = new BenchmarkOntologySource(24);
-        graph = BuildGraph(deltaSource);
+        graph = await BuildGraphAsync(deltaSource);
         provider = new InMemoryObjectSetProvider(graph, new FixedEmbeddingProvider());
 
         for (var i = 0; i <= SeededNodeCount; i++)
@@ -65,10 +65,10 @@ public class OntologyMcpAndTraversalBenchmarks
             var targetId = $"node-{i:D4}";
             var status = (i & 1) == 0 ? "active" : "archived";
             var weight = (i % 8) + 1;
-            writer.RelateAsync(
+            await writer.RelateAsync(
                 new RelateRequest { SourceDescriptor = nameof(BenchNode), SourceId = "node-0000", LinkName = "related", TargetDescriptor = nameof(BenchNode), TargetId = targetId },
                 "BenchEdge",
-                new BenchEdge($"edge-{i:D4}", status, "tier-a", weight)).GetAwaiter().GetResult();
+                new BenchEdge($"edge-{i:D4}", status, "tier-a", weight));
         }
 
         var root = new RootExpression(typeof(BenchNode), nameof(BenchNode));
@@ -94,7 +94,7 @@ public class OntologyMcpAndTraversalBenchmarks
 
     /// <summary>Builds and validates a multi-domain ontology graph including ingested source deltas.</summary>
     [Benchmark]
-    public OntologyGraph BuildOntologyGraph() => BuildGraph(deltaSource);
+    public Task<OntologyGraph> BuildOntologyGraphAsync() => BuildGraphAsync(deltaSource);
 
     /// <summary>Executes an instance-anchored reified association traversal on InMemoryObjectSetProvider.</summary>
     [Benchmark]
@@ -121,12 +121,12 @@ public class OntologyMcpAndTraversalBenchmarks
     [Benchmark]
     public object McpValidateIntent() => validateIntent(validationIntent);
 
-    private static OntologyGraph BuildGraph(IOntologySource source)
+    private static Task<OntologyGraph> BuildGraphAsync(IOntologySource source)
     {
         var builder = new OntologyGraphBuilder();
         builder.AddDomain<BenchDomainOntology>();
         builder.AddSources([source]);
-        return builder.Build();
+        return builder.BuildAsync();
     }
 
     private static string LocateRepositoryRoot()

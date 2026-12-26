@@ -111,7 +111,7 @@ public class ConservationStressTests
     [Test]
     public async Task EnqueueDequeue_ManyProducersManyConsumers_WithStickiness_EveryElementExactlyOnce()
         => await AssertManyProducersManyConsumersConserve(
-            new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 4));
+            ConcurrentPriorityQueue<int, int>.Create(new() { Stickiness = 4 }));
 
     /// <summary>
     /// The shared body of the headline conservation proof, parameterized only by the supplied

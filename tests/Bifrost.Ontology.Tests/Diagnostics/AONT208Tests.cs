@@ -82,7 +82,7 @@ public class AONT208Tests
         OntologyCompositionException? caught = null;
         try
         {
-            graphBuilder.Build();
+            await graphBuilder.BuildAsync();
         }
         catch (OntologyCompositionException ex)
         {

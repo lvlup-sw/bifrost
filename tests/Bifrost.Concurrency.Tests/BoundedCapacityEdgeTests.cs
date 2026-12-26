@@ -36,7 +36,7 @@ public class BoundedCapacityEdgeTests
     [Test]
     public async Task InternalCtor_ZeroBoundedCapacity_Throws()
     {
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: 0, comparer: null))
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Capacity = 0 }))
             .Throws<ArgumentOutOfRangeException>().Because("a bounded capacity of zero is contradictory and must be rejected");
     }
 
@@ -48,7 +48,7 @@ public class BoundedCapacityEdgeTests
     [Test]
     public async Task InternalCtor_BelowMinusOneBoundedCapacity_Throws()
     {
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -2, comparer: null))
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Capacity = -2 }))
             .Throws<ArgumentOutOfRangeException>().Because("only -1 is the unbounded sentinel; -2 and below are invalid");
     }
 
@@ -60,8 +60,8 @@ public class BoundedCapacityEdgeTests
     [Test]
     public async Task InternalCtor_ValidBounds_Construct()
     {
-        var unbounded = new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: -1, comparer: null);
-        var bounded = new ConcurrentPriorityQueue<int, int>(subQueueCount: 4, boundedCapacity: 10, comparer: null);
+        var unbounded = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, BufferCapacity = 0 });
+        var bounded = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Capacity = 10, BufferCapacity = 0 });
 
         await Assert.That(unbounded.BoundedCapacity).IsEqualTo(-1).Because("the -1 sentinel reports unbounded");
         await Assert.That(bounded.BoundedCapacity).IsEqualTo(10).Because("a positive bound is honored");
@@ -78,7 +78,7 @@ public class BoundedCapacityEdgeTests
     [Arguments(-5)]
     public async Task PublicBoundedCtor_NonPositiveCapacity_Throws(int boundedCapacity)
     {
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(boundedCapacity))
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { Capacity = boundedCapacity }))
             .Throws<ArgumentOutOfRangeException>().Because(
                 $"the public bounded constructor requires a strictly positive capacity; {boundedCapacity} is invalid");
     }
@@ -95,7 +95,7 @@ public class BoundedCapacityEdgeTests
     [Test]
     public async Task Enqueue_BoundedFull_ThrowsWhileTryEnqueueReturnsFalse()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 8, boundedCapacity: 3, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8, Capacity = 3, BufferCapacity = 0 });
         for (int i = 0; i < 3; i++)
         {
             queue.Enqueue(i, i);
@@ -120,7 +120,7 @@ public class BoundedCapacityEdgeTests
     [Test]
     public async Task Enqueue_Unbounded_NeverRejectsAndNeverTouchesGate()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 8, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 8, BufferCapacity = 0 });
         for (int i = 0; i < 1_000; i++)
         {
             await Assert.That(queue.TryEnqueue(i, i)).IsTrue().Because("an unbounded TryEnqueue always succeeds");
@@ -162,7 +162,7 @@ public class BoundedCapacityEdgeTests
     public async Task Enqueue_PushThrows_RollsBackReservation()
     {
         var comparer = new ThrowOnDemandComparer();
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: 4, comparer: comparer);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Capacity = 4, Comparer = comparer, BufferCapacity = 0 });
 
         queue.Enqueue(0, 0);
         await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(1).Because("one element reserved one slot");
@@ -186,7 +186,7 @@ public class BoundedCapacityEdgeTests
     public async Task Enqueue_PushThrows_Unbounded_NoReservationToRollBack()
     {
         var comparer = new ThrowOnDemandComparer();
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: -1, comparer: comparer);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Comparer = comparer, BufferCapacity = 0 });
 
         queue.Enqueue(0, 0);
         comparer.Throw = true;
@@ -248,8 +248,8 @@ public class BoundedCapacityEdgeTests
         const int operations = 400;
         const int prioritySpread = 32;
 
-        var buffered = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: bound, comparer: null, bufferCapacity: 16);
-        var unbuffered = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: bound, comparer: null, bufferCapacity: 0);
+        var buffered = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Capacity = bound, BufferCapacity = 16 });
+        var unbuffered = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Capacity = bound, BufferCapacity = 0 });
         var rng = new Random(0xB0_17ED);
         var bufferedAdmits = new List<bool>(operations);
         var unbufferedAdmits = new List<bool>(operations);
@@ -287,7 +287,7 @@ public class BoundedCapacityEdgeTests
     [Arguments(32)]
     public async Task FullQueueRejectsWhileStripeIsBusy(int capacity)
     {
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 1, Capacity = capacity });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Capacity = capacity });
         queue.EnqueueRange(Enumerable.Range(0, capacity).Select(i => (i, i)).ToArray());
         using var release = new ManualResetEventSlim();
         var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -342,7 +342,7 @@ public class BoundedCapacityEdgeTests
     public async Task ConcurrentSweepsPreserveRoomForEveryWorkerToRefill()
     {
         const int capacity = 128;
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4, Capacity = capacity });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Capacity = capacity });
         queue.EnqueueRange(Enumerable.Range(0, capacity).Select(i => (i, i)).ToArray());
 
         var workers = Enumerable.Range(0, 8).Select(worker => Task.Run(() =>
@@ -378,7 +378,7 @@ public class BoundedCapacityEdgeTests
     [Test]
     public async Task BatchCanReclaimCapacityAfterConsumersExit()
     {
-        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4, Capacity = 64 });
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, Capacity = 64 });
         var entries = Enumerable.Range(0, 64).Select(i => (i, i)).ToArray();
         queue.EnqueueRange(entries);
 
@@ -410,10 +410,13 @@ public class BoundedCapacityEdgeTests
         const int bound = 64;
 
         var comparer = new ThrowOnDemandComparer();
-        var queue = new ConcurrentPriorityQueue<int, int>(
-            subQueueCount: stripes,
-            boundedCapacity: bound,
-            comparer: comparer);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            StripeCount = stripes,
+            Capacity = bound,
+            Comparer = comparer,
+            BufferCapacity = 0,
+        });
 
         for (int i = 0; i < bound; i++)
         {
@@ -436,7 +439,7 @@ public class BoundedCapacityEdgeTests
         await Assert.That(queue.Count).IsEqualTo(bound - 40);
         await Assert.That(queue.DebugBoundedCountForTest).IsEqualTo(bound - 40);
 
-        var probe = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: bound, comparer: comparer);
+        var probe = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, Capacity = bound, Comparer = comparer, BufferCapacity = 0 });
         probe.Enqueue(1, 1);
         comparer.Throw = true;
         await Assert.That(() => probe.Enqueue(500, 500)).Throws<InvalidOperationException>();

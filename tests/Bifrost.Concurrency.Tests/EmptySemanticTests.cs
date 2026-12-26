@@ -66,7 +66,7 @@ public class EmptySemanticTests
     [Test]
     public async Task EmptySemantics_MultiThreaded_WithStickiness_NoFalseEmpty()
         => await AssertNoFalseEmptyWhileElementsRemain(
-            new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 4));
+            ConcurrentPriorityQueue<int, int>.Create(new() { Stickiness = 4 }));
 
     /// <summary>
     /// Reads the queue's <c>Count</c> and re-confirms it stays above <paramref name="inFlightTolerance"/>

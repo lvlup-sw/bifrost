@@ -8,7 +8,7 @@ internal static class QueueConsumer
         var queue = ConcurrentPriorityQueue<int, int>.Create(new()
         {
             Capacity = capacity,
-            SubQueueCount = 8,
+            StripeCount = 8,
             BufferCapacity = 16,
             Comparer = Comparer<int>.Create((left, right) => right.CompareTo(left)),
         });

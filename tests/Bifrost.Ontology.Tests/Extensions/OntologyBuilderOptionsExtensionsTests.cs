@@ -74,6 +74,79 @@ public class OntologyBuilderOptionsExtensionsTests
         await Assert.That(resolved.Any(s => s is SecondDiTestOntologySource)).IsTrue();
     }
 
+    [Test]
+    public async Task AddSource_ResolvingGraphBeforeInitializeOntologyAsync_ThrowsInvalidOperationException()
+    {
+        var services = new ServiceCollection();
+        services.AddOntology(opts =>
+        {
+            opts.AddSource<DiTestOntologySource>();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+
+        var exception = await Assert.That(() => provider.GetRequiredService<OntologyGraph>())
+            .Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).Contains("InitializeOntologyAsync");
+
+        var initialized = await provider.InitializeOntologyAsync();
+        var resolved = provider.GetRequiredService<OntologyGraph>();
+        await Assert.That(resolved).IsSameReferenceAs(initialized);
+    }
+
+    [Test]
+    public async Task AddSource_MultipleServiceProvidersFromSameCollection_InitializeIndependently()
+    {
+        var services = new ServiceCollection();
+        services.AddOntology(opts =>
+        {
+            opts.AddSource<EmittingDiOntologySource>();
+        });
+
+        await using var firstProvider = services.BuildServiceProvider();
+        await using var secondProvider = services.BuildServiceProvider();
+
+        var results = await Task.WhenAll(
+            firstProvider.InitializeOntologyAsync(),
+            secondProvider.InitializeOntologyAsync());
+
+        await Assert.That(results[0].ObjectTypes).HasCount().EqualTo(1);
+        await Assert.That(results[1].ObjectTypes).HasCount().EqualTo(1);
+        await Assert.That(results[0]).IsNotSameReferenceAs(results[1]);
+    }
+
+    private sealed class EmittingDiOntologySource : IOntologySource
+    {
+        public string SourceId => "di-emitting";
+
+        public async IAsyncEnumerable<OntologyDelta> LoadAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield return new OntologyDelta.AddObjectType(
+                new Bifrost.Ontology.Descriptors.ObjectTypeDescriptor
+                {
+                    Name = "ProviderScopedItem",
+                    DomainName = "DiDomain",
+                    SymbolKey = "ts://di/ProviderScopedItem",
+                    LanguageId = "typescript",
+                    Source = Bifrost.Ontology.Descriptors.DescriptorSource.Ingested,
+                    SourceId = this.SourceId,
+                })
+            {
+                SourceId = this.SourceId,
+                Timestamp = new DateTimeOffset(2026, 12, 25, 0, 0, 0, TimeSpan.Zero),
+            };
+        }
+
+        public async IAsyncEnumerable<OntologyDelta> SubscribeAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield break;
+        }
+    }
+
     /// <summary>
     /// Parameterless <see cref="IOntologySource"/> for DI activation. The
     /// production <c>TestOntologySource</c> fixture uses <c>required</c>

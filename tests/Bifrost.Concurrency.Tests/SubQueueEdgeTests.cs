@@ -33,7 +33,7 @@ public class SubQueueEdgeTests
     {
         var queue = ConcurrentPriorityQueue<int, int>.Create(new()
         {
-            SubQueueCount = 2,
+            StripeCount = 2,
             Comparer = reverse ? Comparer<int>.Create((x, y) => y.CompareTo(x)) : null,
         });
         queue.SubQueuesForTest[0].TryLockedPush(1, int.MinValue);
@@ -49,7 +49,7 @@ public class SubQueueEdgeTests
     [Test]
     public async Task UnsignedSamplesUseUnsignedOrdering()
     {
-        var queue = ConcurrentPriorityQueue<int, uint>.Create(new() { SubQueueCount = 2 });
+        var queue = ConcurrentPriorityQueue<int, uint>.Create(new() { StripeCount = 2 });
         queue.SubQueuesForTest[0].TryLockedPush(1, uint.MaxValue);
         queue.SubQueuesForTest[1].TryLockedPush(2, 0);
         await Assert.That(queue.TryDequeue(out _, out uint priority)).IsTrue();
@@ -394,44 +394,58 @@ public class SubQueueEdgeTests
     [Test]
     public async Task Ctor_BufferCapacityOutOfRange_Throws()
     {
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: -1))
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { BufferCapacity = -1 }))
             .Throws<ArgumentOutOfRangeException>().Because("a negative buffer capacity is out of the [0, 16] range");
 
-        await Assert.That(() => new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 17))
+        await Assert.That(() => ConcurrentPriorityQueue<int, int>.Create(new() { BufferCapacity = 17 }))
             .Throws<ArgumentOutOfRangeException>().Because("a buffer capacity above the compile-time max of 16 is rejected");
         ArgumentOutOfRangeException ex = Assert.Throws<ArgumentOutOfRangeException>(
-            () => new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 99));
+            () => ConcurrentPriorityQueue<int, int>.Create(new() { BufferCapacity = 99 }));
         await Assert.That(ex.Message).Contains("16").Because("the validation message names the compile-time buffer-capacity max");
     }
 
     /// <summary>
-    /// DR-5: buffering is OFF by default. A sub-queue (and queue) constructed without an explicit
-    /// <c>bufferCapacity</c> resolves to <c>0</c>, the bit-exact unbuffered path. Pinned through the
-    /// internal <c>BufferCapacityForTest</c> accessor.
+    /// A sub-queue constructed directly defaults to 0, while a multi-stripe queue constructed with
+    /// default options enables capacity-8 buffering across every stripe.
     /// </summary>
-    /// <remarks>
-    /// The trailing optional parameter of <c>SubQueue</c> defaults to 0. Every public queue overload
-    /// chains through with <c>bufferCapacity</c> 0 unless the caller opts in. An explicit opt-in threads
-    /// the value through to every sub-queue.
-    /// </remarks>
     [Test]
-    public async Task Ctor_Default_BufferingDisabled()
+    public async Task Ctor_Default_BufferingEnabledOnMultiStripe()
     {
         var defaultSubQueue = new SubQueue<int, int>(comparer: null, index: 0, occupancy: new ulong[1]);
-        await Assert.That(defaultSubQueue.BufferCapacityForTest).IsEqualTo(0).Because(
-            "a sub-queue constructed without bufferCapacity defaults to 0 (buffering off)");
+        await Assert.That(defaultSubQueue.BufferCapacityForTest).IsEqualTo(0);
+
         var defaultQueue = new ConcurrentPriorityQueue<int, int>();
-        foreach (var sq in defaultQueue.SubQueuesForTest)
+        int defaultMaterialized = defaultQueue.MaterializedStripeCountForTest;
+        SubQueue<int, int>[] defaultStripes = defaultQueue.SubQueuesForTest;
+        await Assert.That(defaultMaterialized).IsGreaterThanOrEqualTo(4);
+        for (int i = 0; i < defaultStripes.Length; i++)
         {
-            await Assert.That(sq.BufferCapacityForTest).IsEqualTo(0).Because(
-                "the parameterless queue constructor leaves every sub-queue unbuffered");
+            if (i < defaultMaterialized)
+            {
+                await Assert.That(defaultStripes[i]).IsNotNull();
+                await Assert.That(defaultStripes[i].BufferCapacityForTest).IsEqualTo(8);
+            }
+            else
+            {
+                await Assert.That(defaultStripes[i]).IsNull();
+            }
         }
 
-        var bufferedQueue = new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 16);
-        foreach (var sq in bufferedQueue.SubQueuesForTest)
+        var bufferedQueue = ConcurrentPriorityQueue<int, int>.Create(new() { BufferCapacity = 16 });
+        int bufferedMaterialized = bufferedQueue.MaterializedStripeCountForTest;
+        SubQueue<int, int>[] bufferedStripes = bufferedQueue.SubQueuesForTest;
+        await Assert.That(bufferedMaterialized).IsGreaterThanOrEqualTo(4);
+        for (int i = 0; i < bufferedStripes.Length; i++)
         {
-            await Assert.That(sq.BufferCapacityForTest).IsEqualTo(16).Because(
-                "an explicit bufferCapacity is threaded into every sub-queue");
+            if (i < bufferedMaterialized)
+            {
+                await Assert.That(bufferedStripes[i]).IsNotNull();
+                await Assert.That(bufferedStripes[i].BufferCapacityForTest).IsEqualTo(16);
+            }
+            else
+            {
+                await Assert.That(bufferedStripes[i]).IsNull();
+            }
         }
     }
 
@@ -442,7 +456,7 @@ public class SubQueueEdgeTests
     [Test]
     public async Task HeaderLayout_IsolatesHotZonesBy128Bytes_AndCoLocatesInlineTop()
     {
-        var q = ConcurrentPriorityQueue<int, int>.Create(new() { SubQueueCount = 4 });
+        var q = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4 });
         var first = q.SubQueuesForTest[0].GetLayoutOffsetsForTest();
         var second = q.SubQueuesForTest[1].GetLayoutOffsetsForTest();
 
@@ -523,7 +537,8 @@ public class SubQueueEdgeTests
     public async Task IndirectPayloadSlab_PreservesRollbackConservationAndGcHygiene(int bufferCapacity)
     {
         await Assert.That(SubQueue<FatRefPayload, int>.UseIndirectPayload).IsTrue();
-        await Assert.That(SubQueue<string, int>.UseIndirectPayload).IsFalse();
+        await Assert.That(SubQueue<string, int>.UseIndirectPayload).IsTrue();
+        await Assert.That(SubQueue<long, int>.UseIndirectPayload).IsFalse();
 
         int throwAt = -1;
         int calls = 0;
@@ -539,7 +554,7 @@ public class SubQueueEdgeTests
 
         var q = ConcurrentPriorityQueue<FatRefPayload, int>.Create(new()
         {
-            SubQueueCount = 1,
+            StripeCount = 1,
             BufferCapacity = bufferCapacity,
             Capacity = 64,
             Comparer = faultComparer,

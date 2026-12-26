@@ -63,16 +63,16 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task OccupancyBitmask_SizedForSubQueueCount_MasksUnusedHighBits()
     {
-        var q32 = new ConcurrentPriorityQueue<int, int>(subQueueCount: 32, boundedCapacity: -1, comparer: null);
+        var q32 = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 32, BufferCapacity = 0 });
         ulong[] occ32 = q32.DebugOccupancyForTest;
         await Assert.That(occ32.Length).IsEqualTo(1).Because("ceil(32/64) == 1 word");
         await Assert.That(occ32[0]).IsEqualTo(0UL).Because("a fresh queue's unused high bits must be zero, never occupied");
-        var q1 = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: -1, comparer: null);
+        var q1 = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, BufferCapacity = 0 });
         await Assert.That(q1.DebugOccupancyForTest.Length).IsEqualTo(1).Because("ceil(1/64) == 1 word");
-        var q64 = new ConcurrentPriorityQueue<int, int>(subQueueCount: 64, boundedCapacity: -1, comparer: null);
+        var q64 = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 64, BufferCapacity = 0 });
         await Assert.That(q64.DebugOccupancyForTest.Length).IsEqualTo(1).Because("ceil(64/64) == 1 word");
 
-        var q256 = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var q256 = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         await Assert.That(q256.DebugOccupancyForTest.Length).IsEqualTo(4).Because("ceil(256/64) == 4 words");
     }
 
@@ -83,7 +83,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task OccupancyBitmask_FreshQueue_AllWordsZero()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
 
         ulong[] occupancy = queue.DebugOccupancyForTest;
 
@@ -108,7 +108,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task TryLockedPush_FirstItemIntoEmptySubQueue_SetsOccupancyBit()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         const int targetIndex = 70;
 
         bool pushed = queue.SubQueuesForTest[targetIndex].TryLockedPush(element: 42, priority: 42);
@@ -133,7 +133,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task PopHeldRoot_LastItemRemoved_ClearsOccupancyBit()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         const int targetIndex = 70;
         SubQueue<int, int> sub = queue.SubQueuesForTest[targetIndex];
 
@@ -162,7 +162,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task LockedClear_NonEmptySubQueue_ClearsOccupancyBit()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         const int targetIndex = 70;
         SubQueue<int, int> sub = queue.SubQueuesForTest[targetIndex];
 
@@ -191,7 +191,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task Occupancy_PushToPopulatedAndNonLastPop_PerformsNoBitmaskWrite()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 256, BufferCapacity = 0 });
         const int targetIndex = 70;
         SubQueue<int, int> sub = queue.SubQueuesForTest[targetIndex];
         await Assert.That(sub.TryLockedPush(element: 5, priority: 5)).IsTrue();
@@ -224,7 +224,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task TryDequeue_SingleSubQueue_ReturnsExactMinAndHonestEmpty()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: -1, comparer: null);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 1, BufferCapacity = 0 });
         await Assert.That(queue.DebugOccupancyForTest.Length).IsEqualTo(1).Because("n = 1 → one occupancy word");
         await Assert.That(queue.DebugOccupancyForTest[0]).IsEqualTo(0UL).Because("fresh single sub-queue: bit clear");
         queue.Enqueue(element: 30, priority: 30);
@@ -273,7 +273,7 @@ public class OccupancyBitmaskTests
     [Test]
     public async Task Occupancy_Buffered_ReflectsDeletionBufferState()
     {
-        var queue = new ConcurrentPriorityQueue<int, int>(boundedCapacity: -1, stickiness: 1, bufferCapacity: 16);
+        var queue = ConcurrentPriorityQueue<int, int>.Create(new() { BufferCapacity = 16 });
         SubQueue<int, int> sub = queue.SubQueuesForTest[0];
 
         await Assert.That(queue.DebugOccupancyForTest[0]).IsEqualTo(0UL).Because("a fresh buffered sub-queue is empty");
