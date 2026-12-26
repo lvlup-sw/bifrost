@@ -305,9 +305,6 @@ export class Http2Peer {
   /** The open connection, when there is one. */
   private session: ClientHttp2Session | undefined;
 
-  /** Detaches listeners attached to the current session. */
-  private sessionAbort: AbortController | undefined;
-
   /** The requests that have no answer yet. An idle connection does not keep the process alive. */
   private pending = 0;
 
@@ -354,10 +351,11 @@ export class Http2Peer {
 
   /** Closes the connection. A later request opens a new one. */
   close(): void {
-    this.sessionAbort?.abort();
-    this.sessionAbort = undefined;
-    this.session?.close();
+    const current = this.session;
     this.session = undefined;
+    if (current !== undefined && !current.closed && !current.destroyed) {
+      current.close();
+    }
   }
 
   /** Gives the open connection, or opens one. */
@@ -366,21 +364,22 @@ export class Http2Peer {
     if (current !== undefined && !current.closed && !current.destroyed) {
       return current;
     }
-    this.sessionAbort?.abort();
     const session = this.tls === undefined ? connect(this.origin) : connect(this.origin, this.tls);
     const controller = new AbortController();
-    const clearCurrent = (): void => {
-      controller.abort();
+    const detachSession = (): void => {
       if (this.session === session) {
         this.session = undefined;
       }
     };
-    bindSessionListener(session, "error", clearCurrent, controller.signal);
-    bindSessionListener(session, "close", clearCurrent, controller.signal);
-    bindSessionListener(session, "goaway", clearCurrent, controller.signal);
+    const onClose = (): void => {
+      detachSession();
+      controller.abort();
+    };
+    bindSessionListener(session, "error", detachSession, controller.signal);
+    bindSessionListener(session, "goaway", detachSession, controller.signal);
+    bindSessionListener(session, "close", onClose, controller.signal);
     session.unref();
     this.session = session;
-    this.sessionAbort = controller;
     return session;
   }
 }
