@@ -10,37 +10,21 @@ using System.Runtime.CompilerServices;
 
 namespace Bifrost.Concurrency;
 
-/// <summary>A thread-safe MultiQueue with lock-striped heaps and relaxed two-choice removal.</summary>
-/// <typeparam name="TElement">The element type.</typeparam>
-/// <typeparam name="TPriority">The priority type.</typeparam>
-/// <remarks>
-/// <para>Default sizing uses an elastic active-stripe horizon that starts at up to 16 active stripes
-/// and expands on lock contention up to <c>RoundUpToPowerOf2(4 × Environment.ProcessorCount)</c>
-/// (capped at 1024), contracting back when contention subsides. Default tuning uses stickiness 1,
-/// per-stripe buffer capacity 8 (0 for single-stripe queues), eager stripe allocation with a
-/// cache-line-aligned top-priority arena, and <see cref="PriorityQueueLocalityMode.Auto"/> locality
-/// routing.</para>
-/// <para>Operations use stripe locks and retries; the queue is neither lock-free nor wait-free.
-/// A stalled lock holder can delay an operation indefinitely.</para>
-/// <para>TryDequeue is relaxed. No deterministic rank-error or wall-clock waiting bound is promised.
-/// Equal priorities are not FIFO-stable. Use <see cref="Create"/> with explicit options for bounded
-/// capacity and workload-specific tuning.</para>
-/// <para>A comparer failure leaves the failing entry's contents and reservation unchanged.
-/// A range operation keeps its completed prefix. Comparers must define a consistent ordering,
-/// be safe for concurrent calls, and must not reenter or mutate this queue.</para>
-/// <para>Count, IsEmpty, inspection and enumeration are observations, not synchronization protocols.
-/// Collection copies visit one stripe at a time and are not point-in-time snapshots.</para>
-/// </remarks>
+/// <summary>
+/// Represents a thread-safe, relaxed priority queue ordered by a priority key (minimum priority
+/// dequeued first), implemented as a MultiQueue with lock-striped arity-4 heaps, optional per-stripe
+/// <c>I</c>/<c>D</c> buffering, an elastic active-stripe horizon, a contiguous 64-byte
+/// cache-line-aligned top-priority arena, contention-adaptive stickiness, zero-GC split indirect
+/// payload slabs, and <see cref="PriorityQueueLocalityMode.Auto"/> LLC/NUMA locality routing.
+/// </summary>
+/// <typeparam name="TElement">The type of elements stored in the queue.</typeparam>
+/// <typeparam name="TPriority">The type of priority keys used to order elements.</typeparam>
 [DebuggerDisplay("Count = {Count}")]
 [DebuggerTypeProxy(typeof(ConcurrentPriorityQueueDebugView<,>))]
 public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 {
-    /// <summary>The maximum supported stickiness factor.</summary>
     internal const int MaxStickiness = 8;
-
-    /// <summary>The default per-stripe buffer capacity on multi-stripe queues.</summary>
     internal const int DefaultBufferCapacity = 8;
-
     internal const int OccupancyStrideShift = 4;
     internal const int OccupancyStrideWords = 1 << OccupancyStrideShift;
 
@@ -56,9 +40,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         ElasticMinMaxStripes,
         ElasticMaxStripesCap);
 
-    private readonly SubQueue<TElement, TPriority>[] _queues;
-    private readonly SubQueue<TElement, TPriority>? _emptyStripe;
+    private readonly StripeStorage<TElement, TPriority>[]? _directQueues;
+    private readonly StripeStorage<TElement, TPriority>? _emptyDirectStripe;
+    private readonly StripeStorage<int, TPriority>[]? _indirectQueues;
+    private readonly StripeStorage<int, TPriority>? _emptyIndirectStripe;
+    private readonly StripePayloadSlab<TElement>[]? _payloadSlabs;
+    private readonly bool _isLazy;
     private readonly bool _isElastic;
+    private readonly bool _adaptiveStickiness;
+    private readonly int _maxStripeCount;
     private readonly int _initialStripeMask;
     private readonly int _maxStripeMask;
     private readonly Lock? _expandLock;
@@ -74,16 +64,18 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private readonly int _topArenaBase;
     private readonly PriorityQueueLocalityMode _localityMode;
     private readonly bool _localityCapable;
-    private readonly int _localityMask;
     private int _enqueueStripeMask;
     private int _dequeueStripeMask;
     private int _materializedStripeCount;
     private int _elasticCollisions;
     private int _elasticCalmWindows;
-    private int _localityCpuShift;
+    private int _localityConfig;
     private ulong _currentProducerClusters;
     private ulong _previousProducerClusters;
     private int _localityActive;
+    private SubQueue<TElement, TPriority>[]? _debugSubQueuesCache;
+    private object?[]? _debugUnderlyingCache;
+    private SubQueue<TElement, TPriority>? _debugEmptySubQueue;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ConcurrentPriorityQueue{TElement, TPriority}"/>
@@ -162,6 +154,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             initialCount = Math.Min(DefaultInitialElasticStripes, maxCount);
         }
 
+        _maxStripeCount = maxCount;
         _isElastic = maxCount > initialCount;
         _initialStripeMask = initialCount - 1;
         _maxStripeMask = maxCount - 1;
@@ -170,7 +163,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _materializedStripeCount = initialCount;
         _expandLock = _isElastic ? new Lock() : null;
 
-        _stickiness = ValidateStickiness(options.Stickiness);
+        if (options.Stickiness is int explicitStickiness)
+        {
+            _stickiness = ValidateStickiness(explicitStickiness);
+            _adaptiveStickiness = false;
+        }
+        else
+        {
+            _stickiness = 1;
+            _adaptiveStickiness = maxCount > 1;
+        }
+
         _bufferCapacity = options.BufferCapacity is int explicitBuffer
             ? ValidateBufferCapacity(explicitBuffer)
             : (maxCount > 1 ? DefaultBufferCapacity : 0);
@@ -181,17 +184,16 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _boundedCounter = boundedCapacity > 0 ? new int[65] : null;
 
         bool deferStripes = options.StripeAllocation == PriorityQueueStripeAllocation.Lazy;
+        _isLazy = deferStripes;
         if (!deferStripes && boundedCapacity / BoundedSlotCache.MinCapacityPerBucket >= maxCount)
         {
             _returns = new BoundedSlotCache(maxCount);
         }
 
         _localityMode = options.LocalityMode;
-        if (maxCount >= 16 && initialCount >= 4 && _localityMode != PriorityQueueLocalityMode.Disabled)
+        if (maxCount >= 4 && initialCount >= 4 && _localityMode != PriorityQueueLocalityMode.Disabled)
         {
-            const int span = 4;
-            _localityMask = span - 1;
-            _localityCpuShift = ComputeLocalityCpuShift(initialCount);
+            _localityConfig = ThreadHandle.PackLocalityConfig(initialCount);
             _localityCapable = _localityMode == PriorityQueueLocalityMode.Enabled || ThreadHandle.TopologicalClusterCount >= 2;
             _localityActive = _localityMode == PriorityQueueLocalityMode.Enabled ? 1 : 0;
         }
@@ -199,29 +201,61 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _occupancyWords = (maxCount + 63) >> 6;
         _occupancy = new ulong[_occupancyWords << OccupancyStrideShift];
 
-        _queues = new SubQueue<TElement, TPriority>[maxCount];
-        if (deferStripes)
+        if (UsesIndirectStorage)
         {
-            _emptyStripe = new(options.Comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
-            Array.Fill(_queues, _emptyStripe);
+            _indirectQueues = new StripeStorage<int, TPriority>[maxCount];
+            _payloadSlabs = new StripePayloadSlab<TElement>[maxCount];
+            if (deferStripes)
+            {
+                _emptyIndirectStripe = new(options.Comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
+                Array.Fill(_indirectQueues, _emptyIndirectStripe);
+            }
+            else
+            {
+                ulong[] arena = TopSlotArena.Allocate(maxCount, out int arenaBase);
+                _topArena = arena;
+                _topArenaBase = arenaBase;
+                for (int i = 0; i < initialCount; i++)
+                {
+                    _indirectQueues[i] = new(
+                        options.Comparer,
+                        i,
+                        _occupancy,
+                        _bufferCapacity,
+                        _boundedCounter,
+                        arena,
+                        arenaBase + (i << TopSlotArena.StrideShift),
+                        OccupancyStrideShift,
+                        _returns);
+                }
+            }
         }
         else
         {
-            ulong[] arena = TopSlotArena.Allocate(maxCount, out int arenaBase);
-            _topArena = arena;
-            _topArenaBase = arenaBase;
-            for (int i = 0; i < initialCount; i++)
+            _directQueues = new StripeStorage<TElement, TPriority>[maxCount];
+            if (deferStripes)
             {
-                _queues[i] = new(
-                    options.Comparer,
-                    i,
-                    _occupancy,
-                    _bufferCapacity,
-                    _boundedCounter,
-                    arena,
-                    arenaBase + (i << TopSlotArena.StrideShift),
-                    OccupancyStrideShift,
-                    _returns);
+                _emptyDirectStripe = new(options.Comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
+                Array.Fill(_directQueues, _emptyDirectStripe);
+            }
+            else
+            {
+                ulong[] arena = TopSlotArena.Allocate(maxCount, out int arenaBase);
+                _topArena = arena;
+                _topArenaBase = arenaBase;
+                for (int i = 0; i < initialCount; i++)
+                {
+                    _directQueues[i] = new(
+                        options.Comparer,
+                        i,
+                        _occupancy,
+                        _bufferCapacity,
+                        _boundedCounter,
+                        arena,
+                        arenaBase + (i << TopSlotArena.StrideShift),
+                        OccupancyStrideShift,
+                        _returns);
+                }
             }
         }
     }
@@ -243,6 +277,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         return new(options ?? new ConcurrentPriorityQueueOptions<TPriority>(), initialActiveStripes, maxStripes);
     }
 
+    internal static bool UsesIndirectStorage
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => SubQueue<TElement, TPriority>.UseIndirectPayload;
+    }
+
     /// <summary>Gets the maximum item count, or <see langword="null"/> for an unbounded queue.</summary>
     public int? Capacity => _boundedCapacity > 0 ? _boundedCapacity : null;
 
@@ -250,10 +290,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     public int StripeCount => Volatile.Read(ref _enqueueStripeMask) + 1;
 
     /// <summary>Gets the maximum power-of-two stripe capacity.</summary>
-    public int MaxStripeCount => _queues.Length;
+    public int MaxStripeCount => _maxStripeCount;
 
-    /// <summary>Gets the configured sampling stickiness.</summary>
+    /// <summary>Gets the baseline sampling stickiness (<c>1</c> when adaptive stickiness is enabled).</summary>
     public int Stickiness => _stickiness;
+
+    /// <summary>Gets a value indicating whether contention-adaptive stickiness (<c>1 → 2 → 4</c>) is enabled.</summary>
+    public bool IsStickinessAdaptive => _adaptiveStickiness;
 
     /// <summary>Gets the configured per-stripe buffer capacity.</summary>
     public int BufferCapacity => _bufferCapacity;
@@ -262,9 +305,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     public PriorityQueueLocalityMode LocalityMode => _localityMode;
 
     /// <summary>Gets the configured stripe allocation strategy.</summary>
-    public PriorityQueueStripeAllocation StripeAllocation => _emptyStripe is null
-        ? PriorityQueueStripeAllocation.Eager
-        : PriorityQueueStripeAllocation.Lazy;
+    public PriorityQueueStripeAllocation StripeAllocation => _isLazy
+        ? PriorityQueueStripeAllocation.Lazy
+        : PriorityQueueStripeAllocation.Eager;
 
     /// <summary>Gets a value indicating whether processor-neighborhood locality routing is currently active.</summary>
     public bool IsLocalityActive => Volatile.Read(ref _localityActive) != 0;
@@ -278,14 +321,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <summary>Gets a value indicating whether the contiguous cache-line-aligned top-priority arena is active.</summary>
     internal bool HasTopArena => _topArena is not null;
 
-    /// <summary>Gets a value indicating whether payloads are stored out-of-line in per-stripe slabs.</summary>
-    internal bool UsesIndirectPayload => SubQueue<TElement, TPriority>.UseIndirectPayload;
+    /// <summary>Gets a value indicating whether payloads are stored out-of-line in per-stripe chunked slabs.</summary>
+    internal bool UsesIndirectPayload => UsesIndirectStorage;
 
     /// <summary>Gets the bounded capacity of the queue, or <c>-1</c> when the queue is unbounded.</summary>
     internal int BoundedCapacity => _boundedCapacity;
 
-    /// <summary>Gets the number of sub-queues. Exposed for tests; equals <c>_queues.Length</c>.</summary>
-    internal int SubQueueCountForTest => _queues.Length;
+    /// <summary>Gets the maximum number of sub-queues. Exposed for tests.</summary>
+    internal int SubQueueCountForTest => _maxStripeCount;
 
     /// <summary>Gets the current dequeue horizon stripe count. Exposed for tests.</summary>
     internal int DequeueStripeCountForTest => Volatile.Read(ref _dequeueStripeMask) + 1;
@@ -302,8 +345,54 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// <summary>Gets the resolved buffer capacity <c>C</c> (<c>0</c> when buffering is off). Exposed for tests.</summary>
     internal int BufferCapacityForTest => _bufferCapacity;
 
-    /// <summary>Gets the backing sub-queue array. Exposed for internal tests.</summary>
-    internal SubQueue<TElement, TPriority>[] SubQueuesForTest => _queues;
+    /// <summary>Gets the backing sub-queue facade array. Exposed for internal tests.</summary>
+    internal SubQueue<TElement, TPriority>[] SubQueuesForTest
+    {
+        get
+        {
+            SubQueue<TElement, TPriority>[] wrappers = _debugSubQueuesCache ??= new SubQueue<TElement, TPriority>[_maxStripeCount];
+            object?[] underlying = _debugUnderlyingCache ??= new object?[_maxStripeCount];
+            if (UsesIndirectStorage)
+            {
+                StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+                StripeStorage<int, TPriority>? empty = _emptyIndirectStripe;
+                StripePayloadSlab<TElement>[] slabs = _payloadSlabs!;
+                for (int i = 0; i < indirect.Length; i++)
+                {
+                    StripeStorage<int, TPriority>? cur = Volatile.Read(ref indirect[i]);
+                    if (!ReferenceEquals(cur, underlying[i]))
+                    {
+                        underlying[i] = cur;
+                        wrappers[i] = cur is null
+                            ? null!
+                            : ReferenceEquals(cur, empty)
+                                ? (_debugEmptySubQueue ??= new SubQueue<TElement, TPriority>(cur, new StripePayloadSlab<TElement>[1], 0))
+                                : new SubQueue<TElement, TPriority>(cur, slabs, i);
+                    }
+                }
+            }
+            else
+            {
+                StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+                StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
+                for (int i = 0; i < direct.Length; i++)
+                {
+                    StripeStorage<TElement, TPriority>? cur = Volatile.Read(ref direct[i]);
+                    if (!ReferenceEquals(cur, underlying[i]))
+                    {
+                        underlying[i] = cur;
+                        wrappers[i] = cur is null
+                            ? null!
+                            : ReferenceEquals(cur, empty)
+                                ? (_debugEmptySubQueue ??= new SubQueue<TElement, TPriority>(cur))
+                                : new SubQueue<TElement, TPriority>(cur);
+                    }
+                }
+            }
+
+            return wrappers;
+        }
+    }
 
     /// <summary>TEST-ONLY: a volatile snapshot of net live bounded-capacity reservations.</summary>
     internal int DebugBoundedCountForTest
@@ -355,12 +444,278 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         => _isElastic ? Volatile.Read(ref _dequeueStripeMask) : _dequeueStripeMask;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int ReadLocalityCpuShift()
-        => _isElastic ? Volatile.Read(ref _localityCpuShift) : _localityCpuShift;
+    internal int ReadLocalityConfig()
+        => _isElastic ? Volatile.Read(ref _localityConfig) : _localityConfig;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsAtStripeCeiling(int mask) => mask >= _maxStripeMask;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int ReadMaterializedOccupancyWords()
         => _isElastic ? ((Volatile.Read(ref _materializedStripeCount) + 63) >> 6) : _occupancyWords;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPushEagerStripe(int index, TElement element, TPriority priority)
+    {
+        if (!UsesIndirectStorage)
+        {
+            return _directQueues![index].TryLockedPush(element, priority);
+        }
+
+        return TryPushIndirectCore(_indirectQueues![index], ref _payloadSlabs![index], element, priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPushStripe(int index, TElement element, TPriority priority)
+    {
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority>? empty = _emptyDirectStripe;
+            StripeStorage<TElement, TPriority> stripe = empty is null ? direct[index] : Volatile.Read(ref direct[index]);
+            if (stripe == empty)
+            {
+                stripe = MaterializeDeferredDirectStripe(direct, index, empty!);
+            }
+
+            return stripe.TryLockedPush(element, priority);
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority>? emptyInd = _emptyIndirectStripe;
+        StripeStorage<int, TPriority> indStripe = emptyInd is null ? indirect[index] : Volatile.Read(ref indirect[index]);
+        if (indStripe == emptyInd)
+        {
+            indStripe = MaterializeDeferredIndirectStripe(indirect, index, emptyInd!);
+        }
+
+        return TryPushIndirectCore(indStripe, ref _payloadSlabs![index], element, priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal SubQueuePopStatus TryPopStripeAt(int index, out TElement element, out TPriority priority)
+    {
+        bool directRead = !_isLazy && !_isElastic;
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority> stripe = directRead ? direct[index] : Volatile.Read(ref direct[index]);
+            return stripe.TryLockedPop(out element, out priority);
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority> indStripe = directRead ? indirect[index] : Volatile.Read(ref indirect[index]);
+        return TryPopIndirectCore(indStripe, ref _payloadSlabs![index], out element, out priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal SubQueuePopStatus TryPopStripeAtForVerification(int index, out TElement element, out TPriority priority, out ulong emptyVersion)
+    {
+        bool directRead = !_isLazy && !_isElastic;
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority> stripe = directRead ? direct[index] : Volatile.Read(ref direct[index]);
+            return stripe.TryLockedPop(out element, out priority, out emptyVersion);
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority> indStripe = directRead ? indirect[index] : Volatile.Read(ref indirect[index]);
+        return TryPopIndirectCoreForVerification(indStripe, ref _payloadSlabs![index], out element, out priority, out emptyVersion);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryReadStripeTopAt(int index, out TPriority top, out bool empty)
+    {
+        bool directRead = !_isLazy && !_isElastic;
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            return (directRead ? direct[index] : Volatile.Read(ref direct[index])).TryReadTop(out top, out empty);
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        return (directRead ? indirect[index] : Volatile.Read(ref indirect[index])).TryReadTop(out top, out empty);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryReadStripeStableObservationAt(int index, out ulong version, out bool empty)
+    {
+        if (!UsesIndirectStorage)
+        {
+            return Volatile.Read(ref _directQueues![index]).TryReadStableObservation(out version, out empty);
+        }
+
+        return Volatile.Read(ref _indirectQueues![index]).TryReadStableObservation(out version, out empty);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ReadStripeVolatileCountAt(int index)
+    {
+        bool readVolatile = _isLazy || _isElastic;
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            return (readVolatile ? Volatile.Read(ref direct[index]) : direct[index]).VolatileCount;
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        return (readVolatile ? Volatile.Read(ref indirect[index]) : indirect[index]).VolatileCount;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryPushIndirectCore(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        TElement element,
+        TPriority priority)
+    {
+        if (!stripe.TryEnterLock())
+        {
+            return false;
+        }
+
+        try
+        {
+            if (StripeStorage<int, TPriority>.IsTrustedNonThrowingPriority && stripe.UsesDefaultComparerPath)
+            {
+                stripe.EnsurePushCapacityHeld(1);
+                int handle = slab.Allocate(in element);
+                stripe.PushHeldTrusted(handle, priority);
+            }
+            else
+            {
+                PushIndirectUntrustedHeld(stripe, ref slab, in element, priority);
+            }
+
+            return true;
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PushIndirectUntrustedHeld(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        in TElement element,
+        TPriority priority)
+    {
+        int handle = slab.Allocate(in element);
+        try
+        {
+            stripe.PushHeld(handle, priority);
+        }
+        catch
+        {
+            slab.Rollback(handle);
+            throw;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SubQueuePopStatus TryPopIndirectCore(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        out TElement element,
+        out TPriority priority)
+    {
+        if (!stripe.TryEnterLock())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            SubQueuePopStatus status = stripe.PopHeldRoot(out int handle, out priority);
+            if (status == SubQueuePopStatus.Success)
+            {
+                element = slab.Consume(handle);
+                return SubQueuePopStatus.Success;
+            }
+
+            element = default!;
+            return status;
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SubQueuePopStatus TryPopIndirectCoreForVerification(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        out TElement element,
+        out TPriority priority,
+        out ulong emptyVersion)
+    {
+        if (!stripe.TryEnterLock())
+        {
+            element = default!;
+            priority = default!;
+            emptyVersion = 0;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            SubQueuePopStatus status = stripe.PopHeldRoot(out int handle, out priority);
+            if (status == SubQueuePopStatus.Success)
+            {
+                element = slab.Consume(handle);
+                emptyVersion = 0;
+                return SubQueuePopStatus.Success;
+            }
+
+            element = default!;
+            emptyVersion = stripe.ReadRawTopSlotWordHeld();
+            return SubQueuePopStatus.Empty;
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private StripeStorage<TElement, TPriority> MaterializeDeferredDirectStripe(
+        StripeStorage<TElement, TPriority>[] queues,
+        int index,
+        StripeStorage<TElement, TPriority> emptyStripe)
+    {
+        var candidate = new StripeStorage<TElement, TPriority>(
+            _comparer,
+            index,
+            _occupancy,
+            _bufferCapacity,
+            _boundedCounter,
+            occupancyStrideShift: OccupancyStrideShift);
+        var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
+        return previous == emptyStripe ? candidate : previous;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private StripeStorage<int, TPriority> MaterializeDeferredIndirectStripe(
+        StripeStorage<int, TPriority>[] queues,
+        int index,
+        StripeStorage<int, TPriority> emptyStripe)
+    {
+        var candidate = new StripeStorage<int, TPriority>(
+            _comparer,
+            index,
+            _occupancy,
+            _bufferCapacity,
+            _boundedCounter,
+            occupancyStrideShift: OccupancyStrideShift);
+        var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
+        return previous == emptyStripe ? candidate : previous;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal void RecordElasticContention()
@@ -415,7 +770,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     Volatile.Write(ref _enqueueStripeMask, target - 1);
                     if (_localityCapable)
                     {
-                        Volatile.Write(ref _localityCpuShift, ComputeLocalityCpuShift(target));
+                        Volatile.Write(ref _localityConfig, ThreadHandle.PackLocalityConfig(target));
                     }
 
                     Volatile.Write(ref _elasticCalmWindows, 0);
@@ -457,7 +812,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             Volatile.Write(ref _enqueueStripeMask, _initialStripeMask);
             if (_localityCapable)
             {
-                Volatile.Write(ref _localityCpuShift, ComputeLocalityCpuShift(_initialStripeMask + 1));
+                Volatile.Write(ref _localityConfig, ThreadHandle.PackLocalityConfig(_initialStripeMask + 1));
             }
 
             if (!HasOccupiedStripeAbove(_initialStripeMask + 1))
@@ -514,32 +869,54 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         lock (_expandLock!)
         {
             int current = _enqueueStripeMask + 1;
-            if (current >= _queues.Length)
+            if (current >= _maxStripeCount)
             {
                 return;
             }
 
-            int target = Math.Min(_queues.Length, current << 1);
-            if (_emptyStripe is null)
+            int target = Math.Min(_maxStripeCount, current << 1);
+            if (!_isLazy)
             {
                 int materialized = _materializedStripeCount;
                 if (materialized < target)
                 {
                     ulong[] arena = _topArena!;
                     int arenaBase = _topArenaBase;
-                    for (int i = materialized; i < target; i++)
+                    if (UsesIndirectStorage)
                     {
-                        var stripe = new SubQueue<TElement, TPriority>(
-                            _comparer,
-                            i,
-                            _occupancy,
-                            _bufferCapacity,
-                            _boundedCounter,
-                            arena,
-                            arenaBase + (i << TopSlotArena.StrideShift),
-                            OccupancyStrideShift,
-                            _returns);
-                        Volatile.Write(ref _queues[i], stripe);
+                        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+                        for (int i = materialized; i < target; i++)
+                        {
+                            var stripe = new StripeStorage<int, TPriority>(
+                                _comparer,
+                                i,
+                                _occupancy,
+                                _bufferCapacity,
+                                _boundedCounter,
+                                arena,
+                                arenaBase + (i << TopSlotArena.StrideShift),
+                                OccupancyStrideShift,
+                                _returns);
+                            Volatile.Write(ref indirect[i], stripe);
+                        }
+                    }
+                    else
+                    {
+                        StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+                        for (int i = materialized; i < target; i++)
+                        {
+                            var stripe = new StripeStorage<TElement, TPriority>(
+                                _comparer,
+                                i,
+                                _occupancy,
+                                _bufferCapacity,
+                                _boundedCounter,
+                                arena,
+                                arenaBase + (i << TopSlotArena.StrideShift),
+                                OccupancyStrideShift,
+                                _returns);
+                            Volatile.Write(ref direct[i], stripe);
+                        }
                     }
 
                     Volatile.Write(ref _materializedStripeCount, target);
@@ -552,7 +929,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             if (_localityCapable)
             {
-                Volatile.Write(ref _localityCpuShift, ComputeLocalityCpuShift(target));
+                Volatile.Write(ref _localityConfig, ThreadHandle.PackLocalityConfig(target));
             }
 
             int newMask = target - 1;
@@ -593,13 +970,6 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         return false;
-    }
-
-    private static int ComputeLocalityCpuShift(int stripeCount)
-    {
-        int logicalPow2 = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, ThreadHandle.TopologicalLogicalCpuCount));
-        int deltaLog2 = BitOperations.Log2((uint)stripeCount) - BitOperations.Log2((uint)logicalPow2);
-        return Math.Clamp(4 - Math.Min(deltaLog2, 2), 2, 15);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

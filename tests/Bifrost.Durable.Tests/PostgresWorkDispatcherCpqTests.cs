@@ -77,7 +77,6 @@ public sealed class PostgresWorkDispatcherCpqTests
         var queue = ConcurrentPriorityQueue<int, long>.Create(new ConcurrentPriorityQueueOptions<long>
         {
             StripeCount = 32,
-            Stickiness = 1,
             BufferCapacity = 8,
             LocalityMode = PriorityQueueLocalityMode.Auto,
             StripeAllocation = PriorityQueueStripeAllocation.Eager,

@@ -2316,7 +2316,6 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
                 new ConcurrentPriorityQueueOptions<long>
                 {
                     StripeCount = subQueues,
-                    Stickiness = 1,
                     BufferCapacity = 8,
                     LocalityMode = PriorityQueueLocalityMode.Auto,
                     StripeAllocation = PriorityQueueStripeAllocation.Eager,

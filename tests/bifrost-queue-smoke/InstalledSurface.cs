@@ -42,7 +42,21 @@ internal static class InstalledSurface
             BufferCapacity = 8,
             LocalityMode = PriorityQueueLocalityMode.Enabled,
         });
-        Check(sotaQueue.LocalityMode == PriorityQueueLocalityMode.Enabled && sotaQueue.IsLocalityActive, "locality option");
+        Check(sotaQueue.LocalityMode == PriorityQueueLocalityMode.Enabled && sotaQueue.IsLocalityActive && sotaQueue.IsStickinessAdaptive, "locality and adaptive stickiness option");
+        var pinnedOne = ConcurrentPriorityQueue<string, int>.Create(new() { StripeCount = 4, Stickiness = 1 });
+        Check(!pinnedOne.IsStickinessAdaptive && !queue.IsStickinessAdaptive, "pinned stickiness option");
+        ReadOnlySpan<(string Element, int Priority)> refBatch = [("alpha", 3), ("beta", 1), ("gamma", 2)];
+        pinnedOne.EnqueueRange(refBatch);
+        var refOut = new (string Element, int Priority)[3];
+        int refPopped = 0;
+        while (refPopped < 3)
+        {
+            int step = pinnedOne.TryDequeueRange(refOut.AsSpan(refPopped));
+            Check(step > 0, "indirect batch dequeue step");
+            refPopped += step;
+        }
+
+        Check(pinnedOne.IsEmpty && refPopped == 3, "indirect batch drain");
         var session = sotaQueue.CreateSession();
         ReadOnlySpan<(int Element, AotTrustedRank Priority)> batch =
         [
@@ -59,7 +73,7 @@ internal static class InstalledSurface
         }
 
         Check(sotaQueue.IsEmpty, "sota drain");
-        Console.WriteLine("All compiled queue declarations, including batch, session, locality, and NonThrowingComparable surfaces, passed.");
+        Console.WriteLine("All compiled queue declarations, including batch, indirect slab, adaptive stickiness, session, locality, and NonThrowingComparable surfaces, passed.");
     }
 
     [NonThrowingComparable]

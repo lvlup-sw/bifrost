@@ -139,9 +139,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         }
 
         bool useLocality = IsLocalityActiveFast;
-        if (_boundedCapacity <= 0 && _emptyStripe is null && _stickiness == 1 && !useLocality)
+        if (_boundedCapacity <= 0
+            && !_isLazy
+            && _stickiness == 1
+            && !useLocality
+            && (!_adaptiveStickiness || !handle.HasActiveAdaptiveEnqueue))
         {
-            if (_queues[handle.NextIndex(ReadEnqueueStripeMask())].TryLockedPush(element, priority))
+            int mask = ReadEnqueueStripeMask();
+            if (TryPushEagerStripe(handle.NextIndex(mask), element, priority))
             {
                 return true;
             }
@@ -150,111 +155,120 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 RecordElasticContention();
             }
+
+            if (_adaptiveStickiness)
+            {
+                handle.OnAdaptiveEnqueueContended(IsAtStripeCeiling(mask));
+            }
+
+            return EnqueueCoreSlow(handle, element, priority, useLocality, initialAttemptMissed: true);
         }
 
-        return EnqueueCoreSlow(handle, element, priority, useLocality);
+        return EnqueueCoreSlow(handle, element, priority, useLocality, initialAttemptMissed: false);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private bool EnqueueCoreSlow(ThreadHandle handle, TElement element, TPriority priority, bool useLocality)
+    private bool EnqueueCoreSlow(
+        ThreadHandle handle,
+        TElement element,
+        TPriority priority,
+        bool useLocality,
+        bool initialAttemptMissed)
     {
-        SubQueue<TElement, TPriority>[] queues = _queues;
         int mask = ReadEnqueueStripeMask();
-        int stickiness = _stickiness;
-        SubQueue<TElement, TPriority>? emptyStripe = _emptyStripe;
-
         if (_boundedCapacity > 0)
         {
-            return EnqueueBounded(handle, queues, mask, stickiness, emptyStripe, element, priority, useLocality);
+            return EnqueueBounded(handle, mask, element, priority, useLocality);
         }
 
-        if (emptyStripe is null)
+        return PushWithResample(handle, mask, element, priority, useLocality, initialAttemptMissed);
+    }
+
+    private bool EnqueueBounded(
+        ThreadHandle handle,
+        int mask,
+        TElement element,
+        TPriority priority,
+        bool useLocality)
+    {
+        if ((_returns is null || !_returns.TryTake(1)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
         {
-            if (stickiness == 1)
-            {
-                if (useLocality)
-                {
-                    int localIdx = handle.NextLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift());
-                    if (queues[localIdx].TryLockedPush(element, priority))
-                    {
-                        return true;
-                    }
-
-                    if (_isElastic)
-                    {
-                        RecordElasticContention();
-                        mask = Volatile.Read(ref _enqueueStripeMask);
-                    }
-                }
-
-                int misses = 1;
-                while (true)
-                {
-                    if (queues[handle.NextIndex(mask)].TryLockedPush(element, priority))
-                    {
-                        return true;
-                    }
-
-                    if (_isElastic)
-                    {
-                        RecordElasticContention();
-                        mask = Volatile.Read(ref _enqueueStripeMask);
-                    }
-
-                    if ((++misses & 3) == 0)
-                    {
-                        Thread.SpinWait(1);
-                    }
-                }
-            }
-
-            int stickyMisses = 0;
-            while (true)
-            {
-                int idx = useLocality && stickyMisses == 0
-                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift(), stickiness)
-                    : handle.NextStickyIndex(mask, stickiness);
-                if (queues[idx].TryLockedPush(element, priority))
-                {
-                    return true;
-                }
-
-                handle.ResetStickyEnqueue();
-                if (_isElastic)
-                {
-                    RecordElasticContention();
-                    mask = Volatile.Read(ref _enqueueStripeMask);
-                }
-
-                if ((++stickyMisses & 3) == 0)
-                {
-                    Thread.SpinWait(1);
-                }
-            }
+            return false;
         }
 
-        int deferredMisses = 0;
-        while (true)
+        try
         {
-            int index = stickiness == 1
-                ? (useLocality && deferredMisses == 0
-                    ? handle.NextLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift())
-                    : handle.NextIndex(mask))
-                : (useLocality && deferredMisses == 0
-                    ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift(), stickiness)
-                    : handle.NextStickyIndex(mask, stickiness));
-            var stripe = Volatile.Read(ref queues[index]);
-            if (stripe == emptyStripe)
-            {
-                stripe = MaterializeDeferredStripe(queues, index, emptyStripe);
-            }
+            return PushWithResample(handle, mask, element, priority, useLocality, initialAttemptMissed: false);
+        }
+        catch
+        {
+            Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);
+            throw;
+        }
+    }
 
-            if (stripe.TryLockedPush(element, priority))
+    private bool PushWithResample(
+        ThreadHandle handle,
+        int mask,
+        TElement element,
+        TPriority priority,
+        bool useLocality,
+        bool initialAttemptMissed)
+    {
+        bool lazy = _isLazy;
+        bool adaptive = _adaptiveStickiness;
+        int stickiness = _stickiness;
+
+        if (!initialAttemptMissed)
+        {
+            int firstIdx = SelectInitialEnqueueIndex(handle, mask, stickiness, adaptive, useLocality);
+            if (lazy ? TryPushStripe(firstIdx, element, priority) : TryPushEagerStripe(firstIdx, element, priority))
             {
+                if (adaptive)
+                {
+                    handle.OnAdaptiveEnqueueFirstTrySucceeded();
+                }
+
                 return true;
             }
 
-            if (stickiness > 1)
+            if (adaptive)
+            {
+                handle.OnAdaptiveEnqueueContended(IsAtStripeCeiling(mask));
+            }
+            else if (stickiness > 1)
+            {
+                handle.ResetStickyEnqueue();
+            }
+
+            if (_isElastic)
+            {
+                RecordElasticContention();
+                mask = Volatile.Read(ref _enqueueStripeMask);
+            }
+        }
+
+        int misses = 1;
+        while (true)
+        {
+            int idx = adaptive || stickiness == 1
+                ? handle.NextIndex(mask)
+                : handle.NextStickyIndex(mask, stickiness);
+            if (lazy ? TryPushStripe(idx, element, priority) : TryPushEagerStripe(idx, element, priority))
+            {
+                if (adaptive && handle.HasActiveAdaptiveEnqueue)
+                {
+                    handle.OnAdaptiveEnqueueRetrySucceeded(idx, mask);
+                }
+
+                return true;
+            }
+
+            if (adaptive)
+            {
+                handle.OnAdaptiveEnqueueContended(IsAtStripeCeiling(mask));
+            }
+            else if (stickiness > 1)
             {
                 handle.ResetStickyEnqueue();
             }
@@ -265,78 +279,30 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 mask = Volatile.Read(ref _enqueueStripeMask);
             }
 
-            deferredMisses++;
-        }
-    }
-
-    private bool EnqueueBounded(
-        ThreadHandle handle,
-        SubQueue<TElement, TPriority>[] queues,
-        int mask,
-        int stickiness,
-        SubQueue<TElement, TPriority>? emptyStripe,
-        TElement element,
-        TPriority priority,
-        bool useLocality)
-    {
-        int index = stickiness == 1
-            ? (useLocality ? handle.NextLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift()) : handle.NextIndex(mask))
-            : (useLocality ? handle.NextStickyLocalityEnqueueIndex(mask, _localityMask, ReadLocalityCpuShift(), stickiness) : handle.NextStickyIndex(mask, stickiness));
-        if ((_returns is null || !_returns.TryTake(1)) && ReserveBulkBoundedSlots(1, requireAll: true) == 0)
-        {
-            return false;
-        }
-
-        try
-        {
-            while (true)
+            if ((++misses & 3) == 0)
             {
-                SubQueue<TElement, TPriority> stripe = emptyStripe is null ? queues[index] : Volatile.Read(ref queues[index]);
-                if (stripe == emptyStripe)
-                {
-                    stripe = MaterializeDeferredStripe(queues, index, emptyStripe!);
-                }
-
-                if (stripe.TryLockedPush(element, priority))
-                {
-                    return true;
-                }
-
-                if (stickiness > 1)
-                {
-                    handle.ResetStickyEnqueue();
-                }
-
-                if (_isElastic)
-                {
-                    RecordElasticContention();
-                    mask = Volatile.Read(ref _enqueueStripeMask);
-                }
-
-                index = stickiness == 1 ? handle.NextIndex(mask) : handle.NextStickyIndex(mask, stickiness);
+                Thread.SpinWait(1);
             }
         }
-        catch
-        {
-            Interlocked.Decrement(ref _boundedCounter![SubQueue<TElement, TPriority>.BoundedCounterSlot]);
-            throw;
-        }
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private SubQueue<TElement, TPriority> MaterializeDeferredStripe(
-        SubQueue<TElement, TPriority>[] queues,
-        int index,
-        SubQueue<TElement, TPriority> emptyStripe)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private int SelectInitialEnqueueIndex(ThreadHandle handle, int mask, int stickiness, bool adaptive, bool useLocality)
     {
-        var candidate = new SubQueue<TElement, TPriority>(
-            _comparer,
-            index,
-            _occupancy,
-            _bufferCapacity,
-            _boundedCounter,
-            occupancyStrideShift: OccupancyStrideShift);
-        var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
-        return previous == emptyStripe ? candidate : previous;
+        if (adaptive)
+        {
+            return handle.NextAdaptiveEnqueue(mask, useLocality ? ReadLocalityConfig() : 0, useLocality);
+        }
+
+        if (stickiness == 1)
+        {
+            return useLocality
+                ? handle.NextLocalityEnqueueIndex(mask, ReadLocalityConfig())
+                : handle.NextIndex(mask);
+        }
+
+        return useLocality
+            ? handle.NextStickyLocalityEnqueueIndex(mask, ReadLocalityConfig(), stickiness)
+            : handle.NextStickyIndex(mask, stickiness);
     }
 }

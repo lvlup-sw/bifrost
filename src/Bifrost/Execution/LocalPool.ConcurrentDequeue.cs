@@ -853,7 +853,6 @@ internal sealed partial class LocalPool
             ConcurrentPriorityQueue<int, DispatchRank>.Create(new()
             {
                 StripeCount = stripes,
-                Stickiness = 1,
                 BufferCapacity = stripes > 1 ? 8 : 0,
                 LocalityMode = PriorityQueueLocalityMode.Auto,
                 StripeAllocation = allocation,
@@ -1873,7 +1872,6 @@ internal sealed partial class LocalPool
             var created = ConcurrentPriorityQueue<int, DispatchRank>.Create(new()
             {
                 StripeCount = count,
-                Stickiness = 1,
                 BufferCapacity = count > 1 ? 8 : 0,
                 LocalityMode = PriorityQueueLocalityMode.Auto,
                 StripeAllocation = PriorityQueueStripeAllocation.Eager,

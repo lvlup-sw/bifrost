@@ -272,9 +272,9 @@ public sealed class LocalityAndSessionTests
             dualSocketInterleaved[c] = new ThreadHandle.CpuDescriptor(c, node, node, l3, l2, physCore);
         }
 
-        (ushort[] map, int logicalCount, int clusterCount) = ThreadHandle.BuildTopologyTable(dualSocketInterleaved);
+        (ushort[] map, byte[] clusterMap, int logicalCount, int clusterCount) = ThreadHandle.BuildTopologyTableWithClusters(dualSocketInterleaved);
         await Assert.That(logicalCount).IsEqualTo(32);
-        await Assert.That(clusterCount).IsEqualTo(16);
+        await Assert.That(clusterCount).IsEqualTo(2);
 
         const int stripeMask = 255;
         const int localMask = 3;
@@ -282,6 +282,7 @@ public sealed class LocalityAndSessionTests
 
         for (int c = 0; c < 32; c++)
         {
+            await Assert.That((int)clusterMap[c]).IsEqualTo(c & 1);
             int clusterBase = ThreadHandle.ComputeClusterBase(map[c], stripeMask, localMask, cpuShift);
             if ((c & 1) == 0)
             {
@@ -309,17 +310,274 @@ public sealed class LocalityAndSessionTests
             nonPow2[c] = new ThreadHandle.CpuDescriptor(c, c / 24, c / 24, c / 12, c / 2, c / 2);
         }
 
-        (ushort[] map48, int count48, int clusters48) = ThreadHandle.BuildTopologyTable(nonPow2);
+        (ushort[] map48, byte[] clustersMap48, int count48, int clusters48) = ThreadHandle.BuildTopologyTableWithClusters(nonPow2);
         await Assert.That(count48).IsEqualTo(48);
-        await Assert.That(clusters48).IsEqualTo(24);
+        await Assert.That(clusters48).IsEqualTo(4);
+        await Assert.That((int)clustersMap48[0]).IsEqualTo(0);
+        await Assert.That((int)clustersMap48[11]).IsEqualTo(0);
+        await Assert.That((int)clustersMap48[12]).IsEqualTo(1);
+        await Assert.That((int)clustersMap48[36]).IsEqualTo(3);
         int maxBase48 = ThreadHandle.ComputeClusterBase(map48[47], 255, 3, 2);
         await Assert.That(maxBase48).IsEqualTo(47 * 4);
+
+        var singleSharedL3WithMultipleL2s = new ThreadHandle.CpuDescriptor[8];
+        for (int c = 0; c < 8; c++)
+        {
+            singleSharedL3WithMultipleL2s[c] = new ThreadHandle.CpuDescriptor(
+                CpuId: c,
+                NumaNode: 0,
+                SocketId: 0,
+                L3ClusterId: 0,
+                L2ClusterId: c >> 1,
+                CoreId: c >> 1);
+        }
+
+        (_, byte[] singleL3Clusters, int singleL3Count, int singleL3ClusterCount) =
+            ThreadHandle.BuildTopologyTableWithClusters(singleSharedL3WithMultipleL2s);
+        await Assert.That(singleL3Count).IsEqualTo(8);
+        await Assert.That(singleL3ClusterCount).IsEqualTo(1);
+        for (int c = 0; c < 8; c++)
+        {
+            await Assert.That((int)singleL3Clusters[c]).IsEqualTo(0);
+        }
+
+        int config4Clusters64 = ThreadHandle.PackLocalityConfig(stripeCount: 64, clusterCount: 4, logicalCpuCount: 32);
+        for (int cl = 0; cl < 4; cl++)
+        {
+            int resolvedBase = ThreadHandle.ResolveLocalBase(topoRank: cl << 7, clusterIndex: cl, mask: 63, config4Clusters64, out int resolvedMask);
+            await Assert.That(resolvedMask).IsEqualTo(15);
+            await Assert.That(resolvedBase).IsEqualTo(cl * 16);
+        }
 
         await Assert.That(ThreadHandle.TopologicalLogicalCpuCount).IsGreaterThanOrEqualTo(1);
         await Assert.That(ThreadHandle.TopologicalClusterCount).IsGreaterThanOrEqualTo(1);
         await Assert.That(ThreadHandle.MapProcessorToTopologicalRank(0)).IsGreaterThanOrEqualTo(0);
         await Assert.That(ThreadHandle.MapProcessorToTopologicalRank(-5)).IsGreaterThanOrEqualTo(0);
         await Assert.That(ThreadHandle.MapProcessorToTopologicalRank(99999)).IsLessThan(ThreadHandle.TopologicalLogicalCpuCount << 4);
+    }
+
+    [Test]
+    public async Task TargetedHotClusterLocality_DiscoversAndDrainsCrossClusterPrioritySkewPromptly()
+    {
+        const int stripeCount = 64;
+        const int mask = stripeCount - 1;
+        const int localMask = 15;
+        var stripePriorities = new int[stripeCount];
+        for (int s = 0; s < 16; s++)
+        {
+            stripePriorities[s] = 10 + s;
+        }
+
+        for (int s = 16; s < stripeCount; s++)
+        {
+            stripePriorities[s] = 10_000 + (s & 15);
+        }
+
+        ulong seed = 0x1234_5678_9ABC_DEF1UL;
+        int hotClusterBase = -1;
+        int stealBudget = 0;
+        const int consumerLocalBase = 32;
+        int remoteWins = 0;
+
+        for (int op = 0; op < 128; op++)
+        {
+            ThreadHandle.SampleTargetedLocalityPair(
+                ref seed,
+                op,
+                consumerLocalBase,
+                mask,
+                localMask,
+                ref hotClusterBase,
+                ref stealBudget,
+                out int i,
+                out int j,
+                out bool probedRemote);
+            int chosen = stripePriorities[i] <= stripePriorities[j] ? i : j;
+            ThreadHandle.ObserveTargetedLocalityOutcome(
+                chosen,
+                j,
+                consumerLocalBase,
+                mask,
+                localMask,
+                probedRemote,
+                ref hotClusterBase,
+                ref stealBudget);
+            if (chosen < 16)
+            {
+                remoteWins++;
+                stripePriorities[chosen] += 20;
+            }
+        }
+
+        await Assert.That(remoteWins).IsGreaterThan(40);
+        await Assert.That(hotClusterBase).IsEqualTo(0);
+        await Assert.That(stealBudget).IsGreaterThan(0);
+
+        for (int s = 0; s < 16; s++)
+        {
+            stripePriorities[s] = 50_000 + s;
+        }
+
+        for (int op = 128; op < 160; op++)
+        {
+            ThreadHandle.SampleTargetedLocalityPair(
+                ref seed,
+                op,
+                consumerLocalBase,
+                mask,
+                localMask,
+                ref hotClusterBase,
+                ref stealBudget,
+                out int i,
+                out int j,
+                out bool probedRemote);
+            int chosen = stripePriorities[i] <= stripePriorities[j] ? i : j;
+            ThreadHandle.ObserveTargetedLocalityOutcome(
+                chosen,
+                j,
+                consumerLocalBase,
+                mask,
+                localMask,
+                probedRemote,
+                ref hotClusterBase,
+                ref stealBudget);
+        }
+
+        await Assert.That(stealBudget).IsEqualTo(0);
+        await Assert.That(hotClusterBase).IsEqualTo(-1);
+    }
+
+    [Test]
+    public async Task SplitIndirectStorage_HasZeroManagedPayloadReferencesInStripeEngineAndSupportsBatchRollbackAndClear()
+    {
+        await Assert.That(System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<(int Element, long Priority)>()).IsFalse();
+        await Assert.That(System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<SubQueueBuffer<int, long>>()).IsFalse();
+
+        var q = ConcurrentPriorityQueue<object, int>.Create(new()
+        {
+            StripeCount = 4,
+            BufferCapacity = 8,
+            Capacity = 512,
+        });
+        await Assert.That(q.UsesIndirectPayload).IsTrue();
+
+        WeakReference[] clearRefs = EnqueueBatchAcrossMultipleChunksAndClear(q);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        for (int i = 0; i < clearRefs.Length; i++)
+        {
+            await Assert.That(clearRefs[i].IsAlive).IsFalse();
+        }
+
+        var items = new (string Element, int Priority)[200];
+        for (int i = 0; i < items.Length; i++)
+        {
+            items[i] = ($"item-{i}", 200 - i);
+        }
+
+        var strQueue = ConcurrentPriorityQueue<string, int>.Create(new()
+        {
+            StripeCount = 8,
+            BufferCapacity = 8,
+        });
+        strQueue.EnqueueRange(items);
+        await Assert.That(strQueue.Count).IsEqualTo(200);
+
+        var popped = new (string Element, int Priority)[200];
+        int totalPopped = 0;
+        while (totalPopped < items.Length)
+        {
+            int got = strQueue.TryDequeueRange(popped.AsSpan(totalPopped, Math.Min(24, items.Length - totalPopped)));
+            await Assert.That(got).IsGreaterThan(0);
+            totalPopped += got;
+        }
+
+        await Assert.That(strQueue.IsEmpty).IsTrue();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < popped.Length; i++)
+        {
+            await Assert.That(seen.Add(popped[i].Element)).IsTrue();
+        }
+
+        bool failComparison = false;
+        var throwingIndirect = ConcurrentPriorityQueue<string, int>.Create(new()
+        {
+            StripeCount = 1,
+            BufferCapacity = 0,
+            Capacity = 16,
+            Comparer = Comparer<int>.Create((a, b) =>
+            {
+                if (failComparison)
+                {
+                    throw new InvalidOperationException("comparer boom");
+                }
+
+                return a.CompareTo(b);
+            }),
+        });
+
+        throwingIndirect.EnqueueRange([("a", 10), ("b", 20), ("c", 30), ("d", 40)]);
+        await Assert.That(throwingIndirect.Count).IsEqualTo(4);
+
+        failComparison = true;
+        await Assert.That(() => throwingIndirect.EnqueueRange([("e", 5), ("f", 6)])).Throws<InvalidOperationException>();
+        await Assert.That(throwingIndirect.Count).IsEqualTo(4);
+        await Assert.That(throwingIndirect.DebugBoundedCountForTest).IsEqualTo(4);
+
+        int compareCalls = 0;
+        var throwingBatchPop = ConcurrentPriorityQueue<string, int>.Create(new()
+        {
+            StripeCount = 1,
+            BufferCapacity = 0,
+            Comparer = Comparer<int>.Create((a, b) =>
+            {
+                if (++compareCalls > 12)
+                {
+                    throw new InvalidOperationException("pop boom");
+                }
+
+                return a.CompareTo(b);
+            }),
+        });
+
+        for (int i = 0; i < 6; i++)
+        {
+            throwingBatchPop.Enqueue($"p-{i}", i);
+        }
+
+        var partialDest = new (string Element, int Priority)[6];
+        InvalidOperationException? caught = null;
+        try
+        {
+            throwingBatchPop.TryDequeueRange(partialDest);
+        }
+        catch (InvalidOperationException ex)
+        {
+            caught = ex;
+        }
+
+        await Assert.That(caught).IsNotNull();
+        int prefixCount = (int)caught!.Data["Bifrost.DequeuedCount"]!;
+        await Assert.That(prefixCount).IsGreaterThan(0);
+        await Assert.That(prefixCount + throwingBatchPop.Count).IsEqualTo(6);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference[] EnqueueBatchAcrossMultipleChunksAndClear(ConcurrentPriorityQueue<object, int> q)
+    {
+        var batch = new (object Element, int Priority)[160];
+        var refs = new WeakReference[160];
+        for (int i = 0; i < batch.Length; i++)
+        {
+            var obj = new object();
+            refs[i] = new WeakReference(obj);
+            batch[i] = (obj, i);
+        }
+
+        q.EnqueueRange(batch);
+        q.Clear();
+        return refs;
     }
 
     [Test]

@@ -10,7 +10,7 @@ namespace Bifrost.Concurrency;
 public enum PriorityQueueLocalityMode
 {
     /// <summary>
-    /// Automatically enables cluster-local routing when producers span two or more hardware cache
+    /// Automatically enables cluster-local routing when producers span two or more hardware LLC/NUMA
     /// clusters and disperses uniformly for single-cluster fan-out.
     /// </summary>
     Auto = 0,
@@ -62,10 +62,12 @@ public sealed class ConcurrentPriorityQueueOptions<TPriority>
     public int? StripeCount { get; init; }
 
     /// <summary>
-    /// Gets the number of consecutive operations reusing a sampled selection, from <c>1</c> through <c>8</c>.
-    /// Defaults to <c>1</c>.
+    /// Gets an explicit number of consecutive operations reusing a sampled selection, from <c>1</c>
+    /// through <c>8</c>. When <see langword="null"/> (the default), stickiness stays at <c>1</c> under
+    /// normal operation and temporarily adapts (<c>1 → 2 → 4</c>) under sustained contention once the
+    /// active stripe horizon reaches its ceiling, decaying back to <c>1</c> when contention subsides.
     /// </summary>
-    public int Stickiness { get; init; } = 1;
+    public int? Stickiness { get; init; }
 
     /// <summary>
     /// Gets the per-stripe insertion/deletion buffer capacity, from <c>0</c> (disabled) through <c>16</c>.
