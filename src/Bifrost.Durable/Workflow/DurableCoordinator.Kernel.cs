@@ -33,6 +33,10 @@ internal enum KernelWaitKind : short
 
 public sealed partial class DurableCoordinator
 {
+    /// <summary>An explicit shared scope can host a follow-up workflow after its predecessor succeeds.</summary>
+    private static bool HasSharedScope(DurableWorkflowStartGrant grant, string deliveryKey) =>
+        grant.Scope is not null && grant.Scope != deliveryKey;
+
     internal async Task<WorkflowStartResult?> TryStartProducerOnKernelAsync(
         EmbeddedWorkflowKernelService kernelService,
         RemoteJobPrincipal principal,
@@ -58,7 +62,7 @@ public sealed partial class DurableCoordinator
         }
 
         if (grant.Generation > 1 ||
-            (existingTransaction is not null && grant.Scope is not null && grant.Scope != deliveryKey && !transactions.RecoveryEnabled))
+            (existingTransaction is not null && HasSharedScope(grant, deliveryKey) && !transactions.RecoveryEnabled))
         {
             var deliveryId = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
             if (existingTransaction is not null)
@@ -709,7 +713,7 @@ public sealed partial class DurableCoordinator
                 key.Version,
                 run.Generation,
                 cancellationToken,
-                followUpActivation: grant.Scope is not null && grant.Scope != deliveryKey ? currentActivation.Manifest.Identity : null);
+                followUpActivation: HasSharedScope(grant, deliveryKey) ? currentActivation.Manifest.Identity : null);
             if (insertedNow is not { } now)
             {
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -1038,9 +1042,7 @@ public sealed partial class DurableCoordinator
                 true);
         }
 
-        // An explicit shared scope can have a follow-up workflow. Admission checks the
-        // predecessor and the generation under the scope lock before inserting it.
-        if ((grant.Scope is null || grant.Scope == deliveryKey) && await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+        if (!HasSharedScope(grant, deliveryKey) && await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
             transactions.DataSource,
             connection,
             transaction,

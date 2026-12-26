@@ -274,11 +274,11 @@ public sealed partial class WorkflowCoordinatorTests
                 await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
                     host.Database, conn, tx, serviceSchema, run.Tenant, run.Scope, workflow, 1, run.Generation, ct, activation);
 
-            await Assert.That(await JoinAsync(schema, "follow-up", null)).IsNull();
-            await Assert.That(await JoinAsync(schema, "follow-up", "other-activation")).IsNull();
+            await Assert.That(await JoinAsync(host.Documents.SchemaName, "follow-up", null)).IsNull();
+            await Assert.That(await JoinAsync(host.Documents.SchemaName, "follow-up", "other-activation")).IsNull();
             await Assert.That(await JoinAsync("other_service", "follow-up", pin)).IsNull();
-            await Assert.That(await JoinAsync(schema, run.Workflow.Name, pin)).IsNull();
-            await Assert.That(await JoinAsync(schema, "follow-up", pin)).IsNotNull();
+            await Assert.That(await JoinAsync(host.Documents.SchemaName, run.Workflow.Name, pin)).IsNull();
+            await Assert.That(await JoinAsync(host.Documents.SchemaName, "follow-up", pin)).IsNotNull();
         }
         finally
         {

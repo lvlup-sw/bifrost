@@ -79,6 +79,8 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <summary>
     /// Atomically advances a workflow scope to <paramref name="generation"/>, superseding any prior-generation kernel
     /// runs, open slots, queued rows, and allocator intents while preserving superseded delivery receipts and checkpoints.
+    /// While the upsert holds the generation lock, an explicitly scoped producer may follow a completed workflow
+    /// of the same service and pinned activation without advancing the generation.
     /// </summary>
     internal static async Task<DateTimeOffset?> TryAdvanceGenerationAsync(
         NpgsqlDataSource dataSource,
@@ -119,8 +121,6 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return null;
             }
 
-            // The upsert locked the existing generation. Only an explicitly scoped producer
-            // can follow a completed workflow of the same service and pinned activation.
             await using var join = new NpgsqlCommand(
                 """
                 SELECT clock_timestamp()

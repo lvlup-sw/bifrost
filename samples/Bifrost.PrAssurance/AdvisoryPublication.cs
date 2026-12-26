@@ -69,7 +69,6 @@ internal sealed class AdvisoryPublisher(
             return PublicationDisposition.MissingEvidence;
         }
 
-        // A superseded run only retains an anchor if it already authorized a publication.
         if (await effects.ReadPublicationAnchorAsync(saved.Run, cancellationToken) is not { } anchor)
         {
             return await states.IsCurrentAsync(review, cancellationToken)
