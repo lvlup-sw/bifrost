@@ -1396,7 +1396,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     [NotInParallel]
     [KernelRetryBenchmarkRequested]
-    public async Task KernelRetryPairedAbbaBenchmark()
+    public async Task KernelRetryThroughputBenchmark()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var ct = timeout.Token;
@@ -1408,19 +1408,17 @@ public sealed partial class WorkflowCoordinatorTests
         const int producers = 16;
         const int slots = 128;
         int[] failureRatesPercent = [0, 5, 25];
-        bool[] abbaArms = [false, true, true, false];
+        const int repetitions = 4;
 
-        var cells = new List<KernelRetryBenchCellResult>(failureRatesPercent.Length * abbaArms.Length);
+        var cells = new List<KernelRetryBenchCellResult>(failureRatesPercent.Length * repetitions);
         foreach (int failPct in failureRatesPercent)
         {
-            for (int cellIdx = 0; cellIdx < abbaArms.Length; cellIdx++)
+            for (int cellIdx = 0; cellIdx < repetitions; cellIdx++)
             {
-                bool useKernel = abbaArms[cellIdx];
                 var cellResult = await RunSingleRetryBenchCellAsync(
                     adminConn,
                     failPct,
                     cellIdx,
-                    useKernel,
                     warmupRuns,
                     runsPerCell,
                     producers,
@@ -1439,7 +1437,6 @@ public sealed partial class WorkflowCoordinatorTests
         string adminConn,
         int failureRatePercent,
         int cellIndex,
-        bool useWorkflowKernel,
         int warmupRuns,
         int measuredRuns,
         int producerCount,
@@ -1592,12 +1589,11 @@ public sealed partial class WorkflowCoordinatorTests
                 topLevelStatements = (long)(await stmtCmd.ExecuteScalarAsync(ct))!;
             }
 
-            int martenRunDocs = 0;
-            int martenVisitDocs = 0;
+            int visitCount;
             var docStore = host.Services.GetRequiredService<VisitAndResultStore>();
             await using (var query = docStore.QuerySession())
             {
-                martenVisitDocs = await query.Query<WorkflowVisitDocument>().CountAsync(ct);
+                visitCount = await query.Query<WorkflowVisitDocument>().CountAsync(ct);
             }
 
             long kernelRunRows = 0;
@@ -1624,10 +1620,11 @@ public sealed partial class WorkflowCoordinatorTests
             NpgsqlConnection.ClearPool(observerConn);
 
             int totalRunsInDb = warmupRuns + measuredRuns;
+            await Assert.That(kernelRunRows).IsEqualTo((long)totalRunsInDb);
             return new KernelRetryBenchCellResult(
                 failureRatePercent,
                 cellIndex,
-                useWorkflowKernel,
+                UseWorkflowKernel: true,
                 measuredRuns,
                 elapsedSeconds,
                 measuredRuns / elapsedSeconds,
@@ -1635,9 +1632,9 @@ public sealed partial class WorkflowCoordinatorTests
                 (double)topLevelStatements / measuredRuns,
                 walBytes,
                 (double)walBytes / measuredRuns,
-                Math.Max(0, martenRunDocs),
-                Math.Max(0, martenVisitDocs),
-                Math.Max(0, kernelRunRows - warmupRuns),
+                MeasuredMartenRunDocs: 0,
+                TotalMartenVisitDocs: visitCount,
+                kernelRunRows - warmupRuns,
                 Math.Max(0, kernelCheckpointRows - (warmupRuns * 3)),
                 Math.Max(0, allocatorIntentRows),
                 totalRunsInDb);
@@ -1714,7 +1711,7 @@ public sealed partial class WorkflowCoordinatorTests
         int TotalDbRuns);
 
     internal sealed class KernelRetryBenchmarkRequestedAttribute()
-        : SkipAttribute("Set BIFROST_KERNEL_RETRY_BENCH_JSON to run the paired PostgreSQL 16 ABBA kernel retry benchmark.")
+        : SkipAttribute("Set BIFROST_KERNEL_RETRY_BENCH_JSON to run the PostgreSQL 16 kernel retry benchmark.")
     {
         public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
             Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BIFROST_KERNEL_RETRY_BENCH_JSON")));
