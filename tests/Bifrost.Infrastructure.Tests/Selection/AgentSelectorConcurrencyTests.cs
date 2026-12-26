@@ -186,20 +186,20 @@ public sealed class AgentSelectorConcurrencyTests
 
         long completedIterations = 0;
         long invalidSamples = 0;
-        var sw = Stopwatch.StartNew();
-        using var gate = new ManualResetEventSlim(false);
-        using var cts = new CancellationTokenSource(StressTimeout);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+        var token = cts.Token;
 
         var workers = new Task[concurrency];
         for (var w = 0; w < concurrency; w++)
         {
             workers[w] = Task.Run(async () =>
             {
-                gate.Wait(cts.Token);
+                await gate.Task.WaitAsync(token);
                 for (var i = 0; i < iterationsPerWorker; i++)
                 {
-                    cts.Token.ThrowIfCancellationRequested();
-                    var selection = await selector.SelectAgentAsync(context, cts.Token);
+                    token.ThrowIfCancellationRequested();
+                    var selection = await selector.SelectAgentAsync(context, token);
                     if (!selection.IsSuccess
                         || !double.IsFinite(selection.Value.SampledTheta)
                         || selection.Value.SampledTheta < 0.0
@@ -213,10 +213,13 @@ public sealed class AgentSelectorConcurrencyTests
             });
         }
 
-        gate.Set();
         var allTask = Task.WhenAll(workers);
-        var finished = await Task.WhenAny(allTask, Task.Delay(StressTimeout));
+        var timeout = TestTiming.Deadline(StressTimeout);
+        var sw = Stopwatch.StartNew();
+        gate.SetResult();
+        var finished = await Task.WhenAny(allTask, Task.Delay(timeout, token));
         sw.Stop();
+        await cts.CancelAsync();
 
         var expectedTotal = (long)concurrency * iterationsPerWorker;
         var observed = Interlocked.Read(ref completedIterations);

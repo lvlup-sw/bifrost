@@ -6,6 +6,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/TestTiming.cs" Link="TestTiming.cs" />
+    <Using Include="Bifrost.Tests.Shared" />
     <PackageReference Include="MemoryPack" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
