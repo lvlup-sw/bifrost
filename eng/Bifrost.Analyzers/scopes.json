@@ -200,6 +200,9 @@
               "bifrost_diagnostics.task_log",
               "bifrost_producer.delivery",
               "bifrost_schedule.occurrence",
+              "bifrost_server.workflow_arm_outcome",
+              "bifrost_server.workflow_attempt_event",
+              "bifrost_server.workflow_checkpoint",
               "bifrost_server.workflow_child_link",
               "bifrost_server.workflow_join_barrier",
               "bifrost_server.workflow_run"
