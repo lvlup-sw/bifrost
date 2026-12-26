@@ -428,9 +428,10 @@ public sealed partial class WorkflowCoordinatorTests
                 useWorkflowKernel: useWorkflowKernel);
 
             using var sampling = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            string leasedQuery = useWorkflowKernel
-                ? "SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL) + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE pool = $1)"
-                : "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL";
+            const string leasedQuery = """
+                SELECT (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL AND lease_id IS NOT NULL)
+                     + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE pool = $1)
+                """;
             var sampler = Task.Run(async () =>
             {
                 await using var connection = new NpgsqlConnection(baseConn);
@@ -486,8 +487,6 @@ public sealed partial class WorkflowCoordinatorTests
 
                 await Task.Delay(100, ct);
             }
-
-            _ = useWorkflowKernel;
 
             long openIntents = (long)(await host.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1 AND outcome_kind IS NULL", host.PhysicalPool))!;

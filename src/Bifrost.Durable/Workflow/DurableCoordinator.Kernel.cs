@@ -323,6 +323,10 @@ public sealed partial class DurableCoordinator
         }
     }
 
+    /// <remarks>
+    /// Commit a protected ingress receipt with its run. A rejected generation advance must roll back
+    /// retirement of the old run. A replay at the queue limit still returns the original intent.
+    /// </remarks>
     internal async Task<(bool Handled, DispatchIntent? FirstIntent)> TryStartCoordinatorOnKernelAsync(
         EmbeddedWorkflowKernelService kernelService,
         Guid runDocumentId,
@@ -478,8 +482,6 @@ public sealed partial class DurableCoordinator
             execution.Table.Nodes.TryGetValue(immediateCoordEnd, out var immediateCoordEndDef) &&
             immediateCoordEndDef.Emit is not null;
 
-        // A protected start must commit its ingress receipt with the run. A generation
-        // advance must also roll back retirement of the preceding run on any refusal.
         if (run.Generation > 1 || transactions.RecoveryEnabled || (ingressActor is not null && transactions.Observer is not null))
         {
             string serviceSchema = transactions.DocumentStore.Options.DatabaseSchemaName;
@@ -576,8 +578,6 @@ public sealed partial class DurableCoordinator
         }
         catch (WorkflowKernel.QueueFullException)
         {
-            // The allocator can refuse the reservation before it reaches the existing
-            // run. A replay must return its original intent even at the watermark.
             await using var conn = await transactions.DataSource.OpenConnectionAsync(cancellationToken);
             await using var tx = await conn.BeginTransactionAsync(cancellationToken);
             var (found, previous) = await this.TryResolveExistingKernelCoordinatorStartAsync(

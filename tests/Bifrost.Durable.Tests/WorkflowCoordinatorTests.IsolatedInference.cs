@@ -115,8 +115,6 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        // A released carrier records a successful handoff. The workflow owns
-        // the business result, including a referral to review.
         var outcome = (await fixture.FindOutcomeAsync(run.Tenant, workId, 1))!;
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
         var saved = (await fixture.ReadRunAsync(run))!;

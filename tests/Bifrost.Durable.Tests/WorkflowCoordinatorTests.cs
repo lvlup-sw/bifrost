@@ -673,8 +673,6 @@ public sealed partial class WorkflowCoordinatorTests
                         configureDocuments);
                     if (dispatcherOnly)
                     {
-                        // Exercise individual workload permits without also issuing multi-scope
-                        // kernel batches, which require installation-wide reconciliation.
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Dispatcher)));
                         DurableSchemaPreflight.Register(options.Services, "workflow");
                     }

@@ -54,8 +54,9 @@ public sealed partial class WorkflowCoordinatorTests
             });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var first = await StartSupervisedAsync(fixture, token: ct);
-        var run = (await fixture.ReadVisitAsync(first.Address.InvocationId))!.Visit.Intent.Run;
+        var run = fixture.NewRun();
+        var started = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var first = await ClaimSupervisedAsync(fixture, started, ct);
         var original = (await supervisor.AdvanceAsync(first, ct)).LaunchId!.Value;
         var key = runner.EffectIdFor(original);
         await receiver.SendAsync(key, ct);
@@ -73,9 +74,7 @@ public sealed partial class WorkflowCoordinatorTests
             var current = (await fixture.ReadRunAsync(run))?.CurrentInvocation;
             return current != first.Address.InvocationId ? current : null;
         }, ct);
-        var work = await fixture.WaitForAsync("next backup grant", async () =>
-            (await fixture.ReadVisitAsync(second))?.Visit.WorkId, ct);
-        var next = (await supervisor.ClaimAsync((await fixture.ReadVisitAsync(second))!.Visit.Intent.Address, work, ct))!;
+        var next = await ClaimSupervisedAddressAsync(fixture, first.Address with { InvocationId = second }, ct);
         var launch = (await supervisor.AdvanceAsync(next, ct)).LaunchId!.Value;
         await Assert.That(runner.EffectIdFor(launch)).IsNotEqualTo(key);
         runner.Succeed(original, 27);
@@ -84,7 +83,7 @@ public sealed partial class WorkflowCoordinatorTests
         var late = await fixture.Writer.CompleteAsync(first.Address, first.WorkId, first.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(99)));
         await Assert.That(late.Status == OutcomeStatus.Applied).IsFalse();
-        await Assert.That(await fixture.FindOutcomeAsync(next.Address.Tenant, work, 1)).IsNull();
+        await Assert.That(await fixture.FindOutcomeAsync(next.Address.Tenant, next.WorkId, 1)).IsNull();
         await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(next, launch, ct)).IsTrue();
         await Assert.That(await receiver.CountAsync(ct)).IsEqualTo(1L);
         await Assert.That(receiver.Requests.Length).IsEqualTo(3);

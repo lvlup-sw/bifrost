@@ -131,7 +131,6 @@ public sealed partial class WorkflowCoordinatorTests
     {
         string pool = "shared-" + Guid.NewGuid().ToString("N");
         var limits = new WorkflowPendingLimits { Pool = 6, PerTenant = 4 };
-        // Both hosts use allocator carriers for this shared pool.
         var policy = new AllocationLimits { Pool = 1, PerTenant = 1 };
         await using var batch = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 2 }, physicalPool: pool, allocationLimits: policy);
         await using var interactive = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 4 }, physicalPool: pool, allocationLimits: policy);

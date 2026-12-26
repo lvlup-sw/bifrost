@@ -167,9 +167,11 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await StartPollingFixtureAsync(configured);
 
-        var batch = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        var visits = await fixture.Dispatcher.GrantBatchAndClaimVisitsAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        await Assert.That(visits is not null).IsEqualTo(available);
 
-        await Assert.That(batch is not null).IsEqualTo(available);
+        var kernelClaims = await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default);
+        await Assert.That(kernelClaims).IsNull().Because("a supervised kernel pool grants each carrier separately");
     }
 
     [Test]

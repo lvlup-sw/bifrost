@@ -19,6 +19,7 @@ internal abstract partial class WorkflowKernel
     /// row and then the run row before this call, in the one lock order of the kernel, and the new generation refuses
     /// the late hand-off of the step. The intent, queue and slot rows that this call changes belong to that run, so a
     /// kernel write that needs them waits for the run row first and cannot hold one of them here.
+    /// The first fast-lease result is read from the intent. All other retired leases need an outcome row.
     /// </remarks>
     internal static async Task SupersedeOpenAllocatorWorkAsync(
         NpgsqlTransaction tx,
@@ -55,8 +56,6 @@ internal abstract partial class WorkflowKernel
             await delPendingCmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        // read_work_outcomes reads a first fast-lease result directly from the intent.
-        // Every other retired lease needs a durable outcome row in this transaction.
         await using (var supersedeCmd = new NpgsqlCommand(
             """
             WITH retired AS (

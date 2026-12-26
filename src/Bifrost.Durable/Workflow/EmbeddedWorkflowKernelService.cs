@@ -349,6 +349,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    /// <remarks>A polling supervisor without a local executor owns every pool, as in SupervisorPollingService.</remarks>
     private async Task InitializeKernelAsync(CancellationToken cancellationToken)
     {
         if ((this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
@@ -367,8 +368,6 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         var explicitOptions = rootServices.GetService<StepExecutionOptions>();
         var pollingPolicy = rootServices.GetService<SupervisorPollingPolicy>();
         bool manualSupervision = explicitOptions is null && pollingPolicy is null && rootServices.GetService<ManualSupervisionMarker>() is not null;
-        // A hosted dispatcher with an isolated launcher and no local executor polls
-        // every pool. Match SupervisorPollingService so no run waits on a missing lane.
         bool supervisorOnly = manualSupervision || (pollingPolicy is not null && resolvedExecutor is null);
 
         var customLaunchers = rootServices.GetService<IsolatedWorkerLaunchers>();

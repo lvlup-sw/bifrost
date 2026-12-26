@@ -468,7 +468,7 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
         var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(100), MaxOwned = 1, ScanBatch = 8 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            polling: polling, recovery: session, recoveryCatalog: artifactCatalog, recoveryArtifacts: authority);
+            terminalFirst: true, polling: polling, recovery: session, recoveryCatalog: artifactCatalog, recoveryArtifacts: authority);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var launch = await fixture.WaitForAsync("protected automatic launch", () => Task.FromResult(runner.LaunchFor(intent.Address)));
@@ -493,7 +493,6 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.WaitForAsync("protected workflow settlement", async () =>
             (await fixture.ReadRunAsync(intent.Run))?.TerminalOutcome is not null ? launch : null);
 
-        // A carrier completes when it hands the step back. The run records the artifact decision.
         var outcome = await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1);
         await Assert.That(outcome?.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
         var settled = (await fixture.ReadRunAsync(intent.Run))!;
@@ -695,12 +694,11 @@ public sealed partial class WorkflowCoordinatorTests
     private static SupervisorLimits NewSupervisorLimits() =>
         new SupervisorLimits { Budget = "test-" + Guid.NewGuid().ToString("N"), CpuSlots = 1, ProviderPermits = 2, SpendLimit = 6, LaunchSpend = 3, WaitSlots = 1, ExternalWait = TimeSpan.FromSeconds(15), HeartbeatLease = TimeSpan.FromMinutes(1), ExecutionTimeout = TimeSpan.FromMinutes(1) };
 
+    /// <summary>Stage a single visit to inspect the launch receipt independently of kernel carrier reuse.</summary>
     private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture, string tenant = "tenant-test", CancellationToken token = default, int state = 2)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-        // Measure the launch and its own allocation receipt. A kernel run may retire or reuse
-        // a carrier independently of the business outcome of the step that ran on it.
         var intent = await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(state), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)),
             timeout.Token, actor: "producer");
         var admitted = await fixture.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: timeout.Token);
@@ -708,19 +706,22 @@ public sealed partial class WorkflowCoordinatorTests
         return (await fixture.Supervisor.ClaimAsync(intent.Address, admitted.Receipt!.WorkId, timeout.Token))!;
     }
 
-    private static async Task<SupervisedClaim> ClaimSupervisedAsync(Fixture fixture, DispatchIntent intent, CancellationToken token = default)
+    private static Task<SupervisedClaim> ClaimSupervisedAsync(Fixture fixture, DispatchIntent intent, CancellationToken token = default) =>
+        ClaimSupervisedAddressAsync(fixture, intent.Address, token);
+
+    private static async Task<SupervisedClaim> ClaimSupervisedAddressAsync(Fixture fixture, DispatchAddress address, CancellationToken token = default)
     {
         var roles = fixture.Services.GetServices<Bifrost.Services.Compilation.HostActivationCheck>().ToArray();
         var limits = fixture.Services.GetRequiredService<SupervisorLimits>();
         var claim = await fixture.Dispatcher.GrantAndClaimAsync(fixture.PhysicalPool, roles, limits.HeartbeatLease, token);
         if (claim is not null)
         {
-            await Assert.That(claim.Address).IsEqualTo(intent.Address);
+            await Assert.That(claim.Address).IsEqualTo(address);
             return claim;
         }
 
-        var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, token);
-        return (await fixture.Supervisor.ClaimAsync(intent.Address, work, token))!;
+        var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(address.InvocationId))?.Visit.WorkId, token);
+        return (await fixture.Supervisor.ClaimAsync(address, work, token))!;
     }
 
     private sealed partial class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore

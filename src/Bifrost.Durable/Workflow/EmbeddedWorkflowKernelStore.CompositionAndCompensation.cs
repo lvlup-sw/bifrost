@@ -68,6 +68,10 @@ internal static partial class EmbeddedWorkflowKernelStore
         return true;
     }
 
+    /// <remarks>
+    /// The insert needs a result set even on conflict. Otherwise Npgsql can advance to the independent
+    /// recovery fence receipt before the fence reads its own result.
+    /// </remarks>
     internal static async Task EnsureKernelActivationRecordedAsync(
         NpgsqlDataSource? dataSource,
         NpgsqlConnection conn,
@@ -87,8 +91,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
-        // Npgsql skips a result set for a bare INSERT. Return a row shape even on
-        // conflict so the independent fence reads its own receipt as the next result.
         await using var cmd = new NpgsqlCommand(
             """
             INSERT INTO bifrost_server.workflow_activation

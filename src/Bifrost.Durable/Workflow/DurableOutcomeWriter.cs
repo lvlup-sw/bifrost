@@ -226,8 +226,6 @@ public sealed partial class DurableOutcomeWriter(
         async Task<OutcomeResult> CommitAsync(
             WorkflowTransactionContext context, long generation, AllocationOutcome staged, CancellationToken ct)
         {
-            // Verification can reject the result, including after a rollback to the effect
-            // savepoint. Leave the claim intact for the supervisor's review transition.
             if (staged.Kind != AllocationOutcomeKind.Succeeded)
             {
                 return new(OutcomeStatus.Conflict);
