@@ -842,6 +842,38 @@ static void MeasureDomainPriorityPair()
     Console.WriteLine($"sota,DomainPriority24_Pop100000_C16,ns,{samples[samples.Length / 2]:F3},{bytesPerPair}");
 }
 
+static ConcurrentPriorityQueue<T, P> CreateBenchQueue<T, P>(
+    int buffer = 0,
+    int stickiness = 1,
+    int capacity = -1,
+    int? stripes = null,
+    bool locality = false)
+{
+#if SUPPORTS_REDESIGNED_OPTIONS
+    return ConcurrentPriorityQueue<T, P>.Create(new()
+    {
+        Capacity = capacity > 0 ? capacity : null,
+        Stickiness = stickiness,
+        BufferCapacity = buffer,
+        StripeCount = stripes,
+        LocalityMode = locality ? PriorityQueueLocalityMode.Enabled : PriorityQueueLocalityMode.Disabled,
+    });
+#elif SUPPORTS_CREATE_OPTIONS
+    return ConcurrentPriorityQueue<T, P>.Create(new()
+    {
+        Capacity = capacity,
+        Stickiness = stickiness,
+        BufferCapacity = buffer,
+        SubQueueCount = stripes,
+#if SUPPORTS_LOCALITY_BIAS
+        LocalityBias = locality,
+#endif
+    });
+#else
+    return new ConcurrentPriorityQueue<T, P>(boundedCapacity: capacity, stickiness: stickiness, bufferCapacity: buffer);
+#endif
+}
+
 delegate long LoopStep(ref ulong rngState);
 
 public readonly record struct Rank16(long VirtualTime, long Sequence) : IComparable<Rank16>
@@ -877,38 +909,6 @@ public readonly record struct WorkPayload64(long A, long B, long C, long D, long
 
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct RefWorkItem64(string Id, string Pool, object Grant, long Shard, long Epoch, long Lease, long Attempt, long Flags);
-
-static ConcurrentPriorityQueue<T, P> CreateBenchQueue<T, P>(
-    int buffer = 0,
-    int stickiness = 1,
-    int capacity = -1,
-    int? stripes = null,
-    bool locality = false)
-{
-#if SUPPORTS_REDESIGNED_OPTIONS
-    return ConcurrentPriorityQueue<T, P>.Create(new()
-    {
-        Capacity = capacity,
-        Stickiness = stickiness,
-        BufferCapacity = buffer,
-        StripeCount = stripes,
-        LocalityMode = locality ? PriorityQueueLocalityMode.Enabled : PriorityQueueLocalityMode.Disabled,
-    });
-#elif SUPPORTS_CREATE_OPTIONS
-    return ConcurrentPriorityQueue<T, P>.Create(new()
-    {
-        Capacity = capacity,
-        Stickiness = stickiness,
-        BufferCapacity = buffer,
-        SubQueueCount = stripes,
-#if SUPPORTS_LOCALITY_BIAS
-        LocalityBias = locality,
-#endif
-    });
-#else
-    return new ConcurrentPriorityQueue<T, P>(boundedCapacity: capacity, stickiness: stickiness, bufferCapacity: buffer);
-#endif
-}
 """
 
 COMPAT_JUNE = """

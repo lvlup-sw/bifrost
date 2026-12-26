@@ -2206,7 +2206,6 @@ internal sealed partial class LocalPool
         private const int PageShift = 8;
         private const int PageSize = 1 << PageShift;
         private const int PageMask = PageSize - 1;
-        private const int ProbeLimit = 32;
 
         private readonly Lock growthGate = new();
         private readonly AllocatorShard[] shards;
@@ -2248,10 +2247,11 @@ internal sealed partial class LocalPool
                 int ownedCount = shard.OwnedCount;
                 int pageCursor = shard.PageCursor;
                 int slotCursor = shard.SlotCursor;
-                for (int probed = 0; probed < ProbeLimit; probed++)
+                int totalOwnedSlots = ownedCount << PageShift;
+                int pageIdx = shard.OwnedPages[pageCursor];
+                var page = table[pageIdx]!;
+                for (int probed = 0; probed < totalOwnedSlots; probed++)
                 {
-                    int pageIdx = shard.OwnedPages[pageCursor];
-                    var page = table[pageIdx]!;
                     if (Volatile.Read(ref page[slotCursor]) is null)
                     {
                         int slot = (pageIdx << PageShift) | slotCursor;
@@ -2276,6 +2276,8 @@ internal sealed partial class LocalPool
                     {
                         slotCursor = 0;
                         pageCursor = pageCursor + 1 == ownedCount ? 0 : pageCursor + 1;
+                        pageIdx = shard.OwnedPages[pageCursor];
+                        page = table[pageIdx]!;
                     }
                 }
 

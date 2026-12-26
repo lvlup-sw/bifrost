@@ -33,6 +33,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         private int _cpuId;
         private int _clusterIndex;
         private int _ops;
+        private int _windowOps;
         private int _stuckEnqIndex;
         private int _stuckEnqMask;
         private int _stuckEnqRemaining;
@@ -74,7 +75,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             ConcurrentPriorityQueue<TElement, TPriority> q = _queue ?? ThrowUninitialized();
             if (q.IsAutoLocalityEnabled)
             {
-                int op = _ops++;
+                int op = _windowOps++;
                 if ((op & 63) == 0)
                 {
                     RefreshProcessorId();
@@ -86,7 +87,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     q.OnElasticWindowTick();
                 }
             }
-            else if (q._isElastic && (_ops++ & LocalityWindowMask) == 0)
+            else if (q._isElastic && (_windowOps++ & LocalityWindowMask) == 0)
             {
                 q.OnElasticWindowTick();
             }
@@ -286,14 +287,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             out int clusterIndex,
             out int opCounter)
         {
-            int op = _ops++;
-            if ((op & 63) == 0)
-            {
-                RefreshProcessorId();
-            }
-
+            int op;
             if (observeProducer)
             {
+                op = _windowOps++;
+                if ((op & 63) == 0)
+                {
+                    RefreshProcessorId();
+                }
+
                 if (q.IsAutoLocalityEnabled)
                 {
                     q.ObserveProducerCluster(_clusterIndex, op);
@@ -302,6 +304,14 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 if (q._isElastic && (op & LocalityWindowMask) == 0)
                 {
                     q.OnElasticWindowTick();
+                }
+            }
+            else
+            {
+                op = _ops++;
+                if ((op & 63) == 0)
+                {
+                    RefreshProcessorId();
                 }
             }
 

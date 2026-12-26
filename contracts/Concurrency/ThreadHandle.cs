@@ -52,6 +52,7 @@ internal sealed class ThreadHandle
     private int _topoRank;
     private int _clusterIndex;
     private int _ops;
+    private int _windowOps;
 
     private int _stuckEnqIndex;
     private int _stuckEnqMask;
@@ -325,7 +326,7 @@ internal sealed class ThreadHandle
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int GetClusterIndexHint(out int opCounter)
     {
-        int op = _ops++;
+        int op = _windowOps++;
         if ((op & 63) == 0)
         {
             RefreshProcessorId();
@@ -336,7 +337,7 @@ internal sealed class ThreadHandle
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int NextOpCounter() => _ops++;
+    internal int NextOpCounter() => _windowOps++;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RefreshProcessorId()

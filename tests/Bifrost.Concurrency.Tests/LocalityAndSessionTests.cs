@@ -174,6 +174,9 @@ public sealed class LocalityAndSessionTests
         }
 
         await Assert.That(stickyLocal.IsEmpty).IsTrue();
+        Array.Sort(drained);
+        Array.Sort(batch);
+        await Assert.That(drained.SequenceEqual(batch)).IsTrue();
 
         var lazy = ConcurrentPriorityQueue<int, int>.Create(new()
         {
@@ -187,13 +190,22 @@ public sealed class LocalityAndSessionTests
             lazySession.Enqueue(i, i);
         }
 
+        var lazySeen = new int[100];
         int lazyCount = 0;
-        while (lazySession.TryDequeue(out _, out _))
+        while (lazySession.TryDequeue(out int elem, out int prio))
         {
+            await Assert.That(elem).IsGreaterThanOrEqualTo(0);
+            await Assert.That(elem).IsLessThan(100);
+            await Assert.That(prio).IsEqualTo(elem);
+            lazySeen[elem]++;
             lazyCount++;
         }
 
         await Assert.That(lazyCount).IsEqualTo(100);
+        for (int i = 0; i < 100; i++)
+        {
+            await Assert.That(lazySeen[i]).IsEqualTo(1);
+        }
     }
 
     [Test]
