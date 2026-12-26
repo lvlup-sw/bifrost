@@ -242,6 +242,56 @@ internal static class TopSlot<TPriority>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool TryReadInlineFast(ref ulong slot, out TPriority top, out bool empty)
+    {
+        if (UsesPacked32)
+        {
+            ulong word = Volatile.Read(ref slot);
+            if ((word & TopSlotArena.TopWriterBit) == 0UL)
+            {
+                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
+                {
+                    top = default!;
+                    empty = true;
+                    return true;
+                }
+
+                top = Unpack32((uint)(word >> 32));
+                empty = false;
+                return true;
+            }
+
+            top = default!;
+            empty = false;
+            return false;
+        }
+
+        if (UsesAtomic64)
+        {
+            ulong word = Volatile.Read(ref slot);
+            if ((word & TopSlotArena.TopWriterBit) == 0UL)
+            {
+                if ((word & TopSlotArena.TopEmptyBit) != 0UL)
+                {
+                    top = default!;
+                    empty = true;
+                    return true;
+                }
+
+                top = Unsafe.BitCast<ulong, TPriority>(Volatile.Read(ref Unsafe.Add(ref slot, 1)));
+                empty = false;
+                return true;
+            }
+
+            top = default!;
+            empty = false;
+            return false;
+        }
+
+        return TryReadSeqlockInline(ref slot, out top, out empty);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryReadStableObservation(ref ulong slot, out ulong version, out bool empty)
     {
         ulong obs = Volatile.Read(ref slot);

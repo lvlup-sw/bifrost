@@ -122,10 +122,40 @@ internal sealed class SubQueue<TElement, TPriority>
 
     internal long DebugBufferEvictionCountForTest => UseIndirectPayload ? _indirect!.DebugBufferEvictionCountForTest : _direct!.DebugBufferEvictionCountForTest;
 
+    internal int DebugLockStateForTest => UseIndirectPayload ? _indirect!.DebugLockStateForTest : _direct!.DebugLockStateForTest;
+
+    internal bool IsHeavyLockHeldForTest => UseIndirectPayload ? _indirect!.IsHeavyLockHeldForTest : _direct!.IsHeavyLockHeldForTest;
+
     internal static int ComputeGrownCapacityForTest(int currentLength)
         => StripeStorage<int, TPriority>.ComputeGrownCapacityForTest(currentLength);
 
+    internal void DebugForceLockStateForTest(int lockState)
+    {
+        if (UseIndirectPayload)
+        {
+            _indirect!.DebugForceLockStateForTest(lockState);
+        }
+        else
+        {
+            _direct!.DebugForceLockStateForTest(lockState);
+        }
+    }
+
+    internal void MarkHeavyLockHeldForTest()
+    {
+        if (UseIndirectPayload)
+        {
+            _indirect!.MarkHeavyLockHeld();
+        }
+        else
+        {
+            _direct!.MarkHeavyLockHeld();
+        }
+    }
+
     internal bool TryEnterLock() => UseIndirectPayload ? _indirect!.TryEnterLock() : _direct!.TryEnterLock();
+
+    internal bool TryEnterLockPolite() => UseIndirectPayload ? _indirect!.TryEnterLockPolite() : _direct!.TryEnterLockPolite();
 
     internal void ExitLock()
     {
@@ -405,6 +435,56 @@ internal sealed class SubQueue<TElement, TPriority>
 
         StripeStorage<int, TPriority> stripe = _indirect!;
         if (!stripe.TryEnterLock())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            return PopHeldRoot(out element, out priority);
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    internal SubQueuePopStatus TryLockedPopPolite(out TElement element, out TPriority priority)
+    {
+        if (!UseIndirectPayload)
+        {
+            return _direct!.TryLockedPopPolite(out element, out priority);
+        }
+
+        StripeStorage<int, TPriority> stripe = _indirect!;
+        if (!stripe.TryEnterLockPolite())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            return PopHeldRoot(out element, out priority);
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    internal SubQueuePopStatus TryLockedPopPoliteRetry(out TElement element, out TPriority priority)
+    {
+        if (!UseIndirectPayload)
+        {
+            return _direct!.TryLockedPopPoliteRetry(out element, out priority);
+        }
+
+        StripeStorage<int, TPriority> stripe = _indirect!;
+        if (!stripe.TryEnterLockPoliteRetry())
         {
             element = default!;
             priority = default!;

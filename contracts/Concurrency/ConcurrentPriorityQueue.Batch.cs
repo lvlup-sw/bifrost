@@ -531,13 +531,34 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                     break;
                 }
 
-                if (popStatus == SubQueuePopStatus.Contended && _isElastic)
+                if (popStatus == SubQueuePopStatus.Contended)
                 {
-                    RecordElasticContention();
-                    mask = Volatile.Read(ref _dequeueStripeMask);
-                    if (useLocality)
+                    if (TryRecoverContendedBatch(
+                        ref seed,
+                        round,
+                        mask,
+                        i,
+                        j,
+                        chosenIndex,
+                        hasBound,
+                        bound,
+                        chosenIndex == i ? jFinite : iFinite,
+                        chosenIndex == i ? emptyJ : emptyI,
+                        chosenIndex == i ? topJ : topI,
+                        destination.Slice(totalPopped, sliceCap),
+                        ref totalPopped))
                     {
-                        localityConfig = Volatile.Read(ref _localityConfig);
+                        roundMadeProgress = true;
+                        break;
+                    }
+
+                    if (_isElastic)
+                    {
+                        mask = Volatile.Read(ref _dequeueStripeMask);
+                        if (useLocality)
+                        {
+                            localityConfig = Volatile.Read(ref _localityConfig);
+                        }
                     }
                 }
             }
@@ -667,7 +688,118 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             return stripe.TryLockedPopBatch(destination, hasUpperBound, upperBound, ref totalPopped);
         }
 
-        return TryPopBatchIndirectAt(index, destination, hasUpperBound, upperBound, ref totalPopped);
+        return TryPopBatchIndirectAt(index, destination, hasUpperBound, upperBound, politeRetry: false, ref totalPopped);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryRecoverContendedBatch(
+        ref ulong seed,
+        int round,
+        int mask,
+        int i,
+        int j,
+        int chosenIndex,
+        bool hasBound,
+        TPriority bound,
+        bool ruFinite,
+        bool ruEmpty,
+        TPriority ruTop,
+        Span<(TElement Element, TPriority Priority)> slice,
+        ref int totalPopped)
+    {
+        if (round == 0 && TryPopBatchPoliteRetryAt(chosenIndex, slice, hasBound, bound, ref totalPopped) == SubQueuePopStatus.Success)
+        {
+            return true;
+        }
+
+        if (_isElastic)
+        {
+            RecordElasticContention();
+            mask = Volatile.Read(ref _dequeueStripeMask);
+        }
+
+        if (round == 0 && i != j)
+        {
+            int runnerUp = chosenIndex == i ? j : i;
+            if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+            {
+                int k = ThreadHandle.NextThirdDistinct(ref seed, mask, chosenIndex, runnerUp);
+                bool kFinite;
+                bool emptyK;
+                TPriority topK;
+                ulong[]? arena = _topArena;
+                if (TopSlot<TPriority>.UsesInline && arena is not null)
+                {
+                    ref ulong arenaBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arena), _topArenaBase);
+                    kFinite = TopSlot<TPriority>.TryReadInlineFast(
+                        ref Unsafe.Add(ref arenaBase, k << TopSlotArena.StrideShift),
+                        out topK,
+                        out emptyK) && !emptyK;
+                }
+                else
+                {
+                    kFinite = TryReadStripeTopAt(k, out topK, out emptyK) && !emptyK;
+                }
+
+                if (!(ruEmpty && emptyK))
+                {
+                    int tourneyIndex;
+                    bool hasTourneyBound = ruFinite && kFinite;
+                    TPriority tourneyBound = default!;
+                    if (ruFinite && kFinite)
+                    {
+                        if (CompareEffective(ruTop, topK) <= 0)
+                        {
+                            tourneyIndex = runnerUp;
+                            tourneyBound = topK;
+                        }
+                        else
+                        {
+                            tourneyIndex = k;
+                            tourneyBound = ruTop;
+                        }
+                    }
+                    else if (kFinite)
+                    {
+                        tourneyIndex = k;
+                    }
+                    else
+                    {
+                        tourneyIndex = runnerUp;
+                    }
+
+                    if (TryPopBatchAt(tourneyIndex, slice, hasTourneyBound, tourneyBound, ref totalPopped) == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+                }
+            }
+            else if (ruFinite && TryPopBatchAt(runnerUp, slice, hasUpperBound: false, default!, ref totalPopped) == SubQueuePopStatus.Success)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private SubQueuePopStatus TryPopBatchPoliteRetryAt(
+        int index,
+        Span<(TElement Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        ref int totalPopped)
+    {
+        if (!UsesIndirectStorage)
+        {
+            bool directRead = !_isLazy && !_isElastic;
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority> stripe = directRead ? direct[index] : Volatile.Read(ref direct[index]);
+            return stripe.TryLockedPopBatchPoliteRetry(destination, hasUpperBound, upperBound, ref totalPopped);
+        }
+
+        return TryPopBatchIndirectAt(index, destination, hasUpperBound, upperBound, politeRetry: true, ref totalPopped);
     }
 
     private SubQueuePopStatus TryPopBatchIndirectAt(
@@ -675,12 +807,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         Span<(TElement Element, TPriority Priority)> destination,
         bool hasUpperBound,
         TPriority upperBound,
+        bool politeRetry,
         ref int totalPopped)
     {
         bool directRead = !_isLazy && !_isElastic;
         StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
         StripeStorage<int, TPriority> stripe = directRead ? indirect[index] : Volatile.Read(ref indirect[index]);
-        if (!stripe.TryEnterLock())
+        if (!(politeRetry ? stripe.TryEnterLockPoliteRetry() : stripe.TryEnterLock()))
         {
             return SubQueuePopStatus.Contended;
         }

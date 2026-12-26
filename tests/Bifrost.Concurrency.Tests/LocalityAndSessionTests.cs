@@ -909,6 +909,381 @@ public sealed class LocalityAndSessionTests
         return refs;
     }
 
+    [Test]
+    public async Task StateTaggedStripeLock_DistinguishesFastFromHeavyAndResetsOnExit()
+    {
+        var directStripe = new SubQueue<int, int>(comparer: null, index: 0, occupancy: new ulong[1], bufferCapacity: 8);
+        var indirectStripe = new SubQueue<string, int>(comparer: null, index: 0, occupancy: new ulong[1], bufferCapacity: 8);
+
+        await Assert.That(directStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+        await Assert.That(indirectStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+
+        await Task.Run(() =>
+        {
+            if (!directStripe.TryEnterLock())
+            {
+                throw new InvalidOperationException("Expected directStripe lock acquisition.");
+            }
+
+            try
+            {
+                if (directStripe.IsHeavyLockHeldForTest)
+                {
+                    throw new InvalidOperationException("Fast lock unexpectedly reported heavy state.");
+                }
+
+                directStripe.MarkHeavyLockHeldForTest();
+                if (!directStripe.IsHeavyLockHeldForTest)
+                {
+                    throw new InvalidOperationException("Heavy lock state was not recorded.");
+                }
+
+                bool contendedDirect = RunOnDedicatedThread(() => directStripe.TryEnterLockPolite());
+                if (contendedDirect)
+                {
+                    throw new InvalidOperationException("Expected TryEnterLockPolite to fail while heavy lock is held.");
+                }
+            }
+            finally
+            {
+                directStripe.ExitLock();
+            }
+        });
+        await Assert.That(directStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+        await Assert.That(directStripe.IsHeavyLockHeldForTest).IsFalse();
+
+        await Task.Run(() =>
+        {
+            if (!indirectStripe.TryEnterLock())
+            {
+                throw new InvalidOperationException("Expected indirectStripe lock acquisition.");
+            }
+
+            try
+            {
+                if (indirectStripe.IsHeavyLockHeldForTest)
+                {
+                    throw new InvalidOperationException("Fast indirect lock unexpectedly reported heavy state.");
+                }
+
+                indirectStripe.MarkHeavyLockHeldForTest();
+                if (!indirectStripe.IsHeavyLockHeldForTest)
+                {
+                    throw new InvalidOperationException("Heavy indirect lock state was not recorded.");
+                }
+
+                bool contendedIndirect = RunOnDedicatedThread(() => indirectStripe.TryEnterLockPolite());
+                if (contendedIndirect)
+                {
+                    throw new InvalidOperationException("Expected indirect TryEnterLockPolite to fail while heavy lock is held.");
+                }
+            }
+            finally
+            {
+                indirectStripe.ExitLock();
+            }
+        });
+        await Assert.That(indirectStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+
+        for (int i = 0; i < 32; i++)
+        {
+            await Assert.That(directStripe.TryLockedPush(i, 100 - i)).IsTrue();
+            await Assert.That(indirectStripe.TryLockedPush($"v-{i}", 100 - i)).IsTrue();
+        }
+
+        await Assert.That(directStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+        await Assert.That(indirectStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+
+        while (directStripe.TryLockedPopPolite(out _, out _) == SubQueuePopStatus.Success)
+        {
+        }
+
+        while (indirectStripe.TryLockedPopPolite(out _, out _) == SubQueuePopStatus.Success)
+        {
+        }
+
+        await Assert.That(directStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+        await Assert.That(indirectStripe.DebugLockStateForTest).IsEqualTo(StripeStorage<int, int>.LockFree);
+    }
+
+    [Test]
+    public async Task PreemptedWinnerFallback_NeverBlocksAndUsesWarmRunnerUpOrTournament()
+    {
+        ulong seed = 0x1234_5678_9ABC_DEF1UL;
+        foreach (int mask in new[] { 3, 7, 15, 63 })
+        {
+            for (int sample = 0; sample < 512; sample++)
+            {
+                int a = sample & mask;
+                int b = (sample + 1 + ((sample >> 2) % mask)) & mask;
+                if (b == a)
+                {
+                    b = (a + 1) & mask;
+                }
+
+                int third = ThreadHandle.NextThirdDistinct(ref seed, mask, a, b);
+                await Assert.That(third).IsGreaterThanOrEqualTo(0);
+                await Assert.That(third).IsLessThanOrEqualTo(mask);
+                await Assert.That(third).IsNotEqualTo(a);
+                await Assert.That(third).IsNotEqualTo(b);
+            }
+
+            if (mask <= 15)
+            {
+                var observed = new HashSet<int>();
+                for (int draw = 0; draw < 128; draw++)
+                {
+                    int third = ThreadHandle.NextThirdDistinct(ref seed, mask, 0, 1);
+                    await Assert.That(third).IsGreaterThanOrEqualTo(2);
+                    await Assert.That(third).IsLessThanOrEqualTo(mask);
+                    observed.Add(third);
+                }
+
+                await Assert.That(observed.Count).IsEqualTo(mask - 1);
+            }
+        }
+
+        var twoStripe = ConcurrentPriorityQueue<int, int>.Create(new()
+        {
+            StripeCount = 2,
+            BufferCapacity = 8,
+            Stickiness = 1,
+            LocalityMode = PriorityQueueLocalityMode.Disabled,
+        });
+        SubQueue<int, int>[] twoStripes = twoStripe.SubQueuesForTest;
+        await Assert.That(twoStripes[0].TryLockedPush(10, 1)).IsTrue();
+        await Assert.That(twoStripes[1].TryLockedPush(20, 25)).IsTrue();
+        await Assert.That(twoStripes[1].TryLockedPush(21, 26)).IsTrue();
+
+        bool poppedWhileStalledFast = await Task.Run(() =>
+        {
+            var qLocal = ConcurrentPriorityQueue<int, int>.Create(new()
+            {
+                StripeCount = 2,
+                BufferCapacity = 8,
+                Stickiness = 1,
+                LocalityMode = PriorityQueueLocalityMode.Disabled,
+            });
+            qLocal.SubQueuesForTest[0].TryLockedPush(10, 1);
+            qLocal.SubQueuesForTest[1].TryLockedPush(20, 25);
+            qLocal.SubQueuesForTest[0].DebugForceLockStateForTest(StripeStorage<int, int>.LockHeldFast);
+            bool ok = qLocal.TryDequeue(out int elem, out int prio);
+            qLocal.SubQueuesForTest[0].DebugForceLockStateForTest(StripeStorage<int, int>.LockFree);
+            return ok && elem == 20 && prio == 25;
+        });
+        await Assert.That(poppedWhileStalledFast).IsTrue();
+
+        (bool okSession, int sessionElem, int sessionPrio, int batchGot) = await Task.Run(() =>
+        {
+            if (!twoStripes[0].TryEnterLock())
+            {
+                throw new InvalidOperationException("Expected twoStripes[0] lock.");
+            }
+
+            twoStripes[0].MarkHeavyLockHeldForTest();
+            try
+            {
+                return RunOnDedicatedThread(() =>
+                {
+                    var s = twoStripe.CreateSession();
+                    bool ok = s.TryDequeue(out int e, out int p);
+                    Span<(int Element, int Priority)> dst = stackalloc (int, int)[2];
+                    int n = twoStripe.TryDequeueRange(dst);
+                    int matchedBatch = n == 1 && dst[0].Element == 21 && dst[0].Priority == 26 ? 1 : 0;
+                    return (ok, e, p, matchedBatch);
+                });
+            }
+            finally
+            {
+                twoStripes[0].ExitLock();
+            }
+        });
+        await Assert.That(okSession).IsTrue();
+        await Assert.That(sessionElem).IsEqualTo(20);
+        await Assert.That(sessionPrio).IsEqualTo(25);
+        await Assert.That(batchGot).IsEqualTo(1);
+
+        await Assert.That(twoStripe.TryDequeue(out int unlockedElem, out int unlockedPrio)).IsTrue();
+        await Assert.That(unlockedElem).IsEqualTo(10);
+        await Assert.That(unlockedPrio).IsEqualTo(1);
+
+        var fourStripe = ConcurrentPriorityQueue<string, int>.Create(new()
+        {
+            StripeCount = 4,
+            BufferCapacity = 8,
+            LocalityMode = PriorityQueueLocalityMode.Disabled,
+        });
+        SubQueue<string, int>[] fourStripes = fourStripe.SubQueuesForTest;
+        await Assert.That(fourStripes[0].TryLockedPush("urgent", 1)).IsTrue();
+        await Assert.That(fourStripes[1].TryLockedPush("p10", 10)).IsTrue();
+        await Assert.That(fourStripes[2].TryLockedPush("p20", 20)).IsTrue();
+        await Assert.That(fourStripes[3].TryLockedPush("p30", 30)).IsTrue();
+
+        List<int> drainedWhileLocked = await Task.Run(() =>
+        {
+            if (!fourStripes[0].TryEnterLock())
+            {
+                throw new InvalidOperationException("Expected fourStripes[0] lock.");
+            }
+
+            fourStripes[0].MarkHeavyLockHeldForTest();
+            try
+            {
+                return RunOnDedicatedThread(() =>
+                {
+                    var s = fourStripe.CreateSession();
+                    var list = new List<int>(3);
+                    for (int n = 0; n < 3; n++)
+                    {
+                        if (s.TryDequeue(out _, out int pr))
+                        {
+                            list.Add(pr);
+                        }
+                    }
+
+                    return list;
+                });
+            }
+            finally
+            {
+                fourStripes[0].ExitLock();
+            }
+        });
+
+        drainedWhileLocked.Sort();
+        await Assert.That(drainedWhileLocked.Count).IsEqualTo(3);
+        await Assert.That(drainedWhileLocked[0]).IsEqualTo(10);
+        await Assert.That(drainedWhileLocked[1]).IsEqualTo(20);
+        await Assert.That(drainedWhileLocked[2]).IsEqualTo(30);
+        await Assert.That(fourStripe.TryDequeue(out string? finalElem, out int finalPrio)).IsTrue();
+        await Assert.That(finalElem).IsEqualTo("urgent");
+        await Assert.That(finalPrio).IsEqualTo(1);
+    }
+
+    private static TResult RunOnDedicatedThread<TResult>(Func<TResult> action)
+    {
+        TResult result = default!;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                result = action();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+
+        return result;
+    }
+
+    [Test]
+    public async Task ContendedHotMinimumTournamentStress_ConservesAllItemsAcrossDirectAndIndirect()
+    {
+        var q = ConcurrentPriorityQueue<string, SurrogateRank16>.Create(new()
+        {
+            StripeCount = 4,
+            BufferCapacity = 8,
+            LocalityMode = PriorityQueueLocalityMode.Enabled,
+        });
+
+        const int workerCount = 8;
+        const int itemsPerWorker = 800;
+        const int totalItems = workerCount * itemsPerWorker;
+        var seen = new int[totalItems];
+        int remaining = totalItems;
+
+        Task[] tasks = new Task[workerCount];
+        for (int w = 0; w < workerCount; w++)
+        {
+            int workerId = w;
+            tasks[w] = Task.Run(() =>
+            {
+                var session = q.CreateSession();
+                var inBatch = new (string Element, SurrogateRank16 Priority)[4];
+                var outBatch = new (string Element, SurrogateRank16 Priority)[4];
+                int baseId = workerId * itemsPerWorker;
+                int offset = 0;
+                while (offset < itemsPerWorker)
+                {
+                    if ((offset & 15) == 0 && offset + 4 <= itemsPerWorker)
+                    {
+                        for (int b = 0; b < 4; b++)
+                        {
+                            int id = baseId + offset + b;
+                            inBatch[b] = (id.ToString(), new SurrogateRank16(id & 63, id));
+                        }
+
+                        session.EnqueueRange(inBatch);
+                        offset += 4;
+                        int got = session.TryDequeueRange(outBatch);
+                        for (int b = 0; b < got; b++)
+                        {
+                            int parsed = int.Parse(outBatch[b].Element);
+                            Interlocked.Increment(ref seen[parsed]);
+                            Interlocked.Decrement(ref remaining);
+                        }
+                    }
+                    else
+                    {
+                        int id = baseId + offset;
+                        if ((workerId & 1) == 0)
+                        {
+                            session.Enqueue(id.ToString(), new SurrogateRank16(id & 31, id));
+                        }
+                        else
+                        {
+                            q.Enqueue(id.ToString(), new SurrogateRank16(id & 31, id));
+                        }
+
+                        offset++;
+                        bool popped = (workerId & 1) == 0
+                            ? session.TryDequeue(out string? elem, out _)
+                            : q.TryDequeue(out elem, out _);
+                        if (popped)
+                        {
+                            int parsed = int.Parse(elem!);
+                            Interlocked.Increment(ref seen[parsed]);
+                            Interlocked.Decrement(ref remaining);
+                        }
+                    }
+                }
+
+                while (Volatile.Read(ref remaining) > 0)
+                {
+                    if (session.TryDequeue(out string? elem, out _))
+                    {
+                        int parsed = int.Parse(elem!);
+                        Interlocked.Increment(ref seen[parsed]);
+                        Interlocked.Decrement(ref remaining);
+                    }
+                    else
+                    {
+                        Thread.Yield();
+                    }
+                }
+            });
+        }
+
+        await Task.WhenAll(tasks);
+        await Assert.That(q.IsEmpty).IsTrue();
+        for (int i = 0; i < totalItems; i++)
+        {
+            await Assert.That(seen[i]).IsEqualTo(1);
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct FatPayload(long A, long B, long C, long D);
 

@@ -207,18 +207,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                         if (popStatus == SubQueuePopStatus.Contended)
                         {
-                            if (adaptive)
+                            if (TryRecoverContendedSessionArena(q, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
                             {
-                                ThreadHandle.RecordAdaptiveDequeueContention(q.IsAtStripeCeiling(mask), ref _stuckDeqRemaining, ref _adaptive);
-                            }
-                            else if (stickiness > 1)
-                            {
-                                _stuckDeqRemaining = 0;
+                                return true;
                             }
 
                             if (q._isElastic)
                             {
-                                q.RecordElasticContention();
                                 mask = Volatile.Read(ref q._dequeueStripeMask);
                             }
 
@@ -236,6 +231,84 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
 
             return TryDequeueSessionNonArena(q, useLocality: false, localityConfig: 0, out element, out priority);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool TryRecoverContendedSessionArena(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            ref ulong arenaBase,
+            int round,
+            int i,
+            int j,
+            int chosenIndex,
+            int mask,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority)
+        {
+            bool adaptive = q._adaptiveStickiness;
+            if (round == 0 && q.TryPopStripePoliteRetryAt(chosenIndex, out element, out priority) == SubQueuePopStatus.Success)
+            {
+                if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
+                {
+                    ThreadHandle.RecordAdaptiveDequeueFirstTrySuccess(ref _adaptive);
+                }
+
+                return true;
+            }
+
+            if (adaptive)
+            {
+                ThreadHandle.RecordAdaptiveDequeueContention(q.IsAtStripeCeiling(mask), ref _stuckDeqRemaining, ref _adaptive);
+            }
+            else if (q._stickiness > 1)
+            {
+                _stuckDeqRemaining = 0;
+            }
+
+            if (q._isElastic)
+            {
+                q.RecordElasticContention();
+                mask = Volatile.Read(ref q._dequeueStripeMask);
+            }
+
+            if (round == 0)
+            {
+                int runnerUp = i ^ j ^ chosenIndex;
+                if (runnerUp != chosenIndex)
+                {
+                    if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+                    {
+                        int k = ThreadHandle.NextThirdDistinct(ref _seed, mask, chosenIndex, runnerUp);
+                        int nextChoice = q.SelectArenaChoice(ref arenaBase, runnerUp, k);
+                        if (nextChoice >= 0 && q.TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
+                        {
+                            if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
+                            {
+                                ThreadHandle.ArmAdaptiveDequeueAfterRetry(
+                                    runnerUp,
+                                    k,
+                                    mask,
+                                    ref _stuckDeqI,
+                                    ref _stuckDeqJ,
+                                    ref _stuckDeqMask,
+                                    ref _stuckDeqRemaining,
+                                    in _adaptive);
+                            }
+
+                            return true;
+                        }
+                    }
+                    else if ((Volatile.Read(ref Unsafe.Add(ref arenaBase, runnerUp << TopSlotArena.StrideShift)) & TopSlotArena.TopStatusMask) == 0UL
+                             && q.TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            element = default;
+            priority = default;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -334,18 +407,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                         if (popStatus == SubQueuePopStatus.Contended)
                         {
-                            if (adaptive)
+                            if (TryRecoverContendedSessionArena(q, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
                             {
-                                ThreadHandle.RecordAdaptiveDequeueContention(q.IsAtStripeCeiling(mask), ref _stuckDeqRemaining, ref _adaptive);
-                            }
-                            else if (stickiness > 1)
-                            {
-                                _stuckDeqRemaining = 0;
+                                return true;
                             }
 
                             if (q._isElastic)
                             {
-                                q.RecordElasticContention();
                                 mask = Volatile.Read(ref q._dequeueStripeMask);
                                 localityConfig = Volatile.Read(ref q._localityConfig);
                             }
@@ -617,18 +685,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                     if (popStatus == SubQueuePopStatus.Contended)
                     {
-                        if (adaptive)
+                        if (TryRecoverContendedSessionNonArena(q, round, i, j, chosenIndex, mask, out element, out priority))
                         {
-                            ThreadHandle.RecordAdaptiveDequeueContention(q.IsAtStripeCeiling(mask), ref _stuckDeqRemaining, ref _adaptive);
-                        }
-                        else if (stickiness > 1)
-                        {
-                            _stuckDeqRemaining = 0;
+                            return true;
                         }
 
                         if (q._isElastic)
                         {
-                            q.RecordElasticContention();
                             mask = Volatile.Read(ref q._dequeueStripeMask);
                             if (useLocality)
                             {
@@ -647,6 +710,83 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             }
 
             return q.TryDequeueSlow(i, out element, out priority);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool TryRecoverContendedSessionNonArena(
+            ConcurrentPriorityQueue<TElement, TPriority> q,
+            int round,
+            int i,
+            int j,
+            int chosenIndex,
+            int mask,
+            [MaybeNullWhen(false)] out TElement element,
+            [MaybeNullWhen(false)] out TPriority priority)
+        {
+            bool adaptive = q._adaptiveStickiness;
+            if (round == 0 && q.TryPopStripePoliteRetryAt(chosenIndex, out element, out priority) == SubQueuePopStatus.Success)
+            {
+                if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
+                {
+                    ThreadHandle.RecordAdaptiveDequeueFirstTrySuccess(ref _adaptive);
+                }
+
+                return true;
+            }
+
+            if (adaptive)
+            {
+                ThreadHandle.RecordAdaptiveDequeueContention(q.IsAtStripeCeiling(mask), ref _stuckDeqRemaining, ref _adaptive);
+            }
+            else if (q._stickiness > 1)
+            {
+                _stuckDeqRemaining = 0;
+            }
+
+            if (q._isElastic)
+            {
+                q.RecordElasticContention();
+                mask = Volatile.Read(ref q._dequeueStripeMask);
+            }
+
+            if (round == 0)
+            {
+                int runnerUp = i ^ j ^ chosenIndex;
+                if (runnerUp != chosenIndex)
+                {
+                    if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+                    {
+                        int k = ThreadHandle.NextThirdDistinct(ref _seed, mask, chosenIndex, runnerUp);
+                        int nextChoice = q.SelectStripeChoice(runnerUp, k);
+                        if (nextChoice >= 0 && q.TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
+                        {
+                            if (adaptive && (_adaptive.DeqShift | _adaptive.DeqStreak) != 0)
+                            {
+                                ThreadHandle.ArmAdaptiveDequeueAfterRetry(
+                                    runnerUp,
+                                    k,
+                                    mask,
+                                    ref _stuckDeqI,
+                                    ref _stuckDeqJ,
+                                    ref _stuckDeqMask,
+                                    ref _stuckDeqRemaining,
+                                    in _adaptive);
+                            }
+
+                            return true;
+                        }
+                    }
+                    else if (q.IsStripeSettledNonEmptyAt(runnerUp)
+                             && q.TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            element = default;
+            priority = default;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

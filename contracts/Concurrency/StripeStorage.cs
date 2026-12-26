@@ -25,6 +25,11 @@ internal sealed class StripeStorage<TPayload, TPriority>
     internal const int BufferCapacityMax = 16;
     internal const int BoundedCounterSlot = 32;
     internal const int AdaptiveBufferHeapThreshold = 2048;
+    internal const int LockFree = 0;
+    internal const int LockHeldFast = -1;
+    internal const int LockHeldHeavy = -2;
+    internal const int PoliteFastReadLimit = 6;
+    internal const int PoliteFastSpinLimit = 0;
 
     private const int ReadRetryLimit = 8;
     private const int InitialCapacity = 16;
@@ -179,8 +184,26 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     internal bool IsHeapAllocatedForTest => _nodes.Length > 0;
 
+    internal int DebugLockStateForTest => Volatile.Read(ref _header.LockState);
+
+    internal bool IsHeavyLockHeldForTest
+    {
+        get
+        {
+            int state = Volatile.Read(ref _header.LockState);
+            return state == LockHeldHeavy || (state < 0 && state != LockHeldFast);
+        }
+    }
+
 #if DEBUG
-    internal bool IsLockHeldByCurrentThread => _header.LockState == Environment.CurrentManagedThreadId;
+    internal bool IsLockHeldByCurrentThread
+    {
+        get
+        {
+            int state = _header.LockState;
+            return state != LockHeldFast && state != LockHeldHeavy && (state & int.MaxValue) == Environment.CurrentManagedThreadId;
+        }
+    }
 #endif
 
     private static bool UsesInlineCachedTop
@@ -205,6 +228,11 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     internal static int ComputeGrownCapacityForTest(int currentLength) => ComputeGrownCapacity(currentLength);
 
+    internal void DebugForceLockStateForTest(int lockState) => Volatile.Write(ref _header.LockState, lockState);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsSettledNonEmptyTop() => (Volatile.Read(ref _topArena[_topSlotOffset]) & TopStatusMask) == 0UL;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryEnterLock()
     {
@@ -212,10 +240,62 @@ internal sealed class StripeStorage<TPayload, TPriority>
         if (HasNonThrowingComparer)
         {
             return Volatile.Read(ref _header.LockState) == 0 &&
-                Interlocked.CompareExchange(ref _header.LockState, -1, 0) == 0;
+                Interlocked.CompareExchange(ref _header.LockState, LockHeldFast, 0) == 0;
         }
 #endif
         return TryEnterOwnedLock();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryEnterLockPolite()
+    {
+#if !DEBUG
+        if (HasNonThrowingComparer)
+        {
+            int state = Volatile.Read(ref _header.LockState);
+            if (state == 0 && Interlocked.CompareExchange(ref _header.LockState, LockHeldFast, 0) == 0)
+            {
+                return true;
+            }
+
+            return state == LockHeldFast && TryEnterLockPoliteSpin();
+        }
+#endif
+        return TryEnterOwnedLockPolite();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryEnterLockPoliteRetry()
+    {
+#if !DEBUG
+        if (HasNonThrowingComparer)
+        {
+            if (Volatile.Read(ref _header.LockState) != LockHeldFast)
+            {
+                return Volatile.Read(ref _header.LockState) == 0 &&
+                    Interlocked.CompareExchange(ref _header.LockState, LockHeldFast, 0) == 0;
+            }
+
+            return TryEnterLockPoliteSpin();
+        }
+#endif
+        return TryEnterOwnedLockPoliteRetry();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void MarkHeavyLockHeld()
+    {
+#if !DEBUG
+        if (HasNonThrowingComparer)
+        {
+            Volatile.Write(ref _header.LockState, LockHeldHeavy);
+        }
+#else
+        if (HasNonThrowingComparer)
+        {
+            Volatile.Write(ref _header.LockState, _header.LockState | int.MinValue);
+        }
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -490,6 +570,11 @@ internal sealed class StripeStorage<TPayload, TPriority>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PushBatchHeldTrusted(ReadOnlySpan<(TPayload Element, TPriority Priority)> batch)
     {
+        if (batch.Length > BufferCapacityMax)
+        {
+            MarkHeavyLockHeld();
+        }
+
         if (_bufferCapacity > 0)
         {
             int initialTargetCap = CurrentBufferTarget;
@@ -622,6 +707,27 @@ internal sealed class StripeStorage<TPayload, TPriority>
         }
     }
 
+    internal SubQueuePopStatus TryLockedPopBatchPoliteRetry(
+        Span<(TPayload Element, TPriority Priority)> destination,
+        bool hasUpperBound,
+        TPriority upperBound,
+        ref int totalPopped)
+    {
+        if (!TryEnterLockPoliteRetry())
+        {
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            return PopBatchHeld(destination, hasUpperBound, upperBound, ref totalPopped);
+        }
+        finally
+        {
+            ExitLock();
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal SubQueuePopStatus PopBatchHeld(
         Span<(TPayload Element, TPriority Priority)> destination,
@@ -629,6 +735,11 @@ internal sealed class StripeStorage<TPayload, TPriority>
         TPriority upperBound,
         ref int totalPopped)
     {
+        if (destination.Length > BufferCapacityMax)
+        {
+            MarkHeavyLockHeld();
+        }
+
         if (HasNonThrowingComparer && _bufferCapacity > 0)
         {
             int initialCount = _deletionCount;
@@ -735,6 +846,44 @@ internal sealed class StripeStorage<TPayload, TPriority>
         }
     }
 
+    internal SubQueuePopStatus TryLockedPopPolite(out TPayload element, out TPriority priority)
+    {
+        if (!TryEnterLockPolite())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            return PopHeldRoot(out element, out priority);
+        }
+        finally
+        {
+            ExitLock();
+        }
+    }
+
+    internal SubQueuePopStatus TryLockedPopPoliteRetry(out TPayload element, out TPriority priority)
+    {
+        if (!TryEnterLockPoliteRetry())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            return PopHeldRoot(out element, out priority);
+        }
+        finally
+        {
+            ExitLock();
+        }
+    }
+
     internal SubQueuePopStatus TryLockedPop(out TPayload element, out TPriority priority, out ulong emptyVersion)
     {
         if (!TryEnterLock())
@@ -789,6 +938,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         int removed = _insertionCount + _deletionCount + _header.HeapSize;
         if (removed > 0)
         {
+            MarkHeavyLockHeld();
             if (RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
             {
                 Array.Clear(_nodes, 0, _header.HeapSize);
@@ -823,6 +973,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     internal void SnapshotHeldTo(List<(TPayload Element, TPriority Priority)> buffer)
     {
+        MarkHeavyLockHeld();
         Span<(TPayload Element, TPriority Priority)> ins = InsertionSpan(_insertionCount);
         for (int i = 0; i < ins.Length; i++)
         {
@@ -845,6 +996,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
         in StripePayloadSlab<TElement> slab,
         List<(TElement Element, TPriority Priority)> buffer)
     {
+        MarkHeavyLockHeld();
         Span<(TPayload Element, TPriority Priority)> ins = InsertionSpan(_insertionCount);
         for (int i = 0; i < ins.Length; i++)
         {
@@ -867,17 +1019,105 @@ internal sealed class StripeStorage<TPayload, TPriority>
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryEnterLockPoliteSpin()
+    {
+        for (int poll = 0; poll < PoliteFastReadLimit; poll++)
+        {
+            int state = Volatile.Read(ref _header.LockState);
+            if (state == 0)
+            {
+                return Interlocked.CompareExchange(ref _header.LockState, LockHeldFast, 0) == 0;
+            }
+
+            if (state != LockHeldFast)
+            {
+                return false;
+            }
+        }
+
+        for (int spin = 0; spin < PoliteFastSpinLimit; spin++)
+        {
+            Thread.SpinWait(1);
+            int state = Volatile.Read(ref _header.LockState);
+            if (state == 0)
+            {
+                return Interlocked.CompareExchange(ref _header.LockState, LockHeldFast, 0) == 0;
+            }
+
+            if (state != LockHeldFast)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryEnterOwnedLock()
     {
         int owner = Volatile.Read(ref _header.LockState);
         int current = Environment.CurrentManagedThreadId;
-        if (owner == current)
+        if (owner != LockHeldFast && owner != LockHeldHeavy && (owner & int.MaxValue) == current)
         {
             _header.RecursionDepth++;
             return true;
         }
 
         return owner == 0 && Interlocked.CompareExchange(ref _header.LockState, current, 0) == 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryEnterOwnedLockPolite()
+    {
+        if (TryEnterOwnedLock())
+        {
+            return true;
+        }
+
+        return TryEnterOwnedLockPoliteRetry();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryEnterOwnedLockPoliteRetry()
+    {
+        if (!HasNonThrowingComparer)
+        {
+            return false;
+        }
+
+        int current = Environment.CurrentManagedThreadId;
+        int totalPolls = Math.Max(1, PoliteFastReadLimit);
+        for (int poll = 0; poll < totalPolls; poll++)
+        {
+            int state = Volatile.Read(ref _header.LockState);
+            if (state == 0)
+            {
+                return Interlocked.CompareExchange(ref _header.LockState, current, 0) == 0;
+            }
+
+            if (state != LockHeldFast && state <= 0)
+            {
+                return false;
+            }
+        }
+
+        for (int spin = 0; spin < PoliteFastSpinLimit; spin++)
+        {
+            Thread.SpinWait(1);
+            int state = Volatile.Read(ref _header.LockState);
+            if (state == 0)
+            {
+                return Interlocked.CompareExchange(ref _header.LockState, current, 0) == 0;
+            }
+
+            if (state != LockHeldFast && state <= 0)
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1119,6 +1359,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     private void Grow()
     {
+        MarkHeavyLockHeld();
         int newCapacity = ComputeGrownCapacity(_nodes.Length);
         Array.Resize(ref _nodes, newCapacity);
     }
@@ -1762,6 +2003,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     private void FlushInsertion()
     {
+        MarkHeavyLockHeld();
         int insCount = _insertionCount;
         Span<(TPayload Element, TPriority Priority)> i = InsertionSpan(insCount);
         if (HasNonThrowingComparer)
@@ -1800,6 +2042,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
     private void RefillDeletion()
     {
         Debug.Assert(_deletionCount == 0, "RefillDeletion requires an empty deletion buffer.");
+        MarkHeavyLockHeld();
 
         if (_enableJointRefill && _insertionCount > 0)
         {

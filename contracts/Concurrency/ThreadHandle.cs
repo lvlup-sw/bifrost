@@ -136,6 +136,22 @@ internal sealed class ThreadHandle
     internal ulong NextUInt64() => AdvanceSeed(ref _seed);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int NextThirdDistinct(ref ulong seed, int mask, int excludedA, int excludedB)
+    {
+        ulong raw = AdvanceSeed(ref seed);
+        int u = (int)(((raw >> 16) * (ulong)(uint)(mask - 1)) >> 48);
+        int lo = Math.Min(excludedA, excludedB);
+        int hi = Math.Max(excludedA, excludedB);
+        int k = u + (u >= lo ? 1 : 0);
+        if (k >= hi)
+        {
+            k++;
+        }
+
+        return k;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int MapProcessorToTopologicalRank(int processorId)
     {
         ushort[] map = s_topology.CpuToTopologicalRank;

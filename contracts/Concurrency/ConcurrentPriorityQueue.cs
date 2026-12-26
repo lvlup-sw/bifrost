@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -531,6 +532,161 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal SubQueuePopStatus TryPopStripePoliteRetryAt(int index, out TElement element, out TPriority priority)
+    {
+        bool directRead = !_isLazy && !_isElastic;
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            StripeStorage<TElement, TPriority> stripe = directRead ? direct[index] : Volatile.Read(ref direct[index]);
+            return stripe.TryLockedPopPoliteRetry(out element, out priority);
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        StripeStorage<int, TPriority> indStripe = directRead ? indirect[index] : Volatile.Read(ref indirect[index]);
+        return TryPopIndirectPoliteRetryCore(indStripe, ref _payloadSlabs![index], out element, out priority);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal bool TryRecoverContendedArena(
+        ThreadHandle handle,
+        ref ulong arenaBase,
+        int round,
+        int i,
+        int j,
+        int chosenIndex,
+        int mask,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        bool adaptive = _adaptiveStickiness;
+        if (round == 0 && TryPopStripePoliteRetryAt(chosenIndex, out element, out priority) == SubQueuePopStatus.Success)
+        {
+            if (adaptive && handle.HasActiveAdaptiveDequeue)
+            {
+                handle.OnAdaptiveDequeueFirstTrySucceeded();
+            }
+
+            return true;
+        }
+
+        if (adaptive)
+        {
+            handle.OnAdaptiveDequeueContended(IsAtStripeCeiling(mask));
+        }
+        else if (_stickiness > 1)
+        {
+            handle.ResetStickyDequeue();
+        }
+
+        if (_isElastic)
+        {
+            RecordElasticContention();
+            mask = Volatile.Read(ref _dequeueStripeMask);
+        }
+
+        if (round == 0)
+        {
+            int runnerUp = i ^ j ^ chosenIndex;
+            if (runnerUp != chosenIndex)
+            {
+                if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+                {
+                    int k = ThreadHandle.NextThirdDistinct(ref handle.SeedRef, mask, chosenIndex, runnerUp);
+                    int nextChoice = SelectArenaChoice(ref arenaBase, runnerUp, k);
+                    if (nextChoice >= 0 && TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
+                    {
+                        if (adaptive && handle.HasActiveAdaptiveDequeue)
+                        {
+                            handle.OnAdaptiveDequeueRetrySucceeded(runnerUp, k, mask);
+                        }
+
+                        return true;
+                    }
+                }
+                else if ((Volatile.Read(ref Unsafe.Add(ref arenaBase, runnerUp << TopSlotArena.StrideShift)) & TopSlotArena.TopStatusMask) == 0UL
+                         && TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
+                {
+                    return true;
+                }
+            }
+        }
+
+        element = default;
+        priority = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal bool TryRecoverContendedNonArena(
+        ThreadHandle handle,
+        int round,
+        int i,
+        int j,
+        int chosenIndex,
+        int mask,
+        [MaybeNullWhen(false)] out TElement element,
+        [MaybeNullWhen(false)] out TPriority priority)
+    {
+        bool adaptive = _adaptiveStickiness;
+        if (round == 0 && TryPopStripePoliteRetryAt(chosenIndex, out element, out priority) == SubQueuePopStatus.Success)
+        {
+            if (adaptive && handle.HasActiveAdaptiveDequeue)
+            {
+                handle.OnAdaptiveDequeueFirstTrySucceeded();
+            }
+
+            return true;
+        }
+
+        if (adaptive)
+        {
+            handle.OnAdaptiveDequeueContended(IsAtStripeCeiling(mask));
+        }
+        else if (_stickiness > 1)
+        {
+            handle.ResetStickyDequeue();
+        }
+
+        if (_isElastic)
+        {
+            RecordElasticContention();
+            mask = Volatile.Read(ref _dequeueStripeMask);
+        }
+
+        if (round == 0)
+        {
+            int runnerUp = i ^ j ^ chosenIndex;
+            if (runnerUp != chosenIndex)
+            {
+                if (mask >= 3 && runnerUp <= mask && chosenIndex <= mask)
+                {
+                    int k = ThreadHandle.NextThirdDistinct(ref handle.SeedRef, mask, chosenIndex, runnerUp);
+                    int nextChoice = SelectStripeChoice(runnerUp, k);
+                    if (nextChoice >= 0 && TryPopStripeAt(nextChoice, out element, out priority) == SubQueuePopStatus.Success)
+                    {
+                        if (adaptive && handle.HasActiveAdaptiveDequeue)
+                        {
+                            handle.OnAdaptiveDequeueRetrySucceeded(runnerUp, k, mask);
+                        }
+
+                        return true;
+                    }
+                }
+                else if (IsStripeSettledNonEmptyAt(runnerUp)
+                         && TryPopStripeAt(runnerUp, out element, out priority) == SubQueuePopStatus.Success)
+                {
+                    return true;
+                }
+            }
+        }
+
+        element = default;
+        priority = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal SubQueuePopStatus TryPopStripeAtForVerification(int index, out TElement element, out TPriority priority, out ulong emptyVersion)
     {
         bool directRead = !_isLazy && !_isElastic;
@@ -558,6 +714,20 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
         return (directRead ? indirect[index] : Volatile.Read(ref indirect[index])).TryReadTop(out top, out empty);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsStripeSettledNonEmptyAt(int index)
+    {
+        bool directRead = !_isLazy && !_isElastic;
+        if (!UsesIndirectStorage)
+        {
+            StripeStorage<TElement, TPriority>[] direct = _directQueues!;
+            return (directRead ? direct[index] : Volatile.Read(ref direct[index])).IsSettledNonEmptyTop();
+        }
+
+        StripeStorage<int, TPriority>[] indirect = _indirectQueues!;
+        return (directRead ? indirect[index] : Volatile.Read(ref indirect[index])).IsSettledNonEmptyTop();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -645,6 +815,38 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         out TPriority priority)
     {
         if (!stripe.TryEnterLock())
+        {
+            element = default!;
+            priority = default!;
+            return SubQueuePopStatus.Contended;
+        }
+
+        try
+        {
+            SubQueuePopStatus status = stripe.PopHeldRoot(out int handle, out priority);
+            if (status == SubQueuePopStatus.Success)
+            {
+                element = slab.Consume(handle);
+                return SubQueuePopStatus.Success;
+            }
+
+            element = default!;
+            return status;
+        }
+        finally
+        {
+            stripe.ExitLock();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SubQueuePopStatus TryPopIndirectPoliteRetryCore(
+        StripeStorage<int, TPriority> stripe,
+        ref StripePayloadSlab<TElement> slab,
+        out TElement element,
+        out TPriority priority)
+    {
+        if (!stripe.TryEnterLockPoliteRetry())
         {
             element = default!;
             priority = default!;

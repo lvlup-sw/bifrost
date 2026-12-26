@@ -250,18 +250,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                     if (popStatus == SubQueuePopStatus.Contended)
                     {
-                        if (adaptive)
+                        if (TryRecoverContendedArena(handle, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
                         {
-                            handle.OnAdaptiveDequeueContended(IsAtStripeCeiling(mask));
-                        }
-                        else if (stickiness > 1)
-                        {
-                            handle.ResetStickyDequeue();
+                            return true;
                         }
 
                         if (_isElastic)
                         {
-                            RecordElasticContention();
                             mask = Volatile.Read(ref _dequeueStripeMask);
                         }
 
@@ -329,18 +324,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                 if (popStatus == SubQueuePopStatus.Contended)
                 {
-                    if (adaptive)
+                    if (TryRecoverContendedNonArena(handle, round, i, j, chosenIndex, mask, out element, out priority))
                     {
-                        handle.OnAdaptiveDequeueContended(IsAtStripeCeiling(mask));
-                    }
-                    else if (stickiness > 1)
-                    {
-                        handle.ResetStickyDequeue();
+                        return true;
                     }
 
                     if (_isElastic)
                     {
-                        RecordElasticContention();
                         mask = Volatile.Read(ref _dequeueStripeMask);
                     }
 
@@ -414,18 +404,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                     if (popStatus == SubQueuePopStatus.Contended)
                     {
-                        if (adaptive)
+                        if (TryRecoverContendedArena(handle, ref arenaBase, round, i, j, chosenIndex, mask, out element, out priority))
                         {
-                            handle.OnAdaptiveDequeueContended(IsAtStripeCeiling(mask));
-                        }
-                        else if (stickiness > 1)
-                        {
-                            handle.ResetStickyDequeue();
+                            return true;
                         }
 
                         if (_isElastic)
                         {
-                            RecordElasticContention();
                             mask = Volatile.Read(ref _dequeueStripeMask);
                             localityConfig = Volatile.Read(ref _localityConfig);
                         }
@@ -486,18 +471,13 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
                 if (popStatus == SubQueuePopStatus.Contended)
                 {
-                    if (adaptive)
+                    if (TryRecoverContendedNonArena(handle, round, i, j, chosenIndex, mask, out element, out priority))
                     {
-                        handle.OnAdaptiveDequeueContended(IsAtStripeCeiling(mask));
-                    }
-                    else if (stickiness > 1)
-                    {
-                        handle.ResetStickyDequeue();
+                        return true;
                     }
 
                     if (_isElastic)
                     {
-                        RecordElasticContention();
                         mask = Volatile.Read(ref _dequeueStripeMask);
                         localityConfig = Volatile.Read(ref _localityConfig);
                     }
