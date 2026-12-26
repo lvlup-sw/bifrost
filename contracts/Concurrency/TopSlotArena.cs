@@ -23,6 +23,12 @@ internal static class TopSlotArena
     /// <summary>Bit shift corresponding to <see cref="StrideWords"/> (<c>index &lt;&lt; 4</c>).</summary>
     internal const int StrideShift = 4;
 
+    /// <summary>
+    /// Offset in <see cref="ulong"/> words (40 bytes, inside the same 64-byte hardware cache line as word 0)
+    /// holding an atomic 64-bit order-preserving surrogate key for <see cref="ITopSurrogateEncoder{TPriority}"/> priorities.
+    /// </summary>
+    internal const int SurrogateWordOffset = 5;
+
     internal const ulong TopWriterBit = 1UL;
     internal const ulong TopEmptyBit = 2UL;
     internal const ulong TopStatusMask = 3UL;
@@ -68,6 +74,7 @@ internal static class TopSlotArena
 internal static class TopSlot<TPriority>
 {
     private const int ReadRetryLimit = 8;
+    private static readonly TopSurrogateFunc<TPriority>? s_surrogateFunc = CreateSurrogateFunc();
 
     internal static bool UsesInline
     {
@@ -90,6 +97,16 @@ internal static class TopSlot<TPriority>
         get => IntPtr.Size == 8
             && !RuntimeHelpers.IsReferenceOrContainsReferences<TPriority>()
             && Unsafe.SizeOf<TPriority>() == 8;
+    }
+
+    internal static bool UsesSurrogate64
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => IntPtr.Size == 8
+            && !RuntimeHelpers.IsReferenceOrContainsReferences<TPriority>()
+            && Unsafe.SizeOf<TPriority>() > 8
+            && Unsafe.SizeOf<TPriority>() <= 32
+            && typeof(ITopSurrogateEncoder<TPriority>).IsAssignableFrom(typeof(TPriority));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -133,11 +150,32 @@ internal static class TopSlot<TPriority>
         if (!empty)
         {
             Unsafe.As<ulong, TPriority>(ref Unsafe.Add(ref slot, 1)) = top;
+            if (UsesSurrogate64)
+            {
+                Volatile.Write(
+                    ref Unsafe.Add(ref slot, TopSlotArena.SurrogateWordOffset),
+                    s_surrogateFunc!(in top));
+            }
         }
 
         ulong settled = ((version & ~TopSlotArena.TopStatusMask) + TopSlotArena.TopVersionStep)
             | (empty ? TopSlotArena.TopEmptyBit : 0UL);
         Volatile.Write(ref slot, settled);
+    }
+
+    private static TopSurrogateFunc<TPriority>? CreateSurrogateFunc()
+    {
+        if (IntPtr.Size == 8
+            && typeof(TPriority).IsValueType
+            && !RuntimeHelpers.IsReferenceOrContainsReferences<TPriority>()
+            && Unsafe.SizeOf<TPriority>() > 8
+            && Unsafe.SizeOf<TPriority>() <= 32
+            && default(TPriority) is ITopSurrogateEncoder<TPriority> provider)
+        {
+            return provider.SurrogateEncoder;
+        }
+
+        return null;
     }
 
     /// <summary>Return the priority and status in one word. Exhausted retries report only the writer bit.</summary>

@@ -685,8 +685,254 @@ public sealed class LocalityAndSessionTests
         }
     }
 
+    [Test]
+    public async Task OpportunisticDeletionFill_AndJointRefill_AvoidHeapAllocationOnMonotoneBursts()
+    {
+        var direct = new SubQueue<int, long>(
+            comparer: null,
+            index: 0,
+            occupancy: new ulong[1],
+            bufferCapacity: 8,
+            enableJointRefill: true);
+
+        for (int i = 0; i < 8; i++)
+        {
+            await Assert.That(direct.TryLockedPush(i, (i + 1) * 10L)).IsTrue();
+        }
+
+        await Assert.That(direct.DeletionCountForTest).IsEqualTo(8);
+        await Assert.That(direct.InsertionCountForTest).IsEqualTo(0);
+        await Assert.That(direct.HeapSize).IsEqualTo(0);
+        await Assert.That(direct.IsHeapAllocatedForTest).IsFalse();
+        await Assert.That(direct.DebugBufferFlushCountForTest).IsEqualTo(0L);
+
+        for (int i = 8; i < 16; i++)
+        {
+            await Assert.That(direct.TryLockedPush(i, (i + 1) * 10L)).IsTrue();
+        }
+
+        await Assert.That(direct.DeletionCountForTest).IsEqualTo(8);
+        await Assert.That(direct.InsertionCountForTest).IsEqualTo(8);
+        await Assert.That(direct.IsHeapAllocatedForTest).IsFalse();
+
+        for (int i = 0; i < 16; i++)
+        {
+            SubQueuePopStatus status = direct.TryLockedPop(out int elem, out long prio);
+            await Assert.That(status).IsEqualTo(SubQueuePopStatus.Success);
+            await Assert.That(elem).IsEqualTo(i);
+            await Assert.That(prio).IsEqualTo((i + 1) * 10L);
+        }
+
+        await Assert.That(direct.DebugBufferFlushCountForTest).IsEqualTo(0L);
+        await Assert.That(direct.DebugBufferRefillCountForTest).IsEqualTo(1L);
+        await Assert.That(direct.IsHeapAllocatedForTest).IsFalse();
+
+        var indirect = new SubQueue<string, long>(
+            comparer: null,
+            index: 0,
+            occupancy: new ulong[1],
+            bufferCapacity: 8,
+            enableJointRefill: true);
+
+        var batch = new (string Element, long Priority)[16];
+        for (int i = 0; i < 16; i++)
+        {
+            batch[i] = ($"job-{i}", i >> 1);
+        }
+
+        await Assert.That(indirect.TryLockedPushBatch(batch, out int pushed)).IsTrue();
+        await Assert.That(pushed).IsEqualTo(16);
+        await Assert.That(indirect.DeletionCountForTest).IsEqualTo(8);
+        await Assert.That(indirect.InsertionCountForTest).IsEqualTo(8);
+        await Assert.That(indirect.IsHeapAllocatedForTest).IsFalse();
+
+        var poppedBatch = new (string Element, long Priority)[16];
+        int totalPopped = 0;
+        SubQueuePopStatus batchStatus = indirect.TryLockedPopBatch(poppedBatch, hasUpperBound: false, upperBound: 0L, ref totalPopped);
+        await Assert.That(batchStatus).IsEqualTo(SubQueuePopStatus.Success);
+        await Assert.That(totalPopped).IsEqualTo(16);
+        await Assert.That(indirect.IsHeapAllocatedForTest).IsFalse();
+        await Assert.That(indirect.DebugBufferFlushCountForTest).IsEqualTo(0L);
+
+        for (int i = 0; i < 16; i++)
+        {
+            await Assert.That(poppedBatch[i].Element).IsEqualTo($"job-{i}");
+            await Assert.That(poppedBatch[i].Priority).IsEqualTo(i >> 1);
+        }
+    }
+
+    [Test]
+    public async Task Surrogate64TopSlot_EliminatesSeqlockSpinsAndZeroBoxesOnCompositePriority()
+    {
+        await Assert.That(TopSlot<SurrogateRank16>.UsesInline).IsTrue();
+        await Assert.That(TopSlot<SurrogateRank16>.UsesAtomic64).IsFalse();
+        await Assert.That(TopSlot<SurrogateRank16>.UsesSurrogate64).IsTrue();
+
+        var twoStripe = ConcurrentPriorityQueue<int, SurrogateRank16>.Create(new()
+        {
+            StripeCount = 2,
+            BufferCapacity = 8,
+            LocalityMode = PriorityQueueLocalityMode.Disabled,
+        });
+        SubQueue<int, SurrogateRank16>[] stripes = twoStripe.SubQueuesForTest;
+        await Assert.That(stripes[0].TryLockedPush(100, new SurrogateRank16(10L, 1L))).IsTrue();
+        await Assert.That(stripes[1].TryLockedPush(200, new SurrogateRank16(50L, 2L))).IsTrue();
+        stripes[0].DebugForceOddVersionForTest();
+
+        bool popped = twoStripe.TryDequeue(out int chosenElem, out SurrogateRank16 chosenRank);
+        await Assert.That(popped).IsTrue();
+        await Assert.That(chosenElem).IsEqualTo(200);
+        await Assert.That(chosenRank).IsEqualTo(new SurrogateRank16(50L, 2L));
+
+        var benchQueue = ConcurrentPriorityQueue<int, SurrogateRank16>.Create(new()
+        {
+            StripeCount = 4,
+            LocalityMode = PriorityQueueLocalityMode.Disabled,
+        });
+        for (int i = 0; i < 1400; i++)
+        {
+            benchQueue.Enqueue(i, new SurrogateRank16(i, i));
+        }
+
+        for (int i = 0; i < 700; i++)
+        {
+            benchQueue.TryDequeue(out _, out _);
+        }
+
+        for (int i = 0; i < 2048; i++)
+        {
+            benchQueue.Enqueue(i, new SurrogateRank16(1_400L + i, 1_400L + i));
+            benchQueue.TryDequeue(out _, out _);
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 2048; i++)
+        {
+            benchQueue.Enqueue(i, new SurrogateRank16(4_096L + i, 4_096L + i));
+            benchQueue.TryDequeue(out _, out _);
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        await Assert.That(allocated).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task JointRefillAndDepthAdaptiveBuffering_PreserveExactOrderAndWidenAtDeepHeapThreshold()
+    {
+        var adaptiveStripe = new SubQueue<string, int>(
+            comparer: null,
+            index: 0,
+            occupancy: new ulong[1],
+            bufferCapacity: 8,
+            adaptiveBufferCapacity: true,
+            enableJointRefill: true);
+        await Assert.That(adaptiveStripe.EffectiveBufferCapacityForTest).IsEqualTo(8);
+
+        WeakReference[] weakRefs = PopulateAdaptiveStripeWithDuplicates(adaptiveStripe, count: 2120);
+        await Assert.That(adaptiveStripe.HeapSize).IsGreaterThanOrEqualTo(StripeStorage<int, int>.AdaptiveBufferHeapThreshold);
+        await Assert.That(adaptiveStripe.EffectiveBufferCapacityForTest).IsEqualTo(16);
+
+        var drained = new List<int>(2136);
+        while (adaptiveStripe.DeletionCountForTest > 1)
+        {
+            await Assert.That(adaptiveStripe.TryLockedPop(out _, out int pr)).IsEqualTo(SubQueuePopStatus.Success);
+            drained.Add(pr);
+        }
+
+        await Assert.That(adaptiveStripe.TryLockedPop(out _, out int triggerPrio)).IsEqualTo(SubQueuePopStatus.Success);
+        drained.Add(triggerPrio);
+        await Assert.That(adaptiveStripe.DeletionCountForTest).IsEqualTo(16);
+
+        while (adaptiveStripe.HeapSize >= StripeStorage<int, int>.AdaptiveBufferHeapThreshold)
+        {
+            await Assert.That(adaptiveStripe.TryLockedPop(out _, out int pr)).IsEqualTo(SubQueuePopStatus.Success);
+            drained.Add(pr);
+        }
+
+        await Assert.That(adaptiveStripe.EffectiveBufferCapacityForTest).IsEqualTo(8);
+        for (int extra = 0; extra < 16; extra++)
+        {
+            int p = (extra & 1) == 0 ? -100 + extra : 1_000 + extra;
+            await Assert.That(adaptiveStripe.TryLockedPush($"late-{extra}", p)).IsTrue();
+        }
+
+        var tailPriorities = new List<int>();
+        while (adaptiveStripe.TryLockedPop(out _, out int remPrio) == SubQueuePopStatus.Success)
+        {
+            tailPriorities.Add(remPrio);
+        }
+
+        await Assert.That(drained.Count + tailPriorities.Count).IsEqualTo(2136);
+        for (int i = 1; i < tailPriorities.Count; i++)
+        {
+            await Assert.That(tailPriorities[i]).IsGreaterThanOrEqualTo(tailPriorities[i - 1]);
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        for (int i = 0; i < weakRefs.Length; i++)
+        {
+            await Assert.That(weakRefs[i].IsAlive).IsFalse();
+        }
+
+        var defaultQueue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4 });
+        var pinnedQueue = ConcurrentPriorityQueue<int, int>.Create(new() { StripeCount = 4, BufferCapacity = 8 });
+        await Assert.That(defaultQueue.BufferCapacity).IsEqualTo(8);
+        await Assert.That(pinnedQueue.BufferCapacity).IsEqualTo(8);
+
+        SubQueue<int, int> defaultStripe0 = defaultQueue.SubQueuesForTest[0];
+        SubQueue<int, int> pinnedStripe0 = pinnedQueue.SubQueuesForTest[0];
+        for (int i = 0; i < 2120; i++)
+        {
+            await Assert.That(defaultStripe0.TryLockedPush(i, i)).IsTrue();
+            await Assert.That(pinnedStripe0.TryLockedPush(i, i)).IsTrue();
+        }
+
+        await Assert.That(defaultStripe0.EffectiveBufferCapacityForTest).IsEqualTo(16);
+        await Assert.That(pinnedStripe0.EffectiveBufferCapacityForTest).IsEqualTo(8);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference[] PopulateAdaptiveStripeWithDuplicates(SubQueue<string, int> stripe, int count)
+    {
+        var rng = new Random(0xA11CE);
+        var refs = new WeakReference[count];
+        for (int i = 0; i < count; i++)
+        {
+            string payload = "item-" + i.ToString();
+            refs[i] = new WeakReference(payload);
+            int prio = rng.Next(0, 32);
+            stripe.TryLockedPush(payload, prio);
+        }
+
+        return refs;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct FatPayload(long A, long B, long C, long D);
+
+    private readonly record struct SurrogateRank16(long Deadline, long Tie)
+        : IComparable<SurrogateRank16>,
+          ITrustedNonThrowingComparable,
+          ITopSurrogateEncoder<SurrogateRank16>
+    {
+        TopSurrogateFunc<SurrogateRank16> ITopSurrogateEncoder<SurrogateRank16>.SurrogateEncoder
+            => EncodeStatic;
+
+        public int CompareTo(SurrogateRank16 other)
+        {
+            int c = this.Deadline.CompareTo(other.Deadline);
+            return c != 0 ? c : this.Tie.CompareTo(other.Tie);
+        }
+
+        private static ulong EncodeStatic(in SurrogateRank16 value)
+        {
+            ulong hi = ((ulong)value.Deadline ^ 0x8000_0000_0000_0000UL) >> 12;
+            ulong lo = value.Tie <= 0L ? 0UL : value.Tie >= 0xFFFL ? 0xFFFUL : (ulong)value.Tie;
+            return (hi << 12) | lo;
+        }
+    }
 
     private readonly record struct TrustedRank(int Value) : IComparable<TrustedRank>, ITrustedNonThrowingComparable
     {

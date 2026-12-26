@@ -598,6 +598,61 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 : (a & b & TopSlotArena.TopEmptyBit) != 0 ? -1 : i;
         }
 
+        if (TopSlot<TPriority>.UsesInline && TopSlot<TPriority>.UsesAtomic64 && _comparer is null
+            && (typeof(TPriority) == typeof(long) || typeof(TPriority) == typeof(ulong)))
+        {
+            ulong sA = Volatile.Read(ref first);
+            ulong sB = Volatile.Read(ref second);
+            if (((sA | sB) & TopSlotArena.TopStatusMask) == 0UL)
+            {
+                ulong wA = Volatile.Read(ref Unsafe.Add(ref first, 1));
+                ulong wB = Volatile.Read(ref Unsafe.Add(ref second, 1));
+                return typeof(TPriority) == typeof(long)
+                    ? (unchecked((long)wA) <= unchecked((long)wB) ? i : j)
+                    : (wA <= wB ? i : j);
+            }
+
+            if ((sB & TopSlotArena.TopStatusMask) == 0UL)
+            {
+                return j;
+            }
+
+            if ((sA & TopSlotArena.TopStatusMask) == 0UL)
+            {
+                return i;
+            }
+
+            bool empty64A = (sA & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit;
+            bool empty64B = (sB & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit;
+            return empty64A && empty64B ? -1 : empty64A ? j : i;
+        }
+
+        if (TopSlot<TPriority>.UsesInline && TopSlot<TPriority>.UsesSurrogate64 && _comparer is null)
+        {
+            ulong sA = Volatile.Read(ref first);
+            ulong sB = Volatile.Read(ref second);
+            if (((sA | sB) & TopSlotArena.TopStatusMask) == 0UL)
+            {
+                ulong kA = Volatile.Read(ref Unsafe.Add(ref first, TopSlotArena.SurrogateWordOffset));
+                ulong kB = Volatile.Read(ref Unsafe.Add(ref second, TopSlotArena.SurrogateWordOffset));
+                return kA <= kB ? i : j;
+            }
+
+            if ((sB & TopSlotArena.TopStatusMask) == 0UL)
+            {
+                return j;
+            }
+
+            if ((sA & TopSlotArena.TopStatusMask) == 0UL)
+            {
+                return i;
+            }
+
+            bool emptySurA = (sA & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit;
+            bool emptySurB = (sB & TopSlotArena.TopStatusMask) == TopSlotArena.TopEmptyBit;
+            return emptySurA && emptySurB ? -1 : emptySurA ? j : i;
+        }
+
         bool iFinite = TopSlot<TPriority>.TryReadInline(ref first, out TPriority topI, out bool emptyI) && !emptyI;
         bool jFinite = TopSlot<TPriority>.TryReadInline(ref second, out TPriority topJ, out bool emptyJ) && !emptyJ;
         return iFinite && jFinite ? (CompareEffective(topI, topJ) <= 0 ? i : j)

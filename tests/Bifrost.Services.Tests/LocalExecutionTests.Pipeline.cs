@@ -335,6 +335,118 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    public async Task DispatchRankSurrogatePreservesGlobalMonotonicityAndZeroAllocationDequeue()
+    {
+        const long activeBound = 1L << 45;
+        long[] virtualTimes =
+        [
+            long.MinValue,
+            long.MinValue + 1,
+            -activeBound - 100,
+            -activeBound - 1,
+            -activeBound,
+            -activeBound + 1,
+            -1_000_000L,
+            -1L,
+            0L,
+            1L,
+            1_000_000L,
+            activeBound - 1,
+            activeBound,
+            activeBound + 1,
+            activeBound + 100,
+            long.MaxValue - 1,
+            long.MaxValue,
+        ];
+        long[] sequences =
+        [
+            long.MinValue,
+            -1L,
+            0L,
+            1L,
+            2L,
+            4_095L,
+            4_096L,
+            65_535L,
+            65_536L,
+            65_537L,
+            1_000_000L,
+            (1L << 59) - 1,
+            1L << 59,
+            (1L << 59) + 16,
+            long.MaxValue - 1,
+            long.MaxValue,
+        ];
+
+        var ranks = new List<DispatchRank>(virtualTimes.Length * sequences.Length);
+        foreach (long vt in virtualTimes)
+        {
+            foreach (long seq in sequences)
+            {
+                ranks.Add(new DispatchRank(vt, seq));
+            }
+        }
+
+        ranks.Sort();
+        for (int i = 0; i < ranks.Count - 1; i++)
+        {
+            DispatchRank left = ranks[i];
+            DispatchRank right = ranks[i + 1];
+            ulong leftKey = DispatchRank.EncodeOrderPreservingUInt64(left.VirtualTime, left.AdmissionSequence);
+            ulong rightKey = DispatchRank.EncodeOrderPreservingUInt64(right.VirtualTime, right.AdmissionSequence);
+            await Assert.That(leftKey <= rightKey).IsTrue();
+
+            if (left.VirtualTime < right.VirtualTime
+                && left.VirtualTime >= -activeBound
+                && right.VirtualTime <= activeBound)
+            {
+                await Assert.That(leftKey < rightKey).IsTrue();
+            }
+
+            if (left.VirtualTime == 0L
+                && right.VirtualTime == 0L
+                && left.AdmissionSequence >= 0L
+                && right.AdmissionSequence < (1L << 59)
+                && left.AdmissionSequence < right.AdmissionSequence)
+            {
+                await Assert.That(leftKey < rightKey).IsTrue();
+            }
+        }
+
+        var queue = Bifrost.Concurrency.ConcurrentPriorityQueue<int, DispatchRank>.Create(new()
+        {
+            StripeCount = 4,
+            LocalityMode = Bifrost.Concurrency.PriorityQueueLocalityMode.Disabled,
+        });
+        await Assert.That(queue.BufferCapacity).IsEqualTo(8);
+        for (int i = 0; i < 1_400; i++)
+        {
+            queue.Enqueue(i, new DispatchRank(i * 10L, i));
+        }
+
+        for (int i = 0; i < 700; i++)
+        {
+            queue.TryDequeue(out _, out _);
+        }
+
+        for (int i = 0; i < 2_048; i++)
+        {
+            queue.Enqueue(i, new DispatchRank(20_000L + (i * 10L), 1_400L + i));
+            queue.TryDequeue(out _, out _);
+        }
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 2_048; i++)
+        {
+            queue.Enqueue(i, new DispatchRank(50_000L + (i * 10L), 4_096L + i));
+            queue.TryDequeue(out _, out _);
+        }
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        await Assert.That(allocated).IsEqualTo(0L);
+    }
+
+    [Test]
     [NotInParallel]
     public async Task ObserverReportsStableWorkerSlotsAndMeterCapturePressureWithoutPayloadTags()
     {

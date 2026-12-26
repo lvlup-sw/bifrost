@@ -24,6 +24,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 {
     internal const int BufferCapacityMax = 16;
     internal const int BoundedCounterSlot = 32;
+    internal const int AdaptiveBufferHeapThreshold = 2048;
 
     private const int ReadRetryLimit = 8;
     private const int InitialCapacity = 16;
@@ -44,6 +45,8 @@ internal sealed class StripeStorage<TPayload, TPriority>
     private readonly int _topSlotOffset;
     private readonly PaddedTopSlot<TPriority> _cachedTop;
     private readonly int _bufferCapacity;
+    private readonly int _maxBufferCapacity;
+    private readonly bool _enableJointRefill;
 
 #pragma warning disable CS0649
     private long _debugOccupancyWriteCount;
@@ -75,7 +78,9 @@ internal sealed class StripeStorage<TPayload, TPriority>
         ulong[]? topArena = null,
         int topSlotOffset = -1,
         int occupancyStrideShift = 0,
-        BoundedSlotCache? returns = null)
+        BoundedSlotCache? returns = null,
+        bool adaptiveBufferCapacity = false,
+        bool enableJointRefill = false)
     {
         Debug.Assert(
             bufferCapacity is >= 0 and <= BufferCapacityMax,
@@ -86,6 +91,10 @@ internal sealed class StripeStorage<TPayload, TPriority>
         _occupancyWordOffset = (index >> 6) << occupancyStrideShift;
         _occupancyMask = 1UL << (index & 63);
         _bufferCapacity = bufferCapacity;
+        _maxBufferCapacity = adaptiveBufferCapacity && bufferCapacity > 0 && !UsesBounceSift && _comparer is null && IsTrustedNonThrowingPriority
+            ? BufferCapacityMax
+            : bufferCapacity;
+        _enableJointRefill = enableJointRefill && bufferCapacity > 0 && _comparer is null && IsTrustedNonThrowingPriority;
         _boundedCounter = boundedCounter;
         _returns = returns;
         _nodes = [];
@@ -166,6 +175,10 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     internal long DebugBufferEvictionCountForTest => Volatile.Read(ref _debugBufferEvictionCount);
 
+    internal int EffectiveBufferCapacityForTest => CurrentBufferTarget;
+
+    internal bool IsHeapAllocatedForTest => _nodes.Length > 0;
+
 #if DEBUG
     internal bool IsLockHeldByCurrentThread => _header.LockState == Environment.CurrentManagedThreadId;
 #endif
@@ -180,6 +193,12 @@ internal sealed class StripeStorage<TPayload, TPriority>
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => Unsafe.SizeOf<TPriority>() > 8;
+    }
+
+    private int CurrentBufferTarget
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _header.HeapSize >= AdaptiveBufferHeapThreshold ? _maxBufferCapacity : _bufferCapacity;
     }
 
     private TPriority DeletionMax => DeletionSpan(1)[0].Priority;
@@ -362,7 +381,14 @@ internal sealed class StripeStorage<TPayload, TPriority>
     {
         if (_bufferCapacity > 0)
         {
-            if (_insertionCount + additionalCount > _bufferCapacity)
+            int targetCap = CurrentBufferTarget;
+            int freeWithoutFlush = targetCap - _insertionCount;
+            if (HasNonThrowingComparer && _insertionCount == 0 && _header.HeapSize == 0 && _deletionCount < targetCap)
+            {
+                freeWithoutFlush += targetCap - _deletionCount;
+            }
+
+            if (additionalCount > freeWithoutFlush)
             {
                 EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount + additionalCount));
             }
@@ -466,25 +492,61 @@ internal sealed class StripeStorage<TPayload, TPriority>
     {
         if (_bufferCapacity > 0)
         {
-            if (_insertionCount + batch.Length > _bufferCapacity)
+            int initialTargetCap = CurrentBufferTarget;
+            int freeWithoutFlush = initialTargetCap - _insertionCount;
+            if (_insertionCount == 0 && _header.HeapSize == 0 && _deletionCount < initialTargetCap)
+            {
+                freeWithoutFlush += initialTargetCap - _deletionCount;
+            }
+
+            if (batch.Length > freeWithoutFlush)
             {
                 EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount + batch.Length));
             }
 
             bool wasEmpty = _deletionCount == 0;
             bool minChanged = wasEmpty;
-            for (int k = 0; k < batch.Length; k++)
+            int startIndex = 0;
+            if (wasEmpty && batch.Length > 1)
+            {
+                int seedLimit = Math.Min(initialTargetCap, batch.Length);
+                int asc = 1;
+                while (asc < seedLimit && Comparer<TPriority>.Default.Compare(batch[asc].Priority, batch[asc - 1].Priority) >= 0)
+                {
+                    asc++;
+                }
+
+                if (asc > 1)
+                {
+                    Span<(TPayload Element, TPriority Priority)> dSeed = DeletionSpan(asc);
+                    for (int r = 0; r < asc; r++)
+                    {
+                        dSeed[r] = batch[asc - 1 - r];
+                    }
+
+                    _deletionCount = asc;
+                    CountDirectToDeletion();
+                    startIndex = asc;
+                }
+            }
+
+            for (int k = startIndex; k < batch.Length; k++)
             {
                 (TPayload elem, TPriority prio) = batch[k];
+                int targetCap = CurrentBufferTarget;
                 if (_deletionCount > 0)
                 {
                     int cmpMax = CompareEffective(prio, DeletionMax);
                     if (cmpMax <= 0)
                     {
-                        if (SortedInsertIntoDeletion(elem, prio, cmpMax < 0))
+                        if (SortedInsertIntoDeletion(elem, prio, cmpMax < 0, targetCap))
                         {
                             minChanged = true;
                         }
+                    }
+                    else if (_deletionCount < targetCap && _insertionCount == 0 && _header.HeapSize == 0)
+                    {
+                        SortedInsertIntoDeletion(elem, prio, strictlyBelowMax: false, targetCap);
                     }
                     else
                     {
@@ -573,11 +635,6 @@ internal sealed class StripeStorage<TPayload, TPriority>
             if (initialCount == 0)
             {
                 return SubQueuePopStatus.Empty;
-            }
-
-            if (destination.Length >= initialCount)
-            {
-                EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount));
             }
 
             TPriority initialMin = DeletionSpan(initialCount)[initialCount - 1].Priority;
@@ -963,13 +1020,18 @@ internal sealed class StripeStorage<TPayload, TPriority>
     {
         bool wasEmpty = _deletionCount == 0;
         bool publishTop;
+        int targetCap = CurrentBufferTarget;
 
         if (!wasEmpty)
         {
             int cmpMax = CompareEffective(priority, DeletionMax);
             if (cmpMax <= 0)
             {
-                publishTop = SortedInsertIntoDeletion(element, priority, cmpMax < 0);
+                publishTop = SortedInsertIntoDeletion(element, priority, cmpMax < 0, targetCap);
+            }
+            else if (HasNonThrowingComparer && _deletionCount < targetCap && _insertionCount == 0 && _header.HeapSize == 0)
+            {
+                publishTop = SortedInsertIntoDeletion(element, priority, strictlyBelowMax: false, targetCap);
             }
             else
             {
@@ -1012,7 +1074,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
             return SubQueuePopStatus.Empty;
         }
 
-        if (count == 1)
+        if (!HasNonThrowingComparer && count == 1)
         {
             EnsureHeapCapacity(checked(_header.HeapSize + _insertionCount));
         }
@@ -1545,12 +1607,12 @@ internal sealed class StripeStorage<TPayload, TPriority>
         CountDirectToDeletion();
     }
 
-    private bool SortedInsertIntoDeletion(TPayload element, TPriority priority, bool strictlyBelowMax)
+    private bool SortedInsertIntoDeletion(TPayload element, TPriority priority, bool strictlyBelowMax, int targetCap)
     {
         int count = _deletionCount;
         var original = DeletionSpan(count);
 
-        if (count == _bufferCapacity)
+        if (count >= targetCap)
         {
             int hole = 0;
             if (typeof(TPriority).IsValueType && _comparer is null)
@@ -1612,9 +1674,9 @@ internal sealed class StripeStorage<TPayload, TPriority>
             EvictToInsertion(evicted.Element, evicted.Priority);
 
             Span<(TPayload Element, TPriority Priority)> full = DeletionSpan(count);
-            if (hole > 0)
+            for (int s = 0; s < hole; s++)
             {
-                full.Slice(1, hole).CopyTo(full.Slice(0, hole));
+                full[s] = full[s + 1];
             }
 
             full[hole] = (element, priority);
@@ -1674,10 +1736,9 @@ internal sealed class StripeStorage<TPayload, TPriority>
             }
 
             Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(count + 1);
-            int shift = count - hole;
-            if (shift > 0)
+            for (int s = count; s > hole; s--)
             {
-                d.Slice(hole, shift).CopyTo(d.Slice(hole + 1, shift));
+                d[s] = d[s - 1];
             }
 
             d[hole] = (element, priority);
@@ -1688,7 +1749,7 @@ internal sealed class StripeStorage<TPayload, TPriority>
 
     private void AppendToInsertion(TPayload element, TPriority priority)
     {
-        if (_insertionCount == _bufferCapacity)
+        if (_insertionCount >= CurrentBufferTarget)
         {
             FlushInsertion();
         }
@@ -1740,12 +1801,18 @@ internal sealed class StripeStorage<TPayload, TPriority>
     {
         Debug.Assert(_deletionCount == 0, "RefillDeletion requires an empty deletion buffer.");
 
+        if (_enableJointRefill && _insertionCount > 0)
+        {
+            RefillDeletionJoint();
+            return;
+        }
+
         if (_insertionCount > 0)
         {
             FlushInsertion();
         }
 
-        int take = Math.Min(_bufferCapacity, _header.HeapSize);
+        int take = Math.Min(CurrentBufferTarget, _header.HeapSize);
         Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(take);
         if (HasNonThrowingComparer)
         {
@@ -1780,6 +1847,130 @@ internal sealed class StripeStorage<TPayload, TPriority>
             }
         }
 
+        _deletionCount = take;
+        CountRefill();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SortBufferDescending(
+        ReadOnlySpan<(TPayload Element, TPriority Priority)> src,
+        Span<(TPayload Element, TPriority Priority)> dst)
+    {
+        int len = src.Length;
+        int asc = 1;
+        while (asc < len && Comparer<TPriority>.Default.Compare(src[asc].Priority, src[asc - 1].Priority) >= 0)
+        {
+            asc++;
+        }
+
+        for (int r = 0; r < asc; r++)
+        {
+            dst[r] = src[asc - 1 - r];
+        }
+
+        for (int m = asc; m < len; m++)
+        {
+            (TPayload elem, TPriority prio) = src[m];
+            int pos = m;
+            while (pos > 0 && Comparer<TPriority>.Default.Compare(prio, dst[pos - 1].Priority) >= 0)
+            {
+                dst[pos] = dst[pos - 1];
+                pos--;
+            }
+
+            dst[pos] = (elem, prio);
+        }
+    }
+
+    private void RefillDeletionJoint()
+    {
+        int insCount = _insertionCount;
+        int initialHeapSize = _header.HeapSize;
+        int targetCap = CurrentBufferTarget;
+        if (initialHeapSize == 0 && insCount <= targetCap)
+        {
+            SortBufferDescending(InsertionSpan(insCount), DeletionSpan(insCount));
+            ClearInsertion(insCount);
+            _insertionCount = 0;
+            _deletionCount = insCount;
+            CountRefill();
+            return;
+        }
+
+        SubQueueBuffer<TPayload, TPriority> sortedBuf;
+        if (!RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
+        {
+            Unsafe.SkipInit(out sortedBuf);
+        }
+        else
+        {
+            sortedBuf = default;
+        }
+
+        Span<(TPayload Element, TPriority Priority)> sortedI = SubQueueBuffer<TPayload, TPriority>.AsSpan(ref sortedBuf, insCount);
+        SortBufferDescending(InsertionSpan(insCount), sortedI);
+
+        int curHeapSize = initialHeapSize;
+        int take = Math.Min(targetCap, curHeapSize + insCount);
+        int iLarge = 0;
+        int iSmall = insCount - 1;
+        int minRemaining = Math.Max(0, insCount - take);
+        if (minRemaining > 0)
+        {
+            EnsureHeapCapacity(checked(curHeapSize + minRemaining));
+        }
+
+        Span<(TPayload Element, TPriority Priority)> d = DeletionSpan(take);
+        (TPayload Element, TPriority Priority)[] nodes = _nodes;
+        for (int k = take - 1; k >= 0; k--)
+        {
+            int remI = iSmall - iLarge + 1;
+            if (curHeapSize == 0 ||
+                (remI > 0 && Comparer<TPriority>.Default.Compare(sortedI[iSmall].Priority, MemoryMarshal.GetArrayDataReference(nodes).Priority) <= 0))
+            {
+                d[k] = sortedI[iSmall--];
+            }
+            else
+            {
+                ref (TPayload Element, TPriority Priority) baseRef = ref MemoryMarshal.GetArrayDataReference(nodes);
+                d[k] = baseRef;
+                if (remI > k)
+                {
+                    (TPayload repElem, TPriority repPrio) = sortedI[iLarge++];
+                    FastMoveDownDefaultComparer(0, repElem, repPrio, curHeapSize);
+                }
+                else
+                {
+                    int last = --curHeapSize;
+                    if (last > 0)
+                    {
+                        (TPayload Element, TPriority Priority) moving = Unsafe.Add(ref baseRef, last);
+                        FastMoveDownDefaultComparer(0, moving.Element, moving.Priority, last);
+                    }
+                }
+            }
+        }
+
+        int leftover = iSmall - iLarge + 1;
+        if (leftover > 0)
+        {
+            EnsureHeapCapacity(checked(curHeapSize + leftover));
+            for (int m = iLarge; m <= iSmall; m++)
+            {
+                FastMoveUpDefaultComparer(curHeapSize++, sortedI[m].Element, sortedI[m].Priority);
+            }
+
+            nodes = _nodes;
+        }
+
+        if (curHeapSize < initialHeapSize && RuntimeHelpers.IsReferenceOrContainsReferences<(TPayload, TPriority)>())
+        {
+            Array.Clear(nodes, curHeapSize, initialHeapSize - curHeapSize);
+        }
+
+        _header.HeapSize = curHeapSize;
+        ClearInsertion(insCount);
+        _insertionCount = 0;
         _deletionCount = take;
         CountRefill();
     }

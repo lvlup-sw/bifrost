@@ -73,6 +73,21 @@ internal static class InstalledSurface
         }
 
         Check(sotaQueue.IsEmpty, "sota drain");
+
+        var adaptiveQueue = ConcurrentPriorityQueue<int, long>.Create(new() { StripeCount = 4 });
+        Check(adaptiveQueue.BufferCapacity == 8, "default buffer capacity");
+        for (int i = 0; i < 320; i++)
+        {
+            adaptiveQueue.Enqueue(i, i);
+        }
+
+        int adaptiveDrained = 0;
+        while (adaptiveQueue.TryDequeue(out _, out _))
+        {
+            adaptiveDrained++;
+        }
+
+        Check(adaptiveDrained == 320 && adaptiveQueue.IsEmpty, "adaptive ascending and deep drain");
         Console.WriteLine("All compiled queue declarations, including batch, indirect slab, adaptive stickiness, session, locality, and NonThrowingComparable surfaces, passed.");
     }
 

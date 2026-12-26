@@ -36,7 +36,9 @@ internal sealed class SubQueue<TElement, TPriority>
         ulong[]? topArena = null,
         int topSlotOffset = -1,
         int occupancyStrideShift = 0,
-        BoundedSlotCache? returns = null)
+        BoundedSlotCache? returns = null,
+        bool adaptiveBufferCapacity = false,
+        bool enableJointRefill = false)
     {
         if (UseIndirectPayload)
         {
@@ -49,7 +51,9 @@ internal sealed class SubQueue<TElement, TPriority>
                 topArena,
                 topSlotOffset,
                 occupancyStrideShift,
-                returns);
+                returns,
+                adaptiveBufferCapacity,
+                enableJointRefill);
             _slabs = new StripePayloadSlab<TElement>[1];
             _slabIndex = 0;
         }
@@ -64,7 +68,9 @@ internal sealed class SubQueue<TElement, TPriority>
                 topArena,
                 topSlotOffset,
                 occupancyStrideShift,
-                returns);
+                returns,
+                adaptiveBufferCapacity,
+                enableJointRefill);
         }
     }
 
@@ -93,6 +99,10 @@ internal sealed class SubQueue<TElement, TPriority>
     internal int HeapSize => UseIndirectPayload ? _indirect!.HeapSize : _direct!.HeapSize;
 
     internal int BufferCapacityForTest => UseIndirectPayload ? _indirect!.BufferCapacityForTest : _direct!.BufferCapacityForTest;
+
+    internal int EffectiveBufferCapacityForTest => UseIndirectPayload ? _indirect!.EffectiveBufferCapacityForTest : _direct!.EffectiveBufferCapacityForTest;
+
+    internal bool IsHeapAllocatedForTest => UseIndirectPayload ? _indirect!.IsHeapAllocatedForTest : _direct!.IsHeapAllocatedForTest;
 
     internal int InsertionCountForTest => UseIndirectPayload ? _indirect!.InsertionCountForTest : _direct!.InsertionCountForTest;
 

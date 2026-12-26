@@ -58,6 +58,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     private readonly int _boundedCapacity;
     private readonly int _stickiness;
     private readonly int _bufferCapacity;
+    private readonly bool _adaptiveBufferCapacity;
     private readonly int[]? _boundedCounter;
     private readonly BoundedSlotCache? _returns;
     private readonly ulong[]? _topArena;
@@ -177,6 +178,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _bufferCapacity = options.BufferCapacity is int explicitBuffer
             ? ValidateBufferCapacity(explicitBuffer)
             : (maxCount > 1 ? DefaultBufferCapacity : 0);
+        _adaptiveBufferCapacity = !options.BufferCapacity.HasValue && maxCount > 1;
 
         int boundedCapacity = options.Capacity ?? -1;
         _comparer = PriorityComparerHelpers.InitializeComparer(options.Comparer);
@@ -207,7 +209,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             _payloadSlabs = new StripePayloadSlab<TElement>[maxCount];
             if (deferStripes)
             {
-                _emptyIndirectStripe = new(options.Comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
+                _emptyIndirectStripe = new(
+                    options.Comparer,
+                    0,
+                    _occupancy,
+                    _bufferCapacity,
+                    _boundedCounter,
+                    occupancyStrideShift: OccupancyStrideShift,
+                    adaptiveBufferCapacity: _adaptiveBufferCapacity,
+                    enableJointRefill: true);
                 Array.Fill(_indirectQueues, _emptyIndirectStripe);
             }
             else
@@ -226,7 +236,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                         arena,
                         arenaBase + (i << TopSlotArena.StrideShift),
                         OccupancyStrideShift,
-                        _returns);
+                        _returns,
+                        _adaptiveBufferCapacity,
+                        enableJointRefill: true);
                 }
             }
         }
@@ -235,7 +247,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             _directQueues = new StripeStorage<TElement, TPriority>[maxCount];
             if (deferStripes)
             {
-                _emptyDirectStripe = new(options.Comparer, 0, _occupancy, _bufferCapacity, _boundedCounter, occupancyStrideShift: OccupancyStrideShift);
+                _emptyDirectStripe = new(
+                    options.Comparer,
+                    0,
+                    _occupancy,
+                    _bufferCapacity,
+                    _boundedCounter,
+                    occupancyStrideShift: OccupancyStrideShift,
+                    adaptiveBufferCapacity: _adaptiveBufferCapacity,
+                    enableJointRefill: true);
                 Array.Fill(_directQueues, _emptyDirectStripe);
             }
             else
@@ -254,7 +274,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                         arena,
                         arenaBase + (i << TopSlotArena.StrideShift),
                         OccupancyStrideShift,
-                        _returns);
+                        _returns,
+                        _adaptiveBufferCapacity,
+                        enableJointRefill: true);
                 }
             }
         }
@@ -695,7 +717,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             _occupancy,
             _bufferCapacity,
             _boundedCounter,
-            occupancyStrideShift: OccupancyStrideShift);
+            occupancyStrideShift: OccupancyStrideShift,
+            adaptiveBufferCapacity: _adaptiveBufferCapacity,
+            enableJointRefill: true);
         var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
         return previous == emptyStripe ? candidate : previous;
     }
@@ -712,7 +736,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             _occupancy,
             _bufferCapacity,
             _boundedCounter,
-            occupancyStrideShift: OccupancyStrideShift);
+            occupancyStrideShift: OccupancyStrideShift,
+            adaptiveBufferCapacity: _adaptiveBufferCapacity,
+            enableJointRefill: true);
         var previous = Interlocked.CompareExchange(ref queues[index], candidate, emptyStripe);
         return previous == emptyStripe ? candidate : previous;
     }
@@ -896,7 +922,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                                 arena,
                                 arenaBase + (i << TopSlotArena.StrideShift),
                                 OccupancyStrideShift,
-                                _returns);
+                                _returns,
+                                _adaptiveBufferCapacity,
+                                enableJointRefill: true);
                             Volatile.Write(ref indirect[i], stripe);
                         }
                     }
@@ -914,7 +942,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                                 arena,
                                 arenaBase + (i << TopSlotArena.StrideShift),
                                 OccupancyStrideShift,
-                                _returns);
+                                _returns,
+                                _adaptiveBufferCapacity,
+                                enableJointRefill: true);
                             Volatile.Write(ref direct[i], stripe);
                         }
                     }
