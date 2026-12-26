@@ -14,6 +14,7 @@ namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    // Keep the dispatcher's unscoped activation write in the backup, then rewind all three scoped admissions.
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task PausedAdmissionUsesTheRecoveredScopeAndOriginalDeadline()
@@ -23,13 +24,13 @@ public sealed partial class WorkflowCoordinatorTests
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var original = await gate.InitializeAsync($"paused-admission-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, original), dispatcherOnly: true);
+        var restore = await ControlTimeAsync();
         var future = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var eligible = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), future))!;
         var quarantined = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), future))!;
         var expired = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5))))!;
         var delay = TimeSpan.FromMinutes(10);
 
-        var restore = (await ControlTimeAsync()).AddMinutes(-1);
         await gate.PauseClaimsAsync(original);
         await Assert.ThrowsAsync<RecoveryGateException>(() => fixture.Dispatcher.DeferAdmissionAsync(new(eligible.Address), delay));
         const string point = "admission-pause-recovery";
