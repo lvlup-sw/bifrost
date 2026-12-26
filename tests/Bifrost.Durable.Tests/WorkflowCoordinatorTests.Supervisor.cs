@@ -689,13 +689,18 @@ public sealed partial class WorkflowCoordinatorTests
     private static SupervisorLimits NewSupervisorLimits() =>
         new SupervisorLimits { Budget = "test-" + Guid.NewGuid().ToString("N"), CpuSlots = 1, ProviderPermits = 2, SpendLimit = 6, LaunchSpend = 3, WaitSlots = 1, ExternalWait = TimeSpan.FromSeconds(15), HeartbeatLease = TimeSpan.FromMinutes(1), ExecutionTimeout = TimeSpan.FromMinutes(1) };
 
-    private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture, string tenant = "tenant-test", CancellationToken token = default)
+    private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture, string tenant = "tenant-test", CancellationToken token = default, int state = 2)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), cancellationToken: timeout.Token))!;
-        var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, timeout.Token);
-        return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(state), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), cancellationToken: timeout.Token))!;
+        return await ClaimSupervisedAsync(fixture, intent, timeout.Token);
+    }
+
+    private static async Task<SupervisedClaim> ClaimSupervisedAsync(Fixture fixture, DispatchIntent intent, CancellationToken token = default)
+    {
+        var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, token);
+        return (await fixture.Supervisor.ClaimAsync(intent.Address, work, token))!;
     }
 
     private sealed partial class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore

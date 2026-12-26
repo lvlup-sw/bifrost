@@ -254,13 +254,13 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunThreePoolPipelineArmAsync(imperative, deadline, useWorkflowKernel: false, ct);
+        var peer = await RunThreePoolPipelineArmAsync(!imperative, deadline, useWorkflowKernel: true, ct);
         var kernelObs = await RunThreePoolPipelineArmAsync(imperative, deadline, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(docObs.FirstCompletion);
-        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(docObs.FirstSnapshot);
-        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(docObs.SecondCompletion);
-        await Assert.That(kernelObs.SecondSnapshot).IsEqualTo(docObs.SecondSnapshot);
+        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(peer.FirstCompletion);
+        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(peer.FirstSnapshot);
+        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(peer.SecondCompletion);
+        await Assert.That(kernelObs.SecondSnapshot).IsEqualTo(peer.SecondSnapshot);
         await Assert.That(kernelObs.FirstSnapshot.State.Value).IsEqualTo(1111);
         await Assert.That(kernelObs.SecondSnapshot.State.Value).IsEqualTo(1211);
         await Assert.That(kernelObs.IngestActiveWhileSecondQueuedOnCompute).IsEqualTo(0);
@@ -284,13 +284,14 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, useWorkflowKernel: false, ct);
         var kernelObs = await RunZeroDispatchArmAsync(imperative, initialValue, deadline, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(docObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(docObs.Snapshot);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(docObs.TerminalOutcome);
+        int expectedValue = initialValue == 45 ? 110 : 32;
+        string expectedStatus = initialValue == 45 ? "high-done" : "low-done";
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(expectedValue);
+        await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo(expectedStatus);
+        await Assert.That(kernelObs.Completion).IsEqualTo(new WorkflowCompletion<KernelMultiPoolOrder>.Succeeded(kernelObs.Snapshot.State));
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -302,20 +303,14 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunCancelCleanupArmAsync(deadline, useWorkflowKernel: false, ct);
         var kernelObs = await RunCancelCleanupArmAsync(deadline, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelObs.Snapshot.State with { CancelReason = null })
-            .IsEqualTo(docObs.Snapshot.State with { CancelReason = null });
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("cleaned-up");
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(1525);
         await Assert.That(kernelObs.Snapshot.State.CancelReason)
             .IsEqualTo("An authorized stop withdrew work before its first worker launch.");
-        await Assert.That(docObs.Snapshot.State.CancelReason)
-            .IsEqualTo("An authorized stop withdrew work before its first worker lease.");
         await Assert.That(kernelObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
-        await Assert.That(docObs.AuditDecisionReason).IsEqualTo("stop-and-cleanup");
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(docObs.TerminalOutcome);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
         await Assert.That(kernelObs.ReplayStopStatus).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(kernelObs.CleanupSettleCalls).IsEqualTo(1);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
@@ -715,7 +710,6 @@ public sealed partial class WorkflowCoordinatorTests
                         },
                         configure: workflowOptions =>
                         {
-                            workflowOptions.UseWorkflowKernel = useWorkflowKernel;
                             if (!useWorkflowKernel && superviseFallback)
                             {
                                 workflowOptions.BatchDispatch = false;
@@ -741,6 +735,7 @@ public sealed partial class WorkflowCoordinatorTests
         string tenant,
         bool useWorkflowKernel)
     {
+        _ = useWorkflowKernel;
         var service = KernelZeroDispatchCatalog.CompiledService;
         var serializers = JsonSerializerOptions.Web;
         var schemas = new DurableWorkflowSchemas
@@ -781,8 +776,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel);
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 });
             })
             .Build();
     }

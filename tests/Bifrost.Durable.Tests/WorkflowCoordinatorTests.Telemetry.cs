@@ -16,9 +16,8 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner();
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var work = await fixture.WaitForAsync("supervised visit admission",
-            async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
+        var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), actor: "supervisor-test");
+        var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
         var measurements = new ConcurrentQueue<(double Seconds, int TagCount)>();
         using var listener = new MeterListener
         {
@@ -55,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync();
         var run = fixture.NewRun("tenant-telemetry-private");
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var observed = new ConcurrentQueue<(string Name, long Count, KeyValuePair<string, object?>[] Tags)>();
         using var listener = new MeterListener
         {

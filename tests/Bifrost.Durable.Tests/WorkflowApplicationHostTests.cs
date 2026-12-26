@@ -51,9 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task ApplicationHostTypedRunCanReopenReplayAndCancel(bool kernel)
+    public async Task ApplicationHostTypedRunCanReopenReplayAndCancel()
     {
         var service = CompileThreeStepWorkflow();
         var deployment = Deployment(service);
@@ -78,8 +76,7 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)
                     .UsePostgres(options, Environment.GetEnvironmentVariable(ConnectionVariable)!, schemas)
                     .AddAllRoles<RunGrants>(deployment, routes, NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 },
-                        kernel ? null : o => o.UseWorkflowKernel = false)
+                        new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
                     .Bind(HostJob(service), async (_, input, _, token) =>
                     {
                         if (input == 99)
@@ -126,16 +123,8 @@ public sealed partial class WorkflowCoordinatorTests
             await started.Task.WaitAsync(ct);
             var cancellation = await pending.Run.RequestCancellationAsync(ct);
             release.TrySetResult();
-            if (kernel)
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
-                await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
-            }
-            else
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Refused>();
-                await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(129));
-            }
+            await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
+            await Assert.That(await pending.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
 
             await host.StopAsync(ct);
         }
@@ -294,8 +283,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>
-    /// Verifies that <c>AddAllRoles</c> defaults <see cref="DurableWorkflowOptions.UseWorkflowKernel"/> to <see langword="true"/>,
-    /// executes qualifying sequential workflows through <c>bifrost_server.workflow_run</c> without writing Marten run documents,
+    /// Verifies that <c>AddAllRoles</c> executes sequential workflows through <c>bifrost_server.workflow_run</c> without writing Marten run documents,
     /// and supports <see cref="IWorkflowRunClient"/> resolution, snapshot reads, completion, and cancellation on kernel runs (#533).
     /// </summary>
     [Test]
@@ -432,8 +420,7 @@ public sealed partial class WorkflowCoordinatorTests
                         activeDeployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 8 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = true)
+                        new() { Interval = TimeSpan.FromMilliseconds(25), MaxOwned = 4, ScanBatch = 8 })
                     .Bind(HostJob(service), static (_, input, _, _) => ValueTask.FromResult(input + 10));
             }).Build();
 
@@ -447,7 +434,6 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using (var host = BuildMixedHost(initialDeployment))
             {
-                await Assert.That(host.Services.GetRequiredService<DurableWorkflowOptions>().UseWorkflowKernel).IsTrue();
                 await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
                 await host.StartAsync(ct);
 

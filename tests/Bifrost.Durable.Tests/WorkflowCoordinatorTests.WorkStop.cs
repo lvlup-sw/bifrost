@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
 
         var run = fixture.NewRun();
-        var pendingVisit = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var pendingVisit = (await fixture.StageDispatchAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
         var request = ToWire(pendingVisit);
         var job = request.Job;
         var pendingDocument = (await fixture.ReadVisitAsync(pendingVisit.InvocationId))!;
@@ -169,7 +169,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await op.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = succeeded.WorkId, DecisionId = Guid.NewGuid() }, reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, succeeded.WorkId, ct))!.State).IsEqualTo(JobStateV1.Succeeded);
-        var otherVisit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var otherVisit = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
         var other = await producer.SubmitAsync(ToWire(otherVisit), ct);
         var otherWork = Guid.ParseExact(other.WorkId, "N");
         var plainCancellation = new AllocationDecision(Guid.NewGuid(), 0, "different-actor", "An ordinary allocator decision.",

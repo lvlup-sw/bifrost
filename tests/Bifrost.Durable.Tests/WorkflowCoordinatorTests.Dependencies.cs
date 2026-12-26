@@ -29,8 +29,8 @@ public sealed partial class WorkflowCoordinatorTests
             await using var producer = await Fixture.StartAsync(providerSchema: schema, supervisedRunner: runner,
                 supervisedLimits: limits, terminalFirst: true);
             var intent = (await producer.Coordinator.StartAsync(producer.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token))!;
-            var work = (await producer.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
-            var original = (await producer.Supervisor.ClaimAsync(intent.Address, work, token))!;
+            var original = await ClaimSupervisedAsync(producer, intent, token);
+            var work = original.WorkId;
             await producer.ExpireLeaseAsync(original);
             await using var host = await Fixture.StartAsync(providerSchema: schema, supervisedRunner: runner,
                 supervisedLimits: limits, terminalFirst: true, configureProducer: collection =>

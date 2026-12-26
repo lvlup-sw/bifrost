@@ -166,18 +166,18 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, useWorkflowKernel: false, ct);
+        var peer = await RunTimedRetrySlotReleaseArmAsync(!imperative, deadline, useWorkflowKernel: true, ct);
         var kernelObs = await RunTimedRetrySlotReleaseArmAsync(imperative, deadline, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(docObs.FirstCompletion);
-        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(docObs.FirstSnapshot);
-        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(docObs.SecondCompletion);
+        await Assert.That(kernelObs.FirstCompletion).IsEqualTo(peer.FirstCompletion);
+        await Assert.That(kernelObs.FirstSnapshot).IsEqualTo(peer.FirstSnapshot);
+        await Assert.That(kernelObs.SecondCompletion).IsEqualTo(peer.SecondCompletion);
         await Assert.That(kernelObs.SecondCompletedBeforeFirstRetry).IsTrue();
-        await Assert.That(docObs.SecondCompletedBeforeFirstRetry).IsTrue();
+        await Assert.That(peer.SecondCompletedBeforeFirstRetry).IsTrue();
         await Assert.That(kernelObs.FirstAttempts).IsEqualTo(2);
-        await Assert.That(docObs.FirstAttempts).IsEqualTo(2);
+        await Assert.That(peer.FirstAttempts).IsEqualTo(2);
         await Assert.That(kernelObs.FirstMemoExecutions).IsEqualTo(1);
-        await Assert.That(docObs.FirstMemoExecutions).IsEqualTo(1);
+        await Assert.That(peer.FirstMemoExecutions).IsEqualTo(1);
         await Assert.That(kernelObs.ParkedAttemptHistoryCount).IsEqualTo(1);
         await Assert.That(kernelObs.SettledAttemptHistoryCount).IsEqualTo(2);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
@@ -193,17 +193,17 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, useWorkflowKernel: false, ct);
+        var peer = await RunSleepWorkflowParityArmAsync(!imperative, deadline, useWorkflowKernel: true, ct);
         var kernelObs = await RunSleepWorkflowParityArmAsync(imperative, deadline, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(docObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(docObs.Snapshot);
+        await Assert.That(kernelObs.Completion).IsEqualTo(peer.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(peer.Snapshot);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(58);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(docObs.TerminalOutcome);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(peer.TerminalOutcome);
         await Assert.That(kernelObs.ComputeInvocations).IsEqualTo(1);
-        await Assert.That(docObs.ComputeInvocations).IsEqualTo(1);
+        await Assert.That(peer.ComputeInvocations).IsEqualTo(1);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
         await Assert.That(kernelObs.RemainingQueueRows).IsEqualTo(0L);
@@ -733,8 +733,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel)
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 })
                     .Bind(KernelTimedWaitCatalog.Jobs.ExecuteV1, handler);
             })
             .Build();

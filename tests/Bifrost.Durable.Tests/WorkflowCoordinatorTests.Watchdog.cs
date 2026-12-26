@@ -51,10 +51,10 @@ public sealed partial class WorkflowCoordinatorTests
             await HealthyAcrossWindowAsync(health);
             await using var producer = await Fixture.StartAsync(providerSchema: schema, supervisedRunner: runner,
                 supervisedLimits: limits, terminalFirst: true, allocationLimits: new() { Pool = 4, PerTenant = 4 });
-            var original = (await producer.Coordinator.StartAsync(producer.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+            var original = (await producer.StageDispatchAsync(producer.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct, actor: "supervisor-test"))!;
             var receipt = (await producer.Dispatcher.AdmitAsync(new(original.Address))).Receipt!;
             var first = (await producer.Supervisor.ClaimAsync(original.Address, receipt.WorkId, ct))!;
-            var other = (await producer.Coordinator.StartAsync(producer.NewRun(), Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+            var other = (await producer.StageDispatchAsync(producer.NewRun(), Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct, actor: "supervisor-test"))!;
             var work = (await producer.Dispatcher.AdmitAsync(new(other.Address))).Receipt!.WorkId;
             var demand = host.Services.GetRequiredService<IWorkerDemandSource>();
             var snapshot = await demand.GetDemandAsync(pool, 1, ct);

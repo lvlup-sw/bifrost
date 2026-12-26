@@ -34,10 +34,10 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new() { Pool = 1, PerTenant = 1, FairnessKey = new() { Pending = 2, Concurrency = 1 } });
         var tenant = "operator-test";
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(0), window))!;
+        var first = (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(0), window))!;
         var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
         var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
-        var queued = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(2), window))!;
+        var queued = (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(2), window))!;
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(queued.Address))).Status).IsEqualTo(AdmissionStatus.Full);
         var store = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await store.InstallAsync(token);

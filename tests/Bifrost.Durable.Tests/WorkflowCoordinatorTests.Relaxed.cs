@@ -58,6 +58,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(mismatch!.Message).Contains("different priority topology");
 
         async Task<DispatchIntent> Start(string tenant, int value) =>
-            (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(value), input))!;
+            (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(value), input))!;
     }
 }

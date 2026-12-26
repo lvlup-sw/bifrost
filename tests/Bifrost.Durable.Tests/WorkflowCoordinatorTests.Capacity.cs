@@ -21,11 +21,11 @@ public sealed partial class WorkflowCoordinatorTests
         var demand = fixture.Services.GetRequiredService<IWorkerDemandSource>();
         var deadline = Inputs(DateTimeOffset.UtcNow.AddHours(1));
         for (int i = 0; i < 12; i++)
-            await fixture.Coordinator.StartAsync(fixture.NewRun("A"), Json(i), deadline);
+            await fixture.StageDispatchAsync(fixture.NewRun("A"), Json(i), deadline);
         var before = await demand.GetDemandAsync(fixture.PhysicalPool, 10);
         await Assert.That(before).IsEqualTo(new WorkerDemand(0, hot, 12 - hot));
         for (int i = 0; i < 2; i++)
-            await fixture.Coordinator.StartAsync(fixture.NewRun("B"), Json(i), deadline);
+            await fixture.StageDispatchAsync(fixture.NewRun("B"), Json(i), deadline);
         var after = await demand.GetDemandAsync(fixture.PhysicalPool, 10);
         await Assert.That(after).IsEqualTo(new WorkerDemand(0, 10, 4));
     }

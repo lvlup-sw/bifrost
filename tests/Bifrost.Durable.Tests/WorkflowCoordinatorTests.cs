@@ -579,7 +579,7 @@ public sealed partial class WorkflowCoordinatorTests
         /// kernel without creating a visit. These cases need to control the grant and the receipt.
         /// </summary>
         public async Task<DispatchIntent> StageDispatchAsync(WorkflowRunIdentity identity, JsonElement state, WorkflowActivationInputs inputs,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, string? actor = null, bool expectOverload = false)
         {
             await using var services = host.Services.CreateAsyncScope();
             var provider = services.ServiceProvider;
@@ -590,6 +590,13 @@ public sealed partial class WorkflowCoordinatorTests
             var allocator = provider.GetRequiredService<PostgresAllocator>();
             var routes = provider.GetRequiredService<DurableDispatchRoutes>();
             var visit = routes.CreateVisit(intent);
+            if (actor is not null)
+            {
+                var manifest = activations.Current.Manifest;
+                var job = new JobKeyV1(manifest.Service, intent.Job.Name, intent.Job.Version);
+                visit = visit with { Origin = new(new(1, job, run.Scope), actor, manifest.CanonicalJson) };
+            }
+
             var route = visit.Route;
             var transactions = provider.GetRequiredService<WorkflowTransactions>();
             return await transactions.ExecuteScopedAsync(ExecutionTransaction.Request, intent.InvocationId, null,
@@ -599,6 +606,13 @@ public sealed partial class WorkflowCoordinatorTests
                     bool batch = context.BatchDispatch && routes.GetBatchLimits(route.Pool) is not null;
                     var status = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
                         route.Pending, route.Priority, route.Limits, token, adoptExisting: false, sharePool: batch);
+                    if (expectOverload)
+                    {
+                        await Assert.That(status).IsEqualTo(IntentStatus.PendingOverloaded);
+                        context.Documents.Insert(visit with { PendingOverloaded = true });
+                        return intent;
+                    }
+
                     await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
                     context.Documents.Insert(visit with
                     {
@@ -681,6 +695,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         public Task<long> CountTenantPendingAsync(string tenant) =>
             this.ReadAllocationAsync((owner, tx) => owner.ReadTenantPendingAsync(tx, pool, tenant));
+
+        public async Task<Guid?> ReadAssignedWorkAsync(DispatchIntent intent) =>
+            await this.ExecuteEffectFixtureSqlAsync(
+                "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4",
+                intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId) as Guid?;
 
         public Task<AllocationReceipt?> FindReceiptAsync(DispatchIntent intent) => this.ReadAllocationAsync(
             (owner, tx) => owner.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, pool, intent.OperationKey));
@@ -768,7 +787,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<DurableJobRoute, DurableJobRoute>? configureRoute = null, CompiledService? retainedService = null,
             bool useWorkflowKernel = false, bool validateScopes = false, string? operationPolicy = null,
             Action<DurableWorkerHandlerBuilder, JobHandle<int, int>, string>? remoteOperations = null,
-            DurableSubmissionBinding? submission = null, bool bindEveryJob = false)
+            DurableSubmissionBinding? submission = null, bool bindEveryJob = false, bool dispatcherOnly = false)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -982,7 +1001,12 @@ public sealed partial class WorkflowCoordinatorTests
                         connection,
                         new DurableWorkflowSchemas { Documents = schema + "doc", Messages = schema + "msg", Queues = schema + "queue" },
                         configureDocuments);
-                    if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
+                    if (dispatcherOnly)
+                    {
+                        options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Dispatcher)));
+                        DurableSchemaPreflight.Register(options.Services, "workflow");
+                    }
+                    else if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
                     {
                         options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
                     }

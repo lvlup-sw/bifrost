@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Bifrost.Contracts;
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -114,11 +115,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(responses[1 - winner].StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         var receipt = await responses[winner].Content.ReadFromJsonAsync<WorkflowStartReceipt>();
         await Assert.That(receipt!.FirstInvocation).IsNotNull();
-        await using var runs = fixture.Documents.QuerySession();
-        var single = await runs.Query<WorkflowRunDocument>().SingleAsync();
+        var identity = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation, new(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
+        var single = (await fixture.ReadRunAsync(identity))!;
         await Assert.That(single.FirstInvocation).IsEqualTo(receipt.FirstInvocation);
-        var visit = await runs.Query<WorkflowVisitDocument>().SingleAsync();
-        await Assert.That(visit.Visit.Intent.InvocationId).IsEqualTo(receipt.FirstInvocation!.Value);
         await using var verify = fixture.Database.CreateCommand(
             "SELECT array_agg(revision ORDER BY version) FROM application_stream WHERE stream = $1");
         verify.Parameters.AddWithValue(stream);

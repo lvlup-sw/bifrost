@@ -22,11 +22,11 @@ public sealed partial class WorkflowCoordinatorTests
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var original = await gate.InitializeAsync($"paused-admission-{Guid.NewGuid():N}");
-        await using var fixture = await Fixture.StartAsync(recovery: new(gate, original));
+        await using var fixture = await Fixture.StartAsync(recovery: new(gate, original), dispatcherOnly: true);
         var future = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var eligible = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), future))!;
-        var quarantined = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), future))!;
-        var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5))))!;
+        var eligible = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), future))!;
+        var quarantined = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), future))!;
+        var expired = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5))))!;
         var delay = TimeSpan.FromMinutes(10);
 
         var restore = (await ControlTimeAsync()).AddMinutes(-1);

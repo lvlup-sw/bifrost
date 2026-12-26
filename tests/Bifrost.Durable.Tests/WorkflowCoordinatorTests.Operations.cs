@@ -160,9 +160,7 @@ public sealed partial class WorkflowCoordinatorTests
         clock = fixture;
         var first = await StartSupervisedAsync(fixture);
         var second = await StartSupervisedAsync(fixture);
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-test"), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var work = await fixture.WaitForAsync("another key", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
-        var third = (await fixture.Supervisor.ClaimAsync(intent.Address, work, token))!;
+        var third = await StartSupervisedAsync(fixture, token: token, state: 3);
         await Task.WhenAll(RunAsync(first), RunAsync(second), RunAsync(third)).WaitAsync(token);
         await Assert.That(violations).IsZero();
         await Assert.That(sends.Count).IsEqualTo(7);

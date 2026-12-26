@@ -84,7 +84,8 @@ public sealed partial class WorkflowCoordinatorTests
                 return ValueTask.FromResult(input + 10);
             });
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var intent = await fixture.StageDispatchAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct, actor: "supervisor-test");
+        await fixture.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: ct);
         Guid work;
         try
         {

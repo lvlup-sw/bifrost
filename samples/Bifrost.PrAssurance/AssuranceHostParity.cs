@@ -17,8 +17,6 @@ internal static class AssuranceHostParity
     private static readonly (Type Message, string Queue, AssuranceRole Listener)[] RoutedMessages =
     [
         (typeof(DurableAdmissionMessage), DurableWorkflowRegistration.AdmissionQueue, AssuranceRole.Dispatcher),
-        (typeof(DurableOutcomeMessage), DurableWorkflowRegistration.OutcomeQueue, AssuranceRole.Coordinator),
-        (typeof(DurableApprovalTimeout), DurableWorkflowRegistration.OutcomeQueue, AssuranceRole.Coordinator),
         (typeof(ReviewAssessed), "assurance_case", AssuranceRole.Coordinator),
         (typeof(RepairClosed), "assurance_case", AssuranceRole.Coordinator),
         (typeof(PatchAuthorized), "assurance_case", AssuranceRole.Coordinator),
@@ -101,8 +99,6 @@ internal static class AssuranceHostParity
             });
 
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableOutbox();
-        options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
-        options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
 
         if (role.HasFlag(AssuranceRole.Coordinator))
         {
@@ -111,9 +107,6 @@ internal static class AssuranceHostParity
             Register<PatchAuthorized>(AssuranceCaseHandler.Authorized);
             options.ListenToPostgresqlQueue("assurance_case").UseDurableInbox();
             options.Discovery.IncludeType(typeof(AssuranceCaseHandler));
-            options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
-            options.Discovery.IncludeType(typeof(DurableApprovalTimeoutHandler));
-            options.ListenToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableInbox();
         }
 
         if (role.HasFlag(AssuranceRole.Dispatcher))

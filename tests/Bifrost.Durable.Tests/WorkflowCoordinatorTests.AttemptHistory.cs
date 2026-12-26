@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: compiled,
             allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
-        var visit = (await fixture.Coordinator.StartAsync(run, Json(13), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var visit = (await fixture.StageDispatchAsync(run, Json(13), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var request = ToWire(visit);
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
         using var producer = Auth("producer-fixture");

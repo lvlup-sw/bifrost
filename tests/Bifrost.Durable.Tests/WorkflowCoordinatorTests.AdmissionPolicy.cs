@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
         var direct = fixture.TypedAdmission(key);
         var run = fixture.NewRun();
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var request = ToWire((await fixture.Coordinator.StartAsync(run, Json(27), window))!);
+        var request = ToWire((await fixture.StageDispatchAsync(run, Json(27), window))!);
         var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         await using var host = await StartProducerAdmissionAsync(compiled, fixture, CancellationToken.None, registeredInput: input);
         using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
@@ -46,7 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
         await CompareAsync(request with { Input = Json(28) }, RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
 
         minimum = 1;
-        var rejected = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(-1), window))!;
+        var rejected = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(-1), window))!;
         await CompareAsync(ToWire(rejected), RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
         await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
         minimum = -1;
@@ -61,11 +61,11 @@ public sealed partial class WorkflowCoordinatorTests
         http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
         await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNotNull();
         minimum = 1;
-        var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(9), Inputs(DateTimeOffset.UtcNow.AddMilliseconds(450))))!;
+        var expired = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(9), Inputs(DateTimeOffset.UtcNow.AddMilliseconds(450))))!;
         await Task.Delay(550);
         await PostAsync(ToWire(expired), HttpStatusCode.Gone);
         await Assert.That(await fixture.FindReceiptAsync(expired)).IsNull();
-        var far = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(10), Inputs(DateTimeOffset.UtcNow.AddHours(2))))!;
+        var far = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(10), Inputs(DateTimeOffset.UtcNow.AddHours(2))))!;
         await PostAsync(ToWire(far), HttpStatusCode.UnprocessableEntity);
         await Assert.That(await fixture.FindReceiptAsync(far)).IsNull();
 
@@ -93,7 +93,7 @@ public sealed partial class WorkflowCoordinatorTests
         string pool = "census-" + Guid.NewGuid().ToString("N");
         await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, countAccess: new FixtureCountAccess(pool));
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var first = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(1), inputs))!;
         var job = ToWire(first).Job;
         await using var host = await StartProducerAdmissionAsync(compiled, fixture, CancellationToken.None);
         using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
@@ -102,7 +102,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<JobTenantCountsV1> ReadAsync() => (await client.ReadTenantCountsAsync(job, first.Run.Tenant, pool))!;
         await Assert.That((await ReadAsync()).ReservedPending).IsEqualTo(1L);
         var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
-        await fixture.Coordinator.StartAsync(fixture.NewRun("other-tenant"), Json(2), inputs);
+        await fixture.StageDispatchAsync(fixture.NewRun("other-tenant"), Json(2), inputs);
         var unknown = await fixture.TenantCounts!.ReadAsync(new() { TenantId = first.Run.Tenant, ActorId = "producer" }, job with { Version = job.Version + 1 }, pool);
         await Assert.That(unknown).IsNull();
         var admitted = await ReadAsync();

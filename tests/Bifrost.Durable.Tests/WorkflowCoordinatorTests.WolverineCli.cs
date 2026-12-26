@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);
         var run = fixture.NewRun();
-        var visit = (await fixture.Coordinator.StartAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var visit = (await fixture.StageDispatchAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         byte[] request = WireJson.Serialize(ToWire(visit));
         var boundary = new ProducerProcessBoundary(afterCommit);
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, boundary.InvokeAsync);
@@ -108,7 +108,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);
         var run = fixture.NewRun();
-        var visit = (await fixture.Coordinator.StartAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var visit = (await fixture.StageDispatchAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
         var scratch = Directory.CreateTempSubdirectory("bifrost-wolverine-rejected-");
         string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");

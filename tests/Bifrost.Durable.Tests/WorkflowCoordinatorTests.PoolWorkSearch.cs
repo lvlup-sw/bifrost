@@ -99,7 +99,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<(DispatchIntent Intent, AllocationReceipt Receipt)> AdmitAsync(WorkflowRunIdentity run)
         {
-            var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+            var intent = (await fixture.StageDispatchAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
             var admission = await fixture.Dispatcher.AdmitAsync(new(intent.Address));
             await Assert.That(admission.Status).IsEqualTo(AdmissionStatus.Accepted);
             return (intent, admission.Receipt!);

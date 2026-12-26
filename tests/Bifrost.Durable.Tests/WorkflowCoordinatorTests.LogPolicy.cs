@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
 using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
@@ -70,7 +71,9 @@ public sealed partial class WorkflowCoordinatorTests
             });
         await Assert.That(host.Services.GetRequiredService<IHostEnvironment>().IsProduction()).IsTrue();
         var launches = new ConcurrentDictionary<Guid, string>();
-        await Task.WhenAll(ExecuteAsync("private-red"), ExecuteAsync("private-blue"));
+        var red = await ClaimAsync("private-red");
+        var blue = await ClaimAsync("private-blue");
+        await Task.WhenAll(ExecuteAsync(red), ExecuteAsync(blue));
         await Assert.That(launches.Count).IsEqualTo(4);
         await Assert.That(sink.Messages.Count(x => x.Id == 1211)).IsEqualTo(4);
         await Assert.That(sink.Messages.Count(x => x.Id == 1212)).IsEqualTo(4);
@@ -84,13 +87,19 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(entry.Actor).IsEqualTo("user-" + entry.Tenant);
         }
 
-        async Task ExecuteAsync(string tenant)
+        async Task<SupervisedClaim> ClaimAsync(string tenant)
         {
             var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "user-" + tenant };
-            var intent = (await host.Coordinator.StartAuthenticatedAsync(principal, host.NewRun(tenant), Json(2),
-                Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token))!;
-            var work = await host.WaitForAsync("admission", async () => (await host.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, token);
-            var claim = (await host.Supervisor.ClaimAsync(intent.Address, work, token))!;
+            var intent = await host.StageDispatchAsync(host.NewRun(tenant), Json(2),
+                Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token, actor: principal.ActorId);
+            var admission = await host.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: token);
+            await Assert.That(admission.Status).IsEqualTo(AdmissionStatus.Accepted);
+            return (await host.Supervisor.ClaimAsync(intent.Address, admission.Receipt!.WorkId, token))!;
+        }
+
+        async Task ExecuteAsync(SupervisedClaim claim)
+        {
+            string tenant = claim.Address.Tenant;
             for (int i = 0; i < 2; i++)
             {
                 var launch = (await host.Supervisor.AdvanceAsync(claim, token)).LaunchId!.Value;

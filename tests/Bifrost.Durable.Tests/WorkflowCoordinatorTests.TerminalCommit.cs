@@ -40,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
         await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
-        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services,
+        var transactions = new WorkflowTransactions(proxied, fixture.Documents, new WithoutThePoolKernel(services),
             NullLogger<WorkflowTransactions>.Instance, observer: cut);
         var uncertain = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(), catalog,
             services.GetRequiredService<DurableDispatchRoutes>());
@@ -106,39 +106,106 @@ public sealed partial class WorkflowCoordinatorTests
 
         internal async Task RelayAsync(TcpListener listener, string host, int port, CancellationToken ct)
         {
-            using var downstream = await listener.AcceptTcpClientAsync(ct);
-            using var upstream = new Socket(SocketType.Stream, ProtocolType.Tcp);
-            await upstream.ConnectAsync(host, port, ct);
-            using var server = new NetworkStream(upstream);
-            using var client = downstream.GetStream();
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var requests = client.CopyToAsync(server, stop.Token);
-            try
+            while (true)
             {
-                var bytes = new byte[8192];
-                int count;
-                while ((count = await server.ReadAsync(bytes, ct)) != 0)
+                using var downstream = await listener.AcceptTcpClientAsync(ct);
+                using var upstream = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                await upstream.ConnectAsync(host, port, ct);
+                using var server = new NetworkStream(upstream);
+                using var client = downstream.GetStream();
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                int startupReady = 0;
+                int querySentAfterArm = 0;
+                var requests = ForwardClientAsync(client, server, () =>
                 {
-                    if (this.committedCommandPending)
+                    if (Volatile.Read(ref startupReady) == 1 && this.committedCommandPending)
                     {
-                        return;
+                        Volatile.Write(ref querySentAfterArm, 1);
                     }
-
-                    await client.WriteAsync(bytes.AsMemory(0, count), ct);
-                }
-
-                throw new EndOfStreamException("PostgreSQL closed before the COMMIT reply.");
-            }
-            finally
-            {
-                await stop.CancelAsync();
+                }, stop.Token);
                 try
                 {
-                    await requests;
+                    var bytes = new byte[8192];
+                    int count;
+                    ReadyForQueryIdleMatcher readyMatcher = default;
+                    while ((count = await server.ReadAsync(bytes, ct)) != 0)
+                    {
+                        bool hasReadyForQueryIdle = readyMatcher.Advance(bytes.AsSpan(0, count));
+                        if (Volatile.Read(ref querySentAfterArm) == 1 && this.committedCommandPending)
+                        {
+                            if (hasReadyForQueryIdle)
+                            {
+                                return;
+                            }
+
+                            continue;
+                        }
+
+                        if (hasReadyForQueryIdle)
+                        {
+                            Volatile.Write(ref startupReady, 1);
+                        }
+
+                        await client.WriteAsync(bytes.AsMemory(0, count), ct);
+                    }
                 }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                finally
                 {
+                    await stop.CancelAsync();
+                    try
+                    {
+                        await requests;
+                    }
+                    catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                    {
+                    }
+                    catch (IOException) when (stop.IsCancellationRequested)
+                    {
+                    }
                 }
+            }
+        }
+
+        private static async Task ForwardClientAsync(NetworkStream client, NetworkStream server, Action onForward, CancellationToken ct)
+        {
+            var buffer = new byte[8192];
+            int count;
+            while ((count = await client.ReadAsync(buffer, ct)) != 0)
+            {
+                onForward();
+                await server.WriteAsync(buffer.AsMemory(0, count), ct);
+            }
+        }
+
+        private struct ReadyForQueryIdleMatcher
+        {
+            private static ReadOnlySpan<byte> Marker => [(byte)'Z', 0, 0, 0, 5, (byte)'I'];
+
+            private int matched;
+
+            public bool Advance(ReadOnlySpan<byte> data)
+            {
+                bool found = false;
+                var marker = Marker;
+                for (int i = 0; i < data.Length; i++)
+                {
+                    byte b = data[i];
+                    if (b == marker[this.matched])
+                    {
+                        this.matched++;
+                        if (this.matched == marker.Length)
+                        {
+                            found = true;
+                            this.matched = 0;
+                        }
+                    }
+                    else
+                    {
+                        this.matched = b == marker[0] ? 1 : 0;
+                    }
+                }
+
+                return found;
             }
         }
     }
