@@ -55,10 +55,14 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                         ELSE v.payload->'Route'->>'Dependency' END AS key, v.payload->'Route'->'DependencyQuota' AS declared
                 FROM candidates AS cand
                 JOIN bifrost_allocation.intent i ON i.tenant = cand.tenant AND i.invocation_id = cand.invocation_id
-                JOIN bifrost_allocation.generation g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                 JOIN bifrost_allocation.visit_record v ON v.service_schema = $4 AND v.invocation_id = i.invocation_id
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL
+                    -- Check the unique generation for this intent. With stale statistics a join can
+                    -- pair every candidate with every scope of its tenant before reading the intent.
+                    AND i.generation = (
+                        SELECT g.generation FROM bifrost_allocation.generation AS g
+                        WHERE g.tenant = i.tenant AND g.scope = i.scope)
                     AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= statement_timestamp())
                     AND (i.work_id IS NOT NULL OR i.deadline > statement_timestamp())
                     AND (i.lease_expires_at > statement_timestamp() OR (
