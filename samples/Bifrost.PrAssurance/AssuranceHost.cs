@@ -112,7 +112,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                             evidence ?? throw new ArgumentNullException(nameof(evidence))));
                         options.Services.AddSingleton<IWorkerEffectReconciler, ReadOnlyReviewEffects>();
                         options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
-                        if (automaticPolling)
+                        if (automaticPolling && !controls.AdmissionsPaused)
                         {
                             options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = Math.Min(poolCapacity, 16), ScanBatch = 64 });
                         }
@@ -154,7 +154,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
     }
 
     internal AssuranceStateReader StateReader() =>
-        new(this.DataSource, this.Services.GetRequiredService<DurableRecordStore>(), this.Service.Digest);
+        new(this.DataSource, this.Services.GetRequiredService<WorkflowHistoryReader>(), this.Service.Digest);
 
     internal Task WaitAsync(CancellationToken cancellationToken) => host.WaitForShutdownAsync(cancellationToken);
 
@@ -227,7 +227,7 @@ internal sealed class AssuranceIngress(IServiceScopeFactory scopes)
     }
 }
 
-internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRecordStore documents, string graphDigest)
+internal sealed class AssuranceStateReader(NpgsqlDataSource database, WorkflowHistoryReader history, string graphDigest)
 {
     internal async Task<bool> IsCurrentAsync(ReviewSnapshot review, CancellationToken cancellationToken)
     {
@@ -246,8 +246,7 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
         ReviewSnapshot review, CancellationToken cancellationToken)
     {
         var expected = AssuranceDefinition.Run(review, graphDigest);
-        await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(expected), cancellationToken);
+        var row = await this.ReadRunAsync(expected, cancellationToken);
         if (row is null || row.Run.Tenant != expected.Tenant || row.Run.Scope != expected.Scope ||
             row.Run.Workflow != expected.Workflow || row.Run.Generation != expected.Generation)
         {
@@ -262,8 +261,7 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
         CancellationToken cancellationToken)
     {
         var key = current with { Generation = generation };
-        await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(key), cancellationToken);
+        var row = await this.ReadRunAsync(key, cancellationToken);
         if (row is null || row.Run.Tenant != key.Tenant || row.Run.Scope != key.Scope ||
             row.Run.Workflow != key.Workflow || row.Run.Generation != generation)
         {
@@ -288,19 +286,8 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
         return row is not null && AssuranceJson.Read<RepairState>(row.State).Snapshot == snapshot ? row : null;
     }
 
-    internal async Task<WorkflowRunDocument?> ReadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
-    {
-        await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
-        return row is not null && (run.ActivationId is null ? row.Run with { ActivationId = null } == run : row.Run == run)
-            ? row : null;
-    }
-
-    internal async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation, CancellationToken cancellationToken)
-    {
-        await using var read = documents.QuerySession();
-        return await read.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
-    }
+    internal Task<WorkflowRunDocument?> ReadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken) =>
+        history.ReadRunAsync(run, cancellationToken);
 }
 
 /// <summary>Applies the sample intake control to the shared durable dispatcher.</summary>
@@ -313,6 +300,16 @@ public sealed class AssuranceAdmissions
     {
         this.dispatcher = dispatcher;
         this.controls = controls;
+    }
+
+    internal async Task<SupervisedClaim?> TryClaimReviewAsync(CancellationToken cancellationToken)
+    {
+        if (this.controls.AdmissionsPaused)
+        {
+            return null;
+        }
+
+        return (await this.dispatcher.TryClaimNextAsync(AssuranceDefinition.Pool, cancellationToken))?.Claim;
     }
 
     internal Task<AdmissionResult> DeliverAsync(DurableAdmissionMessage message, Envelope? incoming, CancellationToken cancellationToken) =>

@@ -57,7 +57,8 @@ public sealed partial class DurableCoordinator
             return null;
         }
 
-        if (grant.Generation > 1)
+        if (grant.Generation > 1 ||
+            (existingTransaction is not null && grant.Scope is not null && grant.Scope != deliveryKey && !transactions.RecoveryEnabled))
         {
             var deliveryId = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
             if (existingTransaction is not null)
@@ -707,7 +708,8 @@ public sealed partial class DurableCoordinator
                 key.Name,
                 key.Version,
                 run.Generation,
-                cancellationToken);
+                cancellationToken,
+                followUpActivation: grant.Scope is not null && grant.Scope != deliveryKey ? currentActivation.Manifest.Identity : null);
             if (insertedNow is not { } now)
             {
                 await transaction.ReleaseAsync(callerKernelSavepoint, CancellationToken.None);
@@ -1036,7 +1038,9 @@ public sealed partial class DurableCoordinator
                 true);
         }
 
-        if (await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
+        // An explicit shared scope can have a follow-up workflow. Admission checks the
+        // predecessor and the generation under the scope lock before inserting it.
+        if ((grant.Scope is null || grant.Scope == deliveryKey) && await EmbeddedWorkflowKernelStore.HasAnyKernelRunInScopeAsync(
             transactions.DataSource,
             connection,
             transaction,

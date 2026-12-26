@@ -82,6 +82,7 @@ internal static partial class AssuranceVerification
 
         var reads = host.StateReader();
         await using var reviewViewer = await ViewerProof.OpenAsync(database, first.Snapshot, ct, AssuranceDefinition.Flow);
+        var admissions = host.Services.GetRequiredService<AssuranceAdmissions>();
         var olderClaim = await ClaimAsync(first.Receipt!.FirstInvocation!.Value, "first admission");
         var ambiguous = await supervisor.AdvanceAsync(olderClaim, ct);
         Require(ambiguous.Disposition == SupervisorDisposition.Waiting && ambiguous.LaunchId.HasValue,
@@ -110,21 +111,16 @@ internal static partial class AssuranceVerification
             "Recovering a committed delivery must preserve the newer generation's authority.");
         var conflict = await ingress.AcceptAsync(submitter, firstEvent with { Summary = "different" }, ct);
         Require(conflict.Receipt is null, "A previously committed delivery was reused for a different normalized event.");
-        var deferred = await WaitForAsync(async () =>
-        {
-            var visit = await reads.ReadVisitAsync(newest.Receipt!.FirstInvocation!.Value, ct);
-            return visit is { WakeToken: not null, Visit.WorkId: null } ? visit : null;
-        }, "durable deferral under saturation", ct);
-        Require(deferred.Visit.Intent.InvocationId == newest.Receipt!.FirstInvocation!.Value && deferred.Visit.Intent.AdmissionDeadline == firstEvent.Deadline,
+        var deferred = await reads.ReadRunAsync(AssuranceDefinition.Run(newest.Snapshot, compiled.Digest), ct);
+        Require(deferred?.CurrentInvocation == newest.Receipt!.FirstInvocation &&
+            AssuranceJson.Read<ReviewState>(deferred!.State).Deadline == firstEvent.Deadline &&
+            await admissions.TryClaimReviewAsync(ct) is null && await PendingAsync(),
             "A saturated pool did not retain the original deferred intent.");
 
         controls.AdmissionsPaused = true;
-        var wake = new DurableAdmissionMessage(deferred.Visit.Intent.Address, deferred.WakeAt, deferred.WakeToken);
-        var held = await host.Services.GetRequiredService<AssuranceAdmissions>().DeliverAsync(wake, null, ct);
-        Require(held.Status == AdmissionStatus.Full, "The independent admission pause did not hold the visit.");
         Require((await supervisor.AdvanceAsync(blockerClaim, ct)).Disposition == SupervisorDisposition.Committed,
             "The blocker did not free the shared worker capacity.");
-        Require((await reads.ReadVisitAsync(newest.Receipt!.FirstInvocation!.Value, ct))!.Visit.WorkId is null,
+        Require(await admissions.TryClaimReviewAsync(ct) is null && await PendingAsync(),
             "A paused admission allocated after capacity became available.");
         controls.AdmissionsPaused = false;
 
@@ -133,13 +129,21 @@ internal static partial class AssuranceVerification
         var latestEvidence = await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct);
         Require(latestEvidence.Location == "sha256:" + latestEvidence.Sha256 && runner.Starts == 3, "The eligible result had no immutable artifact.");
 
+        async Task<bool> PendingAsync()
+        {
+            await using var connection = await host.DataSource.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var visit = await new PostgresAllocator().ObserveVisitAsync(
+                transaction, newest.Snapshot.Tenant, newest.Snapshot.Scope, newest.Receipt!.FirstInvocation!.Value, ct);
+            return visit is { WorkId: null } && visit.ActiveGeneration == newest.Snapshot.Generation &&
+                visit.VisitGeneration == newest.Snapshot.Generation;
+        }
+
         async Task<SupervisedClaim> ClaimAsync(Guid invocation, string subject)
         {
-            var intent = (await reads.ReadVisitAsync(invocation, ct))!.Visit.Intent;
-            await WaitForAsync(() => ReadWorkAsync(reads, intent.InvocationId, ct), subject, ct);
-            var work = (await ReadWorkAsync(reads, intent.InvocationId, ct))!.Value;
-            return await supervisor.ClaimAsync(intent.Address, work, ct) ??
-                throw new InvalidOperationException("The fixture expected to own the linked allocation.");
+            var claim = await WaitForAsync(() => admissions.TryClaimReviewAsync(ct), subject, ct);
+            Require(claim.Address.InvocationId == invocation, "The fixture claimed a different review.");
+            return claim;
         }
 
         var endpoint = new ControlledGitHub(CurrentHead, Base);
@@ -228,9 +232,6 @@ internal static partial class AssuranceVerification
 
         Require(endpoint.Writes == 2, "The repair workflow made an external publication.");
     }
-
-    private static async Task<Guid?> ReadWorkAsync(AssuranceStateReader reader, Guid invocation, CancellationToken ct) =>
-        (await reader.ReadVisitAsync(invocation, ct))?.Visit.WorkId;
 
     private static async Task<Bifrost.Contracts.ArtifactRefV1?> EvidenceAsync(AssuranceStateReader reader, ReviewSnapshot review, CancellationToken ct) =>
         (await reader.ReadAsync(review, ct))?.Evidence;

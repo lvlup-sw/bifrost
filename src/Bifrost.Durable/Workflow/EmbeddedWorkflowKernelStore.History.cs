@@ -50,9 +50,15 @@ internal static partial class EmbeddedWorkflowKernelStore
     internal const string KernelHistorySql = """
         WITH r AS (
             SELECT wr.run_id, wr.service_schema, wr.tenant, wr.workflow_name, wr.workflow_version, wr.scope,
-                   wr.started_at, wr.run_origin->>'d' AS delivery, wr.derived_history
+                   wr.generation, wr.started_at, wr.run_origin->>'d' AS delivery, wr.derived_history
             FROM bifrost_server.workflow_run AS wr
             WHERE wr.run_id = $1),
+        -- Operators can advance a generation in place. Keep those checkpoints, but
+        -- exclude events for an earlier run that happened to use this same scope.
+        generations AS (
+            SELECT generation FROM r
+            UNION
+            SELECT generation FROM bifrost_server.workflow_checkpoint WHERE run_id = $1),
         legacy AS (
             SELECT wh.sequence AS seq,
                    wh.kind,
@@ -134,6 +140,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    ('00000000-0000-0000-0000-' || lpad(to_hex(e.event_id), 12, '0'))::uuid, NULL::integer, e.reason
             FROM r JOIN bifrost_server.workflow_operator_event AS e
               ON e.tenant = r.tenant AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version AND e.scope = r.scope
+             AND e.prior_generation IN (SELECT generation FROM generations)
             WHERE e.action <> 'Supersede'
 
             UNION ALL
@@ -142,6 +149,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    ('00000000-0000-0000-0001-' || lpad(to_hex(e.event_id), 12, '0'))::uuid, NULL::integer, e.new_generation::text
             FROM r JOIN bifrost_server.workflow_operator_event AS e
               ON e.tenant = r.tenant AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version AND e.scope = r.scope
+             AND e.prior_generation IN (SELECT generation FROM generations)
             WHERE e.action IN ('migrate', 'Supersede') AND e.new_generation > e.prior_generation
 
             UNION ALL
@@ -149,6 +157,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    NULL::integer, a.status
             FROM r JOIN bifrost_server.workflow_approval AS a
               ON a.tenant = r.tenant AND a.workflow_name = r.workflow_name AND a.workflow_version = r.workflow_version AND a.scope = r.scope
+             AND a.generation IN (SELECT generation FROM generations)
             WHERE a.decided_at IS NOT NULL AND a.history_key IS NOT NULL AND a.status <> 'Superseded'
 
             UNION ALL
@@ -157,6 +166,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    s.node_key, s.cursor_id, NULL::integer, s.signal_name
             FROM r JOIN bifrost_server.workflow_signal_cursor AS s
               ON s.tenant = r.tenant AND s.workflow_name = r.workflow_name AND s.workflow_version = r.workflow_version AND s.scope = r.scope
+             AND s.generation IN (SELECT generation FROM generations)
             WHERE s.resolved_at IS NOT NULL AND s.history_key IS NOT NULL AND s.status IN ('Signaled', 'TimedOut')
 
             UNION ALL
@@ -167,6 +177,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    NULL::integer, g.signal_name
             FROM r JOIN bifrost_server.workflow_signal AS g
               ON g.tenant = r.tenant AND g.workflow_name = r.workflow_name AND g.workflow_version = r.workflow_version AND g.scope = r.scope
+             AND (g.awakeable_generation IS NULL OR g.awakeable_generation IN (SELECT generation FROM generations))
             LEFT JOIN bifrost_server.workflow_checkpoint AS bc ON bc.run_id = r.run_id AND bc.revision = g.history_rev
             WHERE g.history_key IS NOT NULL
 
@@ -175,6 +186,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                    NULL::integer, NULL
             FROM r JOIN bifrost_server.workflow_timer AS t
               ON t.tenant = r.tenant AND t.workflow_name = r.workflow_name AND t.workflow_version = r.workflow_version AND t.scope = r.scope
+             AND t.generation IN (SELECT generation FROM generations)
             WHERE t.resolved_at IS NOT NULL AND t.history_key IS NOT NULL AND t.status = 'Fired'
 
             UNION ALL
@@ -211,11 +223,24 @@ internal static partial class EmbeddedWorkflowKernelStore
             WHERE x.attempt >= 2 AND x.history_key > 0
 
             UNION ALL
+            SELECT wc.revision, 2, t.revision, 1, t.recorded_at, 0::bigint,
+                   CASE t.phase WHEN 0 THEN 'WorkerReserved' WHEN 1 THEN 'WorkerWaiting' ELSE 'WorkerClosed' END,
+                   wc.node_key, l.launch_id, t.launch_number, CASE WHEN t.retired THEN 'Retired' END
+            FROM r
+            JOIN bifrost_server.workflow_checkpoint AS wc ON wc.run_id = r.run_id
+            JOIN bifrost_allocation.supervisor_launch AS l
+              ON l.service_schema = r.service_schema AND l.tenant = r.tenant AND l.scope = r.scope
+             AND l.generation = wc.generation AND l.invocation_id::text = wc.staged_dispatch->>'i'
+            JOIN bifrost_allocation.dependency_transition AS t
+              ON t.service_schema = l.service_schema AND t.work_id = l.work_id AND t.launch_number = l.launch_number
+            WHERE wc.node_key IS NOT NULL AND l.payload->>'KernelRun' = 'true'
+
+            UNION ALL
             SELECT e.revision::integer, 1, 0::bigint, 1, e.recorded_at, 0::bigint, 'TerminalEmitted', e.end_node, e.emission_id,
                    NULL::integer, e.message_schema
             FROM r JOIN bifrost_server.workflow_emission_receipt AS e
               ON e.service_schema = r.service_schema AND e.tenant = r.tenant AND e.scope = r.scope
-             AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version),
+             AND e.generation IN (SELECT generation FROM generations) AND e.workflow_name = r.workflow_name AND e.workflow_version = r.workflow_version),
         legacy_meta AS (
             SELECT EXISTS (SELECT 1 FROM legacy) AS has_rows,
                    COALESCE((SELECT max(lg.seq) FROM legacy AS lg), 0) AS max_seq,
@@ -523,6 +548,19 @@ internal static partial class EmbeddedWorkflowKernelStore
             LEFT JOIN bifrost_server.workflow_checkpoint AS xc
               ON xc.run_id = r.run_id AND xc.generation = r.generation AND xc.revision = x.revision
             WHERE x.attempt >= 2 AND x.history_key > 0
+
+            UNION ALL
+            SELECT wc.revision, 2, t.revision, 1, t.recorded_at, 0::bigint,
+                   CASE t.phase WHEN 0 THEN 'WorkerReserved' WHEN 1 THEN 'WorkerWaiting' ELSE 'WorkerClosed' END,
+                   wc.node_key, l.launch_id, t.launch_number, CASE WHEN t.retired THEN 'Retired' END
+            FROM r
+            JOIN bifrost_server.workflow_checkpoint AS wc ON wc.run_id = r.run_id AND wc.generation = r.generation
+            JOIN bifrost_allocation.supervisor_launch AS l
+              ON l.service_schema = r.service_schema AND l.tenant = r.tenant AND l.scope = r.scope
+             AND l.generation = r.generation AND l.invocation_id::text = wc.staged_dispatch->>'i'
+            JOIN bifrost_allocation.dependency_transition AS t
+              ON t.service_schema = l.service_schema AND t.work_id = l.work_id AND t.launch_number = l.launch_number
+            WHERE wc.node_key IS NOT NULL AND l.payload->>'KernelRun' = 'true'
 
             UNION ALL
             SELECT e.revision::integer, 1, 0::bigint, 1, e.recorded_at, 0::bigint, 'TerminalEmitted', e.end_node, e.emission_id,

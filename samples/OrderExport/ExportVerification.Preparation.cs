@@ -10,7 +10,7 @@ namespace Bifrost.Samples.OrderExport;
 internal static partial class ExportVerification
 {
     private static async Task VerifyPreparationPathsAsync(CompiledService graph, string suffix, DurableCoordinator coordinator,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, ExportRuntime runtime,
         string sourcePath, string candidates, string destination, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "warehouse/ready",
@@ -25,7 +25,7 @@ internal static partial class ExportVerification
                 "Intake must reject caller-supplied preparation results.");
             var start = await publisher.StartAsync(run, initial, ct);
             Require(start is WorkflowStartResult.Accepted, "Warehouse intake must start the preparation workflow.");
-            var first = await WaitForCursorAsync(documents, run, preview ? "preview" : "write", ct);
+            var first = await WaitForCursorAsync(runtime, run, preview ? "preview" : "write", ct);
             var state = first.State.Deserialize(ExportJson.Default.PrepareExportState)!;
             Require(state is { RowCount: 4, TotalQuantity: 10, GroupCount: 3, CheckedRows: 4 },
                 "The join, grouping child and paging loop must finish before the first dispatch.");
@@ -34,7 +34,7 @@ internal static partial class ExportVerification
             if (preview)
             {
                 await CompleteJobAsync(first, "orders.export.preview");
-                var gate = await WaitForCursorAsync(documents, run, "preview-approval", ct);
+                var gate = await WaitForCursorAsync(runtime, run, "preview-approval", ct);
                 var report = gate.State.Deserialize(ExportJson.Default.PrepareExportState)!.Preview!;
                 var json = await File.ReadAllBytesAsync(LocalExportWorker.FilePath(candidates, report.Artifact.Location), ct);
                 var contents = JsonSerializer.Deserialize(json, ExportJson.Default.PreviewReport);
@@ -64,24 +64,22 @@ internal static partial class ExportVerification
                     "Decision replay must recover the recorded outcome and the original successor.");
                 if (!approve)
                 {
-                    var closed = await WaitForCursorAsync(documents, run, null, ct);
-                    await using var read = documents.QuerySession();
-                    var allVisits = await read.ListAllAsync<WorkflowVisitDocument>(ct);
+                    var closed = await WaitForCursorAsync(runtime, run, null, ct);
                     Require(decided.NextIntent is null && closed.State.Deserialize(ExportJson.Default.PrepareExportState)!.Export.Result is null &&
-                        !allVisits.Any(x => x.Visit.Intent.Run.Scope == run.Scope && x.Visit.Intent.Node == "write") &&
+                        closed.CurrentInvocation is null && await runtime.Dispatcher.TryClaimNextAsync(runtime.Pool, ct) is null &&
                         (await publisher.PublishAsync(run, false, false, ct)).Disposition == PublicationDisposition.Waiting &&
                         !Directory.Exists(publishedDirectory) && runner.Starts == before + 1, "Rejection must close without a write visit or publication.");
                     Console.WriteLine("Preview rejected. One preview handler ran. No write job or published CSV.");
                     continue;
                 }
 
-                write = await WaitForCursorAsync(documents, run, "write", ct);
+                write = await WaitForCursorAsync(runtime, run, "write", ct);
                 Require(decided.NextIntent is not null && decided.NextIntent.InvocationId == write.CurrentInvocation,
                     "Approval must issue the write visit.");
             }
 
             await CompleteJobAsync(write, "orders.export.write");
-            var final = await WaitForCursorAsync(documents, run, null, ct);
+            var final = await WaitForCursorAsync(runtime, run, null, ct);
             var saved = final.State.Deserialize(ExportJson.Default.PrepareExportState)!;
             var file = await publisher.PublishAsync(run, false, false, ct);
             var again = await publisher.PublishAsync(run, false, false, ct);
@@ -95,11 +93,8 @@ internal static partial class ExportVerification
 
         async Task CompleteJobAsync(WorkflowRunDocument cursor, string handler)
         {
-            await using var read = documents.QuerySession();
-            var intent = (await read.LoadAsync<WorkflowVisitDocument>(cursor.CurrentInvocation!.Value, ct))!.Visit.Intent;
+            var (claim, intent) = await runtime.ClaimAsync(cursor.CurrentInvocation!.Value, ct);
             Require(intent.Executable?.Handler == handler, "The dispatcher selected the wrong worker binding.");
-            var work = await WaitForWorkAsync(documents, intent.InvocationId, ct);
-            var claim = await supervisor.ClaimAsync(intent.Address, work, ct) ?? throw new InvalidOperationException("Expected a worker claim.");
             var launch = await supervisor.AdvanceAsync(claim, ct);
             Require(launch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }, "Expected the selected handler to run.");
             await runner.CompleteAsync(launch.LaunchId!.Value, ct);
@@ -107,13 +102,12 @@ internal static partial class ExportVerification
         }
     }
 
-    private static async Task<WorkflowRunDocument> WaitForCursorAsync(DurableRecordStore documents, WorkflowRunIdentity run,
+    private static async Task<WorkflowRunDocument> WaitForCursorAsync(ExportRuntime runtime, WorkflowRunIdentity run,
         string? node, CancellationToken ct)
     {
         while (true)
         {
-            await using var read = documents.QuerySession();
-            var saved = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var saved = await runtime.History.ReadRunAsync(run, ct);
             if (saved is not null && saved.NextNode == node)
             {
                 return saved;

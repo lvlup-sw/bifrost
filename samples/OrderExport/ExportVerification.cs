@@ -84,24 +84,26 @@ internal static partial class ExportVerification
         {
             await using var scope = host.Services.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            var documents = services.GetRequiredService<DurableRecordStore>();
+            var runtime = new ExportRuntime(
+                new WorkflowHistoryReader(services.GetRequiredService<DurableRecordStore>()),
+                services.GetRequiredService<DurableDispatcher>(), pool);
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
             var runner = services.GetRequiredService<LocalExportWorker>();
             runner.Supervisor = supervisor;
             var effects = services.GetRequiredService<WorkflowEffectJournal>();
-            var publisher = new ExportPublication(fence, documents, candidates, destination, effects, services.GetRequiredService<IServiceScopeFactory>());
+            var publisher = new ExportPublication(fence, runtime.History, candidates, destination, effects, services.GetRequiredService<IServiceScopeFactory>());
             string sourcePath = Path.Combine(scratch, "source.json");
             if (slots == 2)
             {
-                await VerifyConcurrentStartsAsync(graph, runSuffix, supervisor, runner, publisher, documents, sourcePath, ct);
+                await VerifyConcurrentStartsAsync(graph, runSuffix, supervisor, runner, publisher, runtime, sourcePath, ct);
                 return;
             }
 
-            await VerifyFlowAsync(graph, runSuffix, supervisor, runner, publisher, documents,
+            await VerifyFlowAsync(graph, runSuffix, supervisor, runner, publisher, runtime,
                 host.Services, sourcePath, destination, destinationPath, effects, fault, ct);
             await VerifyPreparationPathsAsync(graph, runSuffix, services.GetRequiredService<DurableCoordinator>(), supervisor, runner,
-                publisher, documents, sourcePath, candidates, destinationPath, ct);
-            await VerifyCandidateFenceAsync(graph, runSuffix, supervisor, runner, publisher, documents,
+                publisher, runtime, sourcePath, candidates, destinationPath, ct);
+            await VerifyCandidateFenceAsync(graph, runSuffix, supervisor, runner, publisher, runtime,
                 sourcePath, candidates, ct);
         }
         finally
@@ -110,8 +112,33 @@ internal static partial class ExportVerification
         }
     }
 
-    // Downstream claim assertions inspect the visit only after the producer has received its committed receipt.
-    private static async Task<DispatchIntent?> StartIssuedAsync(ExportPublication publisher, DurableRecordStore documents,
+    private sealed record IssuedExport(WorkflowStartReceipt Receipt, string InitialState);
+
+    private sealed record ExportRuntime(WorkflowHistoryReader History, DurableDispatcher Dispatcher, string Pool)
+    {
+        public async Task<(SupervisedClaim Claim, DispatchIntent Intent)> ClaimAsync(Guid invocation, CancellationToken ct)
+        {
+            var grant = await this.Dispatcher.TryClaimNextAsync(this.Pool, ct)
+                ?? throw new InvalidOperationException("There was no eligible export in the pool.");
+            Require(grant.Claim.Address.InvocationId == invocation && grant.Intent.Address == grant.Claim.Address,
+                "The supervisor claimed a different export from the committed invocation.");
+            return grant;
+        }
+
+        public async Task<SupervisedClaim> ClaimExportAsync(IssuedExport issued, CancellationToken ct)
+        {
+            var (claim, intent) = await this.ClaimAsync(issued.Receipt.FirstInvocation!.Value, ct);
+            var state = JsonSerializer.Deserialize(issued.InitialState, ExportJson.Default.ExportState)!;
+            var expected = JsonSerializer.SerializeToElement(OrderExportDefinition.Request(state), ExportJson.Default.ExportRequest);
+            using var actual = JsonDocument.Parse(intent.InputBytes.AsMemory());
+            Require(intent.OperationKey == OrderExportDefinition.Operation(state).Value &&
+                intent.AdmissionDeadline == state.AdmissionDeadline && JsonElement.DeepEquals(actual.RootElement, expected),
+                "The worker input, operation key or deadline changed between ingress and grant.");
+            return claim;
+        }
+    }
+
+    private static async Task<IssuedExport?> StartIssuedAsync(ExportPublication publisher, ExportRuntime runtime,
         WorkflowRunIdentity run, ExportState state, CancellationToken ct)
     {
         var decision = await publisher.StartAsync(run, state, ct);
@@ -127,8 +154,8 @@ internal static partial class ExportVerification
             throw new InvalidOperationException("The issued export does not match the authorized generation.");
         }
 
-        await using var read = documents.QuerySession();
-        return (await read.LoadAsync<WorkflowVisitDocument>(id, ct))?.Visit.Intent;
+        var saved = await runtime.History.ReadRunAsync(run, ct);
+        return saved?.FirstInvocation == id && saved.CurrentInvocation == id ? new(receipt, saved.InitialState) : null;
     }
 
     private sealed class ExportStartException(JobStartFailure reason) : Exception(reason.ToString())
@@ -139,7 +166,7 @@ internal static partial class ExportVerification
     // Even equal bytes do not change the version pinned by the original generation.
     // Restore the original destination evidence in the fixture.
     private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, ExportRuntime runtime,
         IServiceProvider services, string sourcePath, ExportFileDestination destination, string destinationPath,
         WorkflowEffectJournal effects, PublicationFault fault, CancellationToken ct)
     {
@@ -148,12 +175,10 @@ internal static partial class ExportVerification
         var captured = DateTimeOffset.UtcNow;
         var deadline = captured.AddMinutes(2);
         var oldSource = await CaptureSourceAsync(sourcePath, "snapshot/v1", [new("order-old", 1)], ct);
-        var original = await StartIssuedAsync(publisher, documents, oldRun,
+        var original = await StartIssuedAsync(publisher, runtime, oldRun,
             new("batch-a", oldRun.Generation, deadline, oldSource.Identity, oldSource.Rows), ct)
             ?? throw new InvalidOperationException("Original order export did not dispatch.");
-        var originalWork = await WaitForWorkAsync(documents, original.InvocationId, ct);
-        var oldClaim = await supervisor.ClaimAsync(original.Address, originalWork, ct)
-            ?? throw new InvalidOperationException("Original receipt was not claimed.");
+        var oldClaim = await runtime.ClaimExportAsync(original, ct);
         var oldLaunch = await supervisor.AdvanceAsync(oldClaim, ct);
         Require(oldLaunch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting } && runner.Starts == 1,
             "Original worker was not active under the only CPU slot.");
@@ -163,11 +188,10 @@ internal static partial class ExportVerification
             "Reordering the same rows must change the ordered digest.");
         await RequireSourceRefusedAsync(sourcePath, newSource.Identity with { Length = newSource.Identity.Length - 1 }, ct);
         var state = new ExportState("batch-a", newRun.Generation, deadline, newSource.Identity, newSource.Rows);
-        var current = await StartIssuedAsync(publisher, documents, newRun, state, ct)
+        var current = await StartIssuedAsync(publisher, runtime, newRun, state, ct)
             ?? throw new InvalidOperationException("New generation did not commit under saturation.");
-        var replay = await StartIssuedAsync(publisher, documents, newRun, state, ct);
-        Require(replay?.InvocationId == current.InvocationId && replay.OperationKey == current.OperationKey &&
-                replay.AdmissionDeadline == current.AdmissionDeadline && replay.InputBytes.SequenceEqual(current.InputBytes) && runner.Starts == 1,
+        var replay = await StartIssuedAsync(publisher, runtime, newRun, state, ct);
+        Require(replay == current && runner.Starts == 1,
             "Exact ingress replay changed the active request or launched more work.");
         var relabelledSource = await CaptureSourceAsync(sourcePath, "snapshot/relabel", newSource.Rows, ct);
         Require(relabelledSource.Identity.Sha256 == newSource.Identity.Sha256 &&
@@ -176,7 +200,7 @@ internal static partial class ExportVerification
             "The source version replay fixture must retain the exact source bytes and row order.");
         try
         {
-            await StartIssuedAsync(publisher, documents, newRun, state with { Source = relabelledSource.Identity }, ct);
+            await StartIssuedAsync(publisher, runtime, newRun, state with { Source = relabelledSource.Identity }, ct);
             throw new InvalidOperationException("Replaying an existing export generation accepted a different source version.");
         }
         catch (ExportStartException error) when (error.Reason == JobStartFailure.Conflict)
@@ -189,9 +213,7 @@ internal static partial class ExportVerification
                 await supervisor.SweepRetiredAsync(1, ct) == 1,
             "A superseded worker still had publication or execution authority.");
 
-        var currentWork = await WaitForWorkAsync(documents, current.InvocationId, ct);
-        var claim = await supervisor.ClaimAsync(current.Address, currentWork, ct)
-            ?? throw new InvalidOperationException("Current receipt was not claimed.");
+        var claim = await runtime.ClaimExportAsync(current, ct);
         runner.DropNextStart = true;
         var uncertain = await supervisor.AdvanceAsync(claim, ct);
         Require(uncertain is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting } && runner.Starts == 2,
@@ -206,7 +228,7 @@ internal static partial class ExportVerification
         var finished = await replacement.ServiceProvider.GetRequiredService<AttemptSupervisor>().AdvanceAsync(claim, ct);
         Require(finished.Disposition == SupervisorDisposition.Committed && finished.LaunchId == uncertain.LaunchId && runner.Starts == 2,
             "A replacement supervisor failed to recover the single launch.");
-        var result = await WaitForResultAsync(documents, newRun, ct);
+        var result = await WaitForResultAsync(runtime, newRun, ct);
         Require(result.Source == newSource.Identity && result.Source.Sha256 != result.Source.RowsSha256 &&
             result.Rows == newSource.Rows.Length, "The recovered export did not echo its exact raw source and ordered rows.");
         Console.WriteLine("Order export verified external source version, raw length and SHA-256, ordered rows and mutation refusal.");
@@ -214,7 +236,7 @@ internal static partial class ExportVerification
         var advisory = await publisher.PublishAsync(newRun, paused: false, advisory: true, ct);
         Require(paused.Disposition == PublicationDisposition.Paused && advisory.Disposition == PublicationDisposition.Advisory &&
                 advisory.Sha256 == result.Artifact.Sha256 && !Directory.Exists(destinationPath) && fault.Writes == 0 &&
-                await ReadCaseAsync(effects, documents, newRun, result, ct) is null,
+                await ReadCaseAsync(effects, runtime, newRun, result, ct) is null,
             "Paused or advisory publication made a destination change or requested send authority.");
 
         var wrongActivation = newRun with { ActivationId = new string('0', 64) };
@@ -222,19 +244,19 @@ internal static partial class ExportVerification
                 PublicationDisposition.Waiting && fault.Writes == 0,
             "A different explicit activation was accepted for publication.");
 
-        string firstPath = destination.PathFor(ExportFileDestination.RelativePath(current.Address, result.EffectId.ToString("N")));
+        string firstPath = destination.PathFor(ExportFileDestination.RelativePath(claim.Address, result.EffectId.ToString("N")));
         Directory.CreateDirectory(Path.GetDirectoryName(firstPath)!);
         await File.WriteAllTextAsync(firstPath, "order,quantity\norder-a,2\norder-z,5\n", ct);
         var unclaimed = await publisher.PublishAsync(newRun, paused: false, advisory: false, ct);
         Require(unclaimed.Disposition == PublicationDisposition.Reconcile && fault.Writes == 0 &&
-                await ReadCaseAsync(effects, documents, newRun, result, ct) is null,
+                await ReadCaseAsync(effects, runtime, newRun, result, ct) is null,
             "Coincidentally matching destination bytes were accepted without an authorized journal send.");
         File.Delete(firstPath);
 
         fault.DropNextReply = true;
         var lost = await publisher.PublishAsync(newRun, paused: false, advisory: false, ct);
         byte[] originalCsv = await File.ReadAllBytesAsync(firstPath, ct);
-        var uncertainCase = await ReadCaseAsync(effects, documents, newRun, result, ct);
+        var uncertainCase = await ReadCaseAsync(effects, runtime, newRun, result, ct);
         Require(lost.Disposition == PublicationDisposition.Reconcile && fault.Writes == 1 &&
                 uncertainCase is { FirstSendAt: not null, Observation: null, LastSendRevision: not null } &&
                 Encoding.UTF8.GetString(originalCsv) == "order,quantity\norder-a,2\norder-z,5\n",
@@ -251,29 +273,27 @@ internal static partial class ExportVerification
 
         var newestRun = newRun with { Generation = 3 };
         var newestSource = await CaptureSourceAsync(sourcePath, "snapshot/v3", [new("order-new", 7)], ct);
-        var newest = await StartIssuedAsync(publisher, documents, newestRun,
+        var newest = await StartIssuedAsync(publisher, runtime, newestRun,
             new("batch-a", newestRun.Generation, deadline, newestSource.Identity, newestSource.Rows), ct)
             ?? throw new InvalidOperationException("The newer export did not dispatch.");
-        var newestWork = await WaitForWorkAsync(documents, newest.InvocationId, ct);
-        var newestClaim = await supervisor.ClaimAsync(newest.Address, newestWork, ct)
-            ?? throw new InvalidOperationException("The new export receipt was not claimed.");
+        var newestClaim = await runtime.ClaimExportAsync(newest, ct);
         var newestLaunch = await supervisor.AdvanceAsync(newestClaim, ct);
         Require(newestLaunch.LaunchId.HasValue && runner.Starts == 3, "The newer worker did not launch exactly once.");
         await runner.CompleteAsync(newestLaunch.LaunchId!.Value, ct);
         Require((await supervisor.AdvanceAsync(newestClaim, ct)).Disposition == SupervisorDisposition.Committed,
             "The newer export did not retain its successful result.");
-        var newestResult = await WaitForResultAsync(documents, newestRun, ct);
+        var newestResult = await WaitForResultAsync(runtime, newestRun, ct);
         var blocked = await publisher.PublishAsync(newestRun, paused: false, advisory: false, ct);
         Require(blocked.Disposition == PublicationDisposition.Reconcile && fault.Writes == 1 &&
-                await ReadCaseAsync(effects, documents, newestRun, newestResult, ct) is null &&
+                await ReadCaseAsync(effects, runtime, newestRun, newestResult, ct) is null &&
                 Directory.GetFiles(destinationPath, "*.csv", SearchOption.AllDirectories).Length == 1,
             "Unresolved evidence for the earlier generation did not block a newer send.");
 
         await File.WriteAllBytesAsync(firstPath, originalCsv, ct);
         var published = await publisher.PublishAsync(newestRun, paused: false, advisory: false, ct);
         var repeated = await publisher.PublishAsync(newestRun, paused: false, advisory: false, ct);
-        var settledPrior = await ReadCaseAsync(effects, documents, newRun, result, ct);
-        var settledNewest = await ReadCaseAsync(effects, documents, newestRun, newestResult, ct);
+        var settledPrior = await ReadCaseAsync(effects, runtime, newRun, result, ct);
+        var settledNewest = await ReadCaseAsync(effects, runtime, newestRun, newestResult, ct);
         Require(published.Disposition == PublicationDisposition.Created && repeated.Disposition == PublicationDisposition.Existing &&
                 repeated.Path == published.Path && published.Sha256 == repeated.Sha256 && fault.Writes == 2 &&
                 settledPrior?.Observation is WorkflowEffectObservation.Applied && settledPrior.LastSendRevision == uncertainCase!.LastSendRevision &&
@@ -291,7 +311,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task VerifyCandidateFenceAsync(CompiledService graph, string scopeSuffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, ExportRuntime runtime,
         string sourcePath, string candidates, CancellationToken ct)
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix + ":candidate-fence",
@@ -299,11 +319,9 @@ internal static partial class ExportVerification
         var captured = DateTimeOffset.UtcNow;
         var source = await CaptureSourceAsync(sourcePath, "snapshot/candidate-fence", [new("order-fence", 3)], ct);
         var initial = new ExportState("batch-fence", oldRun.Generation, captured.AddMinutes(2), source.Identity, source.Rows);
-        var original = await StartIssuedAsync(publisher, documents, oldRun, initial, ct)
+        var original = await StartIssuedAsync(publisher, runtime, oldRun, initial, ct)
             ?? throw new InvalidOperationException("The candidate fence fixture did not dispatch.");
-        var work = await WaitForWorkAsync(documents, original.InvocationId, ct);
-        var claim = await supervisor.ClaimAsync(original.Address, work, ct)
-            ?? throw new InvalidOperationException("The candidate fence receipt was not claimed.");
+        var claim = await runtime.ClaimExportAsync(original, ct);
 
         var staged = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -318,7 +336,7 @@ internal static partial class ExportVerification
         string path;
         string directory;
         string temporaryPattern;
-        DispatchIntent replacement;
+        IssuedExport replacement;
         try
         {
             if (await Task.WhenAny(staged.Task, pending).WaitAsync(ct) == pending)
@@ -333,7 +351,7 @@ internal static partial class ExportVerification
             Require(!File.Exists(path) && Directory.GetFiles(directory, temporaryPattern).Length == 1,
                 "The supersession race must run after writing temporary bytes and before candidate acceptance.");
             var newRun = oldRun with { Generation = 2 };
-            replacement = await StartIssuedAsync(publisher, documents, newRun, initial with { Generation = newRun.Generation }, ct)
+            replacement = await StartIssuedAsync(publisher, runtime, newRun, initial with { Generation = newRun.Generation }, ct)
                 ?? throw new InvalidOperationException("The candidate fence replacement did not dispatch.");
             Require(!await supervisor.VerifyLaunchAuthorityAsync(claim, launchId, ct),
                 "Normal ingress did not revoke the superseded claim before releasing the candidate write.");
@@ -351,9 +369,7 @@ internal static partial class ExportVerification
                 await supervisor.SweepRetiredAsync(1, ct) == 1,
             "The superseded launch exposed a candidate or retained staged bytes after losing authority.");
 
-        var replacementWork = await WaitForWorkAsync(documents, replacement.InvocationId, ct);
-        var current = await supervisor.ClaimAsync(replacement.Address, replacementWork, ct)
-            ?? throw new InvalidOperationException("The replacement candidate did not acquire authority.");
+        var current = await runtime.ClaimExportAsync(replacement, ct);
         var active = await supervisor.AdvanceAsync(current, ct);
         Require(active is { Disposition: SupervisorDisposition.Waiting, LaunchId: not null } && runner.Starts == starts + 1 &&
                 File.Exists(LocalExportWorker.FilePath(candidates, $"{Tenant}/{active.LaunchId:N}.csv")),
@@ -362,7 +378,7 @@ internal static partial class ExportVerification
     }
 
     private static async Task VerifyConcurrentStartsAsync(CompiledService graph, string suffix,
-        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, DurableRecordStore documents,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, ExportRuntime runtime,
         string sourcePath, CancellationToken ct)
     {
         var source = await CaptureSourceAsync(sourcePath, "snapshot/parallel", [new("order-parallel", 1)], ct);
@@ -371,12 +387,10 @@ internal static partial class ExportVerification
         foreach (string scope in new[] { "east", "west" })
         {
             var run = new WorkflowRunIdentity(Tenant, scope + suffix, 1, OrderExportDefinition.Workflow, graph.Digest);
-            var intent = await StartIssuedAsync(publisher, documents, run,
+            var intent = await StartIssuedAsync(publisher, runtime, run,
                 new(scope, 1, captured.AddMinutes(2), source.Identity, source.Rows), ct)
                 ?? throw new InvalidOperationException("The independent export did not dispatch.");
-            var work = await WaitForWorkAsync(documents, intent.InvocationId, ct);
-            claims.Add(await supervisor.ClaimAsync(intent.Address, work, ct)
-                ?? throw new InvalidOperationException("The independent export was not claimed."));
+            claims.Add(await runtime.ClaimExportAsync(intent, ct));
         }
 
         int staged = 0;
@@ -404,10 +418,9 @@ internal static partial class ExportVerification
     }
 
     private static async Task<WorkflowEffectCase?> ReadCaseAsync(
-        WorkflowEffectJournal effects, DurableRecordStore documents, WorkflowRunIdentity run, ExportResult result, CancellationToken ct)
+        WorkflowEffectJournal effects, ExportRuntime runtime, WorkflowRunIdentity run, ExportResult result, CancellationToken ct)
     {
-        await using var session = documents.QuerySession();
-        var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+        var saved = await runtime.History.ReadRunAsync(run, ct);
         return saved is not null && await effects.ReadPublicationAnchorAsync(saved.Run, ct) is { } anchor
             ? await effects.ReadPublicationCaseAsync(anchor, new(anchor.Outcome.Address.InvocationId, result.EffectId.ToString("N")), ct)
             : null;
@@ -461,27 +474,11 @@ internal static partial class ExportVerification
             requirements.Header.RequiredCapabilities, []), requirements.Header.Role,
             requirements.Header.GraphDigest, HostConfigurationSource.CSharp("OrderExportDefinition.cs", 1));
 
-    private static async Task<Guid> WaitForWorkAsync(DurableRecordStore store, Guid id, CancellationToken ct)
+    private static async Task<ExportResult> WaitForResultAsync(ExportRuntime runtime, WorkflowRunIdentity run, CancellationToken ct)
     {
         while (true)
         {
-            await using var session = store.QuerySession();
-            var visit = await session.LoadAsync<WorkflowVisitDocument>(id, ct);
-            if (visit?.Visit.WorkId is { } work)
-            {
-                return work;
-            }
-
-            await Task.Delay(PollInterval, ct);
-        }
-    }
-
-    private static async Task<ExportResult> WaitForResultAsync(DurableRecordStore store, WorkflowRunIdentity run, CancellationToken ct)
-    {
-        while (true)
-        {
-            await using var session = store.QuerySession();
-            var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var document = await runtime.History.ReadRunAsync(run, ct);
             if (document?.State.Deserialize(ExportJson.Default.ExportState)?.Result is { } result)
             {
                 return result;

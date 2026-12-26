@@ -26,7 +26,7 @@ internal enum PublicationDisposition
 internal sealed record PublicationResult(PublicationDisposition Disposition, string? Path = null, string? Sha256 = null);
 
 internal sealed class ExportPublication(
-    ExportGenerationFence fence, DurableRecordStore documents, string candidates,
+    ExportGenerationFence fence, WorkflowHistoryReader history, string candidates,
     ExportFileDestination destination, WorkflowEffectJournal effects, IServiceScopeFactory scopes)
 {
     internal Task<WorkflowStartResult> StartAsync(WorkflowRunIdentity run, ExportState initial, CancellationToken ct) =>
@@ -154,8 +154,7 @@ internal sealed class ExportPublication(
 
     private async Task<PinnedPublication?> ReadPublicationAsync(WorkflowRunIdentity run, CancellationToken ct)
     {
-        await using var session = documents.QuerySession();
-        var work = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+        var work = await history.ReadRunAsync(run, ct);
         if (work is null || work.Run with { ActivationId = run.ActivationId } != run ||
             (run.ActivationId is not null && work.Run.ActivationId != run.ActivationId) ||
             (run.Workflow == OrderExportDefinition.Preparation

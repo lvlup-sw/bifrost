@@ -617,7 +617,7 @@ public sealed class AttemptSupervisor
     private async Task<SupervisorResult> FinishKernelAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
         AllocationOutcome outcome, DurableTypedResult? result, CancellationToken cancellationToken)
     {
-        if (outcome.Kind == AllocationOutcomeKind.Succeeded && (this.RequiresInference(launch) || launch.CompensableEffect is not null))
+        if (outcome.Kind == AllocationOutcomeKind.Succeeded && (result is not null || this.RequiresInference(launch) || launch.CompensableEffect is not null))
         {
             var inference = this.RequiresInference(launch) && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
                 ? this.inference?.PrepareIsolated(claim, launch.Request, candidate, artifact)

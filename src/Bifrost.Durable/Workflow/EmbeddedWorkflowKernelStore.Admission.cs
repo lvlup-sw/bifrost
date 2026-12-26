@@ -90,9 +90,10 @@ internal static partial class EmbeddedWorkflowKernelStore
         string workflowName,
         int workflowVersion,
         long generation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? followUpActivation = null)
     {
-        if (generation <= 1)
+        if (generation <= 1 && followUpActivation is null)
         {
             return await TryInsertFreshGenerationAsync(connection, transaction, tenant, scope, cancellationToken);
         }
@@ -113,7 +114,40 @@ internal static partial class EmbeddedWorkflowKernelStore
         genCmd.Parameters.AddWithValue(generation);
         if (await genCmd.ExecuteScalarAsync(cancellationToken) is not DateTime nowUtc)
         {
-            return null;
+            if (followUpActivation is null)
+            {
+                return null;
+            }
+
+            // The upsert locked the existing generation. Only an explicitly scoped producer
+            // can follow a completed workflow of the same service and pinned activation.
+            await using var join = new NpgsqlCommand(
+                """
+                SELECT clock_timestamp()
+                FROM bifrost_allocation.generation AS g
+                WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = $3
+                  AND (SELECT bool_and(wr.service_schema = $4 AND wr.deployment_id = $5
+                            AND wr.workflow_name <> $6 AND wr.status = 'Succeeded')
+                       FROM bifrost_server.workflow_run AS wr
+                       WHERE wr.tenant = g.tenant AND wr.scope = g.scope AND wr.generation = g.generation)
+                """, connection, transaction);
+            join.Parameters.AddWithValue(tenant);
+            join.Parameters.AddWithValue(scope);
+            join.Parameters.AddWithValue(generation);
+            join.Parameters.AddWithValue(serviceSchema);
+            join.Parameters.AddWithValue(followUpActivation);
+            join.Parameters.AddWithValue(workflowName);
+            if (await join.ExecuteScalarAsync(cancellationToken) is not DateTime followUpTime)
+            {
+                return null;
+            }
+
+            nowUtc = followUpTime;
+        }
+
+        if (generation == 1)
+        {
+            return new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
         }
 
         var prior = await TryReadKernelRunAsync(
@@ -236,6 +270,33 @@ internal static partial class EmbeddedWorkflowKernelStore
         await deletePrior.ExecuteNonQueryAsync(cancellationToken);
 
         return new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
+    }
+
+    /// <summary>Use the original delivery to bind a retained checkpoint to its service, graph and activation.</summary>
+    internal static async Task<WorkflowRunDocument?> ReadPriorDeliveryRunAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, WorkflowRunIdentity run, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT payload->'Run'->>'ActivationId'
+            FROM bifrost_server.workflow_delivery_receipt
+            WHERE service_schema = $1 AND tenant = $2 AND scope = $3 AND generation = $4
+              AND workflow_name = $5 AND workflow_version = $6 AND payload->'Run'->>'GraphDigest' = $7
+            """, connection, transaction);
+        command.Parameters.AddWithValue(schema);
+        command.Parameters.AddWithValue(run.Tenant);
+        command.Parameters.AddWithValue(run.Scope);
+        command.Parameters.AddWithValue(run.Generation);
+        command.Parameters.AddWithValue(run.Workflow.Name);
+        command.Parameters.AddWithValue(run.Workflow.Version);
+        command.Parameters.AddWithValue(run.GraphDigest);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not string pin ||
+            (run.ActivationId is not null && run.ActivationId != pin))
+        {
+            return null;
+        }
+
+        return await TryReadSupersededKernelRunAsync(connection, transaction, run with { ActivationId = pin }, cancellationToken);
     }
 
     /// <summary>

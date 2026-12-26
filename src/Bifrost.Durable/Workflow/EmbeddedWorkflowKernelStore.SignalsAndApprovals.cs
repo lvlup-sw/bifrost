@@ -189,6 +189,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? staged = !string.IsNullOrEmpty(current.StagedJson) && (node is not null || current.StagedJson.Contains("\"rb\"", StringComparison.Ordinal))
             ? current.StagedJson
             : null;
+        if (staged is null && node is null && current.TerminalDispatch is { } dispatch)
+        {
+            staged = JsonSerializer.Serialize(
+                new EmbeddedKernelStagedDispatch(Guid.Empty, dispatch.Address.InvocationId),
+                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+        }
+
         IReadOnlyList<WorkflowKernel.KernelSideRecord> records = current.SideRecords is { Count: > 0 } own
             ? (extraRecords.Count > 0 ? [.. extraRecords, .. own] : own)
             : extraRecords;

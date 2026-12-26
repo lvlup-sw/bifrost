@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using NpgsqlTypes;
 using Bifrost.Durable.Allocation;
@@ -175,6 +176,26 @@ public sealed class DurableDispatcher(
             : await allocator.InspectDeferredWorkflowAsync(
                 context.Transaction, request, document.Route.Limits, observed.ActiveGeneration, cancellationToken));
         return await this.SettleAsync(context, document, message, result, pausedRetry, cancellationToken, capacityRetry: grantNext);
+    }
+
+    /// <summary>
+    /// Grants the next eligible intent to a manual supervisor and returns its lease and pinned input.
+    /// The registered dispatcher roles and heartbeat lease apply. A full or empty pool returns null.
+    /// </summary>
+    public async Task<(SupervisedClaim Claim, DispatchIntent Intent)?> TryClaimNextAsync(
+        string pool, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        var services = transactions.Services;
+        if (services.GetService<ManualSupervisionMarker>() is null)
+        {
+            throw new InvalidOperationException("Register manual workflow supervision before claiming work.");
+        }
+
+        var roles = services.GetServices<HostActivationCheck>().Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
+        var duration = services.GetRequiredService<SupervisorLimits>().HeartbeatLease;
+        var grant = await this.GrantAndClaimCoreAsync(pool, roles, duration, cancellationToken, supervised: true);
+        return grant is null ? null : (grant.Claim, grant.Visit.View.Visit.Intent);
     }
 
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,

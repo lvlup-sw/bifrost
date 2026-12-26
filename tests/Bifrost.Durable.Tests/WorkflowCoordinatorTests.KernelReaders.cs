@@ -254,6 +254,39 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task OnlyADifferentWorkflowInThePinnedServiceCanFollowACompletedGeneration()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        string schema = "p" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using var host = await StartCarrierHostAsync(
+                CompileThreeStepWorkflow(), schema, (input, _, _) => ValueTask.FromResult(input + 10), useWorkflowKernel: true);
+            var run = host.NewRun();
+            await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+            var settled = await WaitForSettledRunAsync(host, run, useWorkflowKernel: true, ct);
+            await Assert.That(settled.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+            var pin = settled.Run.ActivationId!;
+            await using var conn = await host.Database.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+            async Task<DateTimeOffset?> JoinAsync(string serviceSchema, string workflow, string? activation) =>
+                await EmbeddedWorkflowKernelStore.TryAdvanceGenerationAsync(
+                    host.Database, conn, tx, serviceSchema, run.Tenant, run.Scope, workflow, 1, run.Generation, ct, activation);
+
+            await Assert.That(await JoinAsync(schema, "follow-up", null)).IsNull();
+            await Assert.That(await JoinAsync(schema, "follow-up", "other-activation")).IsNull();
+            await Assert.That(await JoinAsync("other_service", "follow-up", pin)).IsNull();
+            await Assert.That(await JoinAsync(schema, run.Workflow.Name, pin)).IsNull();
+            await Assert.That(await JoinAsync(schema, "follow-up", pin)).IsNotNull();
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+    }
+
+    [Test]
     public async Task GenerationTwoStartClosesInFlightKernelRunAndStartsNewGeneration()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

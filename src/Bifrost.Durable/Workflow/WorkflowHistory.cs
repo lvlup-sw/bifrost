@@ -18,6 +18,33 @@ public sealed record WorkflowHistoryPage(WorkflowRunIdentity Run, string? NextNo
 /// <summary>Reads durable history for a run in the tenant and scope authorized by the caller.</summary>
 public sealed partial class WorkflowHistoryReader(DurableRecordStore documents)
 {
+    /// <summary>
+    /// Reads the committed state and cursor of the requested generation in this service.
+    /// Callers must authorize access to the tenant and scope before reading its state.
+    /// </summary>
+    public async Task<WorkflowRunDocument?> ReadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        await using var connection = await documents.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var row = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            documents.DataSource, connection, transaction, run.Tenant, run.Workflow.Name, run.Workflow.Version, run.Scope, cancellationToken);
+        if (row is null || row.ServiceSchema != documents.SchemaName || row.Generation < run.Generation)
+        {
+            return null;
+        }
+
+        if (row.Generation > run.Generation)
+        {
+            return await EmbeddedWorkflowKernelStore.ReadPriorDeliveryRunAsync(
+                connection, transaction, documents.SchemaName, run, cancellationToken);
+        }
+
+        return row.GraphDigest == run.GraphDigest && (run.ActivationId is null || row.ActivationId == run.ActivationId)
+            ? EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(row)
+            : null;
+    }
+
     /// <summary>Returns entries after an exclusive sequence, or null when this scope does not contain the run.</summary>
     public async Task<WorkflowHistoryPage?> ReadAsync(string tenant, string scope, Guid runId, long after = 0,
         int limit = 100, CancellationToken cancellationToken = default)

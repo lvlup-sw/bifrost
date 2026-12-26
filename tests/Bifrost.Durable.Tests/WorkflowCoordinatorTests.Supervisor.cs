@@ -258,6 +258,38 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task ManualSupervisorClaimsThePinnedIntentOnceAndRunReadsStayInTheirService()
+    {
+        var runner = new SupervisorRunner();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
+        var run = fixture.NewRun();
+        var issued = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var history = new WorkflowHistoryReader(fixture.Documents);
+        var before = await history.ReadRunAsync(run);
+        await Assert.That(before?.CurrentInvocation).IsEqualTo(issued.InvocationId);
+        await Assert.That(await history.ReadRunAsync(run with { Tenant = "foreign" })).IsNull();
+        await Assert.That(await history.ReadRunAsync(run with { GraphDigest = new string('f', 64) })).IsNull();
+        await Assert.That(await history.ReadRunAsync(run with { ActivationId = new string('a', 64) })).IsNull();
+        await Assert.That(await history.ReadRunAsync(run with { Generation = run.Generation + 1 })).IsNull();
+        var other = new WorkflowHistoryReader(new DurableRecordStore(fixture.Database, "other_service"));
+        await Assert.That(await other.ReadRunAsync(run)).IsNull();
+
+        var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool))!.Value;
+        await Assert.That(grant.Claim.Address).IsEqualTo(issued.Address);
+        await Assert.That(grant.Intent.Address).IsEqualTo(issued.Address);
+        await Assert.That(grant.Intent.OperationKey).IsEqualTo(issued.OperationKey);
+        await Assert.That(grant.Intent.InputBytes.SequenceEqual(issued.InputBytes)).IsTrue();
+        await Assert.That(await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool)).IsNull();
+    }
+
+    [Test]
+    public async Task ClaimingTheNextIntentRequiresManualSupervision()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool));
+    }
+
+    [Test]
     public async Task SupersessionReclaimsTheRetiredLaunchOnlyAfterTheRunnerStopsIt()
     {
         var runner = new SupervisorRunner { LoseResponse = false };

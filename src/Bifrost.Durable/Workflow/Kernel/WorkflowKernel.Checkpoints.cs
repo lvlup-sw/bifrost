@@ -11,6 +11,42 @@ namespace Bifrost.Durable.Workflow.Kernel;
 internal abstract partial class WorkflowKernel
 {
     /// <summary>
+    /// Attach the verified result digest to the release written by this transaction. The kernel
+    /// stores a first fast lease on the intent and every other lease in the outcome table.
+    /// </summary>
+    internal static async Task BindSupervisedResultAsync(
+        NpgsqlTransaction transaction, string tenant, Guid work, Guid lease, string digest, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            WITH bound AS (
+                UPDATE bifrost_allocation.outcome
+                SET result_reference = $4
+                WHERE tenant = $1 AND work_id = $2 AND lease_id = $3
+                  AND revision = 1 AND outcome_kind = 1 AND result_reference IS NULL
+                RETURNING 1
+            ), fast AS (
+                UPDATE bifrost_allocation.intent
+                SET result_reference = $4
+                WHERE tenant = $1 AND work_id = $2 AND fast_claim AND fast_lease_id = $3
+                  AND revision = 1 AND outcome_kind = 1 AND result_reference IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM bound)
+                RETURNING 1
+            )
+            SELECT (SELECT count(*) FROM bound) + (SELECT count(*) FROM fast)
+            """,
+            transaction.Connection, transaction);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(work);
+        command.Parameters.AddWithValue(lease);
+        command.Parameters.AddWithValue(digest);
+        if (await command.ExecuteScalarAsync(cancellationToken) is not 1L)
+        {
+            throw new InvalidOperationException("The supervised release did not match the verified worker result.");
+        }
+    }
+
+    /// <summary>
     /// Raises the allocator generation of a scope and ends the open work of the generations before it.
     /// </summary>
     /// <remarks>

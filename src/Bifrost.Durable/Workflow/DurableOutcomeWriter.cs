@@ -245,8 +245,13 @@ public sealed partial class DurableOutcomeWriter(
                 return new(OutcomeStatus.Stale);
             }
 
+            if (staged.ResultReference is { } digest)
+            {
+                await WorkflowKernel.BindSupervisedResultAsync(context.Transaction, claim.Address.Tenant, claim.WorkId, claim.LeaseId, digest, ct);
+            }
+
             var receipt = await allocator.FindOutcomeAsync(context.Transaction, claim.Address.Tenant, claim.WorkId, 1, ct);
-            if (receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
+            if (receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded || receipt.Outcome.ResultReference != staged.ResultReference)
             {
                 throw new InvalidOperationException("The carrier transition did not record its release.");
             }
