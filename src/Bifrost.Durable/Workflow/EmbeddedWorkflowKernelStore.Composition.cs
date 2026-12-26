@@ -197,15 +197,15 @@ internal static partial class EmbeddedWorkflowKernelStore
 
             Guid barrier = current.PreparedInvocationId ?? Guid.CreateVersion7();
             var arms = new List<WorkflowKernel.ChildRunStart>(fork.Arms.Length);
-            var states = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
+            var states = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(fork.Arms.Length);
             DispatchIntent? firstIntent = null;
             for (int index = 0; index < fork.Arms.Length; index++)
             {
                 var resolved = DurableCoordinator.ResolveKernelCursorStatic(parent, fork.Arms[index].Entry, current.StateElement, current.LoopIterations);
                 if (EndsAtEntry(resolved.Node, fork.Join))
                 {
-                    states.Add(new WorkflowForkArmState(
-                        fork.Arms[index].Label, resolved.State, resolved.Iterations, resolved.Node, Cursor: null, Invocation: null, "succeeded", resolved.End));
+                    states.Add(new KernelForkArmOutcome(
+                        fork.Arms[index].Label, resolved.State, "succeeded"));
                     if (resolved.End is { } end
                         && ProjectKernelArmMessage(terminalMessages, parent, current.RunIdentity, expectedRevision + 1, resolved.State, current.LoopIterations, end, fork.Arms[index].Label) is { } message)
                     {
@@ -501,7 +501,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
             }
 
-            var arms = ImmutableArray.CreateBuilder<WorkflowForkArmState>(fork.Arms.Length);
+            var arms = ImmutableArray.CreateBuilder<KernelForkArmOutcome>(fork.Arms.Length);
             bool failed = false;
             for (int index = 0; index < fork.Arms.Length; index++)
             {
@@ -510,8 +510,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                 {
                     var edge = OutcomeEdge(settled.Outcome);
                     failed |= edge == EdgeKind.Failure;
-                    arms.Add(new WorkflowForkArmState(
-                        fork.Arms[index].Label, ParseState(armState), loops, Node: null, Cursor: null, Invocation: null, DurableCoordinator.OutcomeName(edge)));
+                    arms.Add(new KernelForkArmOutcome(
+                        fork.Arms[index].Label, ParseState(armState), DurableCoordinator.OutcomeName(edge)));
                     continue;
                 }
 
@@ -526,8 +526,8 @@ internal static partial class EmbeddedWorkflowKernelStore
                     return new KernelParentWake.Probe(WorkflowKernel.WaitInput.JoinWake(key, visit));
                 }
 
-                arms.Add(new WorkflowForkArmState(
-                    fork.Arms[index].Label, resolved.State, resolved.Iterations, resolved.Node, Cursor: null, Invocation: null, "succeeded", resolved.End));
+                arms.Add(new KernelForkArmOutcome(
+                    fork.Arms[index].Label, resolved.State, "succeeded"));
             }
 
             if (view.VisitStatus == "Quiescing" || (failed && openLedger))

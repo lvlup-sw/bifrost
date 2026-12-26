@@ -655,7 +655,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             ? null
             : JsonSerializer.Deserialize(candidate.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(candidate.StartedAt, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         EmbeddedKernelStagedDispatch? staged = string.IsNullOrWhiteSpace(candidate.StagedJson)

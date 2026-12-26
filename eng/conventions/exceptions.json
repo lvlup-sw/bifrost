@@ -81,16 +81,6 @@
       "expires": "4.3.0"
     },
     {
-      "id": "EX-009",
-      "boundary": "src/Bifrost.Durable/Workflow/DurableCoordinator.Approval.cs",
-      "invariants": ["U-10"],
-      "rules": ["BFI001"],
-      "module": "Bifrost.Durable.Workflow.DurableCoordinator",
-      "reason": "A partial of DurableCoordinator, the coordinator of the document path. Task 4.4 deletes the document path with DurableCoordinator*.cs; a raw command of this file that the kernel path still needs moves into the kernel store first, and task 4.5 removes this entry.",
-      "compensatingCheck": "The document-path cases of tests/Bifrost.Durable.Tests (the WorkflowCoordinatorTests classes and the record store cases), which run this file on PostgreSQL until task 4.4 deletes it.",
-      "expires": "4.2.0"
-    },
-    {
       "id": "EX-010",
       "boundary": "src/Bifrost.Durable/Workflow/DurableCoordinator.FirstChild.cs",
       "invariants": ["U-10"],

@@ -271,10 +271,10 @@ public sealed class DurableRuntimeOptimizationTests
         using var seedDoc = JsonDocument.Parse("""{"seed":true}""");
         using var arm0Doc = JsonDocument.Parse("""{"nested":[1,"two`three"],"ok":true}""");
         using var arm1Doc = JsonDocument.Parse("""{"unicode":"🚀","count":0}""");
-        ImmutableArray<WorkflowForkArmState> arms =
+        ImmutableArray<KernelForkArmOutcome> arms =
         [
-            new("arm-alpha", arm0Doc.RootElement.Clone(), ImmutableDictionary<string, int>.Empty, "join", null, null, "succeeded"),
-            new("arm-beta`1", arm1Doc.RootElement.Clone(), ImmutableDictionary<string, int>.Empty, "join", null, null, "failed"),
+            new("arm-alpha", arm0Doc.RootElement.Clone(), "succeeded"),
+            new("arm-beta`1", arm1Doc.RootElement.Clone(), "failed"),
         ];
 
         var capture = new CaptureMergeArgumentBindings();

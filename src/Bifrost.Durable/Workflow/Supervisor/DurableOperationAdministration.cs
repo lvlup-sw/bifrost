@@ -67,7 +67,7 @@ public static class DurableOperationAdministration
                         await PostgresAttemptStepMemoizer.OperationResultAsync(context.Transaction, key, entry.Schema, result, ct);
                     if (entry.Holding)
                     {
-                        var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
+                        var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, ct);
                         await SupervisorStore.ReleaseOperationAsync(context, entry, phase, now, evidence, ct);
                         await context.ObserveWriteAsync("operation-reconciled", ct);
                     }

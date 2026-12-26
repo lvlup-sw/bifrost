@@ -60,7 +60,7 @@ public static class DurableDependencyAdministration
         {
             await using var mutex = Mutex(context.Transaction, key, wait: true);
             await mutex.ExecuteNonQueryAsync(cancellationToken);
-            var now = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
             var current = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(context, key, cancellationToken)
                 ?? new(key, replacement, replacement.Burst, now);
             if (expected is not null && current.Quota != replacement)
