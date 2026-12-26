@@ -1,7 +1,13 @@
 {
   "rules": {
     "BFI001": {
-      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Durable.RabbitMQ"
+      ],
       "restrictions": [
         {
           "symbols": [
@@ -31,7 +37,12 @@
             "Bifrost.Server.ServerStepStore",
             "Bifrost.Server.ServerDeploymentRegistry",
             "Bifrost.Server.OperationsStore",
-            "Bifrost.Server.ServerWorkflowStore"
+            "Bifrost.Server.ServerWorkflowStore",
+            "Bifrost.Durable.EntityFrameworkCore.ProducerStore",
+            "Bifrost.Durable.EntityFrameworkCore.ProducerSession",
+            "Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction",
+            "Bifrost.Durable.RabbitMQ.DeliveryWorker",
+            "Bifrost.Durable.RabbitMQ.DeliveryReceiver"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -231,6 +242,27 @@
               "bifrost_server.workflow_signal_cursor",
               "bifrost_server.workflow_slot",
               "bifrost_server.workflow_timer"
+            ],
+            "Bifrost.Durable.EntityFrameworkCore.ProducerStore": [
+              "bifrost_producer.command",
+              "bifrost_producer.delivery",
+              "bifrost_producer.partition_sequence",
+              "bifrost_producer.producer_partition_sequence"
+            ],
+            "Bifrost.Durable.EntityFrameworkCore.ProducerSession": [
+              "bifrost_producer.command",
+              "bifrost_producer.delivery",
+              "bifrost_producer.partition_sequence"
+            ],
+            "Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction": [],
+            "Bifrost.Durable.RabbitMQ.DeliveryWorker": [
+              "bifrost_producer.delivery",
+              "bifrost_producer.release"
+            ],
+            "Bifrost.Durable.RabbitMQ.DeliveryReceiver": [
+              "bifrost_producer.inbox",
+              "bifrost_producer.ordered_receipt",
+              "bifrost_producer.receiver_checkpoint"
             ]
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
@@ -238,7 +270,10 @@
       ]
     },
     "BFI004": {
-      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
       "checkDurationNarrowing": true,
       "boundaries": [
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitRegistration",
@@ -273,7 +308,9 @@
       ]
     },
     "BFI005": {
-      "projects": ["Bifrost"],
+      "projects": [
+        "Bifrost"
+      ],
       "deterministic": [
         "Bifrost.Execution.Continuation.WorkflowPlanner",
         "Bifrost.Execution.Portable.PortableFunctions",
@@ -306,14 +343,20 @@
       ]
     },
     "BFI007": {
-      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
       "catalogs": [
         "Bifrost.Durable.Workflow.WorkflowDurablePosition",
         "Bifrost.Durable.Workflow.WorkflowSuccessor"
       ]
     },
     "BFI009": {
-      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
       "closedOutcomes": [
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInputCode",
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+WaitInputResult",
@@ -331,10 +374,36 @@
       ]
     },
     "BFI002": {
-      "projects": []
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server",
+        "Bifrost.Durable.EntityFrameworkCore",
+        "Bifrost.Durable.Wolverine",
+        "Bifrost.Durable.RabbitMQ"
+      ],
+      "participants": [
+        "Bifrost.Durable.EntityFrameworkCore.ProducerSession",
+        "Bifrost.Durable.Wolverine.WolverineTerminalOutboxEmitter",
+        "Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction",
+        "Bifrost.Durable.Wolverine.WolverineTransactionOutbox",
+        "Bifrost.Durable.RabbitMQ.DeliverySubscription"
+      ],
+      "entryPoint": "caller-owned transaction commit boundary (DirectoryTransaction / CellTransaction)"
     },
     "BFI003": {
-      "projects": []
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
+      "symbols": [
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel.EnableBucketTargetAsync",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel.EscrowCreditTransferAsync"
+      ],
+      "receipts": [
+        "Bifrost.Durable.Workflow.CommittedMoveReceipt",
+        "Bifrost.Durable.Workflow.AuthorizedEscrowCertificate"
+      ],
+      "entryPoint": "CommittedMoveReceipt or AuthorizedEscrowCertificate post-commit witness"
     },
     "BFI006": {
       "projects": []
@@ -349,7 +418,9 @@
       "projects": []
     },
     "BFI012": {
-      "projects": ["Bifrost.Server"],
+      "projects": [
+        "Bifrost.Server"
+      ],
       "owners": [
         "Bifrost.Server.BoundedIngress",
         "Bifrost.Server.Http2RelayClient"
@@ -363,21 +434,34 @@
       "projects": []
     },
     "BFI015": {
-      "projects": ["Bifrost.Durable", "Bifrost.Server"],
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
       "entryPoint": "[CanonicalTransition] primary constructor or [ClosedOutcome]"
     },
     "BFI016": {
-      "projects": []
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
+      "entryPoint": "ContentCheckedOperation<TDecision> or IdentityOnlyOperation"
     },
     "BFI017": {
-      "projects": ["Bifrost.Server"],
+      "projects": [
+        "Bifrost.Server"
+      ],
       "owners": [
         "Bifrost.Server.AuthenticatedRouteBuilders"
       ],
       "entryPoint": "AuthenticatedRouteBuilders (MapPeer/Worker/Operator/ExplicitlyPublicHealth)"
     },
     "BFI018": {
-      "projects": ["Bifrost", "Bifrost.Durable", "Bifrost.Server"],
+      "projects": [
+        "Bifrost",
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
       "entryPoint": "MonotonicWakeSignal, value-comparing TryRemove, or explicit ordering"
     }
   }

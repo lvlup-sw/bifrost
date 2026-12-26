@@ -91,13 +91,13 @@ public sealed class WolverineTerminalOutboxEmitter : ITerminalOutboxEmitter
             return;
         }
 
-        var handle = await this.StageInTransactionAsync(
-            context.Transaction,
+        var handle = await context.RunEnlistedAsync(transaction => this.StageInTransactionAsync(
+            transaction,
             message,
             expectedDestination,
             expectedBodyUtf8,
             () => context.ObserveWriteAsync("terminal-envelope", cancellationToken),
-            cancellationToken);
+            cancellationToken));
         _ = handle;
     }
 

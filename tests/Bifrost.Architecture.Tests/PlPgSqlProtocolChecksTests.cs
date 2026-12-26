@@ -331,6 +331,120 @@ public sealed partial class PlPgSqlProtocolChecksTests
         return count;
     }
 
+    [Test]
+    public async Task PG004_ReplayCasesTsvMatchesEveryDurableReceiptAndInboxTable()
+    {
+        var declared = ReadReplayCasesTsv();
+        var discovered = DiscoverDurableReplayTables();
+        var problems = CompareReplayTables(declared, discovered);
+        await Assert.That(problems).IsEmpty().Because(string.Join("\n", problems));
+    }
+
+    [Test]
+    public async Task PG004_BrokenControl_DetectsOmittedOrStaleReplayTable()
+    {
+        var declared = new HashSet<string>(ReadReplayCasesTsv(), StringComparer.Ordinal);
+        declared.Remove("bifrost_server.workflow_delivery_receipt");
+        declared.Add("bifrost_server.nonexistent_receipt");
+        var discovered = DiscoverDurableReplayTables();
+        var problems = CompareReplayTables(declared, discovered);
+        await Assert.That(problems).Contains(p => p.Contains("bifrost_server.workflow_delivery_receipt", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(p => p.Contains("bifrost_server.nonexistent_receipt", StringComparison.Ordinal));
+    }
+
+    private static HashSet<string> ReadReplayCasesTsv()
+    {
+        var path = RepoTree.RequireFile("scripts/ci/replay-cases.tsv");
+        var tables = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rawLine in File.ReadAllLines(path))
+        {
+            var line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith('#'))
+            {
+                continue;
+            }
+
+            var parts = line.Split('\t');
+            if (parts.Length < 3)
+            {
+                throw new InvalidOperationException($"PG004: malformed replay-cases.tsv line '{line}'.");
+            }
+
+            if (parts[1] is not ("content-checked" or "identity-only"))
+            {
+                throw new InvalidOperationException($"PG004: unknown replay mode '{parts[1]}' for '{parts[0]}'.");
+            }
+
+            tables.Add(parts[0]);
+        }
+
+        return tables;
+    }
+
+    private static HashSet<string> DiscoverDurableReplayTables()
+    {
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        string[] roots =
+        [
+            "src/Bifrost.Schema",
+            "src/Bifrost.Durable.EntityFrameworkCore",
+            "src/Bifrost.Durable.RabbitMQ",
+        ];
+        foreach (var root in roots)
+        {
+            var dir = RepoTree.RequireDirectory(root);
+            foreach (var cs in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(dir, cs);
+                if (rel.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                    || rel.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var text = File.ReadAllText(cs);
+                foreach (Match match in CreateTableRegex().Matches(text))
+                {
+                    var table = match.Groups[1].Value.ToLowerInvariant();
+                    if (IsReplayTable(table))
+                    {
+                        results.Add(table);
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private static bool IsReplayTable(string table) =>
+        table is "bifrost_producer.command"
+        || table.Contains("receipt", StringComparison.Ordinal)
+        || table.Contains("inbox", StringComparison.Ordinal)
+        || table.Contains("inline_operation", StringComparison.Ordinal)
+        || table.Contains("resize_decision", StringComparison.Ordinal)
+        || table.Contains("decision_failure", StringComparison.Ordinal)
+        || table.Contains("compensation_ledger", StringComparison.Ordinal)
+        || table.Contains("workflow_rollback", StringComparison.Ordinal)
+        || table.Contains("workflow_work_rerun", StringComparison.Ordinal)
+        || table == "bifrost_server.workflow_signal";
+
+    private static List<string> CompareReplayTables(HashSet<string> declared, HashSet<string> discovered)
+    {
+        var problems = new List<string>();
+        foreach (var missing in discovered.Except(declared, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            problems.Add($"PG004: replay table '{missing}' is missing from scripts/ci/replay-cases.tsv");
+        }
+
+        foreach (var stale in declared.Except(discovered, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            problems.Add($"PG004: stale entry '{stale}' in scripts/ci/replay-cases.tsv has no CREATE TABLE definition");
+        }
+
+        return problems;
+    }
+
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
 
@@ -345,4 +459,7 @@ public sealed partial class PlPgSqlProtocolChecksTests
 
     [GeneratedRegex(@"SELECT\s+\*\s+FROM\s+(bifrost_[a-z0-9_]+\.[a-z0-9_]+)\s*\(([^;\r\n""]+)\)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex SelectFromFunctionCallRegex();
+
+    [GeneratedRegex(@"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(bifrost_[a-z0-9_]+\.[a-z0-9_]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex CreateTableRegex();
 }

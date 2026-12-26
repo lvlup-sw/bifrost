@@ -15,22 +15,6 @@
       "expires": "4.3.0"
     },
     {
-      "id": "EX-002",
-      "boundary": "src/Bifrost.Durable.EntityFrameworkCore",
-      "invariants": [
-        "U-11",
-        "U-14"
-      ],
-      "rules": [
-        "BFI002",
-        "BFI006"
-      ],
-      "module": "Bifrost.Durable.EntityFrameworkCore.ProducerAdmission",
-      "reason": "The Entity Framework Core provider enlists in caller transactions and admits producers, which belong to the second stack with the other providers.",
-      "compensatingCheck": "The Entity Framework Core cases in tests/Bifrost.Durable.Tests, which exercise the enlisted and batched transaction cases.",
-      "expires": "4.3.0"
-    },
-    {
       "id": "EX-003",
       "boundary": "src/Bifrost.Ontology.Npgsql",
       "invariants": [
@@ -76,38 +60,6 @@
       "module": "Bifrost.Quartz.PostgresQuartzRecoveryFence",
       "reason": "The Quartz schedule provider fences recovery and reads schedule handovers with its own SQL. Schedule providers are converted in the second stack.",
       "compensatingCheck": "The existing tests/Bifrost.Quartz.Tests project, which covers the recovery fence, the wake registration and the portable schedule handover.",
-      "expires": "4.3.0"
-    },
-    {
-      "id": "EX-006",
-      "boundary": "src/Bifrost.Durable.Wolverine",
-      "invariants": [
-        "U-10",
-        "U-11"
-      ],
-      "rules": [
-        "BFI001",
-        "BFI002"
-      ],
-      "module": "Bifrost.Durable.Wolverine.WolverineTransactionOutbox",
-      "reason": "The opt-in Wolverine outbox and inbox adapter enlists in the Npgsql transaction of the host. Delivery providers are converted in the second stack.",
-      "compensatingCheck": "The existing tests/Bifrost.Durable.Wolverine.Tests project, which covers the terminal outbox emitter and the durable inbox transaction.",
-      "expires": "4.3.0"
-    },
-    {
-      "id": "EX-007",
-      "boundary": "src/Bifrost.Durable.RabbitMQ",
-      "invariants": [
-        "U-10",
-        "U-11"
-      ],
-      "rules": [
-        "BFI001",
-        "BFI002"
-      ],
-      "module": "Bifrost.Durable.RabbitMQ.DeliveryWorker",
-      "reason": "The RabbitMQ delivery worker claims and settles deliveries with its own SQL. Delivery providers are converted in the second stack.",
-      "compensatingCheck": "The producer delivery cases in tests/Bifrost.Durable.Tests (ProducerTests.Delivery.cs and the other ProducerTests files), which run the delivery worker on PostgreSQL.",
       "expires": "4.3.0"
     },
     {

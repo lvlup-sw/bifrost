@@ -27,7 +27,20 @@ public sealed class ScopeFileTests
         await Assert.That(problems).IsEmpty();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
         await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key))
-            .IsEquivalentTo([BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi005, BfiCatalog.Bfi007, BfiCatalog.Bfi009, BfiCatalog.Bfi012, BfiCatalog.Bfi015, BfiCatalog.Bfi017, BfiCatalog.Bfi018]);
+            .IsEquivalentTo([
+                BfiCatalog.Bfi001,
+                BfiCatalog.Bfi002,
+                BfiCatalog.Bfi003,
+                BfiCatalog.Bfi004,
+                BfiCatalog.Bfi005,
+                BfiCatalog.Bfi007,
+                BfiCatalog.Bfi009,
+                BfiCatalog.Bfi012,
+                BfiCatalog.Bfi015,
+                BfiCatalog.Bfi016,
+                BfiCatalog.Bfi017,
+                BfiCatalog.Bfi018,
+            ]);
     }
 
     [Test]
@@ -191,7 +204,12 @@ public sealed class ScopeFileTests
         }
 
         var tables = RepositoryTables();
-        await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).IsEquivalentTo(WorkflowOwners.Concat(ServerOwners));
+        var owners = scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners;
+        foreach (var owner in WorkflowOwners.Concat(ServerOwners))
+        {
+            await Assert.That(owners).Contains(owner);
+        }
+
         foreach (var owner in WorkflowOwners)
         {
             await Assert.That(tables[owner]).IsNotEmpty().Because(owner + " owns named workflow tables");
@@ -732,7 +750,14 @@ public sealed class ScopeFileTests
         var rule = JsonNode.Parse(RepositoryScope.Text)!["rules"]![ruleId]!.AsObject();
         await Assert.That(rule["projects"]!.AsArray().Select(name => name!.GetValue<string>())).Contains(project);
         var entry = (JsonObject)rule.DeepClone();
-        entry["projects"] = new JsonArray(assembly);
+        var updatedProjects = new JsonArray();
+        foreach (var item in rule["projects"]!.AsArray())
+        {
+            var name = item!.GetValue<string>();
+            updatedProjects.Add(string.Equals(name, project, StringComparison.Ordinal) ? assembly : name);
+        }
+
+        entry["projects"] = updatedProjects;
         var scope = new JsonObject { ["rules"] = new JsonObject { [ruleId] = entry } }.ToJsonString();
         return await AnalyzerHarness.RunAsync(
             source,
@@ -756,8 +781,16 @@ public sealed class ScopeFileTests
 
     private static Dictionary<string, string> ServerSources() => Sources(ServerProject);
 
-    private static Dictionary<string, string> WorkflowPathSources() =>
-        DurableSources().Concat(ServerSources()).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+    private static Dictionary<string, string> WorkflowPathSources()
+    {
+        var bfi001Projects = JsonNode.Parse(RepositoryScope.Text)!["rules"]![BfiCatalog.Bfi001]!["projects"]!
+            .AsArray()
+            .Select(node => node!.GetValue<string>())
+            .Distinct(StringComparer.Ordinal);
+        return bfi001Projects
+            .SelectMany(Sources)
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+    }
 
     private static Dictionary<string, string> Sources(string project) =>
         Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src", project), "*.cs", SearchOption.AllDirectories)

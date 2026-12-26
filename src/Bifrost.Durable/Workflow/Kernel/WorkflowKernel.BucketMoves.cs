@@ -490,7 +490,7 @@ internal abstract partial class WorkflowKernel
     /// <summary>
     /// Executes the single atomic CAS flipping ownership from epoch <c>e</c> to <c>e + 1</c>.
     /// </summary>
-    internal static async Task<(bool Decided, long Epoch, string Owner)> DecideBucketMoveCasAsync(
+    internal static async Task<(bool Decided, long Epoch, string Owner, CommittedMoveReceipt? Receipt)> DecideBucketMoveCasAsync(
         NpgsqlTransaction directoryTx,
         string bucketId,
         long expectedEpoch,
@@ -509,17 +509,29 @@ internal abstract partial class WorkflowKernel
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        return (r.GetBoolean(0), r.GetInt64(1), r.GetString(2));
+        bool decided = r.GetBoolean(0);
+        long epoch = r.GetInt64(1);
+        string owner = r.GetString(2);
+        CommittedMoveReceipt? receipt = decided
+            ? new CommittedMoveReceipt(bucketId, owner, epoch)
+            : null;
+        return (decided, epoch, owner, receipt);
     }
 
     internal static async Task EnableBucketTargetAsync(
         NpgsqlTransaction targetTx,
         NpgsqlTransaction directoryTx,
-        string bucketId,
-        string targetCell,
-        long newEpoch,
+        CommittedMoveReceipt receipt,
         CancellationToken ct = default)
     {
+        if (!receipt.IsValid)
+        {
+            throw new ArgumentException("CommittedMoveReceipt must be minted by DecideBucketMoveCasAsync or RehydrateDecided.", nameof(receipt));
+        }
+
+        string bucketId = receipt.BucketId;
+        string targetCell = receipt.TargetCell;
+        long newEpoch = receipt.TargetEpoch;
         NpgsqlConnection targetConn = RequireOpenConnection(targetTx);
         NpgsqlConnection dirConn = RequireOpenConnection(directoryTx);
 

@@ -11,6 +11,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -1313,6 +1314,7 @@ internal static class CrossDomainRelayAndEpochRouting
         await using var connTgt = await targetDb.OpenConnectionAsync(ct);
 
         long targetEpoch = sourceEpoch + 1;
+        CommittedMoveReceipt? moveReceipt = null;
         await using (var txSrc = await connSrc.BeginTransactionAsync(ct))
         await using (var txTgt = await connTgt.BeginTransactionAsync(ct))
         {
@@ -1326,7 +1328,7 @@ internal static class CrossDomainRelayAndEpochRouting
                     string.Equals(current.OwnerCell, targetCell, StringComparison.Ordinal) &&
                     current.Epoch == targetEpoch)
                 {
-                    targetEpoch = current.Epoch;
+                    moveReceipt = CommittedMoveReceipt.RehydrateDecided(current);
                 }
                 else if (current is not null &&
                          string.Equals(current.OwnerCell, sourceCell, StringComparison.Ordinal) &&
@@ -1346,20 +1348,26 @@ internal static class CrossDomainRelayAndEpochRouting
             {
                 BucketSnapshotBundle snap = await WorkflowKernel.SealBucketSourceAsync(txSrc, txSrc, bucketId, sourceCell, sourceEpoch, ct);
                 await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(txTgt, txSrc, targetCell, snap, ct);
-                (bool decided, _, _) = await WorkflowKernel.DecideBucketMoveCasAsync(txSrc, bucketId, sourceEpoch, targetCell, snap.SnapshotDigest, ct);
-                if (!decided)
+                (bool decided, _, _, CommittedMoveReceipt? casReceipt) = await WorkflowKernel.DecideBucketMoveCasAsync(txSrc, bucketId, sourceEpoch, targetCell, snap.SnapshotDigest, ct);
+                if (!decided || casReceipt is not { } validReceipt)
                 {
                     return false;
                 }
 
+                moveReceipt = validReceipt;
                 await txTgt.CommitAsync(ct);
                 await txSrc.CommitAsync(ct);
             }
         }
 
+        if (moveReceipt is not { } committedReceipt)
+        {
+            return false;
+        }
+
         await using var txDirVerify = await connSrc.BeginTransactionAsync(ct);
         await using var txEnable = await connTgt.BeginTransactionAsync(ct);
-        await WorkflowKernel.EnableBucketTargetAsync(txEnable, txDirVerify, bucketId, targetCell, targetEpoch, ct);
+        await WorkflowKernel.EnableBucketTargetAsync(txEnable, txDirVerify, committedReceipt, ct);
         await txEnable.CommitAsync(ct);
         await txDirVerify.CommitAsync(ct);
         return true;

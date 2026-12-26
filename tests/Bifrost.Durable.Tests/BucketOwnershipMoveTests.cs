@@ -6,6 +6,7 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Schema;
 using Npgsql;
@@ -107,19 +108,23 @@ public sealed class BucketOwnershipMoveTests
 
             frames.Add([1, 3, 0, 0, 2, 2]);
 
+            CommittedMoveReceipt moveReceipt;
             await using (var connDir = await dsDir.OpenConnectionAsync(ct))
             await using (var txDir = await connDir.BeginTransactionAsync(ct))
             {
-                (bool decided, long newEpoch, string newOwner) =
+                (bool decided, long newEpoch, string newOwner, CommittedMoveReceipt? receipt) =
                     await WorkflowKernel.DecideBucketMoveCasAsync(txDir, bucket, 1, cellB, snapshot.SnapshotDigest, ct);
                 await Assert.That(decided).IsTrue();
                 await Assert.That(newEpoch).IsEqualTo(2L);
                 await Assert.That(newOwner).IsEqualTo(cellB);
+                await Assert.That(receipt.HasValue).IsTrue();
+                moveReceipt = receipt!.Value;
 
-                (bool staleReplay, long stillEpoch, _) =
+                (bool staleReplay, long stillEpoch, _, CommittedMoveReceipt? staleReceipt) =
                     await WorkflowKernel.DecideBucketMoveCasAsync(txDir, bucket, 1, cellB, snapshot.SnapshotDigest, ct);
                 await Assert.That(staleReplay).IsFalse();
                 await Assert.That(stillEpoch).IsEqualTo(2L);
+                await Assert.That(staleReceipt.HasValue).IsFalse();
                 await txDir.CommitAsync(ct);
             }
 
@@ -130,7 +135,7 @@ public sealed class BucketOwnershipMoveTests
             await using (var connDir = await dsDir.OpenConnectionAsync(ct))
             await using (var txDir = await connDir.BeginTransactionAsync(ct))
             {
-                await WorkflowKernel.EnableBucketTargetAsync(txTarget, txDir, bucket, cellB, 2, ct);
+                await WorkflowKernel.EnableBucketTargetAsync(txTarget, txDir, moveReceipt, ct);
 
                 BucketFencedWriteResult staleEpochOnTarget = await WorkflowKernel.BucketFencedWriteAsync(txTarget, cellB, bucket, 1, Guid.CreateVersion7(), "stale-e1", ct);
                 await Assert.That(staleEpochOnTarget.Accepted).IsFalse();
@@ -447,8 +452,8 @@ public sealed class BucketOwnershipMoveTests
             await using (var tx = await conn.BeginTransactionAsync(ct))
             {
                 await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(tx, tx, "cell-b", snap, ct);
-                _ = await WorkflowKernel.DecideBucketMoveCasAsync(tx, bucketId, 1, "cell-b", snap.SnapshotDigest, ct);
-                await WorkflowKernel.EnableBucketTargetAsync(tx, tx, bucketId, "cell-b", 2, ct);
+                var (_, _, _, receipt) = await WorkflowKernel.DecideBucketMoveCasAsync(tx, bucketId, 1, "cell-b", snap.SnapshotDigest, ct);
+                await WorkflowKernel.EnableBucketTargetAsync(tx, tx, receipt!.Value, ct);
                 await tx.CommitAsync(ct);
             }
 

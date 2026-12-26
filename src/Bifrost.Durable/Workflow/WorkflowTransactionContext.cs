@@ -70,6 +70,12 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     internal ValueTask ScheduleTracedAsync<T>(T message, DateTimeOffset executionTime) where T : class =>
         this.Outbox.SendAsync(message, executionTime, DurableTracing.CaptureOutboxHeaders());
 
+    internal Task<T> RunEnlistedAsync<T>(Func<NpgsqlTransaction, Task<T>> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        return work(this.Transaction);
+    }
+
     /// <summary>Lets the optional observer interrupt execution after staging a named write.</summary>
     /// <param name="name">The stable name of a staged write.</param>
     /// <param name="cancellationToken">Cancellation from the executing host.</param>
