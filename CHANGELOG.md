@@ -16,7 +16,9 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
   `WorkflowTransactions`, `WorkflowHistoryReader`, `DurableStandaloneJobStore`, `WorkflowEffectJournal`,
   both `AttemptSupervisor` overloads, `TrustedWorkerRunner` and `InProcessWorkerLauncher`.
   `WorkflowTransactionContext.Documents` now returns a `VisitAndResultSession`.
-  Allocator migration `54` drops `bifrost_allocation.coordinator_record` and `bifrost_allocation.legacy_import`, and workflow migration `11` projects `bifrost_server.workflow_run` into the operations run index.
+  Allocator migration `54` adds the projection from kernel runs to the operations run index.
+  Allocator migration `55` drops `bifrost_allocation.coordinator_record`, `bifrost_allocation.legacy_import` and the old projection.
+  Workflow migration `11` updates the index when `bifrost_server.workflow_run` changes.
 - Remove `DurableWorkflowDocuments.Configure`, `MartenDefinition`, `DocumentMapping`, `Document<T>` and the `configureRecords` callback from host setup.
   Use `MigrateBifrostWorkflowStorageAsync` for workflow storage. Omit the Marten configuration callback
   from all three `UseBifrostWorkflowPostgresql` overloads and configure application documents separately.
