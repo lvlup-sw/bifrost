@@ -21,4 +21,6 @@ Compare completed runs, tail latency and WAL bytes on your own route mix. Verify
 
 When Bifrost owns the connection string, `AddAllRoles` raises the driver’s pool ceiling to match `MaxOwned` up to 128. Bifrost.Server allows up to 128 work slots plus 32 connections for internal operations. Neither lowers the driver default. Set `Maximum Pool Size` to keep an explicit budget across replicas. Caller-owned data sources keep their configuration.
 
+For manual supervision, call `services.AddBifrostWorkflowSupervisor()` on the dispatcher. Use `await dispatcher.TryClaimNextAsync(pool, ct)` to claim one eligible job with its pinned input. A full or empty pool returns `null`. Pass the claim to `AttemptSupervisor.AdvanceAsync`. For automatic polling, supply a `SupervisorPollingPolicy` at registration and let the dispatcher claim jobs.
+
 Supervisor limits and polling remain application choices. The benchmark uses 128 slots and a 10 ms polling interval. Process-wide JIT, CPU affinity and PostgreSQL settings remain under host control.
