@@ -73,9 +73,19 @@ public sealed partial class BifrostServerTests
         }
 
         await using var workerApp = await StartReleasedWorkerAsync();
-        await using var host = await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri);
+        var adoptionLogs = new AdoptionLogCollector();
+        await using var host = await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri, logCollector: adoptionLogs);
         var runtime = host.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+
+        await Assert.That(adoptionLogs.Events.Count).IsEqualTo(1);
+        var adoptionEvent = adoptionLogs.Events[0];
+        await Assert.That(adoptionEvent.Category).IsEqualTo("Bifrost.Server.Adoption");
+        await Assert.That(adoptionEvent.EventId.Id).IsEqualTo(5410);
+        await Assert.That(adoptionEvent.EventId.Name).IsEqualTo("ReleasedRunsAdopted");
+        await Assert.That(adoptionEvent.Visits).IsEqualTo(6);
+        await Assert.That(adoptionEvent.Sleeps).IsEqualTo(2);
+        await Assert.That(adoptionEvent.Reviews).IsEqualTo(1);
 
         var approval = await ReadVisitDeadlineAsync(direct, "workflow_approval", "timeout_at", "approve-1");
         await Assert.That(approval).IsEqualTo(entered["approve-1"] + TimeSpan.FromHours(1));
@@ -104,6 +114,13 @@ public sealed partial class BifrostServerTests
             WHERE wr.status = 'ReviewRequired'
               AND NOT EXISTS (SELECT 1 FROM bifrost_server.workflow_decision_failure AS f WHERE f.run_id = wr.run_id AND f.reason <> '')
             """)).IsEqualTo(0L);
+
+        var alerts = await EvaluatePortableAlertSqlRulesAsync(direct);
+        await Assert.That(alerts["BFA001"]).IsLessThanOrEqualTo(60.0);
+        await Assert.That(alerts["BFA002"]).IsLessThanOrEqualTo(30.0);
+        await Assert.That(alerts["BFA003"]).IsEqualTo(0.0);
+        await Assert.That(alerts["BFA004"]).IsEqualTo(1.0);
+        await Assert.That(alerts["BFA005"]).IsLessThanOrEqualTo(60.0);
     }
 
     /// <summary>
@@ -130,32 +147,44 @@ public sealed partial class BifrostServerTests
         await MigrateInProcessAsync(direct);
         await using var workerApp = await StartReleasedWorkerAsync();
 
+        var firstLogs = new AdoptionLogCollector();
         var killed = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
             await using var first = await StartReleasedHostAsync(
                 db.ConnectionString,
                 workerApp.BaseUri,
                 runtime => runtime.AfterRunAdoptedProbe = static (count, _) =>
-                    count == 1 ? throw new InvalidOperationException("killed after the first adoption") : ValueTask.CompletedTask);
+                    count == 1 ? throw new InvalidOperationException("killed after the first adoption") : ValueTask.CompletedTask,
+                firstLogs);
         });
         await Assert.That(killed!.Message).Contains("killed after the first adoption");
+        await Assert.That(firstLogs.Events.Count).IsEqualTo(0);
         var afterKill = await ReadAdoptionSnapshotAsync(direct);
         await Assert.That(afterKill.Count(static row => row.Marked)).IsEqualTo(1);
         await Assert.That(afterKill.Count(static row => !row.Marked)).IsEqualTo(5);
         var firstAdopted = afterKill.Single(static row => row.Marked);
 
-        await using (await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri))
+        var secondLogs = new AdoptionLogCollector();
+        await using (await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri, logCollector: secondLogs))
         {
         }
+
+        await Assert.That(secondLogs.Events.Count).IsEqualTo(1);
+        var resumedEvent = secondLogs.Events[0];
+        await Assert.That(resumedEvent.EventId.Id).IsEqualTo(5410);
+        await Assert.That(resumedEvent.Visits + resumedEvent.Sleeps + resumedEvent.Reviews).IsEqualTo(5);
 
         var adopted = await ReadAdoptionSnapshotAsync(direct);
         await Assert.That(adopted.All(static row => row.Marked)).IsTrue();
         await Assert.That(adopted.Single(row => row.Scope == firstAdopted.Scope)).IsEqualTo(firstAdopted);
         await Assert.That(adopted.Where(row => row.Scope != firstAdopted.Scope).All(static row => row.Revision == 2)).IsTrue();
 
-        await using (await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri))
+        var thirdLogs = new AdoptionLogCollector();
+        await using (await StartReleasedHostAsync(db.ConnectionString, workerApp.BaseUri, logCollector: thirdLogs))
         {
         }
+
+        await Assert.That(thirdLogs.Events.Count).IsEqualTo(0);
 
         var again = await ReadAdoptionSnapshotAsync(direct);
         await Assert.That(again.SequenceEqual(adopted)).IsTrue();
@@ -766,10 +795,16 @@ public sealed partial class BifrostServerTests
     private static async Task<RunningApp> StartReleasedHostAsync(
         string connectionString,
         Uri workerBaseUri,
-        Action<ServerWorkflowRuntime>? beforeStart = null)
+        Action<ServerWorkflowRuntime>? beforeStart = null,
+        AdoptionLogCollector? logCollector = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
+        if (logCollector is not null)
+        {
+            builder.Logging.AddProvider(logCollector);
+        }
+
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2));
         builder.Services.AddBifrostServer(connectionString, opts =>
         {
@@ -804,6 +839,109 @@ public sealed partial class BifrostServerTests
         }
 
         return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    internal static async Task<Dictionary<string, double>> EvaluatePortableAlertSqlRulesAsync(string connectionString)
+    {
+        string path = FindRepoFile("docs/operations/portable-alerts.json");
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+        var results = new Dictionary<string, double>(StringComparer.Ordinal);
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+        foreach (var rule in doc.RootElement.GetProperty("rules").EnumerateArray())
+        {
+            if (!string.Equals(rule.GetProperty("kind").GetString(), "sql", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string id = rule.GetProperty("id").GetString()!;
+            string query = rule.GetProperty("query").GetString()!;
+            await using var cmd = new NpgsqlCommand(query, conn);
+            object? value = await cmd.ExecuteScalarAsync();
+            results[id] = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return results;
+    }
+
+    private static string FindRepoFile(string relativePath)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            string candidate = Path.Combine(dir.FullName, relativePath);
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new FileNotFoundException($"Could not locate repository file '{relativePath}'.");
+    }
+
+    private sealed record AdoptionLogEvent(string Category, EventId EventId, int Visits, int Sleeps, int Reviews);
+
+    private sealed class AdoptionLogCollector : ILoggerProvider
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<AdoptionLogEvent> events = new();
+
+        internal IReadOnlyList<AdoptionLogEvent> Events => [.. this.events];
+
+        public ILogger CreateLogger(string categoryName) => new CategoryLogger(categoryName, this.events);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class CategoryLogger(
+            string category,
+            System.Collections.Concurrent.ConcurrentQueue<AdoptionLogEvent> sink) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (eventId.Id != 5410)
+                {
+                    return;
+                }
+
+                int visits = 0;
+                int sleeps = 0;
+                int reviews = 0;
+                if (state is IEnumerable<KeyValuePair<string, object?>> pairs)
+                {
+                    foreach (var (key, val) in pairs)
+                    {
+                        if (key == "Visits" && val is int v)
+                        {
+                            visits = v;
+                        }
+                        else if (key == "Sleeps" && val is int s)
+                        {
+                            sleeps = s;
+                        }
+                        else if (key == "Reviews" && val is int r)
+                        {
+                            reviews = r;
+                        }
+                    }
+                }
+
+                sink.Enqueue(new AdoptionLogEvent(category, eventId, visits, sleeps, reviews));
+            }
+        }
     }
 
     private sealed record AdoptionRow(string Scope, int Revision, string Status, DateTimeOffset UpdatedAt, string Marker)
