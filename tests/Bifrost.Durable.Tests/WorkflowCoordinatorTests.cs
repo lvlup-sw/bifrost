@@ -574,6 +574,43 @@ public sealed partial class WorkflowCoordinatorTests
         public WorkflowRunIdentity NewRun(string tenant = "tenant-test") =>
             new(tenant, Guid.NewGuid().ToString("N"), 1, new("flow", 1), digest);
 
+        /// <summary>
+        /// Stages an allocator visit for dispatcher tests. A workflow start can run the step on the
+        /// kernel without creating a visit. These cases need to control the grant and the receipt.
+        /// </summary>
+        public async Task<DispatchIntent> StageDispatchAsync(WorkflowRunIdentity identity, JsonElement state, WorkflowActivationInputs inputs,
+            CancellationToken cancellationToken = default)
+        {
+            await using var services = host.Services.CreateAsyncScope();
+            var provider = services.ServiceProvider;
+            var activations = provider.GetRequiredService<WorkflowActivationCatalog>();
+            var run = identity with { ActivationId = activations.Current.Manifest.Identity };
+            var plan = DurableActivationExecutionCache.ResolveCurrent(activations, activations.Current, run, inputs, null, null);
+            var intent = plan.Planner.Prepare(run, plan.Table.Entry, Guid.CreateVersion7(), state);
+            var allocator = provider.GetRequiredService<PostgresAllocator>();
+            var routes = provider.GetRequiredService<DurableDispatchRoutes>();
+            var visit = routes.CreateVisit(intent);
+            var route = visit.Route;
+            var transactions = provider.GetRequiredService<WorkflowTransactions>();
+            return await transactions.ExecuteScopedAsync(ExecutionTransaction.Request, intent.InvocationId, null,
+                new RecoveryScope(run.Tenant, run.Scope), async (context, token) =>
+                {
+                    await allocator.SetGenerationAsync(context.Transaction, run.Tenant, run.Scope, run.Generation, token);
+                    bool batch = context.BatchDispatch && routes.GetBatchLimits(route.Pool) is not null;
+                    var status = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
+                        route.Pending, route.Priority, route.Limits, token, adoptExisting: false, sharePool: batch);
+                    await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+                    context.Documents.Insert(visit with
+                    {
+                        PendingReserved = true,
+                        WakeAt = batch ? intent.AdmissionDeadline : null,
+                        WakeToken = batch ? Guid.NewGuid() : null,
+                        CapacityRetry = batch,
+                    });
+                    return intent;
+                }, cancellationToken);
+        }
+
         public void ProveEffect(OutcomeNotification notice, string effectId = "fixture-effect") =>
             ((FixtureEvidence)scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()).AddProof(notice, effectId);
 
