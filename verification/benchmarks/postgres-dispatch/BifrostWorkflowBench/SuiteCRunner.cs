@@ -782,7 +782,7 @@ internal static class SuiteCRunner
 
                 services.AddBifrost(graph, SuiteCJson.Default.Options)
                     .UsePostgres(dataSource, schemas)
-                    .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling, wf => wf.UseWorkflowKernel = true)
+                    .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling)
                     .Bind(SuiteCService.Jobs.C2PayloadStepV1, static (_, req, _, _) => ValueTask.FromResult(new C2StepResult(req.Payload, 0)))
                     .Bind(SuiteCService.Jobs.C3OpsStepV1, async (_, req, _, ct) =>
                     {
@@ -1227,7 +1227,7 @@ internal static class SuiteCRunner
 
                     services.AddBifrost(graph, SuiteCJson.Default.Options)
                         .UsePostgres(dataSource, schemas)
-                        .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling, wf => wf.UseWorkflowKernel = true)
+                        .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling)
                         .Bind(SuiteCService.Jobs.C2PayloadStepV1, async (_, req, _, ct) =>
                         {
                             if (req.DelayMs > 0)

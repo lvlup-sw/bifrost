@@ -442,7 +442,7 @@ internal static class Program
 
                     opts.Services.AddBifrost(graph, WolverineSuiteBJson.Default.Options)
                         .UsePostgres(opts, dataSource, schemas)
-                        .AddAllRoles<AllowAll>(deployment, routes, limits, polling, workflow => workflow.UseWorkflowKernel = true)
+                        .AddAllRoles<AllowAll>(deployment, routes, limits, polling)
                         .Bind(WolverineSuiteBService.Jobs.WlvProcessOrderV1, static (_, orderId, _, _) => ValueTask.FromResult(orderId * 100));
 
                     opts.AddBifrostWolverineMessaging();
