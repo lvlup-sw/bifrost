@@ -328,6 +328,45 @@
         "Bifrost.Durable.Workflow.Kernel.WorkflowKernel+BatchMemberResult",
         "Bifrost.Server.LeaseFenceStatus"
       ]
+    },
+    "BFI002": {
+      "projects": []
+    },
+    "BFI003": {
+      "projects": []
+    },
+    "BFI006": {
+      "projects": []
+    },
+    "BFI008": {
+      "projects": []
+    },
+    "BFI010": {
+      "projects": []
+    },
+    "BFI011": {
+      "projects": []
+    },
+    "BFI012": {
+      "projects": []
+    },
+    "BFI013": {
+      "projects": []
+    },
+    "BFI014": {
+      "projects": []
+    },
+    "BFI015": {
+      "projects": []
+    },
+    "BFI016": {
+      "projects": []
+    },
+    "BFI017": {
+      "projects": []
+    },
+    "BFI018": {
+      "projects": []
     }
   }
 }

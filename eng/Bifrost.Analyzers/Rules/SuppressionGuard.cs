@@ -25,16 +25,24 @@ internal static class SuppressionGuard
     /// <summary>Registers the guard for one compilation.</summary>
     /// <param name="start">The compilation start context.</param>
     /// <param name="found">Receives one description for each suppression.</param>
-    public static void Register(CompilationStartAnalysisContext start, ConcurrentQueue<string> found) =>
-        start.RegisterSyntaxTreeAction(context => Scan(context, start.Compilation, found));
+    /// <param name="blockVsthrdSuppressions">Whether to also reject VSTHRD002 and VSTHRD103 suppressions.</param>
+    public static void Register(
+        CompilationStartAnalysisContext start,
+        ConcurrentQueue<string> found,
+        bool blockVsthrdSuppressions = false) =>
+        start.RegisterSyntaxTreeAction(context => Scan(context, start.Compilation, found, blockVsthrdSuppressions));
 
-    private static void Scan(SyntaxTreeAnalysisContext context, Compilation compilation, ConcurrentQueue<string> found)
+    private static void Scan(
+        SyntaxTreeAnalysisContext context,
+        Compilation compilation,
+        ConcurrentQueue<string> found,
+        bool blockVsthrdSuppressions)
     {
         var root = context.Tree.GetRoot(context.CancellationToken);
         var line = (SyntaxNodeOrToken node) => context.Tree.GetLineSpan(node.Span, context.CancellationToken).StartLinePosition.Line + 1;
         bool isCompilerSynthesizedTree = !System.IO.Path.IsPathRooted(context.Tree.FilePath)
-            || context.Tree.FilePath.Contains("/obj/", System.StringComparison.Ordinal)
-            || context.Tree.FilePath.Contains("\\obj\\", System.StringComparison.Ordinal);
+            || context.Tree.FilePath.IndexOf("/obj/", System.StringComparison.Ordinal) >= 0
+            || context.Tree.FilePath.IndexOf("\\obj\\", System.StringComparison.Ordinal) >= 0;
         foreach (var pragma in root.DescendantTrivia(descendIntoTrivia: true)
             .Select(trivia => trivia.GetStructure())
             .OfType<PragmaWarningDirectiveTriviaSyntax>()
@@ -45,7 +53,7 @@ internal static class SuppressionGuard
                 found.Enqueue(context.Tree.FilePath + "(" + line(pragma) + ") disables all warnings, including BFI rules, with #pragma");
             }
 
-            foreach (var id in pragma.ErrorCodes.Select(code => code.ToString().Trim()).Where(IsBfi))
+            foreach (var id in pragma.ErrorCodes.Select(code => code.ToString().Trim()).Where(code => IsProtected(code, blockVsthrdSuppressions)))
             {
                 found.Enqueue(context.Tree.FilePath + "(" + line(pragma) + ") disables " + id + " with #pragma");
             }
@@ -90,12 +98,16 @@ internal static class SuppressionGuard
             }
 
             var id = text.Split(':')[0].Trim();
-            if (IsBfi(id))
+            if (IsProtected(id, blockVsthrdSuppressions))
             {
                 found.Enqueue(context.Tree.FilePath + "(" + line(attribute) + ") suppresses " + id + " with [" + name + "]");
             }
         }
     }
 
-    private static bool IsBfi(string id) => BfiCatalog.Find(id) is not null;
+    private static bool IsProtected(string id, bool blockVsthrdSuppressions) =>
+        BfiCatalog.Find(id) is not null
+        || (blockVsthrdSuppressions
+            && (string.Equals(id, "VSTHRD002", System.StringComparison.Ordinal)
+                || string.Equals(id, "VSTHRD103", System.StringComparison.Ordinal)));
 }

@@ -27,10 +27,23 @@ internal sealed class ScopeFile
         new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal)
         {
             [BfiCatalog.Bfi001] = ImmutableArray.Create("projects", "restrictions"),
-            [BfiCatalog.Bfi004] = ImmutableArray.Create("projects", "boundaries", "identityTypes", "entryPoint"),
+            [BfiCatalog.Bfi002] = ImmutableArray.Create("projects", "participants", "owners", "symbols", "entryPoint"),
+            [BfiCatalog.Bfi003] = ImmutableArray.Create("projects", "stagingTypes", "receipts", "symbols", "entryPoint"),
+            [BfiCatalog.Bfi004] = ImmutableArray.Create("projects", "boundaries", "identityTypes", "checkDurationNarrowing", "entryPoint"),
             [BfiCatalog.Bfi005] = ImmutableArray.Create("projects", "deterministic", "symbols", "entryPoint"),
+            [BfiCatalog.Bfi006] = ImmutableArray.Create("projects", "owners", "receipts", "symbols", "entryPoint"),
             [BfiCatalog.Bfi007] = ImmutableArray.Create("projects", "catalogs"),
+            [BfiCatalog.Bfi008] = ImmutableArray.Create("projects", "owners", "entryPoint"),
             [BfiCatalog.Bfi009] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
+            [BfiCatalog.Bfi010] = ImmutableArray.Create("projects", "entryPoint"),
+            [BfiCatalog.Bfi011] = ImmutableArray.Create("projects", "scopedResources", "entryPoint"),
+            [BfiCatalog.Bfi012] = ImmutableArray.Create("projects", "owners", "entryPoint"),
+            [BfiCatalog.Bfi013] = ImmutableArray.Create("projects", "entryPoint"),
+            [BfiCatalog.Bfi014] = ImmutableArray.Create("projects", "entryPoint"),
+            [BfiCatalog.Bfi015] = ImmutableArray.Create("projects", "closedOutcomes", "entryPoint"),
+            [BfiCatalog.Bfi016] = ImmutableArray.Create("projects", "boundaries", "entryPoint"),
+            [BfiCatalog.Bfi017] = ImmutableArray.Create("projects", "owners", "entryPoint"),
+            [BfiCatalog.Bfi018] = ImmutableArray.Create("projects", "owners", "entryPoint"),
         }.ToImmutableDictionary(StringComparer.Ordinal);
 
     private static readonly ImmutableArray<string> RestrictionKeys = ImmutableArray.Create("symbols", "owners", "tables", "entryPoint");
@@ -166,6 +179,7 @@ internal sealed class ScopeFile
         }
 
         var entryPoint = Text(body, "entryPoint", id, problems) ?? rule.EntryPoint;
+        var checkDurationNarrowing = Bool(body, "checkDurationNarrowing", id, problems);
         if (problems.Count != start)
         {
             return null;
@@ -181,7 +195,13 @@ internal sealed class ScopeFile
             Strings(body, "deterministic", id, problems, required: false),
             Strings(body, "symbols", id, problems, required: false),
             Strings(body, "catalogs", id, problems, required: false),
-            Strings(body, "closedOutcomes", id, problems, required: false));
+            Strings(body, "closedOutcomes", id, problems, required: false),
+            Strings(body, "owners", id, problems, required: false),
+            Strings(body, "participants", id, problems, required: false),
+            Strings(body, "stagingTypes", id, problems, required: false),
+            Strings(body, "receipts", id, problems, required: false),
+            Strings(body, "scopedResources", id, problems, required: false),
+            checkDurationNarrowing);
     }
 
     private static Restriction ParseRestriction(string id, BfiRule rule, object? item, List<string> problems)
@@ -285,5 +305,21 @@ internal sealed class ScopeFile
         }
 
         return text;
+    }
+
+    private static bool Bool(Dictionary<string, object?> body, string key, string id, List<string> problems)
+    {
+        if (!body.TryGetValue(key, out var value))
+        {
+            return false;
+        }
+
+        if (value is not bool flag)
+        {
+            problems.Add("rule '" + id + "' property '" + key + "' must be a boolean");
+            return false;
+        }
+
+        return flag;
     }
 }

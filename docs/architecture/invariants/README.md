@@ -27,6 +27,7 @@ collects the mechanical grep and structural patterns per invariant.
 | [U-17](U-17-replays-preserve-intent.md) | — | Replays preserve intent | blocking |
 | [U-18](U-18-lifecycle-owners-control-background-work.md) | — | Lifecycle owners control background work | blocking |
 | [U-19](U-19-state-determines-available-operations.md) | — | State determines available operations | blocking |
+| [U-20](U-20-benchmark-parity.md) | — | Benchmark parity and durability barrier enforcement | blocking |
 
 ## Two representations, one catalog
 

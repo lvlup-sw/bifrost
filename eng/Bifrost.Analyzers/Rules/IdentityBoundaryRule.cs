@@ -37,11 +37,16 @@ internal static class IdentityBoundaryRule
     /// <param name="scope">The rule scope.</param>
     /// <param name="reporter">The reporter.</param>
     /// <param name="problems">Receives configuration problems.</param>
-    public static void Register(CompilationStartAnalysisContext start, RuleScope scope, RuleReporter reporter, List<string> problems)
+    public static void Register(
+        CompilationStartAnalysisContext start,
+        RuleScope scope,
+        BfiSymbolCache symbols,
+        RuleReporter reporter,
+        List<string> problems)
     {
         var boundaries = new HashSet<string>(scope.Boundaries, StringComparer.Ordinal);
         var identities = new HashSet<string>(scope.IdentityTypes, StringComparer.Ordinal);
-        if (boundaries.Count == 0)
+        if (boundaries.Count == 0 && !scope.CheckDurationNarrowing)
         {
             problems.Add("rule '" + scope.Id + "' is active but lists no boundary types");
             return;
@@ -69,28 +74,134 @@ internal static class IdentityBoundaryRule
             }
         }
 
-        if (!anyLocalBoundary)
+        if (anyLocalBoundary)
+        {
+            start.RegisterSymbolAction(
+                context => CheckDeclaration(context, boundaries, identities, scope.EntryPoint, reporter),
+                SymbolKind.Method);
+            start.RegisterOperationAction(
+                context =>
+                {
+                    var invocation = (IInvocationOperation)context.Operation;
+                    CheckArguments(context, invocation.TargetMethod, invocation.Arguments, boundaries, identities, scope.EntryPoint, reporter);
+                },
+                OperationKind.Invocation);
+            start.RegisterOperationAction(
+                context =>
+                {
+                    var creation = (IObjectCreationOperation)context.Operation;
+                    CheckArguments(context, creation.Constructor, creation.Arguments, boundaries, identities, scope.EntryPoint, reporter);
+                },
+                OperationKind.ObjectCreation);
+        }
+
+        if (scope.CheckDurationNarrowing)
+        {
+            start.RegisterOperationAction(
+                context => CheckDurationConversion(context, (IConversionOperation)context.Operation, symbols, scope.EntryPoint, reporter),
+                OperationKind.Conversion);
+            start.RegisterOperationAction(
+                context => CheckDurationInvocation(context, (IInvocationOperation)context.Operation, symbols, scope.EntryPoint, reporter),
+                OperationKind.Invocation);
+        }
+    }
+
+    private static void CheckDurationConversion(
+        OperationAnalysisContext context,
+        IConversionOperation conversion,
+        BfiSymbolCache symbols,
+        string entryPoint,
+        RuleReporter reporter)
+    {
+        if (conversion.Type?.SpecialType != SpecialType.System_Int32)
         {
             return;
         }
 
-        start.RegisterSymbolAction(
-            context => CheckDeclaration(context, boundaries, identities, scope.EntryPoint, reporter),
-            SymbolKind.Method);
-        start.RegisterOperationAction(
-            context =>
-            {
-                var invocation = (IInvocationOperation)context.Operation;
-                CheckArguments(context, invocation.TargetMethod, invocation.Arguments, boundaries, identities, scope.EntryPoint, reporter);
-            },
-            OperationKind.Invocation);
-        start.RegisterOperationAction(
-            context =>
-            {
-                var creation = (IObjectCreationOperation)context.Operation;
-                CheckArguments(context, creation.Constructor, creation.Arguments, boundaries, identities, scope.EntryPoint, reporter);
-            },
-            OperationKind.ObjectCreation);
+        if (ReferencesTimeSpanTotalMilliseconds(conversion.Operand, symbols))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.UntypedIdentity,
+                conversion.Syntax.GetLocation(),
+                "(int)TimeSpan.TotalMilliseconds",
+                context.ContainingSymbol?.Name ?? "duration expression",
+                entryPoint);
+        }
+    }
+
+    private static void CheckDurationInvocation(
+        OperationAnalysisContext context,
+        IInvocationOperation invocation,
+        BfiSymbolCache symbols,
+        string entryPoint,
+        RuleReporter reporter)
+    {
+        var method = invocation.TargetMethod;
+        if (method.Name == "ToInt32"
+            && method.ContainingType.Name == "Convert"
+            && invocation.Arguments.Length == 1
+            && ReferencesTimeSpanTotalMilliseconds(invocation.Arguments[0].Value, symbols))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.UntypedIdentity,
+                invocation.Syntax.GetLocation(),
+                "Convert.ToInt32(TimeSpan.TotalMilliseconds)",
+                context.ContainingSymbol?.Name ?? "duration expression",
+                entryPoint);
+            return;
+        }
+
+        if (method.Name == "Min"
+            && method.ContainingType.Name == "Math"
+            && invocation.Arguments.Length == 2
+            && ((ReferencesTimeSpanTotalMilliseconds(invocation.Arguments[0].Value, symbols) && IsInt32MaxValue(invocation.Arguments[1].Value))
+                || (ReferencesTimeSpanTotalMilliseconds(invocation.Arguments[1].Value, symbols) && IsInt32MaxValue(invocation.Arguments[0].Value))))
+        {
+            reporter.Report(
+                context.ReportDiagnostic,
+                BfiCatalog.UntypedIdentity,
+                invocation.Syntax.GetLocation(),
+                "Math.Min(TimeSpan.TotalMilliseconds, int.MaxValue)",
+                context.ContainingSymbol?.Name ?? "duration expression",
+                entryPoint);
+        }
+    }
+
+    private static bool ReferencesTimeSpanTotalMilliseconds(IOperation operation, BfiSymbolCache symbols)
+    {
+        while (operation is IConversionOperation conv)
+        {
+            operation = conv.Operand;
+        }
+
+        if (operation is IPropertyReferenceOperation prop
+            && prop.Property.Name == "TotalMilliseconds"
+            && BfiSymbolCache.IsOriginal(prop.Property.ContainingType, symbols.TimeSpan))
+        {
+            return true;
+        }
+
+        if (operation is IInvocationOperation { TargetMethod.ContainingType.Name: "Math" } mathCall
+            && (mathCall.TargetMethod.Name == "Ceiling" || mathCall.TargetMethod.Name == "Floor" || mathCall.TargetMethod.Name == "Round" || mathCall.TargetMethod.Name == "Min" || mathCall.TargetMethod.Name == "Max")
+            && mathCall.Arguments.Any(a => ReferencesTimeSpanTotalMilliseconds(a.Value, symbols)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsInt32MaxValue(IOperation operation)
+    {
+        while (operation is IConversionOperation conv)
+        {
+            operation = conv.Operand;
+        }
+
+        return operation.ConstantValue is { HasValue: true, Value: int i } && i == int.MaxValue
+            || operation.ConstantValue is { HasValue: true, Value: double d } && d == int.MaxValue;
     }
 
     private static void CheckDeclaration(

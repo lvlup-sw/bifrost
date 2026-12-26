@@ -1,7 +1,15 @@
 <Project>
-  <!-- DR-18: every product project under src/ loads the internal BFI analyzer (eng/Bifrost.Analyzers). -->
+  <!-- DR-18 / DR-20: every Ring 1 (src/), Ring 2 (tests/, samples/*.Tests) and Ring 3 (eng/, samples/, contracts/,
+       scripts/, verification/) project loads the internal BFI analyzer (eng/Bifrost.Analyzers). Only exact-pinned
+       Ring 4 structural exclusions are omitted (verified by RepositoryEnrollmentInventoryTests). -->
+  <PropertyGroup>
+    <_BifrostIsRing4Exclusion Condition="$(_BifrostProjectPath.StartsWith('eng/Bifrost.Analyzers/')) Or $(_BifrostProjectPath.StartsWith('templates/')) Or $(_BifrostProjectPath.StartsWith('tests/basileus-smoke/')) Or $(_BifrostProjectPath.StartsWith('tests/bifrost-primitive-roles/')) Or $(_BifrostProjectPath.StartsWith('tests/bifrost-queue-smoke/')) Or $(_BifrostProjectPath.StartsWith('tests/package-consumers/')) Or $(_BifrostProjectPath.StartsWith('verification/benchmarks/postgres-dispatch/ExternalSchedulersBench/'))">true</_BifrostIsRing4Exclusion>
+    <BifrostConventionRing Condition="'$(_BifrostIsRing4Exclusion)' != 'true' And $(_BifrostProjectPath.StartsWith('src/'))">Product</BifrostConventionRing>
+    <BifrostConventionRing Condition="'$(_BifrostIsRing4Exclusion)' != 'true' And '$(BifrostConventionRing)' == '' And ($(_BifrostProjectPath.StartsWith('tests/')) Or '$(IsTestProject)' == 'true')">Test</BifrostConventionRing>
+    <BifrostConventionRing Condition="'$(_BifrostIsRing4Exclusion)' != 'true' And '$(BifrostConventionRing)' == ''">Tool</BifrostConventionRing>
+  </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)eng/Bifrost.Analyzers/Bifrost.Analyzers.targets"
-          Condition="$(_BifrostProjectPath.StartsWith('src/'))" />
+          Condition="'$(_BifrostIsRing4Exclusion)' != 'true'" />
   <!-- Reconcile two-ring package licensing (BSL LICENSE file or Apache-2.0 expression) after project-level properties (e.g. PackageLicenseExpression,
        PackageLicenseFile, or IsPackable) are evaluated in the individual .csproj. -->
   <PropertyGroup Condition="'$(_BifrostDefaultedPackageLicenseFile)' == 'true' and ('$(PackageLicenseExpression)' != '' or '$(IsPackable)' == 'false')">

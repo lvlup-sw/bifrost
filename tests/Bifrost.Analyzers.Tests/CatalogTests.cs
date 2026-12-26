@@ -13,21 +13,26 @@ namespace Bifrost.Analyzers.Tests;
 public sealed partial class CatalogTests
 {
     [Test]
-    public async Task CatalogRegistersBfi001ToBfi010WithUniqueIds()
+    public async Task CatalogRegistersBfi000ToBfi018WithUniqueIds()
     {
         var ids = BfiCatalog.All.Select(rule => rule.Id).ToList();
 
-        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 11).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 19).Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture)).ToList());
         await Assert.That(ids.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(ids.Count);
     }
 
     [Test]
-    public async Task FiveRulesAreImplementedInThisRelease()
+    public async Task AllEighteenScopableRulesAreImplementedInWave2()
     {
-        await Assert.That(BfiCatalog.ScopableIds().ToList())
-            .IsEquivalentTo([BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi005, BfiCatalog.Bfi007, BfiCatalog.Bfi009]);
-        await Assert.That(new ConventionAnalyzer().SupportedDiagnostics.Select(d => d.Id).ToList())
-            .IsEquivalentTo([BfiCatalog.Bfi000, BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi005, BfiCatalog.Bfi007, BfiCatalog.Bfi009]);
+        var expectedScopable = Enumerable.Range(1, 18)
+            .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
+            .ToList();
+        var expectedSupported = Enumerable.Range(0, 19)
+            .Select(n => "BFI" + n.ToString("000", System.Globalization.CultureInfo.InvariantCulture))
+            .ToList();
+
+        await Assert.That(BfiCatalog.ScopableIds().ToList()).IsEquivalentTo(expectedScopable);
+        await Assert.That(new ConventionAnalyzer().SupportedDiagnostics.Select(d => d.Id).ToList()).IsEquivalentTo(expectedSupported);
     }
 
     [Test]

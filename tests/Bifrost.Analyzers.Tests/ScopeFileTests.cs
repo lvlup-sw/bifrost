@@ -39,14 +39,14 @@ public sealed class ScopeFileTests
     }
 
     [Test]
-    public async Task UnimplementedRuleFails()
+    public async Task ConfigurationRuleCannotBeScoped()
     {
-        var text = $$"""{ "rules": { "{{BfiCatalog.Bfi002}}": { "projects": [] } } }""";
+        var text = $$"""{ "rules": { "{{BfiCatalog.Bfi000}}": { "projects": [] } } }""";
 
         var problems = ScopeFile.TryParse(text, RepositoryScope.ProductProjects, out var scope);
 
         await Assert.That(scope).IsNull();
-        await Assert.That(problems).Contains(problem => problem.Contains("not implemented", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(problem => problem.Contains("unknown rule", StringComparison.Ordinal));
     }
 
     [Test]

@@ -36,7 +36,7 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against dispatch or publication from a staging path.</summary>
     public const string Bfi003 = "BFI003";
 
-    /// <summary>The id of the rule against an untyped or default identity at a protected boundary.</summary>
+    /// <summary>The id of the rule against an untyped/default identity or lossy duration narrowing at a protected boundary.</summary>
     public const string Bfi004 = "BFI004";
 
     /// <summary>The id of the rule against ambient time or entropy in deterministic code.</summary>
@@ -48,7 +48,7 @@ internal static class BfiCatalog
     /// <summary>The id of the rule against a durable position without its bindings.</summary>
     public const string Bfi007 = "BFI007";
 
-    /// <summary>The id of the rule against a timer or detached launch outside its lifecycle owner.</summary>
+    /// <summary>The id of the rule against a timer, detached launch, discard catch, or sync-over-async wait outside its lifecycle owner.</summary>
     public const string Bfi008 = "BFI008";
 
     /// <summary>The id of the rule against fallback consumption of a closed outcome.</summary>
@@ -56,6 +56,30 @@ internal static class BfiCatalog
 
     /// <summary>The id of the rule against a provider with a missing capability or test binding.</summary>
     public const string Bfi010 = "BFI010";
+
+    /// <summary>The id of the rule against un-scoped reservations or nested pooled connection opens.</summary>
+    public const string Bfi011 = "BFI011";
+
+    /// <summary>The id of the rule against raw HTTP ingress or egress outside BoundedIngress and Http2RelayClient.</summary>
+    public const string Bfi012 = "BFI012";
+
+    /// <summary>The id of the rule against test non-determinism, sync-over-async blocking, raw Zip, or raw fixture teardown.</summary>
+    public const string Bfi013 = "BFI013";
+
+    /// <summary>The id of the rule against an unexplained postfix null-forgiving operator.</summary>
+    public const string Bfi014 = "BFI014";
+
+    /// <summary>The id of the rule against un-annotated closed outcomes or optional init properties on canonical transitions.</summary>
+    public const string Bfi015 = "BFI015";
+
+    /// <summary>The id of the rule against bare replay keys or truncated replay receipts.</summary>
+    public const string Bfi016 = "BFI016";
+
+    /// <summary>The id of the rule against raw ASP.NET endpoint mapping outside typed authenticated route builders.</summary>
+    public const string Bfi017 = "BFI017";
+
+    /// <summary>The id of the rule against split concurrent map removal, cross-thread volatile bool wake flags, or unordered hash tie-breaking.</summary>
+    public const string Bfi018 = "BFI018";
 
     /// <summary>The diagnostic category of every BFI rule.</summary>
     public const string Category = "Bifrost.Conventions";
@@ -85,7 +109,7 @@ internal static class BfiCatalog
         "Commit, rollback, transaction extraction or ownership conversion by an enlisted participant",
         "'{0}' commits, rolls back or extracts the transaction of an enlisted participant in {1}; use {2} instead",
         "a stage through the enlisted view that returns to its owner",
-        implemented: false);
+        implemented: true);
 
     /// <summary>Gets BFI003, the rule for U-11.</summary>
     public static BfiRule StagedPublication { get; } = new(
@@ -94,15 +118,15 @@ internal static class BfiCatalog
         "Direct dispatch, acknowledgement or publication from a staging path",
         "'{0}' dispatches, acknowledges or publishes from the staging path {1}; use {2} instead",
         "a durable intent or a receipt-consuming publisher",
-        implemented: false);
+        implemented: true);
 
     /// <summary>Gets BFI004, the rule for U-13 and U-17.</summary>
     public static BfiRule UntypedIdentity { get; } = new(
         Bfi004,
         "U-13",
-        "Untyped or default identity at a protected boundary",
-        "'{0}' is an untyped or default identity at the protected boundary {1}; use {2} instead",
-        "a domain identity created by its approved codec",
+        "Untyped/default identity or lossy 32-bit duration narrowing at a protected boundary",
+        "'{0}' is an untyped/default identity or lossy duration narrowing at {1}; use {2} instead",
+        "a domain identity created by its approved codec or an unclamped TimeSpan / 64-bit LogicalDuration",
         implemented: true);
 
     /// <summary>Gets BFI005, the rule for U-16.</summary>
@@ -121,7 +145,7 @@ internal static class BfiCatalog
         "Direct execution or bypass of a bounded writer in a capacity-managed component",
         "'{0}' executes outside the admission boundary of {1}; use {2} instead",
         "the reservation-taking executor or an owner-run operation",
-        implemented: false);
+        implemented: true);
 
     /// <summary>Gets BFI007, the rule for U-12.</summary>
     public static BfiRule DurablePosition { get; } = new(
@@ -136,10 +160,10 @@ internal static class BfiCatalog
     public static BfiRule DetachedLaunch { get; } = new(
         Bfi008,
         "U-18",
-        "Direct timer or detached launch outside the lifecycle owner",
-        "'{0}' starts background work outside the lifecycle owner {1}; use {2} instead",
-        "a tracked loop or the owned scheduler",
-        implemented: false);
+        "Direct timer, detached launch, discard catch or sync-over-async blocking outside the lifecycle owner",
+        "'{0}' violates lifecycle or async ownership in {1}; use {2} instead",
+        "TrackedLoopOwner, BatchDrainRunner.ForEachIsolatedAsync, or async/await",
+        implemented: true);
 
     /// <summary>Gets BFI009, the rule for U-19.</summary>
     public static BfiRule ClosedOutcome { get; } = new(
@@ -157,7 +181,79 @@ internal static class BfiCatalog
         "Static provider with a missing capability implementation, duplicate mapping or missing test binding",
         "'{0}' declares capability {1} without its implementation, a unique mapping or a test binding; use {2} instead",
         "declared capabilities with each required member and test adapter",
-        implemented: false);
+        implemented: true);
+
+    /// <summary>Gets BFI011, the rule for U-14 and U-18.</summary>
+    public static BfiRule ReservationAndConnectionScope { get; } = new(
+        Bfi011,
+        "U-14",
+        "Un-scoped reservation resource or nested pooled connection checkout",
+        "'{0}' leaks a scoped reservation or nests a pooled connection in {1}; use {2} instead",
+        "using var reservation = ... (or immediate transfer) and a single WorkflowConnectionScope",
+        implemented: true);
+
+    /// <summary>Gets BFI012, the rule for U-15 and U-19.</summary>
+    public static BfiRule RawHttpBoundary { get; } = new(
+        Bfi012,
+        "U-15",
+        "Raw HTTP ingress deserialization or outbound HttpClient/HttpRequestMessage outside chokepoints",
+        "'{0}' bypasses the HTTP/2 boundary in {1}; use {2} instead",
+        "BoundedIngress.ReadAsync<T> and Http2RelayClient",
+        implemented: true);
+
+    /// <summary>Gets BFI013, the rule for U-16 and test determinism.</summary>
+    public static BfiRule TestDeterminism { get; } = new(
+        Bfi013,
+        "U-16",
+        "Non-deterministic test delay, sync-over-async blocking, raw Zip or raw fixture resource management",
+        "'{0}' introduces test non-determinism or resource leak risk in {1}; use {2} instead",
+        "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack",
+        implemented: true);
+
+    /// <summary>Gets BFI014, the rule for U-9 postfix null-forgiving discipline.</summary>
+    public static BfiRule JustifiedNullForgiving { get; } = new(
+        Bfi014,
+        "U-9",
+        "Unexplained postfix null-forgiving operator",
+        "'{0}' suppresses nullable analysis without an adjacent rationale comment in {1}; use {2} instead",
+        "a null guard/pattern match or an adjacent rationale comment explaining the invariant",
+        implemented: true);
+
+    /// <summary>Gets BFI015, the rule for U-19 outcome and canonical transition shape hygiene.</summary>
+    public static BfiRule OutcomeAndTransitionShape { get; } = new(
+        Bfi015,
+        "U-19",
+        "Un-annotated multi-case outcome or optional init/defaulted member on a canonical transition",
+        "'{0}' violates closed-outcome or canonical-transition shape in {1}; use {2} instead",
+        "[ClosedOutcome] (or [OpenProtocolValue]) and required primary-constructor parameters on [CanonicalTransition]",
+        implemented: true);
+
+    /// <summary>Gets BFI016, the rule for U-17 content-checked replay envelopes.</summary>
+    public static BfiRule ContentCheckedReplay { get; } = new(
+        Bfi016,
+        "U-17",
+        "Bare idempotency key at a replayable store boundary",
+        "'{0}' accepts a bare replay key on {1}; use {2} instead",
+        "ContentCheckedOperation<TDecision> with unified TDecision receipt storage",
+        implemented: true);
+
+    /// <summary>Gets BFI017, the rule for U-10 and U-15 authenticated endpoint registration.</summary>
+    public static BfiRule RawEndpointMapping { get; } = new(
+        Bfi017,
+        "U-10",
+        "Raw ASP.NET Core endpoint mapping outside typed authenticated route builders",
+        "'{0}' maps an HTTP endpoint without mandatory authentication/tenant builders in {1}; use {2} instead",
+        "MapPeerAuthenticatedPost, MapWorkerAuthenticatedPost, MapOperatorRoute, or MapExplicitlyPublicHealth",
+        implemented: true);
+
+    /// <summary>Gets BFI018, the rule for U-10 and U-16 lock-free CAS and deterministic map selection.</summary>
+    public static BfiRule ConcurrentMutationAndOrdering { get; } = new(
+        Bfi018,
+        "U-10",
+        "Split concurrent map remove, volatile bool wake flag or unordered hash tie-breaking",
+        "'{0}' introduces a concurrency race or non-deterministic hash ordering in {1}; use {2} instead",
+        "value-comparing TryRemove(KeyValuePair.Create(k, expected)), MonotonicWakeSignal, EpochStampedCache, or explicit MaxBy/MinBy/OrderBy",
+        implemented: true);
 
     /// <summary>Gets every entry, in id order.</summary>
     public static ImmutableArray<BfiRule> All { get; } = ImmutableArray.Create(
@@ -171,7 +267,15 @@ internal static class BfiCatalog
         DurablePosition,
         DetachedLaunch,
         ClosedOutcome,
-        ProviderCapability);
+        ProviderCapability,
+        ReservationAndConnectionScope,
+        RawHttpBoundary,
+        TestDeterminism,
+        JustifiedNullForgiving,
+        OutcomeAndTransitionShape,
+        ContentCheckedReplay,
+        RawEndpointMapping,
+        ConcurrentMutationAndOrdering);
 
     /// <summary>Gets the descriptors of every implemented entry.</summary>
     public static ImmutableArray<DiagnosticDescriptor> Supported { get; } =

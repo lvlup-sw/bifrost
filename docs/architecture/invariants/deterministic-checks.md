@@ -481,3 +481,26 @@ Expected: empty. A deliberately grown list held in the test (wider boundary, new
 | U-18 | None | BFI008 |
 | U-19 | BFI009 for the workflow path | Outcomes outside the workflow path |
 
+## U-20: Benchmark parity and durability barrier enforcement
+
+### Check 20.1: Durability barrier probes on every workflow arm
+
+Every workflow benchmark arm in `verification/benchmarks/postgres-dispatch/` implements a black-box `BarrierProbe` verified statically by `verification/benchmarks/postgres-dispatch/test_compare.py` and at runtime by `qualify.check_session` (`step_barrier_verified == True`).
+
+```bash
+python3 -m unittest discover -s verification/benchmarks/postgres-dispatch -p 'test_*.py'
+```
+
+Expected: exit 0 with passing `BarrierProbe` and broken-control assertions.
+
+### Check 20.2: Transport and runtime configuration parity
+
+Harnesses suppress per-invocation diagnostic logging symmetrically and align HTTP/2 concurrency limits (`MaxConcurrentStreams` / `MaxStreamsPerConnection`), enforced by `test_compare.py` and wired into `scripts/ci/fast-gates.sh`.
+
+Expected: exit 0 from `scripts/ci/fast-gates.sh` benchmark harness parity tests.
+
+### Check 20.3: Fail-closed publication gate
+
+`scripts/benchmarks/postgres-dispatch-site-data.py` (`validate_parity_preflight`) refuses to publish any session lacking `parity_preflight.passed == True` or any workflow arm lacking `step_barrier_verified == True`. Broken-control tests in `test_compare.py` verify both failure paths raise `ValueError`.
+
+

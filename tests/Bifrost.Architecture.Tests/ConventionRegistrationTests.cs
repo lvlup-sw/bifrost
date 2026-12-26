@@ -20,7 +20,7 @@ public class ConventionRegistrationTests
     private const string ProseDirectory = "docs/architecture/invariants";
 
     private static readonly string[] ConventionIds =
-        Enumerable.Range(10, 10).Select(n => $"U-{n}").ToArray();
+        Enumerable.Range(10, 11).Select(n => $"U-{n}").ToArray();
 
     private static readonly Regex ReadmeRow = new(@"^\| \[(U-\d+)\]\(([^)]+)\) \|", RegexOptions.CultureInvariant);
 
