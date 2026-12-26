@@ -185,17 +185,22 @@ internal static class ConventionExceptions
     /// <param name="projects">The discovered Npgsql projects.</param>
     /// <param name="exceptions">The exception list.</param>
     /// <param name="usesNpgsql">Tells whether a project names Npgsql in its own source.</param>
+    /// <param name="convertedProjects">Optional override for the converted workflow-path project set.</param>
     /// <returns>One message per unlisted project.</returns>
     public static IReadOnlyList<string> Unlisted(
         IEnumerable<string> projects,
         IReadOnlyList<ConventionException> exceptions,
-        Func<string, bool> usesNpgsql) =>
-        projects
-            .Where(project => !WorkflowPath.Contains(project, StringComparer.Ordinal))
+        Func<string, bool> usesNpgsql,
+        IEnumerable<string>? convertedProjects = null)
+    {
+        var converted = convertedProjects ?? WorkflowPath;
+        return projects
+            .Where(project => !converted.Contains(project, StringComparer.Ordinal))
             .Where(project => !IsCoveredByExceptions(project, exceptions))
             .Where(usesNpgsql)
             .Select(project => $"{project} references Npgsql, uses it in its source, is not in the workflow path and has no exception")
             .ToList();
+    }
 
     private static bool IsCoveredByExceptions(string project, IReadOnlyList<ConventionException> exceptions)
     {

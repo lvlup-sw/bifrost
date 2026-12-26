@@ -6,7 +6,8 @@
         "Bifrost.Server",
         "Bifrost.Durable.EntityFrameworkCore",
         "Bifrost.Durable.Wolverine",
-        "Bifrost.Durable.RabbitMQ"
+        "Bifrost.Durable.RabbitMQ",
+        "Bifrost.Quartz"
       ],
       "restrictions": [
         {
@@ -78,7 +79,23 @@
             "Bifrost.Durable.Workflow.WorkflowBatchGroup",
             "Bifrost.Durable.Workflow.WorkflowHistoryReader",
             "Bifrost.Durable.Workflow.WorkflowHistoryRecorder",
-            "Bifrost.Durable.Workflow.WorkflowRunAccess"
+            "Bifrost.Durable.Workflow.WorkflowRunAccess",
+            "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal",
+            "Bifrost.Durable.Workflow.Scheduling.ScheduledVisitIssuer",
+            "Bifrost.Durable.Workflow.Supervisor.DurableDependencyAdministration",
+            "Bifrost.Durable.Workflow.Supervisor.RecoveryWorkerArtifactRegistrar",
+            "Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner",
+            "Bifrost.Durable.Workflow.Supervisor.Runner.WorkerRunnerAuthority",
+            "Bifrost.Durable.Workflow.Supervisor.Runner.WorkerRunnerLedger",
+            "Bifrost.Durable.Workflow.Supervisor.SqlSupervisorAndBatchStore",
+            "Bifrost.Durable.Workflow.Supervisor.SupervisorStore",
+            "Bifrost.Quartz.PortableScheduleDeliveryReader",
+            "Bifrost.Quartz.PortableScheduleHandoverInstaller",
+            "Bifrost.Quartz.PortableScheduleHandoverReader",
+            "Bifrost.Quartz.PortableScheduleHandoverSnapshotReader",
+            "Bifrost.Quartz.PostgresQuartzRecoveryFence",
+            "Bifrost.Quartz.QuartzStorageMigration",
+            "Bifrost.Quartz.QuartzWakeRegistration"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -484,7 +501,70 @@
             ],
             "Bifrost.Durable.Workflow.WorkflowRunAccess": [
               "bifrost_allocation.generation"
-            ]
+            ],
+            "Bifrost.Durable.Workflow.Scheduling.PostgresWorkflowScheduleJournal": [
+              "bifrost_schedule.archived_occurrence",
+              "bifrost_schedule.calendar_change",
+              "bifrost_schedule.calendar_request",
+              "bifrost_schedule.capacity",
+              "bifrost_schedule.occurrence",
+              "bifrost_schedule.portable_handover",
+              "bifrost_schedule.portable_manual_receipt",
+              "bifrost_schedule.record_change",
+              "bifrost_schedule.schedule"
+            ],
+            "Bifrost.Durable.Workflow.Scheduling.ScheduledVisitIssuer": [
+              "bifrost_allocation.intent"
+            ],
+            "Bifrost.Durable.Workflow.Supervisor.DurableDependencyAdministration": [
+              "bifrost_allocation.generation",
+              "bifrost_allocation.intent"
+            ],
+            "Bifrost.Durable.Workflow.Supervisor.RecoveryWorkerArtifactRegistrar": [],
+            "Bifrost.Durable.Workflow.Supervisor.Runner.TrustedWorkerRunner": [],
+            "Bifrost.Durable.Workflow.Supervisor.Runner.WorkerRunnerAuthority": [
+              "bifrost_allocation.intent"
+            ],
+            "Bifrost.Durable.Workflow.Supervisor.Runner.WorkerRunnerLedger": [
+              "bifrost_worker_runner.launch"
+            ],
+            "Bifrost.Durable.Workflow.Supervisor.SqlSupervisorAndBatchStore": [
+              "bifrost_allocation.batch_group",
+              "bifrost_allocation.batch_item",
+              "bifrost_allocation.dependency_bucket",
+              "bifrost_allocation.dependency_transition",
+              "bifrost_allocation.generation",
+              "bifrost_allocation.inference_evidence",
+              "bifrost_allocation.inline_operation",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.launch_output",
+              "bifrost_allocation.read_work_outcomes",
+              "bifrost_allocation.reconciliation_case",
+              "bifrost_allocation.supervisor_budget",
+              "bifrost_allocation.supervisor_launch"
+            ],
+            "Bifrost.Durable.Workflow.Supervisor.SupervisorStore": [
+              "bifrost_allocation.allow_grant",
+              "bifrost_allocation.attempt_event",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.read_attempt_journal",
+              "bifrost_allocation.record_work_history"
+            ],
+            "Bifrost.Quartz.PortableScheduleDeliveryReader": [],
+            "Bifrost.Quartz.PortableScheduleHandoverInstaller": [
+              "bifrost_schedule.portable_manual_receipt",
+              "bifrost_schedule.retain_transferred_schedule"
+            ],
+            "Bifrost.Quartz.PortableScheduleHandoverReader": [],
+            "Bifrost.Quartz.PortableScheduleHandoverSnapshotReader": [],
+            "Bifrost.Quartz.PostgresQuartzRecoveryFence": [
+              "bifrost_recovery_control.guard_quartz_mutation",
+              "bifrost_recovery_control.installation",
+              "bifrost_recovery_control.quartz_issued_epoch",
+              "bifrost_recovery_control.quartz_login"
+            ],
+            "Bifrost.Quartz.QuartzStorageMigration": [],
+            "Bifrost.Quartz.QuartzWakeRegistration": []
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
         }
@@ -647,7 +727,56 @@
       "entryPoint": "PostgresWorkDispatcher.TryDispatchReservedDirectGrant(ref SlotReservation, grant)"
     },
     "BFI008": {
-      "projects": []
+      "projects": [
+        "Bifrost",
+        "Bifrost.Durable",
+        "Bifrost.Server",
+        "Bifrost.Quartz",
+        "Bifrost.Durable.Redis",
+        "Bifrost.WorkerRunner.Hosting",
+        "Bifrost.WorkerRunner.Docker",
+        "Bifrost.Caching.Fusion"
+      ],
+      "owners": [
+        "Bifrost.Execution.LocalBatchProducer`2",
+        "Bifrost.Execution.LocalStartLedger",
+        "Bifrost.Execution.LocalWorkflowRegistry",
+        "Bifrost.Execution.LocalExecutionRegistration+LocalScheduleHost",
+        "Bifrost.Execution.Scheduling.LocalScheduleDelivery",
+        "Bifrost.Execution.Scheduling.LocalScheduleTargets",
+        "Bifrost.Execution.Scheduling.LocalScheduleRetentionRegistration+RetentionHost",
+        "Bifrost.Execution.LocalPool",
+        "Bifrost.Durable.Workflow.TrackedLoopOwner",
+        "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
+        "Bifrost.Durable.Allocation.PostgresWakeNotifier",
+        "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
+        "Bifrost.Durable.Workflow.DirectStepExecutionService",
+        "Bifrost.Durable.Workflow.DurableBatchDispatcher",
+        "Bifrost.Durable.Workflow.DurableStartupWarmer",
+        "Bifrost.Durable.Workflow.WorkflowPendingDeadlineSweeper",
+        "Bifrost.Durable.Workflow.TerminalMessageRelay",
+        "Bifrost.Durable.Workflow.PostgresDurableMessageTransport",
+        "Bifrost.Durable.Workflow.Scheduling.PostgresScheduleRegistration+DeliveryHost",
+        "Bifrost.Durable.Workflow.Scheduling.PostgresScheduleRegistration+ScheduleRetentionHost",
+        "Bifrost.Durable.Workflow.Supervisor.SupervisorPollingService",
+        "Bifrost.Durable.Workflow.Supervisor.InProcessStepExecutor",
+        "Bifrost.Durable.Workflow.Supervisor.InProcessWorkerLauncher",
+        "Bifrost.Durable.Workflow.Effects.DurablePeerMailbox",
+        "Bifrost.Server.ServerWorkflowRuntime",
+        "Bifrost.Durable.Redis.RedisAdvisoryWakeNotifier",
+        "Bifrost.Caching.Fusion.SharedRedisConnection",
+        "Bifrost.Durable.Workflow.DurableOutcomeWriter",
+        "Bifrost.Durable.Workflow.DurableCompletionBatch",
+        "Bifrost.Durable.Workflow.Supervisor.IsolatedWorkerStartTracker",
+        "Bifrost.Durable.Workflow.Supervisor.AttemptSupervisor",
+        "Bifrost.Server.HttpRemoteContinuationBindings",
+        "Bifrost.Server.ServerDeploymentRegistry",
+        "Bifrost.Server.CrossDomainRelayAndEpochRouting",
+        "Bifrost.Server.BifrostServerRegistration+ServerRecoverySweeperHostedService",
+        "Bifrost.Server.HttpStepExecutor+EndpointSessionPool",
+        "Bifrost.Server.HttpStepExecutor+StepSession"
+      ],
+      "entryPoint": "TrackedLoopOwner.StartLoop / BatchDrainRunner.ForEachIsolatedAsync"
     },
     "BFI010": {
       "projects": []

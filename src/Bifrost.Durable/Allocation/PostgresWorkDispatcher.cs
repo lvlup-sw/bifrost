@@ -3467,9 +3467,7 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.
 
         if (handlerTask.IsCompletedSuccessfully)
         {
-#pragma warning disable VSTHRD103
             this.FinishShardedItem(item, handlerTask.Result, completionChannels, state);
-#pragma warning restore VSTHRD103
             return ValueTask.CompletedTask;
         }
 

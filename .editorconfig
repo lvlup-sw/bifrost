@@ -35,3 +35,9 @@ trim_trailing_whitespace = false
 # Shell scripts
 [*.sh]
 end_of_line = lf
+
+# Sync-over-async is enforced by un-suppressible BFI008 (Rings 1 & 3) and BFI013 (Ring 2)
+# with AST-dominance proof for IsCompletedSuccessfully fast paths; BFI000 bans VSTHRD002/103 suppressions.
+[*.cs]
+dotnet_diagnostic.VSTHRD002.severity = none
+dotnet_diagnostic.VSTHRD103.severity = none

@@ -39,24 +39,6 @@ Use a separate operator login to call `PostgresQuartzRecoveryFence.EnrollAsync` 
 
 The triggers check the authenticated PostgreSQL login and lock the recovery epoch row until the scheduler transaction ends. Pause waits for those transactions before closing the epoch to new scheduler writes. After an epoch change, issue a fresh login and enroll it before starting Quartz. The active recovering epoch can update scheduler metadata while the schedule journal admits writes only in reconciled scopes. Revoke former provider credentials and terminate former sessions through the external fencing authority before certifying handover. [PostgreSQL statement triggers](https://www.postgresql.org/docs/16/sql-createtrigger.html) · [Recovery qualification](https://github.com/lvlup-sw/bifrost-legacy/issues/218)
 
-## Inspect a legacy Bifrost Quartz bridge
-
-Use `LegacyQuartzBridgeReader` with a read-only PostgreSQL connection to the existing Bifrost Quartz database. Call `ReadAsync` with the original scheduler name. This replaces the read-side use of `QuartzScheduleRegistry.GetDeliveryStatusAsync` for the supported legacy schema. Each snapshot includes pending and rejected counts and the oldest pending timestamp. It also includes delivered and operator-reviewed counts and a bounded page of original occurrence IDs, request IDs, work IDs and retry diagnostics.
-
-`Unknown` means the legacy schema or scheduler identity could not be confirmed, or an occurrence has inconsistent delivery markers. `Outstanding` means the source contains active schedules or unresolved occurrences. `NoOutstanding` means neither was observed in the named scheduler's snapshot. The resource owner must separately verify that legacy producers and relays are fenced and reconcile retained or archived admissions before authorizing handover. The reader issues no migration, delivery, or cleanup commands.
-
-### Reconcile retained admissions
-
-Use `LegacyQuartzAdmissionReader` with read-only connections to the original legacy inbox and bridge. Supply the owner-verified association between the original scheduler and the inbox pool, tenant, schedule and exact generation. The legacy inbox has no scheduler-name column. Page the original scheduled-source request IDs, work IDs and statuses. The reader compares any surviving outbox row to the inbox identity and admission deadline. It reports pending acknowledgements, conflicting identities, missing bounded outbox rows and unbounded inbox-only work.
-
-Legacy Quartz removes the outbox row after acknowledging an unbounded receipt. Such an admission can still be running after the bridge reader reports `NoOutstanding`. The two readers observe separate snapshots. Before handover, independently fence former publishers and relays, verify all original generations and retained admissions, and resolve missing or inconsistent evidence. These readers leave rows and routing untouched.
-
-## Close reviews and compact legacy payloads
-
-Use `LegacyQuartzBridgeMaintenance` with a separately authorized legacy database connection and the original scheduler, tenant and pool. Pass a rejected occurrence from the reader and the authenticated operator's actor and reason to `CloseReviewAsync`. It retains the same decision on exact replay. A different decision, scope or occurrence identity cannot replace it.
-
-`CompactAsync` previews by default. It returns a bounded list of original occurrence markers ordered by admission cutoff and row ID. An explicit write clears only the payload fields of eligible settled rows at or after their recorded cutoff. The original occurrence identity, review decision and work ID remain. Pending delivery, open or ambiguous reviews, future cutoffs and unbounded receipts stay retained. The legacy resource owner supplies the scope, database permissions and operational authorization. Legacy migration and writer handover remain separate operations.
-
 ## Compare a portable Bifrost schedule before handover
 
 Use `PortableScheduleHandoverReader.CheckAsync` with a read-only connection to the original

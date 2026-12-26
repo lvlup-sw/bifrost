@@ -80,11 +80,18 @@ public class NpgsqlBoundaryInventoryTests
     public async Task Inventory_TransitiveOnlyProjectWithoutAnException_IsReported()
     {
         var projects = ConventionExceptions.DiscoverNpgsqlProjects();
+        var convertedWithoutQuartz = ConventionExceptions.WorkflowPath
+            .Where(p => p != "src/Bifrost.Quartz")
+            .ToList();
         var incomplete = ConventionExceptions.Load()
             .Where(e => e.Boundary != "src/Bifrost.Quartz")
             .ToList();
 
-        var unlisted = ConventionExceptions.Unlisted(projects, incomplete, ConventionExceptions.UsesNpgsqlInSource);
+        var unlisted = ConventionExceptions.Unlisted(
+            projects,
+            incomplete,
+            ConventionExceptions.UsesNpgsqlInSource,
+            convertedWithoutQuartz);
 
         await Assert.That(File.ReadAllText(RepoTree.RequireFile("src/Bifrost.Quartz/Bifrost.Quartz.csproj"))).DoesNotContain("Include=\"Npgsql")
             .Because("the control needs a project whose Npgsql reference is transitive only");
@@ -113,19 +120,38 @@ public class NpgsqlBoundaryInventoryTests
     public async Task Inventory_FileScopedException_CoversProjectOnlyWhenAllNpgsqlFilesAreCovered()
     {
         var projects = ConventionExceptions.DiscoverNpgsqlProjects();
+        var convertedWithoutQuartz = ConventionExceptions.WorkflowPath
+            .Where(p => p != "src/Bifrost.Quartz")
+            .ToList();
+        var quartzFull = new ConventionException(
+            "EX-905",
+            "src/Bifrost.Quartz",
+            ["U-10"],
+            ["BFI001"],
+            "Bifrost.Quartz",
+            "Control fixture.",
+            "Control test.",
+            "4.3.0");
         var singleFileException = ConventionExceptions.Load()
             .Select(e => e.Boundary == "src/Bifrost.Agents.AgentFramework.Npgsql"
                 ? e with { Boundary = "src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs" }
                 : e)
+            .Append(quartzFull)
             .ToList();
         var partialMultiFileException = ConventionExceptions.Load()
-            .Select(e => e.Boundary == "src/Bifrost.Quartz"
-                ? e with { Boundary = "src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs" }
-                : e)
+            .Append(quartzFull with { Boundary = "src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs" })
             .ToList();
 
-        var covered = ConventionExceptions.Unlisted(projects, singleFileException, ConventionExceptions.UsesNpgsqlInSource);
-        var uncovered = ConventionExceptions.Unlisted(projects, partialMultiFileException, ConventionExceptions.UsesNpgsqlInSource);
+        var covered = ConventionExceptions.Unlisted(
+            projects,
+            singleFileException,
+            ConventionExceptions.UsesNpgsqlInSource,
+            convertedWithoutQuartz);
+        var uncovered = ConventionExceptions.Unlisted(
+            projects,
+            partialMultiFileException,
+            ConventionExceptions.UsesNpgsqlInSource,
+            convertedWithoutQuartz);
 
         await Assert.That(covered).IsEmpty();
         await Assert.That(uncovered).HasCount().EqualTo(1);

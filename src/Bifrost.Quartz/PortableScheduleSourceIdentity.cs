@@ -12,8 +12,8 @@ internal static class PortableScheduleSourceIdentity
     internal static void Validate(PortableScheduleSource identity)
     {
         ArgumentNullException.ThrowIfNull(identity);
-        LegacyQuartzBridgeSchema.ValidateIdentity(identity.Tenant, 256, nameof(identity.Tenant));
-        LegacyQuartzBridgeSchema.ValidateIdentity(identity.ScheduleId, 256, nameof(identity.ScheduleId));
+        ValidateIdentity(identity.Tenant, 256, nameof(identity.Tenant));
+        ValidateIdentity(identity.ScheduleId, 256, nameof(identity.ScheduleId));
         if (identity.RuntimeNamespace is not { Length: > 11 and <= 63 } schema || !schema.StartsWith(Prefix, StringComparison.Ordinal) ||
             schema.AsSpan(Prefix.Length).ContainsAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789_"))
         {
@@ -23,6 +23,15 @@ internal static class PortableScheduleSourceIdentity
         ArgumentOutOfRangeException.ThrowIfEqual(identity.RuntimeGeneration, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(identity.Generation, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(identity.Version);
+    }
+
+    internal static void ValidateIdentity(string value, int maxBytes, string parameter)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, parameter);
+        if (Encoding.UTF8.GetByteCount(value) > maxBytes || value.Contains('\0'))
+        {
+            throw new ArgumentException($"The value must have at most {maxBytes} UTF-8 bytes and no NUL.", parameter);
+        }
     }
 
     internal static string OccurrenceId(PortableScheduleSource identity, DateTimeOffset? nominal, string? manualRequest = null)

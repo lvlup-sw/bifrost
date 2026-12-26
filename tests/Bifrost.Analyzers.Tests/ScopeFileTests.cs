@@ -35,6 +35,7 @@ public sealed class ScopeFileTests
                 BfiCatalog.Bfi005,
                 BfiCatalog.Bfi006,
                 BfiCatalog.Bfi007,
+                BfiCatalog.Bfi008,
                 BfiCatalog.Bfi009,
                 BfiCatalog.Bfi011,
                 BfiCatalog.Bfi012,
@@ -233,19 +234,8 @@ public sealed class ScopeFileTests
             .ToList();
         var ownerFiles = OwnerFiles(DurableSources());
 
-        await Assert.That(inside).IsNotEmpty();
-        foreach (var entry in inside)
-        {
-            string boundary = entry.GetProperty("boundary").GetString()!;
-            string module = entry.GetProperty("module").GetString()!;
-            await Assert.That(boundary).EndsWith(".cs").Because(boundary + " names one file");
-            await Assert.That(File.Exists(Path.Combine(RepoRoot.Path, boundary))).IsTrue().Because(boundary + " exists");
-            await Assert.That(WorkflowOwners.Concat(ServerOwners)).DoesNotContain(module).Because(boundary + " names a type that is not an owner");
-            await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
-            await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
-            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo("4.3.0");
-            await Assert.That(entry.GetProperty("compensatingCheck").GetString()).IsNotEmpty();
-        }
+        await Assert.That(inside).IsEmpty();
+        await Assert.That(ownerFiles).IsNotEmpty();
     }
 
     /// <summary>
@@ -702,11 +692,7 @@ public sealed class ScopeFileTests
     /// The files of types that are not owners and that write <c>bifrost_allocation.intent</c>: the allocator, the dispatcher
     /// drain, the supervisor and the recovery control of the second stack. Each is a recorded exception of BFI001.
     /// </summary>
-    private static readonly string[] IntentWriterFiles =
-    [
-        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
-        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Operations.cs",
-    ];
+    private static readonly string[] IntentWriterFiles = [];
 
     private static readonly Regex KernelTableWrite = new(
         @"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(bifrost_server\.workflow_(?:run|queue|slot)|bifrost_allocation\.intent)\b",
