@@ -186,13 +186,15 @@
               "bifrost_allocation.operations_run",
               "bifrost_allocation.operator_queue",
               "bifrost_allocation.project_operations_run",
+              "bifrost_allocation.project_operations_workflow_run",
               "bifrost_allocation.supervisor_launch",
               "bifrost_allocation.visit_record",
               "bifrost_allocation.workflow_pending",
               "bifrost_diagnostics.segment",
               "bifrost_diagnostics.task_log",
               "bifrost_producer.delivery",
-              "bifrost_schedule.occurrence"
+              "bifrost_schedule.occurrence",
+              "bifrost_server.workflow_run"
             ],
             "Bifrost.Server.ServerWorkflowStore": [
               "bifrost_allocation.generation",

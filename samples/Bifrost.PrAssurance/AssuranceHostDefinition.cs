@@ -18,6 +18,7 @@ internal static class AssuranceHostDefinition
     internal const string DocumentSchema = "assurance_docs";
 
     private static PostgresQueue Admissions { get; } = new(DurableWorkflowRegistration.AdmissionQueue);
+    private static PostgresQueue Outcomes { get; } = new(DurableWorkflowRegistration.OutcomeQueue);
     private static PostgresQueue Cases { get; } = new("assurance_case");
 
     internal static void RegisterCustomRecords(DurableRecordStore store)
@@ -35,13 +36,15 @@ internal static class AssuranceHostDefinition
         Publish =
         [
             new Publish<DurableAdmissionMessage>(Admissions) { DurableOutbox = true },
+            new Publish<DurableOutcomeMessage>(Outcomes) { DurableOutbox = true },
+            new Publish<DurableApprovalTimeout>(Outcomes) { DurableOutbox = true },
         ],
     };
 
     internal static WolverineRole Coordinator { get; } = new()
     {
-        Listen = [new(Cases) { DurableInbox = true }],
-        Handlers = [typeof(AssuranceCaseHandler)],
+        Listen = [new(Outcomes) { DurableInbox = true }, new(Cases) { DurableInbox = true }],
+        Handlers = [typeof(DurableOutcomeHandler), typeof(DurableApprovalTimeoutHandler), typeof(AssuranceCaseHandler)],
         TerminalMessages = new(Cases)
         {
             Contracts =

@@ -358,6 +358,22 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
     }
 
+    private static Task MarkSearchRunFailedAsync(Fixture fixture, WorkflowRunDocument seed) =>
+        StoreDocumentAsync(fixture, seed with { TerminalOutcome = EdgeKind.Failure });
+
+    private static async Task<DispatchIntent> StageEffectIntentAsync(Fixture fixture, WorkflowRunIdentity run, DateTimeOffset admissionDeadline)
+    {
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(admissionDeadline)))!;
+        return await StageIssuedIntentAsync(fixture, intent);
+    }
+
+    private static async Task<DispatchIntent> StageIssuedIntentAsync(Fixture fixture, DispatchIntent intent)
+    {
+        var persisted = await fixture.ReadVisitAsync(intent.InvocationId);
+        await Assert.That(persisted?.Visit.Intent.Address).IsEqualTo(intent.Address);
+        return intent;
+    }
+
     private static WorkflowActivationInputs Inputs(DateTimeOffset deadline) =>
         WorkflowActivationInputs.Capture(DateTimeOffset.UtcNow, JsonSerializer.SerializeToElement(deadline));
 

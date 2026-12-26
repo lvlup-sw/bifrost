@@ -276,7 +276,7 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
 
     internal async Task<ReviewSnapshot?> ReadPinnedSnapshotAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
-        var row = await this.LoadRunAsync(run, cancellationToken);
+        var row = await this.ReadRunAsync(run, cancellationToken);
         return row is null ? null : AssuranceJson.Read<ReviewState>(row.State).Snapshot;
     }
 
@@ -284,11 +284,11 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, DurableRec
     {
         var handle = AssuranceDefinition.Workflows.RepairFindingV1;
         var run = new WorkflowRunIdentity(snapshot.Tenant, snapshot.Scope, snapshot.Generation, new(handle.Workflow, handle.Version), graphDigest);
-        var row = await this.LoadRunAsync(run, ct);
+        var row = await this.ReadRunAsync(run, ct);
         return row is not null && AssuranceJson.Read<RepairState>(row.State).Snapshot == snapshot ? row : null;
     }
 
-    private async Task<WorkflowRunDocument?> LoadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
+    internal async Task<WorkflowRunDocument?> ReadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         await using var read = documents.QuerySession();
         var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
