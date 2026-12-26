@@ -378,7 +378,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
                 bool requiresInferenceEvidence = kernelStep?.RequiresInferenceEvidence ?? InferenceCompletion.RequiresEvidence(
                     visit.Origin?.ActivationManifest
-                        ?? await WorkflowActivationStore.ReadManifestJsonAsync(context.Documents, run!, null, cancellationToken)
+                        ?? (string.IsNullOrEmpty(run?.ActivationManifest) ? null : run.ActivationManifest)
                         ?? throw new InvalidOperationException("The workflow activation manifest is missing."),
                     intent.Job);
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
@@ -541,7 +541,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 return false;
             }
 
-            var closedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            var closedAt = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
             if (launch.Metered) await CloseOperationsAsync(context, launch, closedAt, cancellationToken);
             var retired = launch with
             {

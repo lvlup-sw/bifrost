@@ -84,31 +84,22 @@ internal static class TerminalEmissionProbe
         Guid cursor, CancellationToken token)
     {
         string serviceSchema = SqlDeliveryAndEmissionStore.SchemaOf(context);
-        var finished = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), token);
-        if (finished is null)
-        {
-            var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                dataSource: null,
-                context.Transaction.Connection!,
-                context.Transaction,
-                run.Tenant,
-                run.Workflow.Name,
-                run.Workflow.Version,
-                run.Scope,
-                token);
-            if (kernelRow is not null)
-            {
-                finished = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-            }
-        }
-
-        var decision = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursor, token)
-            ?? await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentOnConnectionAsync(
-                context.Transaction.Connection!,
-                context.Transaction,
-                serviceSchema,
-                cursor,
-                token);
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            dataSource: null,
+            context.Transaction.Connection!,
+            context.Transaction,
+            run.Tenant,
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.Scope,
+            token);
+        var finished = kernelRow is null ? null : EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        var decision = await EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentOnConnectionAsync(
+            context.Transaction.Connection!,
+            context.Transaction,
+            serviceSchema,
+            cursor,
+            token);
         if (finished?.Run != run || finished.NextNode is not null || decision?.Run != run ||
             decision.Node != PatchGate || decision.Outcome != DurableApprovalOutcome.Approved || decision.DecisionId is null || decision.Actor is null)
         {
@@ -136,6 +127,69 @@ internal static class TerminalEmissionProbe
     internal static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 }
 
+internal static class TerminalProbeStore
+{
+    internal static async Task EnsureTableAsync(Npgsql.NpgsqlConnection conn, Npgsql.NpgsqlTransaction? tx, string schema, CancellationToken ct)
+    {
+        await using var cmd = new Npgsql.NpgsqlCommand(
+            $"""
+            CREATE TABLE IF NOT EXISTS "{schema}".terminal_probe_record (
+                kind text NOT NULL,
+                id uuid NOT NULL,
+                payload jsonb NOT NULL,
+                PRIMARY KEY (kind, id)
+            )
+            """,
+            conn,
+            tx);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    internal static async Task<T?> LoadAsync<T>(Npgsql.NpgsqlConnection conn, Npgsql.NpgsqlTransaction? tx, string schema, Guid id, CancellationToken ct) where T : class
+    {
+        await using var cmd = new Npgsql.NpgsqlCommand(
+            $"""SELECT payload::text FROM "{schema}".terminal_probe_record WHERE kind = $1 AND id = $2""",
+            conn,
+            tx);
+        cmd.Parameters.AddWithValue(typeof(T).Name);
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteScalarAsync(ct) is string json
+            ? JsonSerializer.Deserialize<T>(json, JsonSerializerOptions.Web)
+            : null;
+    }
+
+    internal static async Task<List<T>> ListAsync<T>(Npgsql.NpgsqlDataSource source, string schema, CancellationToken ct) where T : class
+    {
+        await using var cmd = source.CreateCommand(
+            $"""SELECT payload::text FROM "{schema}".terminal_probe_record WHERE kind = $1 ORDER BY id""");
+        cmd.Parameters.AddWithValue(typeof(T).Name);
+        var list = new List<T>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (JsonSerializer.Deserialize<T>(reader.GetString(0), JsonSerializerOptions.Web) is { } item)
+            {
+                list.Add(item);
+            }
+        }
+
+        return list;
+    }
+
+    internal static async Task StoreAsync<T>(WorkflowTransactionContext context, Guid id, T value, bool insertOnly, CancellationToken ct) where T : class
+    {
+        string schema = context.Documents.DocumentStore.SchemaName;
+        string sql = insertOnly
+            ? $"""INSERT INTO "{schema}".terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb)"""
+            : $"""INSERT INTO "{schema}".terminal_probe_record (kind, id, payload) VALUES ($1, $2, $3::jsonb) ON CONFLICT (kind, id) DO UPDATE SET payload = EXCLUDED.payload""";
+        await using var cmd = new Npgsql.NpgsqlCommand(sql, context.Transaction.Connection!, context.Transaction);
+        cmd.Parameters.AddWithValue(typeof(T).Name);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(value, JsonSerializerOptions.Web));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+}
+
 public static class TerminalProbeCaseHandler
 {
     public static Task Handle(ProbePatchAuthorized message, Envelope envelope, WorkflowTransactions transactions, CancellationToken ct) =>
@@ -155,7 +209,7 @@ public static class TerminalProbeCaseHandler
 
             if (envelope is not null)
             {
-                context.Documents.Store(new ProbeCaseDelivery(envelope.Id, message.EmissionId, envelope.DeduplicationId));
+                await TerminalProbeStore.StoreAsync(context, envelope.Id, new ProbeCaseDelivery(envelope.Id, message.EmissionId, envelope.DeduplicationId), insertOnly: false, token);
             }
 
             if (generation != run.Generation)
@@ -164,13 +218,13 @@ public static class TerminalProbeCaseHandler
             }
 
             var intent = new ProbePublicationIntent(message.EmissionId, run.Tenant, message.Candidate);
-            if (await context.Documents.LoadAsync<ProbePublicationIntent>(intent.Id, token) is { } original)
+            if (await TerminalProbeStore.LoadAsync<ProbePublicationIntent>(context.Transaction.Connection!, context.Transaction, context.Documents.DocumentStore.SchemaName, intent.Id, token) is { } original)
             {
                 return original == intent ? false : throw new InvalidDataException("Conflicting publication intent.");
             }
 
-            context.Documents.Insert(intent);
-            context.Documents.Insert(new ProbeCase(WorkflowRunDocument.Key(run), intent.Id));
+            await TerminalProbeStore.StoreAsync(context, intent.Id, intent, insertOnly: true, token);
+            await TerminalProbeStore.StoreAsync(context, WorkflowRunDocument.Key(run), new ProbeCase(WorkflowRunDocument.Key(run), intent.Id), insertOnly: true, token);
             await context.Outbox.SendAsync(new ProbePublishPatch(intent.Id));
             return true;
         }, ct);
@@ -180,9 +234,9 @@ public static class TerminalProbeCaseHandler
 public static class TerminalProbePublisherHandler
 {
     public static Task Handle(ProbePublishPatch command, Envelope envelope, WorkflowTransactions transactions, CancellationToken ct) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Resume, command.EmissionId, envelope, (context, _) =>
+        transactions.ExecuteAsync(ExecutionTransaction.Resume, command.EmissionId, envelope, async (context, token) =>
         {
-            context.Documents.Store(new ProbePublisherDelivery(envelope.Id, command.EmissionId));
-            return Task.FromResult(true);
+            await TerminalProbeStore.StoreAsync(context, envelope.Id, new ProbePublisherDelivery(envelope.Id, command.EmissionId), insertOnly: false, token);
+            return true;
         }, ct);
 }

@@ -24,25 +24,21 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
             return null;
         }
 
-        var run = await WorkflowActivationStore.LoadRunWithCursorAsync(
-            context, WorkflowRunDocument.Key(visit.Visit.Intent.Run), cancellationToken);
-        if (run?.Run != visit.Visit.Intent.Run || run.Revision != closure.ExpectedWorkflowRevision ||
-            run.CurrentInvocation != address.InvocationId || run.CursorId != closure.CursorId || run.NextNode != closure.Node)
+        var nextRevision = await EmbeddedWorkflowKernelStore.TryClosePreAdmissionAsync(
+            context.Documents.DocumentStore.DataSource,
+            context.Transaction,
+            context.Documents.DocumentStore.SchemaName,
+            visit.Visit.Intent.Run,
+            address.InvocationId,
+            closure,
+            cancellationToken);
+        if (nextRevision is null)
         {
             return null;
         }
 
         await allocator.CloseWorkflowPendingAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
             cancellationToken);
-        var next = run with
-        {
-            Revision = checked(run.Revision + 1),
-            NextNode = null,
-            CurrentInvocation = null,
-            CursorId = null,
-            TerminalOutcome = EdgeKind.Cancelled,
-            LastTerminalInvocation = address.InvocationId,
-        };
         context.Documents.Store(visit with
         {
             Visit = visit.Visit with { Phase = DispatchPhase.Completed, CancellationRequested = true },
@@ -50,14 +46,7 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
             WakeToken = null,
             PendingReserved = false,
         });
-        context.Documents.Store(next);
-        if (next.ParentCallId.HasValue)
-        {
-            var recordedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
-            await DurableCoordinator.StoreTerminalChildAsync(context, next, recordedAt, cancellationToken);
-        }
-
         await context.ObserveWriteAsync("effect-pre-admission-close", cancellationToken);
-        return next.Revision;
+        return nextRevision;
     }
 }

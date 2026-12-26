@@ -128,28 +128,15 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
         }
 
-        WorkflowStoppedCursor? cursor = null;
-        if (stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled && visit.ForkArm is null)
+        var stoppedVisit = visit.Visit with
         {
-            var run = await WorkflowActivationStore.LoadRunWithCursorAsync(context, WorkflowRunDocument.Key(intent.Run), cancellationToken);
-            if (run?.Run == intent.Run && run.CurrentInvocation == intent.InvocationId && run.NextNode == intent.Node && run.CursorId == intent.CursorId)
-            {
-                cursor = new(run.State.Clone(), run.LoopIterations);
-            }
-        }
-
-        var stoppedVisit = visit.Visit with { CancellationRequested = true };
-        if (visit.Origin is not null)
-        {
-            stoppedVisit = stoppedVisit with { Phase = stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled
-                ? DispatchPhase.Completed : DispatchPhase.AwaitingReview, LastOutcomeRevision = stopReceipt.Revision };
-        }
-        else
-        {
-            await context.SendTracedAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision)));
-        }
-
-        context.Documents.Store(visit with { StopDecisionId = decisionId, StoppedCursor = cursor, Visit = stoppedVisit });
+            CancellationRequested = true,
+            Phase = stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled
+                ? DispatchPhase.Completed
+                : DispatchPhase.AwaitingReview,
+            LastOutcomeRevision = stopReceipt.Revision,
+        };
+        context.Documents.Store(visit with { StopDecisionId = decisionId, Visit = stoppedVisit });
         await context.ObserveWriteAsync("work-stop", cancellationToken);
         return new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, receipt), decisionId.ToString("N"),
             principal.ActorId, 0, stopReceipt.Revision, ToWireOutcome(stopReceipt.Outcome.Kind), stopReceipt.RecordedAt, reason));

@@ -119,23 +119,10 @@ namespace Bifrost.Durable.Workflow
 
             options.Discovery.DisableConventionalDiscovery();
             options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableOutbox();
-            options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
-            options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
-            options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
-            options.PublishMessage<DurableSleepWake>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
-            options.PublishMessage<DurableSignalTimeout>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
 
             if (roles.Any(role => role.Role == ServiceRole.Coordinator))
             {
                 options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
-                options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
-                options.Discovery.IncludeType(typeof(DurableChildOutcomeHandler));
-                options.Discovery.IncludeType(typeof(DurableApprovalTimeoutHandler));
-                options.Discovery.IncludeType(typeof(DurableSleepWakeHandler));
-                options.Discovery.IncludeType(typeof(DurableSignalTimeoutHandler));
-                options.ListenToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue)
-                    .PollingInterval(DurableWorkflowRegistration.DefaultQueuePollingInterval)
-                    .UseDurableInbox();
             }
 
             if (roles.Any(role => role.Role == ServiceRole.Dispatcher))

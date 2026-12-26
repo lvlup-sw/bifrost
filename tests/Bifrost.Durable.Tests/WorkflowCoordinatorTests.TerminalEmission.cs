@@ -39,33 +39,30 @@ public sealed partial class WorkflowCoordinatorTests
             open = (await producer.ReadRunAsync(run))!;
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => producer.Coordinator.DecideApprovalAsync(
                 open.Run, open.CursorId!.Value, decision with { Grants = new HashSet<string>() }));
-            foreach (var write in new[] { "approval-decision", "terminal-receipt", "documents" })
-            {
-                producer.Fault.Cut(ExecutionTransaction.Resume, write);
-                await Assert.ThrowsAsync<FixtureFault>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
-                await Assert.That((await producer.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
-            }
+            producer.Fault.Cut(ExecutionTransaction.Resume);
+            await Assert.ThrowsAsync<FixtureFault>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
+            await Assert.That((await producer.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
         }
 
         var crash = new CrashRequest(schema, open.Run, open.CursorId!.Value, decision.Id,
             TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.PatchEnd), "");
-        foreach (var cut in new[] { "approval-decision", "terminal-receipt", "documents", "BeforeCommit", "AfterCommit" })
+        foreach (var cut in new[] { "BeforeCommit", "AfterCommit" })
         {
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
             await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountEmissionReceiptsAsync("relay_state = 0 AND relay_attempts = 0")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountCoordinatorAsync("approval", "payload->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
-            await Assert.That(await CountCoordinatorAsync("run", "(payload->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountKernelApprovalAsync("decision_id IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountKernelRunAsync("revision = 2")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
                 .IsEqualTo(0L);
         }
 
         await CrashAtAsync(crash with { Cut = "case-commit" }, connection);
         await Assert.That(await CountEmissionReceiptsAsync("relay_state = 1")).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbeCase).FullName)).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(0L);
+        await Assert.That(await CountProbeAsync(nameof(ProbePublicationIntent))).IsEqualTo(1L);
+        await Assert.That(await CountProbeAsync(nameof(ProbeCase))).IsEqualTo(1L);
+        await Assert.That(await CountProbeAsync(nameof(ProbePublisherDelivery))).IsEqualTo(0L);
         await Assert.That(await OutgoingAsync(new ProbePublishPatch(crash.Emission))).IsEqualTo(1L);
 
         await using var restored = await database.CloneAsync();
@@ -73,7 +70,6 @@ public sealed partial class WorkflowCoordinatorTests
         await using var restarted = await StartEmissionFixtureAsync(schema, consume: true, connection: connection);
         var winner = await restarted.Coordinator.DecideApprovalAsync(open.Run, crash.Cursor, decision);
         await Assert.That(winner.Receipt!.DecisionId).IsEqualTo(crash.Decision);
-        await using var documents = restarted.Documents.QuerySession();
         var receipt = (await SqlDeliveryAndEmissionStore.LoadEmissionAsync(restarted.Documents, crash.Emission))!;
         var message = JsonSerializer.Deserialize<ProbePatchAuthorized>(receipt.Payload, JsonSerializerOptions.Web)!;
         await Assert.That(message).IsEqualTo(new ProbePatchAuthorized(crash.Emission, open.Run, 2, TerminalEmissionProbe.PatchEnd,
@@ -88,16 +84,21 @@ public sealed partial class WorkflowCoordinatorTests
         var messageType = new Envelope(message).MessageType!;
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         while (await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) < 3 ||
-               await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName) == 0)
+               await CountProbeAsync(nameof(ProbePublisherDelivery)) == 0)
         {
             await Task.Delay(50, timeout.Token);
         }
 
         await Assert.That(await CountEmissionReceiptsAsync()).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublicationIntent).FullName)).IsEqualTo(1L);
-        await Assert.That(await CountCoordinatorAsync("custom:" + typeof(ProbePublisherDelivery).FullName)).IsEqualTo(1L);
-        await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
-        var relayed = (await documents.Query<ProbeCaseDelivery>().ToListAsync())
+        await Assert.That(await CountProbeAsync(nameof(ProbePublicationIntent))).IsEqualTo(1L);
+        await Assert.That(await CountProbeAsync(nameof(ProbePublisherDelivery))).IsEqualTo(1L);
+        await using (var probeConn = await restarted.Database.OpenConnectionAsync())
+        {
+            var intent = await TerminalProbeStore.LoadAsync<ProbePublicationIntent>(probeConn, null, restarted.Documents.SchemaName, crash.Emission, default);
+            await Assert.That(intent!.Candidate).IsEqualTo(digest);
+        }
+
+        var relayed = (await TerminalProbeStore.ListAsync<ProbeCaseDelivery>(restarted.Database, restarted.Documents.SchemaName, default))
             .Where(delivery => delivery.DeduplicationId is not null).ToArray();
         await Assert.That(relayed.Length).IsGreaterThanOrEqualTo(1);
         await Assert.That(relayed.Select(delivery => delivery.DeduplicationId!).Distinct()).IsEquivalentTo([crash.Emission.ToString("N")]);
@@ -115,12 +116,30 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        async Task<long> CountCoordinatorAsync(string kind, string predicate = "TRUE")
+        async Task<long> CountKernelApprovalAsync(string predicate)
         {
             await using var inspect = NpgsqlDataSource.Create(connection);
             await using var command = inspect.CreateCommand(
-                $"SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = $1 AND record_kind = $2 AND ({predicate})");
+                $"SELECT count(*) FROM bifrost_server.workflow_approval WHERE tenant = $1 AND scope = $2 AND ({predicate})");
+            command.Parameters.AddWithValue(open.Run.Tenant);
+            command.Parameters.AddWithValue(open.Run.Scope);
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+
+        async Task<long> CountKernelRunAsync(string predicate)
+        {
+            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var command = inspect.CreateCommand(
+                $"SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND ({predicate})");
             command.Parameters.AddWithValue(schema + "doc");
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+
+        async Task<long> CountProbeAsync(string kind)
+        {
+            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var command = inspect.CreateCommand(
+                $"""SELECT count(*) FROM "{schema}doc".terminal_probe_record WHERE kind = $1""");
             command.Parameters.AddWithValue(kind);
             return (long)(await command.ExecuteScalarAsync())!;
         }
@@ -221,18 +240,12 @@ public sealed partial class WorkflowCoordinatorTests
         throw new InvalidOperationException($"The child missed {request.Cut}.");
     }
 
-    private static Task<Fixture> StartEmissionFixtureAsync(string schema, bool consume = false, ITransactionObserver? observer = null,
-        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false, WorkflowActivation? retained = null, bool incompatibleCodec = false, bool history = false) =>
-        Fixture.StartAsync(connectionString: connection, retained: retained, coordinatorArtifact: TerminalEmissionProbe.ArtifactDigest,
+    private static async Task<Fixture> StartEmissionFixtureAsync(string schema, bool consume = false, ITransactionObserver? observer = null,
+        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false, WorkflowActivation? retained = null, bool incompatibleCodec = false, bool history = false)
+    {
+        var fixture = await Fixture.StartAsync(connectionString: connection, retained: retained, coordinatorArtifact: TerminalEmissionProbe.ArtifactDigest,
             configureProducer: history ? services => services.AddWorkflowHistory() : null,
             service: CompileEmissionProbe(deadline, spendFirst), providerSchema: schema, transactionObserver: observer,
-            configureDocuments: store =>
-            {
-                store.RegisterTestRecord<ProbePublicationIntent>(static x => x.Id.ToString("N"));
-                store.RegisterTestRecord<ProbeCase>(static x => x.Id.ToString("N"));
-                store.RegisterTestRecord<ProbePublisherDelivery>(static x => x.Id.ToString("N"));
-                store.RegisterTestRecord<ProbeCaseDelivery>(static x => x.Id.ToString("N"));
-            },
             configureHost: options =>
             {
                 options.Durability.Mode = DurabilityMode.Solo;
@@ -263,6 +276,10 @@ public sealed partial class WorkflowCoordinatorTests
                     options.ListenToPostgresqlQueue("publisher").UseDurableInbox();
                 }
             });
+        await using var conn = await fixture.Database.OpenConnectionAsync();
+        await TerminalProbeStore.EnsureTableAsync(conn, null, fixture.Documents.SchemaName, default);
+        return fixture;
+    }
 
     private static void AddTerminalCodec<T>(WolverineOptions options, string schema) where T : class, IWorkflowTerminalMessage =>
         options.Services.AddWorkflowTerminalMessage(schema, 1, Digest(schema), (JsonTypeInfo<T>)JsonSerializerOptions.Web.GetTypeInfo(typeof(T)));

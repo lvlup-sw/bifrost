@@ -93,15 +93,10 @@ public sealed record WorkflowVisitDocument(
     DispatchVisit Visit,
     DurableJobRoute Route,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? WakeAt = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkflowForkArmAddress? ForkArm = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? WakeToken = null,
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
-    /// <summary>Ordered operator decisions controlling recovery of this visit.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public ImmutableArray<WorkflowRecoveryDecision> RecoveryDecisions { get; init; }
-
     /// <summary>Whether this visit follows an earlier cursor under a bounded continuation preference.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsContinuation { get; init; }

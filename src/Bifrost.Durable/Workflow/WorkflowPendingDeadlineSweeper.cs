@@ -28,6 +28,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
     IServiceProvider rootServices,
     IServiceScopeFactory scopes,
     IEnumerable<HostActivationCheck> registrations,
+    IEnumerable<DurableSchemaPreflight.RequiredStore> stores,
     TimeProvider clock,
     ILogger<WorkflowPendingDeadlineSweeper> logger) : BackgroundService
 {
@@ -138,6 +139,8 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
         SELECT EXISTS (SELECT 1 FROM settled_run)
         """;
 
+    // A job-only dispatcher can share a database with workflows without access to their schema.
+    private readonly bool hasWorkflowStore = stores.Any(store => store.Name == "workflow");
     private readonly bool hasDispatcherRole = registrations.Any(role => role.Role == ServiceRole.Dispatcher);
 
     /// <summary>
@@ -285,7 +288,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             }
         }
 
-        if (await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(dataSource, cancellationToken))
+        if (this.hasWorkflowStore && await EmbeddedWorkflowKernelStore.IsWorkflowSchemaPresentAsync(dataSource, cancellationToken))
         {
             settled += await SweepOverdueKernelQueueAsync(
                 dataSource,

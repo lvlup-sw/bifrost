@@ -6,6 +6,7 @@ using Bifrost.Contracts;
 
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 
 namespace Bifrost.Durable.Tests;
@@ -130,15 +131,28 @@ public sealed partial class WorkflowCoordinatorTests
     {
         string pool = "shared-" + Guid.NewGuid().ToString("N");
         var limits = new WorkflowPendingLimits { Pool = 6, PerTenant = 4 };
-        await using var batch = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 2 }, physicalPool: pool);
-        await using var interactive = await Fixture.StartAsync(pending: limits, physicalPool: pool);
+        var policy = new AllocationLimits { Pool = 1, PerTenant = 1 };
+        await using var batch = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 2 }, physicalPool: pool, allocationLimits: policy);
+        await using var interactive = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 4 }, physicalPool: pool, allocationLimits: policy);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var firstRun = interactive.NewRun();
         var first = (await interactive.Coordinator.StartAsync(firstRun, Json(1), window))!;
-        var contenders = await Task.WhenAll(Enumerable.Range(0, 5).Select(index =>
-            batch.Coordinator.StartAsync(batch.NewRun(), Json(index), window)));
-        var observed = await Task.WhenAll(contenders.Select(item => batch.ReadVisitAsync(item!.InvocationId)));
-        await Assert.That(observed.Count(item => item!.PendingReserved)).IsEqualTo(1);
+        var admitted = await Task.WhenAll(Enumerable.Range(0, 5).Select(async index =>
+        {
+            var contender = batch.NewRun();
+            try
+            {
+                var intent = await batch.Coordinator.StartAsync(contender, Json(index), window);
+                await Assert.That(intent).IsNotNull();
+                return true;
+            }
+            catch (WorkflowKernel.QueueFullException)
+            {
+                await Assert.That(await batch.ReadRunAsync(contender)).IsNull();
+                return false;
+            }
+        }));
+        await Assert.That(admitted.Count(value => value)).IsEqualTo(1);
         await Assert.That(await batch.CountTenantPendingAsync(firstRun.Tenant)).IsEqualTo(2L);
         await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(12), window);
         await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(13), window);
@@ -157,16 +171,12 @@ public sealed partial class WorkflowCoordinatorTests
         await using var batch = await Fixture.StartAsync(pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Batch);
         await using var interactive = await Fixture.StartAsync(pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Interactive);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var started = new List<Bifrost.Execution.Continuation.DispatchIntent?>();
-        for (int index = 0; index < 3; index++)
-        {
-            started.Add(await batch.Coordinator.StartAsync(batch.NewRun(), Json(index), window));
-        }
-
-        var observed = await Task.WhenAll(started.Select(item => batch.ReadVisitAsync(item!.InvocationId)));
-        await Assert.That(observed.Count(item => item!.PendingReserved && !item.PendingOverloaded)).IsEqualTo(2);
-        await Assert.That(observed.Count(item => item!.PendingOverloaded)).IsEqualTo(1);
-
+        await batch.Coordinator.StartAsync(batch.NewRun(), Json(0), window);
+        await batch.Coordinator.StartAsync(batch.NewRun(), Json(1), window);
+        var refused = batch.NewRun();
+        await Assert.ThrowsAsync<WorkflowKernel.QueueFullException>(() => batch.Coordinator.StartAsync(refused, Json(2), window));
+        await Assert.That(await batch.ReadRunAsync(refused)).IsNull();
+        await Assert.That(await batch.CountTenantPendingAsync(refused.Tenant)).IsEqualTo(2L);
         await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(10), window);
         await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(11), window);
         await Assert.That(await interactive.CountTenantPendingAsync(interactive.NewRun().Tenant)).IsEqualTo(4L);
@@ -178,21 +188,18 @@ public sealed partial class WorkflowCoordinatorTests
         var limits = new WorkflowPendingLimits { Pool = 4, PerTenant = 4, ClassWatermarks = new() { Batch = 0.5, Default = 0.75 } };
         await using var fixture = await Fixture.StartAsync(pending: limits, workClass: WorkflowWorkClass.Default);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var batch = new List<Bifrost.Execution.Continuation.DispatchIntent?>();
-        for (int index = 0; index < 3; index++)
-        {
-            batch.Add(await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(index), window, WorkflowWorkClass.Batch));
-        }
-
-        var observed = await Task.WhenAll(batch.Select(item => fixture.ReadVisitAsync(item!.InvocationId)));
-        await Assert.That(observed.All(item => item!.Route.WorkClass == WorkflowWorkClass.Batch)).IsTrue();
-        await Assert.That(observed.Count(item => item!.PendingReserved && !item.PendingOverloaded)).IsEqualTo(2);
-        await Assert.That(observed.Count(item => item!.PendingOverloaded)).IsEqualTo(1);
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), window, WorkflowWorkClass.Batch);
+        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window, WorkflowWorkClass.Batch);
+        var refused = fixture.NewRun();
+        await Assert.ThrowsAsync<WorkflowKernel.QueueFullException>(() =>
+            fixture.Coordinator.StartAsync(refused, Json(2), window, WorkflowWorkClass.Batch));
+        await Assert.That(await fixture.ReadRunAsync(refused)).IsNull();
+        await Assert.That(await fixture.CountTenantPendingAsync(refused.Tenant)).IsEqualTo(2L);
 
         var run = fixture.NewRun();
         var interactive = (await fixture.Coordinator.StartAsync(run, Json(10), window, WorkflowWorkClass.Interactive))!;
         await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(11), window, WorkflowWorkClass.Interactive);
-        await Assert.That((await fixture.ReadVisitAsync(interactive.InvocationId))!.Route.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
+        await Assert.That((await fixture.ReadRunAsync(run))!.CurrentInvocation).IsEqualTo(interactive.InvocationId);
         await Assert.That((await fixture.ReadRunAsync(run))!.WorkClass).IsEqualTo(WorkflowWorkClass.Interactive);
         await Assert.That(await fixture.CountTenantPendingAsync(run.Tenant)).IsEqualTo(4L);
         var repeated = await fixture.Coordinator.StartAsync(run, Json(10), window, WorkflowWorkClass.Batch);

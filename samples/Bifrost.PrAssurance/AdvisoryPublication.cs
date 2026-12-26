@@ -64,10 +64,16 @@ internal sealed class AdvisoryPublisher(
         }
 
         var state = await states.ReadPublicationAsync(review, cancellationToken);
-        if (state is not { } saved || saved.State.Evidence is not { } artifact ||
-            await effects.ReadPublicationAnchorAsync(saved.Run, cancellationToken) is not { } anchor)
+        if (state is not { } saved || saved.State.Evidence is not { } artifact)
         {
             return PublicationDisposition.MissingEvidence;
+        }
+
+        if (await effects.ReadPublicationAnchorAsync(saved.Run, cancellationToken) is not { } anchor)
+        {
+            return await states.IsCurrentAsync(review, cancellationToken)
+                ? PublicationDisposition.MissingEvidence
+                : PublicationDisposition.Stale;
         }
 
         var report = await evidence.ReadAsync(artifact, cancellationToken);

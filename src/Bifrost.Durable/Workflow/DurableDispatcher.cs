@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using NpgsqlTypes;
 using Bifrost.Durable.Allocation;
@@ -10,15 +11,10 @@ using Bifrost.Services.Compilation;
 
 namespace Bifrost.Durable.Workflow;
 
-/// <summary>The run-scoped allocator row a carried step runs under: its own invocation and work differ from the claim's.</summary>
-internal readonly record struct AllocatorCarrier(Guid InvocationId, Guid WorkId);
-
-internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document, AllocatorCarrier? Carrier = null)
+internal sealed record ClaimedStepVisit(SupervisedClaim Claim, WorkflowVisitDocument Document)
 {
-    /// <summary>Gets the claim as the allocator knows it: the carrier row when the step is carried, else the step's own row.</summary>
-    internal SupervisedClaim AllocatorClaim => this.Carrier is { } carrier
-        ? new SupervisedClaim(this.Claim.Address with { InvocationId = carrier.InvocationId }, carrier.WorkId, this.Claim.LeaseId)
-        : this.Claim;
+    /// <summary>Gets the claim as the allocator knows it.</summary>
+    internal SupervisedClaim AllocatorClaim => this.Claim;
 
     /// <summary>Gets the database lease expiry confirmed when the step was claimed, when known.</summary>
     internal DateTimeOffset? LeaseExpiresAt { get; init; }
@@ -180,6 +176,26 @@ public sealed class DurableDispatcher(
             : await allocator.InspectDeferredWorkflowAsync(
                 context.Transaction, request, document.Route.Limits, observed.ActiveGeneration, cancellationToken));
         return await this.SettleAsync(context, document, message, result, pausedRetry, cancellationToken, capacityRetry: grantNext);
+    }
+
+    /// <summary>
+    /// Grants the next eligible intent to a manual supervisor and returns its lease and pinned input.
+    /// The registered dispatcher roles and heartbeat lease apply. A full or empty pool returns null.
+    /// </summary>
+    public async Task<(SupervisedClaim Claim, DispatchIntent Intent)?> TryClaimNextAsync(
+        string pool, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        var services = transactions.Services;
+        if (services.GetService<ManualSupervisionMarker>() is null)
+        {
+            throw new InvalidOperationException("Register manual workflow supervision before claiming work.");
+        }
+
+        var roles = services.GetServices<HostActivationCheck>().Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
+        var duration = services.GetRequiredService<SupervisorLimits>().HeartbeatLease;
+        var grant = await this.GrantAndClaimCoreAsync(pool, roles, duration, cancellationToken, supervised: true);
+        return grant is null ? null : (grant.Claim, grant.Visit.View.Visit.Intent);
     }
 
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,

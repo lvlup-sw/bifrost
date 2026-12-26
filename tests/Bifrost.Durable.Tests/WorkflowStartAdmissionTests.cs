@@ -44,8 +44,12 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<(long Runs, long Visits, long Cases)> CountAsync()
         {
+            long runCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2",
+                fixture.Documents.SchemaName,
+                tenant))!;
             await using var session = fixture.Documents.QuerySession();
-            return (await session.Query<WorkflowRunDocument>().CountAsync(run => run.Run.Tenant == tenant),
+            return (runCount,
                 await session.Query<WorkflowVisitDocument>().CountAsync(),
                 (await Bifrost.Durable.Workflow.Supervisor.SqlSupervisorAndBatchStore.ListReconciliationCasesAsync(fixture.Documents)).Count);
         }
@@ -95,9 +99,19 @@ public sealed partial class WorkflowCoordinatorTests
         await using var scope = fixture.OpenEffectScope();
         var client = scope.ServiceProvider.GetRequiredService<DurableWorkflowClient>();
         var first = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a");
-        var original = (await fixture.ReadVisitAsync(first.Receipt.FirstInvocation!.Value))!;
-        var receipt = (await fixture.Dispatcher.AdmitAsync(new(original.Visit.Intent.Address))).Receipt!;
-        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
+        var kernelService = scope.ServiceProvider.GetRequiredService<EmbeddedWorkflowKernelService>();
+        await Assert.That(kernelService.TryGetPoolKernel(pool, out var poolKernel)).IsTrue();
+        var intake = await poolKernel!.ClaimCarriedStepsAsync(
+            poolKernel.PoolName,
+            poolKernel.ConfiguredAllocationLimits,
+            poolKernel.CarrierPoolCeiling,
+            TimeSpan.FromMinutes(1),
+            1,
+            CancellationToken.None);
+        await Assert.That(intake.Steps.Count).IsEqualTo(1);
+        var carried = intake.Steps[0];
+        var workId = carried.Claim.Work.Value;
+        var leaseId = carried.Claim.Lease.Value;
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         for (int index = 0; index < 2; index++)
         {
@@ -129,10 +143,19 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((long)(await generation.ExecuteScalarAsync())!).IsEqualTo(1L);
         }
 
-        await Assert.That(await fixture.FindOutcomeAsync(tenant, receipt.WorkId, 1)).IsNull();
-        await Assert.That((await fixture.ReadVisitAsync(original.Id))!.Visit.Phase).IsNotEqualTo(DispatchPhase.Superseded);
-        var completed = await fixture.Writer.CompleteAsync(original.Visit.Intent.Address, receipt.WorkId, lease.LeaseId,
-            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(31)));
+        await Assert.That(await fixture.FindOutcomeAsync(tenant, workId, 1)).IsNull();
+        var activeRun = await fixture.ReadRunAsync(new WorkflowRunIdentity(tenant, first.Receipt.Scope, 1, declared.Key, first.Receipt.GraphDigest));
+        await Assert.That(activeRun).IsNotNull();
+        await Assert.That(activeRun!.Run.Generation).IsEqualTo(1L);
+        var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
+        OutcomeResult completed;
+        await using (var connection = await fixture.Database.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            completed = await allocator.CompleteAsync(tx, tenant, workId, leaseId, new(AllocationOutcomeKind.Succeeded) { ResultReference = "result:1" });
+            await tx.CommitAsync();
+        }
+
         await Assert.That(completed.Status).IsEqualTo(OutcomeStatus.Applied);
     }
 
@@ -148,12 +171,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(repeated?.InvocationId).IsEqualTo(scheduled.InvocationId);
         var again = await fixture.Coordinator.StartAsync(run, Json(7), window, WorkflowWorkClass.Interactive);
         await Assert.That(again?.InvocationId).IsEqualTo(scheduled.InvocationId);
-        await using (var session = fixture.Documents.QuerySession())
-        {
-            var stored = (await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run)))!;
-            await Assert.That(stored.IngressActor).IsEqualTo("scheduled-batch");
-            await Assert.That(stored.WorkClass).IsNull();
-        }
+        var stored = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(stored.IngressActor).IsEqualTo("scheduled-batch");
+        await Assert.That(stored.WorkClass).IsNull();
 
         await Assert.That(async () => await fixture.Coordinator.StartAuthenticatedAsync(
             new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "interactive-user" }, run, Json(8), window)).Throws<WorkflowStartConflictException>();

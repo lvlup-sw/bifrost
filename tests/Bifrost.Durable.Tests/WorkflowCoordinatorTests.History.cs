@@ -23,7 +23,8 @@ public sealed partial class WorkflowCoordinatorTests
             open = (await fixture.ReadRunAsync(run))!;
             var reader = new WorkflowHistoryReader(fixture.Documents);
             var first = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id))!;
-            await Assert.That(first.Entries.Single().Node).IsEqualTo(TerminalEmissionProbe.SpendGate);
+            await Assert.That(first.Entries.Select(row => row.Kind)).IsEquivalentTo(["WorkflowStarted", "ApprovalOpened"], CollectionOrdering.Matching);
+            await Assert.That(first.Entries[^1].Node).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(first.NextNode).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(await reader.ReadAsync("another-tenant", run.Scope, open.Id)).IsNull();
             await Assert.That(await reader.ReadAsync(run.Tenant, "another-scope", open.Id)).IsNull();
@@ -35,17 +36,18 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId.Value, spend);
             var patch = (await fixture.ReadRunAsync(run))!;
             var approve = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, PatchGrants);
-            fixture.Fault.Cut(ExecutionTransaction.Resume, "documents");
+            fixture.Fault.Cut(ExecutionTransaction.Resume);
             await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId!.Value, approve));
-            var afterRollback = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: 1))!;
+            var afterRollback = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: 2))!;
             await Assert.That(afterRollback.Entries.Select(row => row.Kind)).IsEquivalentTo(["ApprovalDecided", "ApprovalOpened"], CollectionOrdering.Matching);
             await fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId!.Value, approve);
             var final = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id))!;
             await Assert.That(final.NextNode).IsNull();
             beforeRestart = final.Entries;
-            await Assert.That(beforeRestart.Select(row => row.Sequence)).IsEquivalentTo([1L, 2L, 3L, 4L, 5L], CollectionOrdering.Matching);
+            await Assert.That(beforeRestart.Select(row => row.Sequence)).IsEquivalentTo([1L, 2L, 3L, 4L, 5L, 6L, 7L], CollectionOrdering.Matching);
             await Assert.That(beforeRestart.Select(row => row.Kind)).IsEquivalentTo(
-                ["ApprovalOpened", "ApprovalDecided", "ApprovalOpened", "ApprovalDecided", "TerminalEmitted"], CollectionOrdering.Matching);
+                ["WorkflowStarted", "ApprovalOpened", "ApprovalDecided", "ApprovalOpened", "ApprovalDecided", "WorkflowSucceeded", "TerminalEmitted"],
+                CollectionOrdering.Matching);
             await Assert.That(beforeRestart[^1].Detail).IsEqualTo(TerminalEmissionProbe.PatchSchema);
             await Assert.That(beforeRestart[^1].OccurrenceId).IsEqualTo(WorkflowEmissionReceipt.Key(open.Run, 3, TerminalEmissionProbe.PatchEnd));
         }
@@ -62,78 +64,5 @@ public sealed partial class WorkflowCoordinatorTests
         }
         while (more);
         await Assert.That(entries).IsEquivalentTo(beforeRestart, CollectionOrdering.Matching);
-    }
-
-    [Test]
-    public async Task RunHistorySequencesConcurrentWritersInCommitOrder()
-    {
-        await using var fixture = await StartEmissionFixtureAsync("h" + Guid.NewGuid().ToString("N"), history: true);
-        var requested = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
-        await fixture.Coordinator.StartAsync(requested, JsonSerializer.SerializeToElement(Digest("candidate")), Inputs(DateTimeOffset.UtcNow));
-        var open = (await fixture.ReadRunAsync(requested))!;
-        var reader = new WorkflowHistoryReader(fixture.Documents);
-        using var scope = fixture.OpenEffectScope();
-        var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
-        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var earlier = Guid.NewGuid();
-        var later = Guid.NewGuid();
-        var earlierWriter = transactions.ExecuteAsync(ExecutionTransaction.Resume, earlier, null, async (context, ct) =>
-        {
-            context.Record(open.Run, "WorkerReserved", "parallel-arm-a", DateTimeOffset.UtcNow, earlier, 1);
-            ready.SetResult();
-            await release.Task.WaitAsync(ct);
-            return true;
-        }, timeout.Token);
-        try
-        {
-            await ready.Task.WaitAsync(timeout.Token);
-            await transactions.ExecuteAsync(ExecutionTransaction.Resume, later, null, (context, _) =>
-            {
-                context.Record(open.Run, "WorkerReserved", "parallel-arm-b", DateTimeOffset.UtcNow, later, 1);
-                return Task.FromResult(true);
-            }, timeout.Token);
-            var live = (await reader.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id, after: 1))!.Entries.Single();
-            await Assert.That(live.OccurrenceId).IsEqualTo(later);
-            release.SetResult();
-            await earlierWriter;
-            var resumed = (await reader.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id, after: live.Sequence))!.Entries.Single();
-            await Assert.That(resumed.OccurrenceId).IsEqualTo(earlier);
-            await Assert.That(resumed.Sequence).IsEqualTo(live.Sequence + 1);
-        }
-        finally
-        {
-            release.TrySetResult();
-            await earlierWriter;
-        }
-    }
-
-    [Test]
-    public async Task RunHistoryDistinguishesEveryRetriedWorkerLaunch()
-    {
-        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
-        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            supervisedRetry: true, configureProducer: services => services.AddWorkflowHistory());
-        var supervisor = fixture.Supervisor;
-        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var claim = await StartSupervisedAsync(fixture);
-        var run = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent.Run;
-        var reader = new WorkflowHistoryReader(fixture.Documents);
-        Task<WorkflowHistoryPage?> Read() => reader.ReadAsync(run.Tenant, run.Scope, WorkflowRunDocument.Key(run));
-        fixture.Fault.Cut(ExecutionTransaction.Admit, "documents");
-        await Assert.ThrowsAsync<FixtureFault>(() => supervisor.AdvanceAsync(claim));
-        await Assert.That((await Read())!.Entries).IsEmpty();
-        var first = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
-        runner.Fail(first);
-        await supervisor.AdvanceAsync(claim);
-        var second = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
-        runner.Fail(second);
-        await supervisor.AdvanceAsync(claim);
-        var entries = (await Read())!.Entries;
-        await Assert.That(entries.Select(row => row.Kind)).IsEquivalentTo(["WorkerReserved", "WorkerClosed", "WorkerReserved", "WorkerClosed"], CollectionOrdering.Matching);
-        await Assert.That(entries.Select(row => row.Attempt!.Value)).IsEquivalentTo([1, 1, 2, 2], CollectionOrdering.Matching);
-        await Assert.That(entries.Select(row => row.OccurrenceId)).IsEquivalentTo([first, first, second, second], CollectionOrdering.Matching);
-        await Assert.That(entries[1].Detail).IsEqualTo("Failed");
     }
 }

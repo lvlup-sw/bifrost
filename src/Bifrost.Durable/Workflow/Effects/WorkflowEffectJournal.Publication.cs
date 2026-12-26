@@ -151,10 +151,50 @@ public sealed partial class WorkflowEffectJournal
         }, cancellationToken);
     }
 
+    /// <summary>A superseded generation may reconcile an authorized send. Only the active generation can authorize a new one.</summary>
     private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, DurableRecordSession session,
         WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
-        var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
+        var kernelRow = await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            dataSource,
+            tx.Connection!,
+            tx,
+            run.Tenant,
+            run.Workflow.Name,
+            run.Workflow.Version,
+            run.Scope,
+            cancellationToken);
+        if (kernelRow is not null && kernelRow.ServiceSchema == session.DocumentStore.SchemaName &&
+            kernelRow.Generation > run.Generation && run.ActivationId is not null)
+        {
+            var prior = await EmbeddedWorkflowKernelStore.ReadPriorDeliveryRunAsync(
+                tx.Connection!, tx, kernelRow.ServiceSchema, run, cancellationToken);
+            if (prior is null)
+            {
+                return null;
+            }
+
+            await using var saved = Command(tx, """
+                SELECT c.invocation_id, p.work_id, p.outcome_revision
+                FROM bifrost_effects.publication_anchor AS p
+                JOIN bifrost_effects.review_case AS c
+                  ON c.tenant = p.tenant AND c.case_id = p.case_id AND c.work_id = p.work_id
+                WHERE p.tenant = $1 AND c.scope = $2 AND c.generation = $3 AND c.kind = 3
+                  AND p.workflow_id = $4 AND p.workflow_revision = $5 AND p.graph_digest = $6 AND p.activation_id = $7
+                  AND p.workflow_name = $8 AND p.workflow_version = $9
+                """, run.Tenant, run.Scope, run.Generation, prior.Id, prior.Revision, run.GraphDigest, run.ActivationId,
+                run.Workflow.Name, run.Workflow.Version);
+            await using var row = await saved.ExecuteReaderAsync(cancellationToken);
+            return await row.ReadAsync(cancellationToken)
+                ? new(run, prior.Revision, new(new(run.Tenant, run.Scope, run.Generation, row.GetGuid(0)), row.GetGuid(1), row.GetInt64(2)))
+                : null;
+        }
+
+        WorkflowRunDocument? document = kernelRow is not null &&
+            string.Equals(kernelRow.ServiceSchema, session.DocumentStore.SchemaName, StringComparison.Ordinal) &&
+            kernelRow.Generation == run.Generation
+            ? EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow)
+            : null;
         if (document?.TerminalOutcome != EdgeKind.Success || document.LastTerminalInvocation is not Guid invocation ||
             document.NextNode is not null || document.CursorId is not null || document.CurrentInvocation is not null ||
             document.Run.ActivationId is null || document.Run != run)
@@ -167,7 +207,6 @@ public sealed partial class WorkflowEffectJournal
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (visit is not null)
         {
-            visit = WorkflowActivationStore.ReconcileVisit(visit, observed, document);
             if (visit.Visit is not { Phase: DispatchPhase.Completed, WorkId: Guid visitedWorkId, LastOutcomeRevision: > 0 } completed ||
                 completed.Intent.Run != run || completed.Intent.Address != address)
             {

@@ -27,7 +27,7 @@ namespace Bifrost.Durable.Tests;
 /// <summary>Verifies aligned defaults across durable PostgreSQL, Wolverine queues, batching, and sharding.</summary>
 public sealed class DurableDefaultAlignmentTests
 {
-    private const string SampleConnectionString = "Host=localhost;Port=5432;Database=bifrost_defaults;Username=postgres;Password=postgres";
+    internal const string SampleConnectionString = "Host=localhost;Port=5432;Database=bifrost_defaults;Username=postgres;Password=postgres";
 
     /// <summary>Verifies that omitted auto-prepare and session-reset settings receive the aligned defaults.</summary>
     [Test]
@@ -86,7 +86,6 @@ public sealed class DurableDefaultAlignmentTests
             new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
             workflow =>
             {
-                workflow.UseWorkflowKernel = false;
                 if (overrideBatch)
                 {
                     workflow.BatchDispatch = true;
@@ -98,9 +97,7 @@ public sealed class DurableDefaultAlignmentTests
         var configured = provider.GetRequiredService<DurableWorkflowOptions>();
         await Assert.That(configured.BatchDispatch).IsEqualTo(overrideBatch);
         await Assert.That(configured.EnableEagerAdmission).IsFalse();
-        await Assert.That(configured.UseWorkflowKernel).IsFalse();
         await Assert.That(defaults.BatchDispatch).IsFalse();
-        await Assert.That(defaults.UseWorkflowKernel).IsTrue();
     }
 
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>
@@ -121,12 +118,9 @@ public sealed class DurableDefaultAlignmentTests
 
         var runtime = host.Services.GetRequiredService<IWolverineRuntime>();
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
-        var outcomeQueue = transport.Queues[DurableWorkflowRegistration.OutcomeQueue];
         var admissionQueue = transport.Queues[DurableWorkflowRegistration.AdmissionQueue];
-        outcomeQueue.Compile(runtime);
         admissionQueue.Compile(runtime);
 
-        await Assert.That(outcomeQueue.PollingInterval).IsEqualTo(TimeSpan.FromMilliseconds(100));
         await Assert.That(admissionQueue.PollingInterval).IsEqualTo(TimeSpan.FromMilliseconds(100));
         await Assert.That(host.Services.GetService<IAssemblyGenerator>()).IsNotNull();
 
@@ -186,13 +180,18 @@ public sealed class DurableDefaultAlignmentTests
         await Assert.That(hostedServices.Length).IsEqualTo(1);
     }
 
-    internal static CompiledService CompileSampleService()
+    internal static CompiledService CompileSampleService(bool includeWorkflow = true)
     {
         var service = Service.Create("defaults-probe");
         var pool = service.Pool("workers");
         var job = service.Job("echo", 1, new Schema<int>("probe.in.v1"), new Schema<int>("probe.out.v1"))
             .In(pool)
             .Handler("probe.echo");
+        if (!includeWorkflow)
+        {
+            return ServiceCompiler.Compile(service.Build()).Service!;
+        }
+
         var flow = service.Workflow("flow", 1, new Schema<int>("probe.state.v1"));
         flow.Dispatch("step", job, dispatch => dispatch
             .Request("probe.req", SelectRequest)

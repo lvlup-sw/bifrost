@@ -34,7 +34,8 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? TargetPool,
         DateTimeOffset? ScheduledWakeAtUtc,
         bool QueuedDispatch,
-        IReadOnlyList<KernelPoolNotification>? ExtraNotifications = null);
+        IReadOnlyList<KernelPoolNotification>? ExtraNotifications = null,
+        bool PendingOverloaded = false);
 
     internal static Guid? TryExtractChildCallId(string scope) =>
         scope.StartsWith(DurableCoordinator.ChildScopePrefix, StringComparison.Ordinal) &&
@@ -188,6 +189,13 @@ internal static partial class EmbeddedWorkflowKernelStore
         string? staged = !string.IsNullOrEmpty(current.StagedJson) && (node is not null || current.StagedJson.Contains("\"rb\"", StringComparison.Ordinal))
             ? current.StagedJson
             : null;
+        if (staged is null && node is null && current.TerminalDispatch is { } dispatch)
+        {
+            staged = JsonSerializer.Serialize(
+                new EmbeddedKernelStagedDispatch(Guid.Empty, dispatch.Address.InvocationId),
+                DurableDefaultJsonContext.Default.EmbeddedKernelStagedDispatch);
+        }
+
         IReadOnlyList<WorkflowKernel.KernelSideRecord> records = current.SideRecords is { Count: > 0 } own
             ? (extraRecords.Count > 0 ? [.. extraRecords, .. own] : own)
             : extraRecords;
@@ -217,18 +225,24 @@ internal static partial class EmbeddedWorkflowKernelStore
                 LapsedCarrier = lapsedCarrier,
             },
             cancellationToken);
-        var committed = result.Match<WorkflowKernel.CommittedTransition?>(
-            applied: static value => value,
-            stale: static () => null,
-            busy: static () => null,
-            notFound: static () => null,
-            superseded: static () => null,
-            terminal: static () => null,
+        var (committed, carrierRefusal) = result.Match<(WorkflowKernel.CommittedTransition? Committed, WorkflowKernel.CarrierRefusal? Refusal)>(
+            applied: static value => (value, null),
+            stale: static () => (null, null),
+            busy: static () => (null, null),
+            notFound: static () => (null, null),
+            superseded: static () => (null, null),
+            terminal: static () => (null, null),
             invalid: static invalid => throw new InvalidOperationException("The kernel refused the transition: " + invalid.Reason),
-            carrierRefused: static _ => null);
+            carrierRefused: static refusal => (null, refusal));
         if (committed is null)
         {
-            return new KernelAppliedTransitionOutcome(false, null, null, null, result.Code == WorkflowKernel.WaitInputCode.Busy);
+            return new KernelAppliedTransitionOutcome(
+                false,
+                null,
+                null,
+                null,
+                result.Code == WorkflowKernel.WaitInputCode.Busy,
+                PendingOverloaded: carrierRefusal == WorkflowKernel.CarrierRefusal.PendingOverloaded);
         }
 
         List<KernelPoolNotification>? parentWake = node is null && IsCascadingChildOrForkArmScope(run.Scope)
@@ -238,27 +252,22 @@ internal static partial class EmbeddedWorkflowKernelStore
         return new KernelAppliedTransitionOutcome(true, current.NextIntent, targetPool, due, node is not null && due is null, parentWake);
     }
 
-    /// <summary>
-    /// Commits the continuation of an overdue queued start that the sweeper planned. The composition and the terminal
-    /// message are planned before the call, and the transition commits as one kernel call, which replaces the queue row of
-    /// the run. A run that moved since the sweeper read it commits nothing. With <paramref name="lapsedCarrier"/>, the
-    /// continuation is that of a carried step whose admission window passed, and the same call frees its pending row.
-    /// </summary>
-    internal static async Task<KernelAppliedTransitionOutcome> CommitOverdueKernelContinuationAsync(
-        NpgsqlDataSource dataSource,
-        string serviceSchema,
+    internal sealed record PlannedContinuation(
+        DurableCoordinator.EmbeddedKernelTransition Transition,
+        IReadOnlyList<WorkflowKernel.KernelSideRecord> Sides,
+        KernelCompositionPlan? Composition,
+        IReadOnlyList<IOutboxFlushHandle> Wakes);
+
+    /// <summary>Run the workflow functions before opening the transaction that checks and commits the step.</summary>
+    internal static PlannedContinuation PlanContinuation(
         string pool,
-        string tenant,
-        WorkflowKernel.Run run,
         int expectedRevision,
         string? runOriginJson,
         DurableCoordinator.EmbeddedKernelTransition transition,
         WorkflowActivationCatalog activations,
         DurableDispatchRoutes? routes,
         WorkflowTransactions? transactions,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken,
-        WorkflowKernel.InvocationId? lapsedCarrier = null)
+        DateTimeOffset nowUtc)
     {
         KernelCompositionPlan? composition = null;
         if (transition.Failure is null && EntersComposition(transition))
@@ -304,25 +313,6 @@ internal static partial class EmbeddedWorkflowKernelStore
             commitSides.Add(WorkflowKernel.KernelSideRecord.DecisionFailed(decisionFailure));
         }
 
-        var applied = await CommitKernelTransitionAsync(
-            ControlKernelFor(dataSource, serviceSchema, pool),
-            pool,
-            tenant,
-            run,
-            expectedRevision,
-            claim: null,
-            transition,
-            commitSides,
-            callerTransaction: null,
-            cancellationToken,
-            plannedComposition: composition,
-            lapsedCarrier: lapsedCarrier,
-            carriers: transactions?.EmbeddedKernel);
-        if (!applied.Applied)
-        {
-            return applied;
-        }
-
         var wakes = new List<IOutboxFlushHandle>();
         if (composition is KernelCompositionPlan.Start { } started)
         {
@@ -338,8 +328,53 @@ internal static partial class EmbeddedWorkflowKernelStore
             wakes.Add(emitted.Wake);
         }
 
+        return new(transition, commitSides, composition, wakes);
+    }
+
+    /// <summary>
+    /// Commits the continuation of an overdue queued start that the sweeper planned. The composition and the terminal
+    /// message are planned before the call, and the transition commits as one kernel call, which replaces the queue row of
+    /// the run. A run that moved since the sweeper read it commits nothing. With <paramref name="lapsedCarrier"/>, the
+    /// continuation is that of a carried step whose admission window passed, and the same call frees its pending row.
+    /// </summary>
+    internal static async Task<KernelAppliedTransitionOutcome> CommitOverdueKernelContinuationAsync(
+        NpgsqlDataSource dataSource,
+        string serviceSchema,
+        string pool,
+        string tenant,
+        WorkflowKernel.Run run,
+        int expectedRevision,
+        string? runOriginJson,
+        DurableCoordinator.EmbeddedKernelTransition transition,
+        WorkflowActivationCatalog activations,
+        DurableDispatchRoutes? routes,
+        WorkflowTransactions? transactions,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken,
+        WorkflowKernel.InvocationId? lapsedCarrier = null)
+    {
+        var plan = PlanContinuation(pool, expectedRevision, runOriginJson, transition, activations, routes, transactions, nowUtc);
+        var applied = await CommitKernelTransitionAsync(
+            ControlKernelFor(dataSource, serviceSchema, pool),
+            pool,
+            tenant,
+            run,
+            expectedRevision,
+            claim: null,
+            plan.Transition,
+            plan.Sides,
+            callerTransaction: null,
+            cancellationToken,
+            plannedComposition: plan.Composition,
+            lapsedCarrier: lapsedCarrier,
+            carriers: transactions?.EmbeddedKernel);
+        if (!applied.Applied)
+        {
+            return applied;
+        }
+
         await FlushRelayWakesAsync(
-            wakes, transactions is null ? null : error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
+            plan.Wakes, transactions is null ? null : error => transactions.ReportOutboxFlushFailure(ExecutionTransaction.Outcome, Guid.Empty, error));
         return applied;
     }
 

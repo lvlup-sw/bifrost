@@ -105,7 +105,9 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 
     internal RetryPolicy? StandaloneRetry { get; init; }
 
-    internal PoolWorkClass AllocationClass => WorkClass switch
+    internal PoolWorkClass AllocationClass => ToAllocationClass(WorkClass);
+
+    internal static PoolWorkClass ToAllocationClass(WorkflowWorkClass? workClass) => workClass switch
     {
         WorkflowWorkClass.Batch => PoolWorkClass.Batch,
         WorkflowWorkClass.Interactive => PoolWorkClass.Interactive,
@@ -463,10 +465,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if (route.Pending.RoutePerTenant is not null ||
-                route.Pending.ClassWatermarks is not null ||
-                route.Pending.TenantClassWatermarks is not null ||
-                (pending is not null && pending != route.Pending))
+            if (pending is not null && pending != route.Pending)
             {
                 return null;
             }
@@ -603,31 +602,6 @@ public sealed class DurableDispatchRoutes
         return HasCustomWorkerEffectReconcilerInScope(scope.ServiceProvider);
     }
 
-    internal static async ValueTask<bool> HasCompensableEffectSelectorAsync(IServiceProvider services)
-    {
-        await using var scope = services.CreateAsyncScope();
-        return HasCompensableEffectSelector(scope.ServiceProvider.GetService<IWorkerEffectPlan>());
-    }
-
-    internal static bool HasCompensableEffectSelector(IWorkerEffectPlan? effectPlan)
-    {
-        if (effectPlan is null)
-        {
-            return false;
-        }
-
-        var map = effectPlan.GetType().GetInterfaceMap(typeof(IWorkerEffectPlan));
-        for (int i = 0; i < map.InterfaceMethods.Length; i++)
-        {
-            if (string.Equals(map.InterfaceMethods[i].Name, nameof(IWorkerEffectPlan.SelectCompensableEffect), StringComparison.Ordinal))
-            {
-                return map.TargetMethods[i].DeclaringType != typeof(IWorkerEffectPlan);
-            }
-        }
-
-        return false;
-    }
-
     internal static bool HasCustomWorkerEffectReconcilerInScope(IServiceProvider scopedServices)
     {
         try
@@ -640,13 +614,9 @@ public sealed class DurableDispatchRoutes
         }
     }
 
-    internal static bool IsKernelTimedRetriesEnabled(IServiceProvider services)
-    {
-        var options = services.GetService<DurableWorkflowOptions>();
-        return options?.UseWorkflowKernel == true &&
-            services.GetService<Bifrost.Durable.Workflow.Recovery.RecoveryRuntimeSession>() is null &&
-            services.GetService<ITransactionObserver>() is null;
-    }
+    internal static bool IsKernelTimedRetriesEnabled(IServiceProvider services) =>
+        services.GetService<Bifrost.Durable.Workflow.Recovery.RecoveryRuntimeSession>() is null &&
+        services.GetService<ITransactionObserver>() is null;
 
     internal string[] DirectPoolsFor(
         IReadOnlySet<string> graphs,
@@ -768,7 +738,7 @@ public sealed class DurableDispatchRoutes
         return false;
     }
 
-    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null, WorkflowVisitDocument? replay = null,
+    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowVisitDocument? replay = null,
         WorkflowWorkClass? workClass = null)
     {
         var route = this.Find(intent.Run.GraphDigest, intent.Job)
@@ -833,7 +803,7 @@ public sealed class DurableDispatchRoutes
             throw new InvalidOperationException("A retained external operation requires its named resource quota.");
         }
 
-        return new(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm)
+        return new(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route)
         {
             FairnessKey = key,
             ExternalWork = choice,
@@ -1001,49 +971,15 @@ public sealed class DurableDispatchRoutes
     }
 
     /// <summary>
-    /// Tells whether the attempt supervisor can carry a step of a kernel run for a job that needs supervision (task 4.1
-    /// step (v-d)): an isolated worker, a launch spend, a dependency or its quota, external work, and an authored retry,
-    /// with no special binding that has no pinned form on the intent yet. A resumable handler, a standalone retry, an
-    /// operation binding (it always comes with a resumable handler), a fairness selector in a pool with no fairness key, a
-    /// custom effect reconciler and a job whose completion needs inference evidence stay on the document path. A batch
-    /// route (task 4.1 step (v-e)) is no refusal: a workflow never dispatches a batch job (BF121), so the route serves only
-    /// the groups of standalone submissions, which settle through <c>settle_batch_group_v1</c>. A submission binding is no
-    /// refusal either: a step of a workflow never selects a submission (see <see cref="HasSpecialBindings"/>).
+    /// The supervisor pins dependency, external work and fairness selectors on the carrier. The
+    /// result transaction can also bind a verified inference artifact or an applied effect.
+    /// Resumable handlers and stand-alone retries still require a visit of their own.
     /// </summary>
-    /// <param name="key">The graph and the job.</param>
-    /// <param name="route">The route of the job.</param>
-    /// <param name="activations">The activations of the host.</param>
-    /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
-    /// <returns>True when the supervisor can carry the step.</returns>
-    internal bool SupervisedKernelCarries(
-        (string Graph, VersionedKey Job) key,
-        DurableJobRoute route,
-        Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
-        bool customEffectReconciler,
-        bool hasCompensableEffectPlan = false)
-    {
-        if (customEffectReconciler || hasCompensableEffectPlan || route.HandlerReentryPolicy is not null ||
-            route.StandaloneRetry is { MaxAttempts: > 1 } || route.OperationBindings.Count > 0 ||
-            (this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) ||
-            (this.fairness.ContainsKey(key) && route.Limits.FairnessKey is null))
-        {
-            return false;
-        }
-
-        if (activations is not null)
-        {
-            foreach (var activation in activations.Activations)
-            {
-                if (string.Equals(activation.Manifest.GraphDigest, key.Graph, StringComparison.Ordinal) &&
-                    InferenceCompletion.RequiresEvidence(activation.Manifest, key.Job))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
+    internal bool SupervisedKernelCarries((string Graph, VersionedKey Job) key, DurableJobRoute route) =>
+        route.HandlerReentryPolicy is null && route.OperationBindings.Count == 0 &&
+        route.StandaloneRetry is not { MaxAttempts: > 1 } &&
+        !(this.SubmissionBindingsOnDocumentPath && this.submissions.ContainsKey(key)) &&
+        (!this.fairness.ContainsKey(key) || route.Limits.FairnessKey is not null);
 
     /// <summary>
     /// Gives the limits of a supervised pool whose every route the supervisor can carry for a kernel run (task 4.1 step
@@ -1053,15 +989,8 @@ public sealed class DurableDispatchRoutes
     /// rules and settle under the carrier protocol (<c>settle_batch_group_v1</c>), so its other bindings refuse nothing.
     /// </summary>
     /// <param name="physicalPool">The pool.</param>
-    /// <param name="activations">The activations of the host.</param>
-    /// <param name="customEffectReconciler">True when the host has a custom effect reconciler.</param>
-    /// <param name="hasCompensableEffectPlan">True when the host effect plan selects compensable effects.</param>
     /// <returns>The pending limits and the dispatch policy of the pool, or null.</returns>
-    internal (WorkflowPendingLimits Pending, AllocationLimits Limits)? SupervisedKernelPoolLimits(
-        string physicalPool,
-        Bifrost.Execution.Continuation.WorkflowActivationCatalog? activations,
-        bool customEffectReconciler,
-        bool hasCompensableEffectPlan = false)
+    internal (WorkflowPendingLimits Pending, AllocationLimits Limits)? SupervisedKernelPoolLimits(string physicalPool)
     {
         if (this.GetUniformPendingLimits(physicalPool) is not { } pending)
         {
@@ -1076,7 +1005,7 @@ public sealed class DurableDispatchRoutes
                 continue;
             }
 
-            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route, activations, customEffectReconciler, hasCompensableEffectPlan)) ||
+            if ((route.Batch is null && !this.SupervisedKernelCarries(key, route)) ||
                 (limits is { } seen && seen != route.Limits))
             {
                 return null;

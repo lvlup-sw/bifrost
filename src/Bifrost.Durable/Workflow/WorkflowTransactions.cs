@@ -38,8 +38,6 @@ public sealed partial class WorkflowTransactions
 
     internal DurableCompletionBatch? CompletionBatch => this.services.GetService<DurableCompletionBatch>();
 
-    internal DurableStartBatch? StartBatch => this.services.GetService<DurableStartBatch>();
-
     internal bool RecordHistoryEnabled => this.recordHistory;
 
     internal DurableEagerCoordinatorBridge? EagerBridge => this.services.GetService<DurableEagerCoordinatorBridge>();
@@ -288,10 +286,7 @@ public sealed partial class WorkflowTransactions
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
         HashSet<string>? stagedQueuedCarrierWakes;
-        List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
-        List<CarrierRelease>? stagedCarrierReleases;
         List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken))
@@ -348,19 +343,11 @@ public sealed partial class WorkflowTransactions
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
             stagedQueuedCarrierWakes = context.TakeStagedQueuedCarrierWakes();
-            stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
-            stagedActivations = context.TakeStagedActivations();
-            stagedCarrierReleases = context.TakeStagedCarrierReleases();
             stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
-        if (stagedCarrierReleases is { Count: > 0 } && this.StartBatch is { } startBatch)
-        {
-            startBatch.SubmitCarrierReleases(this, stagedCarrierReleases);
-        }
-
-        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles);
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedDirectStepClaims, stagedFlushHandles);
         if (stagedQueuedCarrierWakes is not null)
         {
             foreach (string pool in stagedQueuedCarrierWakes)
@@ -398,20 +385,10 @@ public sealed partial class WorkflowTransactions
     }
 
     private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, IDurableOutboxSession outbox,
-        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes,
+        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes,
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims,
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations = null,
         List<IOutboxFlushHandle>? stagedFlushHandles = null)
     {
-        if (stagedActivations is not null)
-        {
-            for (int i = 0; i < stagedActivations.Count; i++)
-            {
-                var (ds, schema, activationId) = stagedActivations[i];
-                WorkflowActivationStore.MarkConfirmed(ds, schema, activationId);
-            }
-        }
-
         try
         {
             await outbox.FlushOutgoingMessagesAsync();
@@ -467,11 +444,6 @@ public sealed partial class WorkflowTransactions
                     notifier.PulseLocal(pool);
                 }
             }
-        }
-
-        if (stagedOutcomeResumes is { Count: > 0 } && this.FastPathEnabled && this.EagerBridge is { } eagerBridge)
-        {
-            await eagerBridge.ResumeOutcomesAsync(stagedOutcomeResumes);
         }
     }
 

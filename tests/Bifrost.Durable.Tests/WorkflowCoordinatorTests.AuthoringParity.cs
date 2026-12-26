@@ -1,11 +1,20 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Agents.Workers;
+using Bifrost.AspNetCore;
+using Bifrost.Builders;
 using Bifrost.Contracts;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
@@ -13,6 +22,8 @@ using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
 
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Wolverine;
 
 namespace Bifrost.Durable.Tests;
 
@@ -119,6 +130,8 @@ public sealed class ParityInvoice : Workflow<ParityOrder>
     ];
 }
 
+public sealed record ProbeReviewAssessed(Guid EmissionId, WorkflowRunIdentity Run, OutcomeNotification? Outcome, int Result) : IWorkflowTerminalMessage;
+
 public sealed partial class WorkflowCoordinatorTests
 {
     private sealed class ParityBindings : IContinuationBindings, IDurableResultReader
@@ -129,8 +142,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args)
         {
-            Calls.Add(binding.Id);
-            return generated.Invoke(binding, args);
+            this.Calls.Add(binding.Id);
+            return this.generated.Invoke(binding, args);
         }
 
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
@@ -142,290 +155,397 @@ public sealed partial class WorkflowCoordinatorTests
             };
     }
 
-    private static Task<Fixture> StartParityAsync(ParityBindings bindings, string? schema = null,
-        string artifact = "original", WorkflowActivation? retained = null)
-    {
-        var pool = "billing-" + (schema ?? Guid.NewGuid().ToString("N"));
-        return Fixture.StartAsync(service: ParityBilling.CompiledService, physicalPool: pool,
-            providerSchema: schema, coordinatorArtifact: Digest(artifact), retained: retained,
-            customBindings: (binding, args, _) => bindings.Invoke(binding, args),
-            configureHost: options => options.Services.AddSingleton<IDurableResultReader>(bindings),
-            effects: true, operatorParity: true, remoteAccess: new FixturePoolSearchAccess { PhysicalPool = pool, Discovery = true });
-    }
-
     private static ParityOrder NewOrder() =>
         new(42, DateTimeOffset.UtcNow.AddMinutes(5), new(new ParityReview("pending")), "open");
 
-    private static async Task<DispatchIntent> StartOrderAsync(Fixture fixture, WorkflowRunIdentity run, ParityOrder initial) =>
-        (await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(initial, ParityJson.Default.ParityOrder),
-            Inputs(initial.Deadline)))!;
-
-    private static async Task<OutcomeNotification> ChargeAsync(Fixture fixture, DispatchIntent intent, ParityPayment? result,
-        bool review = false, string? invalidResultProbeSchema = null)
+    private static ProbeReviewAssessed Assess(int state, CompletionReceipt receipt)
     {
-        var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
-        var lease = (await fixture.ClaimAsync(intent.Run.Tenant, work))!;
-        if (result is not null)
-        {
-            var claim = new WorkflowEffectClaim(intent.Address, work, lease.LeaseId);
-            var request = new WorkflowEffectIntent(new(intent.InvocationId, "charge"), EffectDestination,
-                Digest(System.Text.Encoding.UTF8.GetString(intent.InputBytes.AsSpan())),
-                TimeSpan.FromMinutes(1));
-            var authorized = await fixture.Effects.AuthorizeExternalAsync(claim, request);
-            await Assert.That(authorized.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
-            var effect = authorized.Case!;
-            var recorded = await fixture.Effects.ObserveAsync(claim, effect.Id, effect.Revision, Applied(effect));
-            await Assert.That(recorded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
-            var repeated = await fixture.Effects.AuthorizeExternalAsync(claim, request);
-            await Assert.That(repeated.Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
-            await Assert.That(repeated.Case!.Id).IsEqualTo(effect.Id);
-        }
-
-        if (invalidResultProbeSchema is { } schema)
-        {
-            var before = (await fixture.ReadRunAsync(intent.Run))!;
-            var outboxSql = $"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes";
-            var outbox = (long)(await fixture.ExecuteEffectFixtureSqlAsync(outboxSql))!;
-            var effects = await fixture.Effects.ListVisitAsync(intent.Address);
-            await Assert.That(effects.Count).IsEqualTo(1);
-            using var corpus = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "payment-union.json")));
-            foreach (var invalid in corpus.RootElement.GetProperty("invalid").EnumerateArray())
-            {
-                await Assert.That(() => invalid.Deserialize(ParityJson.Default.ParityPayment)).Throws<JsonException>();
-                await Assert.ThrowsAsync<JsonException>(() => fixture.Writer.CompleteAsync(intent.Address, work, lease.LeaseId,
-                    new(AllocationOutcomeKind.Succeeded), new(intent.ResultSchema, invalid)));
-            }
-
-            var unchanged = (await fixture.ReadRunAsync(intent.Run))!;
-            await Assert.That(unchanged.Revision).IsEqualTo(before.Revision);
-            await Assert.That(JsonElement.DeepEquals(unchanged.State, before.State)).IsTrue();
-            await Assert.That(unchanged.TerminalOutcome).IsNull();
-            var after = await fixture.Effects.ListVisitAsync(intent.Address);
-            await Assert.That(after.Count).IsEqualTo(effects.Count);
-            await Assert.That(after.Single().Id).IsEqualTo(effects.Single().Id);
-            await Assert.That(after.Single().Revision).IsEqualTo(effects.Single().Revision);
-            await Assert.That((long)(await fixture.ExecuteEffectFixtureSqlAsync(outboxSql))!).IsEqualTo(outbox);
-        }
-
-        var outcome = await fixture.Writer.CompleteAsync(intent.Address, work, lease.LeaseId,
-            review ? new(AllocationOutcomeKind.ReviewRequired, Reason: "verify charge") :
-            result is null ? new(AllocationOutcomeKind.Failed, Reason: "unavailable") : new(AllocationOutcomeKind.Succeeded),
-            result is null ? null : new(intent.ResultSchema, JsonSerializer.SerializeToElement(result.Value, ParityJson.Default.ParityPayment)));
-        return new(intent.Address, work, outcome.Receipt!.Revision);
+        var run = TerminalEmissionProbe.Run(receipt);
+        var outcome = receipt.InvocationId is { } invocation && receipt.WorkId is { } work && receipt.OutcomeRevision is { } revision
+            ? new OutcomeNotification(new(run.Tenant, run.Scope, run.Generation, invocation), work, revision) : null;
+        return new(receipt.EmissionId, run, outcome, state);
     }
 
-    /// <summary>PostgreSQL also verifies the signal payload with the reducer before buffering.</summary>
-    [Test]
-    [Arguments("pay", "approved")]
-    [Arguments("pay", "declined")]
-    [Arguments("pay", "manual")]
-    [Arguments("pay", "failed")]
-    [Arguments("invoice", "paid")]
-    [Arguments("invoice", "overdue")]
-    public async Task AuthoringBusinessOutcomesMatchLocalRunner(string workflow, string expected)
+    private static int ForkZ(int seed) => seed + 10;
+
+    private static int ForkA(int seed) => seed + 20;
+
+    private static bool IsPositive(int value) => value > 0;
+
+    private static int ChildInput(int parent) => parent + 10;
+
+    private static int ChildCompletion(int parent, int child) => parent + child;
+
+    private static CompiledService CompileChildWorkflow(bool approval = false, TimeSpan? delay = null)
     {
-        var bindings = new ParityBindings();
-        await using var fixture = await StartParityAsync(bindings);
-        var run = fixture.NewRun() with { Workflow = new(workflow, 1) };
-        var initial = NewOrder();
-        ParityPayment? payment = expected switch
+        var definition = Service.Create("durable-child-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var job = definition.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
+        var child = definition.Workflow("child", 1, number);
+        if (approval)
         {
-            "declined" => new(new ParityDecline("insufficient funds")),
-            "manual" => new(new ParityReview("check-1")),
-            "failed" => null,
-            _ => new(new ParityAuthorization("auth-42")),
-        };
-        var graph = ParityBilling.CompiledService;
-        var job = new TypedJob<int, ParityPayment>(new VersionedKey("charge", 1), new(Schema), new("payment.decision.v1"));
-        var charges = new List<int>();
-        var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, "charge", async (context, input, token) =>
-        {
-            var decision = payment ?? throw new InvalidOperationException("unavailable");
-            ValueTask<ParityPayment> Charge(CancellationToken _)
-            {
-                charges.Add(input);
-                return ValueTask.FromResult(decision);
-            }
-
-            ValueTask<ParityPayment> MemoizedChargeAsync() =>
-                context.RunAsync("charge", ParityJson.Default.ParityPayment, Charge, cancellationToken: token);
-
-            await MemoizedChargeAsync();
-            return await MemoizedChargeAsync();
-        }).Build();
-        await using var dispatcher = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest,
-            new Dictionary<string, LocalPoolLimits> { ["billing"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 } });
-        var localBindings = new ParityBindings();
-        var runner = new LocalWorkflowRunner(graph, localBindings, dispatcher,
-            new LocalWorkflowJobs().Bind(job, ParityJson.Default.Int32, ParityJson.Default.ParityPayment));
-        var scope = new LocalWorkflowScope { Tenant = run.Tenant, Scope = run.Scope };
-        var intent = await StartOrderAsync(fixture, run, initial);
-        if (expected == "paid")
-        {
-            var signal = new WorkflowSignal { Name = "payment.captured", DeliveryKey = "capture-1", PayloadSchema = Schema };
-            await runner.DeliverSignalAsync(scope, signal, 50, ParityJson.Default.Int32);
-            await fixture.Coordinator.DeliverSignalAsync(intent.Run, signal, Json(50), "gateway");
-            var replay = await fixture.Coordinator.DeliverSignalAsync(intent.Run, signal, Json(50), "gateway");
-            await Assert.That(replay.Status).IsEqualTo(DurableSignalDeliveryStatus.Duplicate);
-        }
-
-        var local = await runner.RunAsync(run.Workflow, scope, initial, ParityJson.Default.ParityOrder);
-        await Assert.That(local.State.Status).IsEqualTo(expected);
-        await Assert.That(charges.Count).IsEqualTo(payment is null ? 0 : 1);
-        if (payment is not null)
-        {
-            await Assert.That(charges.Single()).IsEqualTo(JsonSerializer.Deserialize(intent.InputBytes.AsSpan(), ParityJson.Default.Int32));
-        }
-
-        var notice = await ChargeAsync(fixture, intent, payment);
-        var resumed = await fixture.Coordinator.ResumeAsync(notice);
-        await Assert.That(resumed.Disposition).IsEqualTo(ContinuationDisposition.Selected);
-        if (expected == "overdue")
-        {
-            var waiting = (await fixture.ReadRunAsync(run))!;
-            var cursor = waiting.CursorId!.Value;
-            var ticket = (await ReadSignalCursorAsync(fixture, cursor))!;
-            await StoreDocumentAsync(fixture, ticket with { Deadline = ticket.OpenedAt - TimeSpan.FromMinutes(1) });
-            var expired = await fixture.Coordinator.ExpireSignalAsync(new DurableSignalTimeout(waiting.Run, cursor, ticket.WakeToken!.Value));
-            await Assert.That(expired.Receipt!.Outcome).IsEqualTo(DurableSignalOutcome.TimedOut);
-        }
-
-        var terminal = (await fixture.ReadRunAsync(run))!;
-        await Assert.That(terminal.State.Deserialize(ParityJson.Default.ParityOrder)).IsEqualTo(local.State);
-        await Assert.That(terminal.TerminalOutcome).IsEqualTo(local.Outcome);
-        var expectedCalls = localBindings.Calls.ToList();
-        if (expected == "paid")
-        {
-            expectedCalls.Insert(2, expectedCalls.Last());
-        }
-
-        await Assert.That(bindings.Calls.SequenceEqual(expectedCalls)).IsTrue();
-        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
-    }
-
-    // These are operator decisions, so replay the same recorded facts through the public
-    // in-memory continuation planner without manufacturing a local handler exception.
-    [Test]
-    [Arguments(EdgeKind.ReviewRequired)]
-    [Arguments(EdgeKind.Cancelled)]
-    [Arguments(EdgeKind.Superseded)]
-    public async Task AuthoringOperatorDecisionsMatchLocalPlanner(EdgeKind kind)
-    {
-        await using var fixture = await StartParityAsync(new());
-        var run = fixture.NewRun() with { Workflow = new("pay", 1) };
-        var initial = NewOrder();
-        var intent = await StartOrderAsync(fixture, run, initial);
-        OutcomeNotification notice;
-        if (kind == EdgeKind.ReviewRequired)
-        {
-            notice = await ChargeAsync(fixture, intent, null, review: true);
+            child.Approval("approve-child", "review.accept", "done", "done").End("done");
         }
         else
         {
-            var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
-            if (kind == EdgeKind.Cancelled)
-            {
-                var actor = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
-                await fixture.WorkStop!.RequestStopAsync(actor, new("parity", "charge", 1), work, Guid.NewGuid(), "withdraw");
-            }
-            else
-            {
-                var replacement = await StartOrderAsync(fixture, run with { Generation = 2 }, initial with { Id = 43 });
-                await Assert.That(replacement.InvocationId).IsNotEqualTo(intent.InvocationId);
-            }
-
-            notice = new(intent.Address, work, 1);
+            child.Dispatch("child-work", job, dispatch => dispatch.Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline).OnSuccess("durable.reduce", Reduce));
         }
 
-        var graph = ParityBilling.CompiledService;
-        var planner = new ContinuationPlanner(graph.Transitions.Single(table => table.Key == run.Workflow),
-            graph.Coordinator, new ParityBindings());
-        var state = JsonSerializer.SerializeToElement(initial, ParityJson.Default.ParityOrder);
-        var localIntent = planner.Prepare(run, "charge", intent.CursorId, state);
-        var localNotice = notice with { Address = localIntent.Address };
-        var planned = planner.Plan(localNotice, new(1, kind == EdgeKind.Superseded ? 2 : 1,
-            new(localIntent, DispatchPhase.AwaitingOutcome, notice.WorkId), state, notice.Revision, new(localNotice, kind)));
-        var actual = await fixture.Coordinator.ResumeAsync(notice);
-        await Assert.That(actual.Disposition).IsEqualTo(planned.Disposition);
-        using var documents = fixture.Documents.QuerySession();
-        var persisted = (await documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run)))!;
-        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(kind == EdgeKind.Superseded ? 2L : 1L);
-        if (kind == EdgeKind.Superseded)
+        var parent = definition.Workflow("flow", 1, number);
+        if (delay is { } duration)
         {
-            await Assert.That(planned.Disposition).IsEqualTo(ContinuationDisposition.Superseded);
-            await Assert.That(actual.Mutation).IsNull();
-            await Assert.That(persisted.State.Deserialize(ParityJson.Default.ParityOrder)).IsEqualTo(initial);
-            await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.Superseded);
-            return;
+            parent.Sleep("defer-child", duration, "call-child");
         }
 
-        await Assert.That(actual.Mutation!.After.Phase).IsEqualTo(planned.Mutation!.After.Phase);
-        await Assert.That(JsonElement.DeepEquals(planned.Mutation.State, persisted.State)).IsTrue();
-        if (kind == EdgeKind.Cancelled)
-        {
-            await Assert.That(persisted.TerminalOutcome).IsEqualTo(EdgeKind.Cancelled);
-            await Assert.That(persisted.State.Deserialize(ParityJson.Default.ParityOrder)!.Status).IsEqualTo("cancelled");
-            return;
-        }
-
-        await Assert.That(actual.Mutation.After.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
-        await Assert.That(persisted.TerminalOutcome).IsNull();
-        var approved = await fixture.Writer.DecideAsync(intent.Address, notice.WorkId,
-            new(Guid.NewGuid(), notice.Revision, "operator", "verified", new(AllocationOutcomeKind.Succeeded)),
-            new(intent.ResultSchema, JsonSerializer.SerializeToElement(new ParityPayment(new ParityAuthorization("approved")),
-                ParityJson.Default.ParityPayment)));
-        await fixture.Coordinator.ResumeAsync(notice with { Revision = approved.Receipt!.Revision });
-        var terminal = (await fixture.ReadRunAsync(run))!;
-        await Assert.That(terminal.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(terminal.State.Deserialize(ParityJson.Default.ParityOrder)!.Status).IsEqualTo("approved");
-        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+        parent.Subworkflow("call-child", child, "durable.child.input", ChildInput,
+                "durable.child.completion", ChildCompletion, "after-child")
+            .Dispatch("after-child", job, dispatch => dispatch.Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline).OnSuccess("durable.reduce", Reduce));
+        var compilation = ServiceCompiler.Compile(definition.Build());
+        return compilation.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compilation.Diagnostics));
     }
 
-    [Test]
-    public async Task AuthoringRetainedPaymentResumesOnceAfterChangingCoordinatorArtifact()
+    private static CompiledService CompileThreeStepWorkflow()
     {
-        var schema = "p" + Guid.NewGuid().ToString("N");
-        var originalBindings = new ParityBindings();
-        var nextBindings = new ParityBindings();
-        var initial = NewOrder();
-        var payment = new ParityPayment(new ParityAuthorization("auth-42"));
-        WorkflowActivation retained;
-        WorkflowRunIdentity run;
-        OutcomeNotification notice;
+        var definition = Service.Create("durable-proof");
+        var number = new Schema<int>(Schema);
+        var pool = definition.Pool("logical");
+        var job = definition.Job("execute", 1, number, number).In(pool);
+        job.Handler("durable.execute");
+        definition.Workflow("flow", 1, number)
+            .Dispatch("first", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "second"))
+            .Dispatch("second", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "third"))
+            .Dispatch("third", job, dispatch => dispatch
+                .Request("durable.request", Project)
+                .Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "done"))
+            .End("done");
+
+        var compiler = ServiceCompiler.Compile(definition.Build());
+        return compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
+    }
+
+    private static CompiledService CompileConsecutiveSignalWorkflow()
+    {
+        var service = Service.Create("durable-sleep-signal");
+        var pool = service.Pool("logical");
+        var schema = new Schema<int>(Schema);
+        var prepareJob = service.Job("prepare-job", 1, schema, schema).In(pool).Handler("worker.prepare");
+        var settleJob = service.Job("settle-job", 1, schema, schema).In(pool).Handler("worker.settle");
+        service.Workflow("flow", 1, schema)
+            .Dispatch(
+                "prepare",
+                prepareJob,
+                d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta, "await-first"))
+            .Signal("await-first", "payment.captured", schema, "ss.on-signal", ApplySleepSignalDelta, signaled: "await-second")
+            .Signal("await-second", "payment.captured", schema, "ss.on-signal", ApplySleepSignalDelta, signaled: "settle")
+            .Dispatch(
+                "settle",
+                settleJob,
+                d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta));
+        return ServiceCompiler.Compile(service.Build()).Service!;
+    }
+
+    private static CompiledService CompileDurableSleepAndSignalWorkflow(bool includeSignal, string? timedOutTarget = null)
+    {
+        var service = Service.Create("durable-sleep-signal");
+        var pool = service.Pool("logical");
+        var schema = new Schema<int>(Schema);
+        var prepareJob = service.Job("prepare-job", 1, schema, schema).In(pool).Handler("worker.prepare");
+        var settleJob = service.Job("settle-job", 1, schema, schema).In(pool).Handler("worker.settle");
+
+        var wf = service.Workflow("flow", 1, schema);
+        if (includeSignal)
+        {
+            wf.Dispatch(
+                "prepare",
+                prepareJob,
+                d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta, "await-capture"))
+              .Signal(
+                "await-capture",
+                "payment.captured",
+                schema,
+                "ss.on-signal",
+                ApplySleepSignalDelta,
+                signaled: "settle",
+                timedOut: timedOutTarget,
+                onTimedOutBinding: "ss.on-timeout",
+                onTimedOut: NegateSleepSignalState,
+                policy: static p => p.Timeout(TimeSpan.FromMinutes(10)))
+              .Dispatch(
+                "settle",
+                settleJob,
+                d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta));
+            if (timedOutTarget is not null)
+            {
+                wf.End(timedOutTarget);
+            }
+        }
+        else
+        {
+            wf.Sleep("dynamic-sleep", "ss.duration", SelectSleepDuration, "settle")
+              .Dispatch(
+                "settle",
+                settleJob,
+                d => d
+                    .Request("ss.req", ProjectSleepSignalRequest)
+                    .Deadline("ss.dl", SelectSleepSignalDeadline)
+                    .OnSuccess("ss.add", ApplySleepSignalDelta));
+        }
+
+        return ServiceCompiler.Compile(service.Build()).Service!;
+    }
+
+    private static int ProjectSleepSignalRequest(int state) => state;
+
+    private static DateTimeOffset SelectSleepSignalDeadline(int state) => DateTimeOffset.UnixEpoch;
+
+    private static int ApplySleepSignalDelta(int state, int delta) => state + delta;
+
+    private static int NegateSleepSignalState(int state) => -state;
+
+    private static TimeSpan SelectSleepDuration(int state) => TimeSpan.FromMilliseconds(120);
+
+    private static JsonElement InvokeSleepAndSignalBindings(
+        BindingReference binding,
+        ImmutableArray<JsonElement> args,
+        WorkflowActivationContext context) =>
+        binding.Id switch
+        {
+            "ss.req" => args[0],
+            "ss.dl" => context.Facts,
+            "ss.add" => Json(args[0].GetInt32() + args[1].GetInt32()),
+            "ss.on-signal" => Json(args[0].GetInt32() + args[1].GetInt32()),
+            "ss.on-timeout" => Json(-args[0].GetInt32()),
+            "ss.duration" => JsonSerializer.SerializeToElement(TimeSpan.FromMilliseconds(120).ToString("c", CultureInfo.InvariantCulture)),
+            _ => throw new InvalidOperationException($"Unknown sleep/signal fixture binding '{binding.Id}'."),
+        };
+
+    private static async Task MarkSearchRunFailedAsync(Fixture fixture, WorkflowRunDocument document)
+    {
+        await fixture.ExecuteEffectFixtureSqlAsync(
+            """
+            UPDATE bifrost_server.workflow_run
+            SET status = 'Failed', current_node = NULL, updated_at = clock_timestamp()
+            WHERE service_schema = $1 AND tenant = $2 AND run_id = $3
+            """,
+            fixture.Documents.Options.DatabaseSchemaName,
+            document.Run.Tenant,
+            document.Id);
+    }
+
+    private static Task<WorkflowApprovalDocument?> ReadApprovalAsync(Fixture fixture, Guid id) =>
+        EmbeddedWorkflowKernelStore.TryFindKernelApprovalDocumentAsync(
+            fixture.Database,
+            fixture.Documents.Options.DatabaseSchemaName,
+            id,
+            CancellationToken.None);
+
+    private sealed record LeasedVisit(DispatchAddress Address, Guid WorkId, Guid LeaseId);
+
+    private static async Task<LeasedVisit> LeaseNewVisitAsync(Fixture fixture, int input, TimeSpan? duration = null)
+    {
+        var intent = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(input), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(intent.Address.Tenant, receipt.WorkId, duration))!;
+        return new(intent.Address, receipt.WorkId, lease.LeaseId);
+    }
+
+    private static async Task<OutcomeNotification> CompleteDispatchAsync(
+        Fixture fixture,
+        DispatchIntent intent,
+        bool succeeded,
+        int resultValue)
+    {
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(intent.Run.Tenant, receipt.WorkId))!;
+        var outcome = succeeded
+            ? new AllocationOutcome(AllocationOutcomeKind.Succeeded)
+            : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "simulated failure");
+        var payload = succeeded ? new DurableTypedResult(Schema, Json(resultValue)) : null;
+        var committed = await fixture.Writer.CompleteAsync(intent.Address, receipt.WorkId, lease.LeaseId, outcome, payload);
+        return new OutcomeNotification(intent.Address, receipt.WorkId, committed.Receipt!.Revision);
+    }
+
+    private static JsonElement InferencePins() => JsonSerializer.SerializeToElement(new
+    {
+        workerInference = new Dictionary<string, object>
+        {
+            ["execute@1"] = new { model = "model-v1", indexVersion = "index-v3", retrievalProfile = "notes-lexical-v1" },
+        },
+    });
+
+    private static AgentWorker<int, string, int> CreateInferenceWorker(
+        CompiledJobIdentity job, FixtureInferenceSource source, bool complete = true, string model = "model-v1") =>
+        new(AgentWorkerBinding.FromManifest(Compile().Worker, new(job.Job, job.Version)), new FixtureInferenceProvider(complete, model), new AgentLimits { EvidenceItems = 2, EvidenceBytes = 4096, ToolCalls = 0 },
+            (JsonTypeInfo<string>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string)),
+            (JsonTypeInfo<int>)JsonSerializerOptions.Default.GetTypeInfo(typeof(int)), [source]);
+
+    private sealed class FixtureInferenceAuthority : IDurableInferenceAuthority
+    {
+        public ValueTask<string?> FindAdmittedActorAsync(
+            WorkflowTransactionContext context, DispatchIntent intent, Guid workId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<string?>(intent.Run.Tenant == "tenant-test" ? "admitted" : null);
+    }
+
+    private sealed class FixtureInferenceProvider(bool complete, string model) : IAgentProvider<int, string, int>
+    {
+        public string ModelId => model;
+
+        public ValueTask<AgentInferenceResult<int>> InferAsync(AgentContext<int, string> context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<AgentInferenceResult<int>>(complete ? new AgentFinal<int>(context.Input) : new AgentIncomplete<int>("paused"));
+    }
+
+    private sealed class FixtureInferenceSource : IAgentEvidenceSource<int, string>
+    {
+        public string Index { get; set; } = "index-v3";
+
+        public string Revision { get; set; } = "immutable-v1";
+
+        public async IAsyncEnumerable<AgentEvidence<string>> ReadAsync(
+            AgentEvidenceRequest<int> request, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield return new("readable note", "notes/document", this.Revision, this.Index, "notes-lexical-v1");
+        }
+    }
+
+    private sealed class ParityAuthority : IRemoteWorkflowWorkStopAccess, IRemoteWorkflowActionAuditAccess, IWorkflowWorkRerunAccess,
+        IRemoteWorkflowWorkReviewAccess
+    {
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, RemoteJobReviewOutcome outcome,
+            string reason, CancellationToken ct) =>
+            this.AllowsAsync(principal, intent, decisionId, ct);
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun, CancellationToken ct) =>
+            this.AllowsAsync(principal, intent, rerun.DecisionId, ct);
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.TenantId == intent.Run.Tenant && principal.ActorId == "producer");
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, string reason, CancellationToken ct) =>
+            this.AllowsAsync(principal, intent, decisionId, ct);
+    }
+
+    private sealed class FixtureLegacyStatusAliases(JobKeyV1 job, string pool) : ILegacyWorkStatusAliasResolver
+    {
+        public bool Allowed { get; set; } = true;
+
+        public ValueTask<LegacyWorkStatusTarget?> ResolveAsync(JobHttpPrincipal principal, string alias, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<LegacyWorkStatusTarget?>(this.Allowed ? alias switch
+            {
+                "invoice-v2" => new(job, pool),
+                "incorrect-pool" => new(job, "unrelated-pool"),
+                "incorrect-job" => new(job with { Version = job.Version + 1 }, pool),
+                _ => null,
+            } : null);
+    }
+
+    private static void RequireTool()
+    {
+        if (!File.Exists(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_TOOL")))
+        {
+            Skip.Test("Provide the packaged bifrost-recovery binary.");
+        }
+    }
+
+    private static async Task<(int Exit, string Text)> ToolAsync(bool authorized, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_TOOL")!)
+        {
+            RedirectStandardOutput = true, UseShellExecute = false, StandardOutputEncoding = Encoding.UTF8,
+        };
+        foreach (var item in arguments)
+        {
+            start.ArgumentList.Add(item);
+        }
+
+        start.Environment["BIFROST_OPERATOR_TOKEN"] = authorized ? "diagnostic-test" : "reader";
+        using var process = Process.Start(start)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         try
         {
-            await using (var original = await StartParityAsync(originalBindings, schema))
-            {
-                using var scope = original.OpenEffectScope();
-                retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
-                run = original.NewRun() with { Workflow = new("pay", 1) };
-                var intent = await StartOrderAsync(original, run, initial);
-                notice = await ChargeAsync(original, intent, payment, invalidResultProbeSchema: schema);
-            }
-
-            var before = originalBindings.Calls.Count;
-            await using var upgraded = await StartParityAsync(nextBindings, schema, "replacement", retained);
-            using var upgradedScope = upgraded.OpenEffectScope();
-            var active = upgradedScope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
-            await Assert.That(active.Manifest.Identity).IsNotEqualTo(retained.Manifest.Identity);
-            var resumed = await upgraded.Coordinator.ResumeAsync(notice);
-            await Assert.That(resumed.Disposition).IsEqualTo(ContinuationDisposition.Selected);
-            var saved = (await upgraded.ReadRunAsync(run))!;
-            await Assert.That(saved.Run.ActivationId).IsEqualTo(retained.Manifest.Identity);
-            await Assert.That(saved.State.Deserialize(ParityJson.Default.ParityOrder))
-                .IsEqualTo(initial with { Decision = payment, Status = "approved" });
-            await Assert.That(originalBindings.Calls.Count).IsGreaterThan(before);
-            var after = originalBindings.Calls.Count;
-            var replay = await upgraded.Coordinator.ResumeAsync(notice);
-            await Assert.That(replay.Disposition).IsEqualTo(ContinuationDisposition.Ignored);
-            await Assert.That(originalBindings.Calls.Count).IsEqualTo(after);
-            await Assert.That(nextBindings.Calls.Count).IsEqualTo(0);
-            await Assert.That((await upgraded.ReadRunAsync(run))!.Revision).IsEqualTo(saved.Revision);
-            await Assert.That(await upgraded.CountIntentsAsync(run)).IsEqualTo(1L);
+            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            return (process.ExitCode, output);
         }
         finally
         {
-            await DropCarrierSchemasAsync(schema);
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
+            await process.WaitForExitAsync();
         }
+    }
+
+    private static string AuditPath(JobKeyV1 job, Guid work, Guid decision) =>
+        $"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{work:N}/actions/{decision:N}";
+
+    private sealed class FixtureAuditAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowActionAuditAccess
+    {
+        public bool VisitReadAllowed { get; set; } = true;
+
+        public Guid? DeniedDecision { get; set; }
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.ActorId == "producer" || (!submit && this.VisitReadAllowed && principal.ActorId == "different-actor"));
+
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(this.DeniedDecision != decisionId && principal.ActorId == "different-actor" && principal.TenantId == intent.Run.Tenant);
+    }
+
+    private sealed class FixtureRerunAccess : IExternalWorkRerunAccess
+    {
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.ActorId == "operator" && principal.TenantId == intent.Run.Tenant);
+    }
+
+    private sealed class FixtureRerunEffectPlan : IWorkerEffectPlan
+    {
+        public bool AllowEffectFree { get; set; } = true;
+
+        public IReadOnlyCollection<WorkflowEffectIntent>? Describe(IsolatedWorkerRequest request) => this.AllowEffectFree ? [] : null;
+    }
+
+    private sealed class FixtureWorkAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowSearchAccess
+    {
+        public string? AllowedScope { get; set; }
+
+        public Guid? HiddenInvocation { get; set; }
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.TenantId == intent.Run.Tenant && IsAllowedActor(principal.ActorId) &&
+                (submit || intent.InvocationId != this.HiddenInvocation));
+
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, JobKeyV1 job, string scope, long generation, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.TenantId == "tenant-test" && IsAllowedActor(principal.ActorId) &&
+                scope == this.AllowedScope && generation == 1 && job == new JobKeyV1("durable-proof", "execute", 1));
+
+        private static bool IsAllowedActor(string actor) => actor is "producer" or "different-actor";
     }
 }

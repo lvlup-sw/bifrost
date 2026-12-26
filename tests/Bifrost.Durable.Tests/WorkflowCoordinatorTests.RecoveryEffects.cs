@@ -9,20 +9,17 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
-    public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload(bool publication)
+    public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"effect-sends-{Guid.NewGuid():N}");
-        await using var fixture = await Fixture.StartAsync(effects: true, terminalFirst: publication, recovery: new(gate, epoch));
-        var anchor = publication ? await FinishPublicationSourceAsync(fixture, fixture.NewRun()) : null;
-        var claim = publication ? null : (await StartEffectVisitAsync(fixture)).Claim;
-        DispatchAddress address = anchor?.Outcome.Address ?? claim!.Address;
-        Guid workId = anchor?.Outcome.WorkId ?? claim!.WorkId;
+        await using var fixture = await Fixture.StartAsync(effects: true, recovery: new(gate, epoch));
+        var claim = (await StartEffectVisitAsync(fixture)).Claim;
+        DispatchAddress address = claim.Address;
+        Guid workId = claim.WorkId;
         var scope = new RecoveryScope(address.Tenant, address.Scope);
         var restore = await ReadControlClockAsync();
         var effect = NewEffect("protected-rewind") with { ReplayWindow = TimeSpan.FromMinutes(5) };
@@ -83,13 +80,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<RecoveryGateException>(() =>
             new RecoveryRuntimeSession(gate, replacement).EnterAsync(scope, RecoveryMutation.Claim, address.InvocationId).AsTask());
 
-        Task<WorkflowEffectResult> AuthorizeAsync() => anchor is null
-            ? fixture.Effects.AuthorizeExternalAsync(claim!, effect)
-            : fixture.Effects.AuthorizePublicationAsync(anchor, effect);
+        Task<WorkflowEffectResult> AuthorizeAsync() => fixture.Effects.AuthorizeExternalAsync(claim, effect);
 
-        Task<WorkflowEffectResult> ObserveAsync(WorkflowEffectCase current, WorkflowEffectObservation observation) => anchor is null
-            ? fixture.Effects.ObserveAsync(claim!, current.Id, current.Revision, observation)
-            : fixture.Effects.ObservePublicationAsync(anchor, current.Id, current.Revision, observation);
+        Task<WorkflowEffectResult> ObserveAsync(WorkflowEffectCase current, WorkflowEffectObservation observation) =>
+            fixture.Effects.ObserveAsync(claim, current.Id, current.Revision, observation);
 
         async Task<DateTimeOffset> ReadControlClockAsync()
         {

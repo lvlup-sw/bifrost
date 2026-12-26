@@ -46,6 +46,7 @@
               "bifrost_allocation.generation",
               "bifrost_allocation.intent",
               "bifrost_allocation.open_work",
+              "bifrost_allocation.outcome",
               "bifrost_allocation.pool_ordinary_cursor",
               "bifrost_allocation.workflow_pending",
               "bifrost_effects.review_case",
@@ -104,9 +105,11 @@
               "bifrost_server.workflow_run"
             ],
             "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelStore": [
+              "bifrost_allocation.dependency_transition",
               "bifrost_allocation.generation",
               "bifrost_allocation.open_work",
               "bifrost_allocation.pool",
+              "bifrost_allocation.supervisor_launch",
               "bifrost_allocation.workflow_pending",
               "bifrost_server.release_slot_v2",
               "bifrost_server.workflow_activation",

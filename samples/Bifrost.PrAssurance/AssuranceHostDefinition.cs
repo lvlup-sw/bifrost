@@ -18,7 +18,6 @@ internal static class AssuranceHostDefinition
     internal const string DocumentSchema = "assurance_docs";
 
     private static PostgresQueue Admissions { get; } = new(DurableWorkflowRegistration.AdmissionQueue);
-    private static PostgresQueue Outcomes { get; } = new(DurableWorkflowRegistration.OutcomeQueue);
     private static PostgresQueue Cases { get; } = new("assurance_case");
 
     internal static void RegisterCustomRecords(DurableRecordStore store)
@@ -36,15 +35,11 @@ internal static class AssuranceHostDefinition
         Publish =
         [
             new Publish<DurableAdmissionMessage>(Admissions) { DurableOutbox = true },
-            new Publish<DurableOutcomeMessage>(Outcomes) { DurableOutbox = true },
-            new Publish<DurableApprovalTimeout>(Outcomes) { DurableOutbox = true },
         ],
     };
 
-    internal static WolverineRole Coordinator { get; } = new()
+    private static WolverineRole Emissions { get; } = new()
     {
-        Listen = [new(Outcomes) { DurableInbox = true }, new(Cases) { DurableInbox = true }],
-        Handlers = [typeof(DurableOutcomeHandler), typeof(DurableApprovalTimeoutHandler), typeof(AssuranceCaseHandler)],
         TerminalMessages = new(Cases)
         {
             Contracts =
@@ -56,6 +51,12 @@ internal static class AssuranceHostDefinition
             ReaderDigest = AssuranceDefinition.ComponentDigest,
             Json = AssuranceJson.Options,
         },
+    };
+
+    internal static WolverineRole Coordinator { get; } = new()
+    {
+        Listen = [new(Cases) { DurableInbox = true }],
+        Handlers = [typeof(AssuranceCaseHandler)],
     };
 
     internal static WolverineRole Dispatcher { get; } = new()
@@ -71,6 +72,11 @@ internal static class AssuranceHostDefinition
             new DurableWorkflowSchemas { Documents = DocumentSchema, Messages = "assurance_messages", Queues = "assurance_queue" },
             RegisterCustomRecords);
         Shared.Apply(options);
+        if ((role & (AssuranceRole.Coordinator | AssuranceRole.Dispatcher)) != 0)
+        {
+            Emissions.Apply(options);
+        }
+
         if (role.HasFlag(AssuranceRole.Coordinator))
         {
             Coordinator.Apply(options);

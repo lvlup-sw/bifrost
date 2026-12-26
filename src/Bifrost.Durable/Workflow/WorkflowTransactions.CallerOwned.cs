@@ -68,9 +68,7 @@ public sealed partial class WorkflowTransactions
         IDurableOutboxSession outbox;
         List<AdmissionResult>? stagedAdmissions;
         HashSet<string>? stagedPoolWakes;
-        List<OutcomeNotification>? stagedOutcomeResumes;
         List<(string Pool, ClaimedStepVisit Claim)>? stagedDirectStepClaims;
-        List<(NpgsqlDataSource DataSource, string Schema, string ActivationId)>? stagedActivations;
         List<IOutboxFlushHandle>? stagedFlushHandles;
         await using (var session = this.documents.LightweightSession(transaction))
         {
@@ -99,14 +97,12 @@ public sealed partial class WorkflowTransactions
 
             stagedAdmissions = context.TakeStagedAdmissions();
             stagedPoolWakes = context.TakeStagedPoolWakes();
-            stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
             stagedDirectStepClaims = context.TakeStagedDirectStepClaims();
-            stagedActivations = context.TakeStagedActivations();
             stagedFlushHandles = TakePostCommitFlushHandles(context);
         }
 
         return (result, new CallerTransactionCommit(
-            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes, stagedDirectStepClaims, stagedActivations, stagedFlushHandles)));
+            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedDirectStepClaims, stagedFlushHandles)));
     }
 
     // Defense in depth: the contract is that a throw requires the caller to roll back. Returning to the savepoint keeps a

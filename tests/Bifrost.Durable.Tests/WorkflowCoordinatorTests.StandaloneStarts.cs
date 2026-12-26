@@ -202,7 +202,10 @@ public sealed partial class WorkflowCoordinatorTests
         var handle = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey, declared.Key.Name, declared.Key.Version, declared.StateSchema);
         var policy = new ProducerPolicy();
         string tenant = "flow-" + Guid.NewGuid().ToString("N");
-        await using var fixture = await Fixture.StartAsync(service: compiled, configureProducer: services =>
+        var pool = "supersede-" + Guid.NewGuid().ToString("N");
+        await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, workClass: WorkflowWorkClass.Batch,
+            pending: new WorkflowPendingLimits { Pool = 4, PerTenant = 4, ClassWatermarks = new() { Batch = 0.5 } },
+            configureProducer: services =>
         {
             services.AddSingleton<IDurableWorkflowStartPolicy>(policy);
             services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
@@ -217,63 +220,30 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(replay.Receipt).IsEqualTo(first.Receipt);
         await Assert.That(replay.Replayed).IsTrue();
         await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 23, "head-a")).Reason).IsEqualTo(JobStartFailure.Conflict);
-        var original = (await fixture.ReadVisitAsync(first.Receipt.FirstInvocation!.Value))!;
-        var receipt = (await fixture.Dispatcher.AdmitAsync(new(original.Visit.Intent.Address))).Receipt!;
-        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
+        var kernel = scope.ServiceProvider.GetRequiredService<EmbeddedWorkflowKernelService>();
+        await Assert.That(kernel.TryGetPoolKernel(pool, out var poolKernel)).IsTrue();
+        var intake = await poolKernel!.ClaimCarriedStepsAsync(pool, poolKernel.ConfiguredAllocationLimits,
+            poolKernel.CarrierPoolCeiling, TimeSpan.FromMinutes(1), 1, CancellationToken.None);
+        var lease = intake.Steps.Single().Claim;
+        var work = lease.Work.Value;
         var updated = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 29, "head-b");
         await Assert.That(updated.Receipt.Scope).IsEqualTo(first.Receipt.Scope);
         await Assert.That(updated.Receipt.Generation).IsEqualTo(2L);
-        await Assert.That((await fixture.ReadVisitAsync(original.Id))!.Visit.Phase).IsEqualTo(DispatchPhase.Superseded);
-        var stale = await fixture.Writer.CompleteAsync(original.Visit.Intent.Address, receipt.WorkId, lease.LeaseId,
-            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(31)));
-        await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
+        var superseded = (await fixture.FindOutcomeAsync(tenant, work, 1))!;
+        await Assert.That(superseded.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Superseded);
+        var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
+        await using (var connection = await fixture.Database.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var stale = await allocator.CompleteAsync(transaction, tenant, work, lease.Lease.Value,
+                new(AllocationOutcomeKind.Succeeded) { ResultReference = "result:1" });
+            await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
+            await transaction.CommitAsync();
+        }
+
         await Assert.That(((WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a")).Receipt).IsEqualTo(first.Receipt);
         policy.Allowed = false;
         await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 17, "head-a")).Reason).IsEqualTo(JobStartFailure.Forbidden);
-    }
-
-    [Test]
-    public async Task CompletedWorkflowReplaysAdmissionInANewScopeWithoutStartingAnotherVisit()
-    {
-        var compiled = Compile(terminalFirst: true);
-        var declared = compiled.Coordinator.Workflows.Single();
-        var handle = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey, declared.Key.Name, declared.Key.Version, declared.StateSchema);
-        var policy = new ProducerPolicy();
-        string tenant = "completed-" + Guid.NewGuid().ToString("N");
-        await using var fixture = await Fixture.StartAsync(service: compiled, configureProducer: services =>
-        {
-            services.AddSingleton<IDurableWorkflowStartPolicy>(policy);
-            services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = "author" });
-            services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
-        });
-        WorkflowStartResult.Accepted first;
-        await using (var scope = fixture.OpenEffectScope())
-        {
-            var client = scope.ServiceProvider.GetRequiredService<IWorkflowClient>();
-            first = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "delivery");
-        }
-
-        await Assert.That(first.Replayed).IsFalse();
-        var intent = (await fixture.ReadVisitAsync(first.Receipt.FirstInvocation!.Value))!.Visit.Intent;
-        await Assert.That((await fixture.ReadRunAsync(intent.Run))!.TerminalOutcome).IsNull();
-        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
-        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
-        var committed = await fixture.Writer.CompleteAsync(intent.Address, receipt.WorkId, lease.LeaseId,
-            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(31)));
-        await fixture.Coordinator.ResumeAsync(new(intent.Address, receipt.WorkId, committed.Receipt!.Revision));
-        var finished = (await fixture.ReadRunAsync(intent.Run))!;
-        await Assert.That(finished.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(finished.State.GetInt32()).IsEqualTo(31);
-
-        await using var fresh = fixture.OpenEffectScope();
-        var reconnected = fresh.ServiceProvider.GetRequiredService<IWorkflowClient>();
-        var replay = await reconnected.StartWorkflowAsync(handle, 17, "delivery");
-        await Assert.That(replay).IsEqualTo(first with { Replayed = true });
-        policy.Allowed = false;
-        var denied = await reconnected.StartWorkflowAsync(handle, 17, "delivery");
-        await Assert.That(denied).IsEqualTo(new WorkflowStartResult.Rejected(JobStartFailure.Forbidden));
-        await Assert.That(await fixture.CountIntentsAsync(intent.Run)).IsEqualTo(1L);
-        await Assert.That((await fixture.ReadRunAsync(intent.Run))!.Revision).IsEqualTo(finished.Revision);
     }
 
     private sealed class ProducerResponseLoss : ITransactionObserver

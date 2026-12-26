@@ -183,7 +183,7 @@ internal sealed class ImperativeRetryWorkflow : IWorkflow<KernelRetryOrder>
 /// Differential parity suite for issue #575 Stage 1A: zero-backoff bounded retry, <see cref="NonRetryableJobException"/>
 /// propagation, <see cref="IWorkerEffectPlan"/> reconciliation parity, crash-recovery attempt ceilings, caller-transaction
 /// direct-pool fallback, and non-terminal <c>EdgeKind.Failure</c> continuations across fluent <see cref="Workflow{TState}"/>
-/// and imperative <see cref="DurableBodyAttribute"/> workflows on <c>UseWorkflowKernel = false</c> vs. <c>true</c>.
+/// and imperative <see cref="DurableBodyAttribute"/> workflows on the workflow kernel.
 /// </summary>
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -202,24 +202,14 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docResult = await RunTransientRetryParityArmAsync(imperative, transientFailures, deadline, useWorkflowKernel: false, ct);
         var kernelResult = await RunTransientRetryParityArmAsync(imperative, transientFailures, deadline, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelResult.Completion).IsEqualTo(docResult.Completion);
-        await Assert.That(kernelResult.Snapshot).IsEqualTo(docResult.Snapshot);
         await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(docResult.TerminalOutcome);
         await Assert.That(kernelResult.Revision).IsEqualTo(3L);
-        await Assert.That(kernelResult.Revision).IsEqualTo(docResult.Revision);
         await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(["primary", "secondary"])).IsTrue();
-        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(docResult.DispatchedNodes)).IsTrue();
         await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(transientFailures + 1);
-        await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(docResult.PrimaryAttempts);
         await Assert.That(kernelResult.MemoSubstepExecutions).IsEqualTo(1);
-        await Assert.That(docResult.MemoSubstepExecutions).IsEqualTo(1);
         await Assert.That(kernelResult.LivePrimaryAttemptHistoryCount).IsEqualTo(transientFailures + 1);
-        await Assert.That(docResult.SettledPrimaryAttemptHistoryCountV1).IsEqualTo(transientFailures + 1);
-        await Assert.That(docResult.SettledPrimaryAttemptHistoryCountV2).IsEqualTo(transientFailures + 2);
         await Assert.That(kernelResult.SettledSecondaryAttemptHistoryCountV1).IsEqualTo(1);
         await Assert.That(kernelResult.SettledSecondaryAttemptHistoryCountV2).IsEqualTo(2);
         await Assert.That(kernelResult.MartenDocumentCount).IsEqualTo(0);
@@ -239,13 +229,6 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docResult = await RunExhaustionOrFinalFailureArmAsync(
-            imperative,
-            recoverOnFailure,
-            finalFailureMessage: null,
-            deadline,
-            useWorkflowKernel: false,
-            ct);
         var kernelResult = await RunExhaustionOrFinalFailureArmAsync(
             imperative,
             recoverOnFailure,
@@ -254,17 +237,9 @@ public sealed partial class WorkflowCoordinatorTests
             useWorkflowKernel: true,
             ct);
 
-        await Assert.That(kernelResult.Completion).IsEqualTo(docResult.Completion);
-        await Assert.That(kernelResult.Snapshot).IsEqualTo(docResult.Snapshot);
-        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(docResult.TerminalOutcome);
-        await Assert.That(kernelResult.Revision).IsEqualTo(docResult.Revision);
-        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(docResult.DispatchedNodes)).IsTrue();
         await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(3);
-        await Assert.That(docResult.PrimaryAttempts).IsEqualTo(3);
         await Assert.That(kernelResult.AttemptHistoryCountV1).IsEqualTo(3);
-        await Assert.That(docResult.AttemptHistoryCountV1).IsEqualTo(3);
         await Assert.That(kernelResult.PrimaryJobState).IsEqualTo(JobStateV1.Failed);
-        await Assert.That(docResult.PrimaryJobState).IsEqualTo(JobStateV1.Failed);
         await Assert.That(kernelResult.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelResult.AllocatorIntentCount).IsEqualTo(0L);
 
@@ -274,7 +249,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(kernelResult.Revision).IsEqualTo(3L);
             await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(["primary", "fallback"])).IsTrue();
             await Assert.That(kernelResult.FallbackAttempts).IsEqualTo(2);
-            await Assert.That(docResult.FallbackAttempts).IsEqualTo(2);
             await Assert.That(kernelResult.Snapshot.State.Status).IsEqualTo("recovered");
             await Assert.That(kernelResult.Snapshot.State.Value).IsEqualTo(81);
         }
@@ -303,13 +277,6 @@ public sealed partial class WorkflowCoordinatorTests
         string expectedBounded = SupervisorStore.BoundFinalReason(oversizedReason);
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docResult = await RunExhaustionOrFinalFailureArmAsync(
-            imperative,
-            recoverOnFailure,
-            finalFailureMessage: oversizedReason,
-            deadline,
-            useWorkflowKernel: false,
-            ct);
         var kernelResult = await RunExhaustionOrFinalFailureArmAsync(
             imperative,
             recoverOnFailure,
@@ -319,16 +286,9 @@ public sealed partial class WorkflowCoordinatorTests
             ct);
 
         await Assert.That(kernelResult.PrimaryAttempts).IsEqualTo(1);
-        await Assert.That(docResult.PrimaryAttempts).IsEqualTo(1);
         await Assert.That(kernelResult.AttemptHistoryCountV1).IsEqualTo(1);
-        await Assert.That(docResult.AttemptHistoryCountV1).IsEqualTo(1);
         await Assert.That(kernelResult.Snapshot.State.FailureReason).IsEqualTo(expectedBounded);
         await Assert.That(kernelResult.Snapshot.State.FailureReason!.Length).IsEqualTo(256);
-        await Assert.That(kernelResult.Completion).IsEqualTo(docResult.Completion);
-        await Assert.That(kernelResult.Snapshot).IsEqualTo(docResult.Snapshot);
-        await Assert.That(kernelResult.TerminalOutcome).IsEqualTo(docResult.TerminalOutcome);
-        await Assert.That(kernelResult.Revision).IsEqualTo(docResult.Revision);
-        await Assert.That(kernelResult.DispatchedNodes.SequenceEqual(docResult.DispatchedNodes)).IsTrue();
         await Assert.That(kernelResult.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelResult.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -349,18 +309,13 @@ public sealed partial class WorkflowCoordinatorTests
             : new KernelRetryDeclaredEffectPlan();
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        var docReview = await RunEffectPlanQuarantineArmAsync(imperative, plan, deadline, useWorkflowKernel: false, ct);
         var kernelReview = await RunEffectPlanQuarantineArmAsync(imperative, plan, deadline, useWorkflowKernel: true, ct);
 
         await Assert.That(kernelReview.Invocations).IsEqualTo(1);
-        await Assert.That(docReview.Invocations).IsEqualTo(1);
         await Assert.That(kernelReview.Snapshot.Completion).IsNull();
-        await Assert.That(docReview.Snapshot.Completion).IsNull();
-        await Assert.That(kernelReview.Snapshot).IsEqualTo(docReview.Snapshot);
         await Assert.That(kernelReview.Snapshot.State.Status).IsEqualTo("prepared");
         await Assert.That(kernelReview.Snapshot.State.Value).IsEqualTo(11);
         await Assert.That(kernelReview.JobState).IsEqualTo(JobStateV1.ReviewRequired);
-        await Assert.That(docReview.JobState).IsEqualTo(JobStateV1.ReviewRequired);
         await Assert.That(kernelReview.HistoryTailKind).IsEqualTo("WorkflowReviewRequired");
         await Assert.That(kernelReview.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelReview.AllocatorIntentCount).IsEqualTo(0L);
@@ -529,9 +484,8 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             var fallbackStore = fallbackHost.Services.GetRequiredService<DurableRecordStore>();
-            var docKey = WorkflowRunDocument.Key(txRunIdentity);
             await using var query = fallbackStore.QuerySession();
-            var settledTxDoc = (await query.LoadAsync<WorkflowRunDocument>(docKey, ct))!;
+            await Assert.That(await query.Query<WorkflowRunDocument>().CountAsync(ct)).IsEqualTo(0);
 
             await Assert.That(attemptCounts.Count).IsEqualTo(6);
             foreach (var visit in attemptCounts)
@@ -539,6 +493,14 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(visit.Value).IsEqualTo(visit.Key.Input < 50 ? 3 : 2);
             }
 
+            var settledKernelRow = (await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+                source,
+                tenant,
+                txRunIdentity.Workflow.Name,
+                txRunIdentity.Workflow.Version,
+                txRunIdentity.Scope,
+                ct))!;
+            var settledTxDoc = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(settledKernelRow);
             var txFinalState = settledTxDoc.State.Deserialize<KernelRetryOrder>(JsonSerializerOptions.Web)!;
             await Assert.That(settledTxDoc.TerminalOutcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(settledTxDoc.Revision).IsEqualTo(3);
@@ -546,7 +508,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             int fallbackLaunches = await SqlSupervisorAndBatchStore.CountAllLaunchesAsync(fallbackStore, ct);
             await Assert.That(fallbackLaunches).IsEqualTo(0)
-                .Because("caller-transaction fallback retries run in-place on DirectStepExecutionService while SupervisorPollingService remains dormant");
+                .Because("caller-transaction retries run in-place on the workflow kernel while SupervisorPollingService remains dormant");
 
             await using (var checkConn = await source.OpenConnectionAsync(ct))
             {
@@ -555,7 +517,7 @@ public sealed partial class WorkflowCoordinatorTests
                     checkConn);
                 txKernelCmd.Parameters.AddWithValue(tenant);
                 txKernelCmd.Parameters.AddWithValue(txRunIdentity.Scope);
-                await Assert.That((long)(await txKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(0L);
+                await Assert.That((long)(await txKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
             }
 
             await fallbackHost.StopAsync(ct);
@@ -819,8 +781,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel)
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 })
                     .Bind(KernelRetryCatalog.Jobs.ExecuteV1, handler);
             })
             .Build();
@@ -1364,57 +1325,34 @@ public sealed partial class WorkflowCoordinatorTests
         intentCmd.Parameters.AddWithValue(prefix);
         long intentRows = (long)(await intentCmd.ExecuteScalarAsync(ct))!;
 
-        if (useWorkflowKernel)
+        _ = useWorkflowKernel;
+        var kernelRow = (await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
+            source,
+            tenant,
+            receipt.Workflow,
+            receipt.Version,
+            receipt.Scope,
+            ct))!;
+        var snap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
+        await using var cpCmd = new NpgsqlCommand(
+            """
+            SELECT node_key
+            FROM bifrost_server.workflow_checkpoint
+            WHERE run_id = $1 AND node_key IS NOT NULL
+            ORDER BY revision ASC
+            """,
+            conn);
+        cpCmd.Parameters.AddWithValue(kernelRow.RunId);
+        var nodes = new List<string>();
+        await using (var reader = await cpCmd.ExecuteReaderAsync(ct))
         {
-            var kernelRow = (await EmbeddedWorkflowKernelStore.TryReadKernelRunAsync(
-                source,
-                tenant,
-                receipt.Workflow,
-                receipt.Version,
-                receipt.Scope,
-                ct))!;
-            var snap = EmbeddedWorkflowKernelStore.ToRunDocumentSnapshot(kernelRow);
-            await using var cpCmd = new NpgsqlCommand(
-                """
-                SELECT node_key
-                FROM bifrost_server.workflow_checkpoint
-                WHERE run_id = $1 AND node_key IS NOT NULL
-                ORDER BY revision ASC
-                """,
-                conn);
-            cpCmd.Parameters.AddWithValue(kernelRow.RunId);
-            var nodes = new List<string>();
-            await using (var reader = await cpCmd.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct))
             {
-                while (await reader.ReadAsync(ct))
-                {
-                    nodes.Add(reader.GetString(0));
-                }
+                nodes.Add(reader.GetString(0));
             }
+        }
 
-            return (snap.TerminalOutcome, snap.Revision, [.. nodes], martenDocs, intentRows);
-        }
-        else
-        {
-            var runIdentity = new WorkflowRunIdentity(
-                tenant,
-                receipt.Scope,
-                receipt.Generation,
-                new VersionedKey(receipt.Workflow, receipt.Version),
-                receipt.GraphDigest)
-            {
-                ActivationId = receipt.ActivationId,
-            };
-            await using var query = store.QuerySession();
-            var doc = (await query.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(runIdentity), ct))!;
-            var visits = await query.Query<WorkflowVisitDocument>()
-                .Where(v => v.Visit.Intent.Run.Scope == receipt.Scope)
-                .ToListAsync(ct);
-            string[] orderedVisitNodes = [.. visits
-                .OrderBy(v => v.Id)
-                .Select(v => v.Visit.Intent.Node)];
-            return (doc.TerminalOutcome, doc.Revision, orderedVisitNodes, martenDocs, intentRows);
-        }
+        return (snap.TerminalOutcome, snap.Revision, [.. nodes], martenDocs, intentRows);
     }
 
     private sealed class KernelRetryNullEffectPlan : IWorkerEffectPlan
@@ -1586,8 +1524,7 @@ public sealed partial class WorkflowCoordinatorTests
                             deployment,
                             routes,
                             NewSupervisorLimits(),
-                            new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = slotCount, ScanBatch = slotCount },
-                            configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel)
+                            new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = slotCount, ScanBatch = slotCount })
                         .Bind(KernelRetryCatalog.Jobs.ExecuteV1, (_, input, ctx, _) =>
                         {
                             if (failureRatePercent > 0 && failedOnceEffects.TryAdd(ctx.EffectId, 1))
@@ -1679,15 +1616,14 @@ public sealed partial class WorkflowCoordinatorTests
             long kernelRunRows = 0;
             long kernelCheckpointRows = 0;
             long allocatorIntentRows;
-            if (useWorkflowKernel)
+            await using (var countCmd = new NpgsqlCommand(
+                """
+                SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1),
+                       (SELECT count(*) FROM bifrost_server.workflow_checkpoint AS cp JOIN bifrost_server.workflow_run AS wr ON wr.run_id = cp.run_id WHERE wr.service_schema = $1),
+                       (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $2)
+                """,
+                observerConn))
             {
-                await using var countCmd = new NpgsqlCommand(
-                    """
-                    SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1),
-                           (SELECT count(*) FROM bifrost_server.workflow_checkpoint AS cp JOIN bifrost_server.workflow_run AS wr ON wr.run_id = cp.run_id WHERE wr.service_schema = $1),
-                           (SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $2)
-                    """,
-                    observerConn);
                 countCmd.Parameters.AddWithValue(schemas.Documents);
                 countCmd.Parameters.AddWithValue(prefix);
                 await using var r = await countCmd.ExecuteReaderAsync(ct);
@@ -1695,14 +1631,6 @@ public sealed partial class WorkflowCoordinatorTests
                 kernelRunRows = r.GetInt64(0);
                 kernelCheckpointRows = r.GetInt64(1);
                 allocatorIntentRows = r.GetInt64(2);
-            }
-            else
-            {
-                await using var countCmd = new NpgsqlCommand(
-                    "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
-                    observerConn);
-                countCmd.Parameters.AddWithValue(prefix);
-                allocatorIntentRows = (long)(await countCmd.ExecuteScalarAsync(ct))!;
             }
 
             await host.StopAsync(ct);
@@ -1720,11 +1648,11 @@ public sealed partial class WorkflowCoordinatorTests
                 (double)topLevelStatements / measuredRuns,
                 walBytes,
                 (double)walBytes / measuredRuns,
-                useWorkflowKernel ? 0 : martenRunDocs - warmupRuns,
-                useWorkflowKernel ? 0 : Math.Max(0, martenVisitDocs),
-                useWorkflowKernel ? kernelRunRows - warmupRuns : 0,
-                useWorkflowKernel ? kernelCheckpointRows - (warmupRuns * 3) : 0,
-                useWorkflowKernel ? allocatorIntentRows : allocatorIntentRows - warmupRuns,
+                Math.Max(0, martenRunDocs),
+                Math.Max(0, martenVisitDocs),
+                Math.Max(0, kernelRunRows - warmupRuns),
+                Math.Max(0, kernelCheckpointRows - (warmupRuns * 3)),
+                Math.Max(0, allocatorIntentRows),
                 totalRunsInDb);
         }
         finally
