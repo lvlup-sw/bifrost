@@ -124,9 +124,9 @@ public class RoslynSymbolKeyIntegrationTests
                 }),
         };
 
-        var graph = new OntologyGraphBuilder()
+        var graph = await new OntologyGraphBuilder()
             .AddSources(new IOntologySource[] { source })
-            .Build();
+            .BuildAsync();
 
         var landed = graph.ObjectTypes.FirstOrDefault(
             ot => ot.DomainName == "Trading" && ot.Name == "TradeOrder");

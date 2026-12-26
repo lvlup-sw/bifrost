@@ -223,7 +223,7 @@ public class OntologyGraphBuilderAONT041LinkTargetTests
         var graphBuilder = new OntologyGraphBuilder()
             .AddSources(new IOntologySource[] { source });
 
-        var exception = await Assert.That(() => graphBuilder.Build())
+        var exception = await Assert.That(async () => await graphBuilder.BuildAsync())
             .ThrowsException()
             .WithExceptionType(typeof(OntologyCompositionException));
 

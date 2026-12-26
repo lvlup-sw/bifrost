@@ -61,15 +61,22 @@ public sealed partial class WorkflowCoordinatorTests
         if (ambient)
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() => store.ExecuteInScopeAsync(tenant, id, WriteAsync));
+            CallerTransactionCommit rolledBack;
             using (var rollback = ProducerScope())
             {
-                await store.ExecuteInScopeAsync(tenant, id, WriteAsync);
+                (_, rolledBack) = await store.ExecuteInScopeAsync(tenant, id, WriteAsync);
             }
 
+            await rolledBack.AfterCommitAsync();
             await Assert.That(await ModuleCountAsync(fixture.Database)).IsEqualTo(0L);
-            using var commit = ProducerScope();
-            await store.ExecuteInScopeAsync(tenant, id, WriteAsync);
-            commit.Complete();
+            CallerTransactionCommit committed;
+            using (var commit = ProducerScope())
+            {
+                (_, committed) = await store.ExecuteInScopeAsync(tenant, id, WriteAsync);
+                commit.Complete();
+            }
+
+            await committed.AfterCommitAsync();
         }
         else
         {
@@ -119,15 +126,22 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNull();
         if (ambient)
         {
+            CallerTransactionCommit rolledBack;
             using (var rollback = ProducerScope())
             {
-                await store.ExecuteInScopeAsync(tenant, lease.WorkId, session => WriteAsync(session, lease.LeaseId));
+                (_, rolledBack) = await store.ExecuteInScopeAsync(tenant, lease.WorkId, session => WriteAsync(session, lease.LeaseId));
             }
 
+            await rolledBack.AfterCommitAsync();
             await Assert.That(await CountOutcomeNoticesAsync(fixture)).IsEqualTo(0L);
-            using var commit = ProducerScope();
-            await store.ExecuteInScopeAsync(tenant, lease.WorkId, session => WriteAsync(session, lease.LeaseId));
-            commit.Complete();
+            CallerTransactionCommit committed;
+            using (var commit = ProducerScope())
+            {
+                (_, committed) = await store.ExecuteInScopeAsync(tenant, lease.WorkId, session => WriteAsync(session, lease.LeaseId));
+                commit.Complete();
+            }
+
+            await committed.AfterCommitAsync();
         }
         else
         {

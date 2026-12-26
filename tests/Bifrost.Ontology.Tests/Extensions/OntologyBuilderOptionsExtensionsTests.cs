@@ -74,6 +74,26 @@ public class OntologyBuilderOptionsExtensionsTests
         await Assert.That(resolved.Any(s => s is SecondDiTestOntologySource)).IsTrue();
     }
 
+    [Test]
+    public async Task AddSource_ResolvingGraphBeforeInitializeOntologyAsync_ThrowsInvalidOperationException()
+    {
+        var services = new ServiceCollection();
+        services.AddOntology(opts =>
+        {
+            opts.AddSource<DiTestOntologySource>();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+
+        var exception = await Assert.That(() => provider.GetRequiredService<OntologyGraph>())
+            .Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).Contains("InitializeOntologyAsync");
+
+        var initialized = await provider.InitializeOntologyAsync();
+        var resolved = provider.GetRequiredService<OntologyGraph>();
+        await Assert.That(resolved).IsSameReferenceAs(initialized);
+    }
+
     /// <summary>
     /// Parameterless <see cref="IOntologySource"/> for DI activation. The
     /// production <c>TestOntologySource</c> fixture uses <c>required</c>

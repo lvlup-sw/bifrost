@@ -265,9 +265,16 @@ public sealed class ProducerSession
         }
     }
 
+    internal bool HasCommits => this.commits.Count > 0;
+
     internal async Task ConfirmAsync()
     {
         this.ConfirmEvents();
+        await this.ConfirmCommitsAsync();
+    }
+
+    internal async Task ConfirmCommitsAsync()
+    {
         foreach (var commit in this.commits)
         {
             await commit.AfterCommitAsync();

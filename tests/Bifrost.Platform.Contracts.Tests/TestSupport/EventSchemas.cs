@@ -25,6 +25,22 @@ internal static class EventSchemas
     /// <param name="modelName">The TypeSpec model/enum name (file name without extension).</param>
     public static async Task<JsonElement> LoadAsync(string modelName)
     {
+        var path = ResolveSchemaPath(modelName);
+        var json = await File.ReadAllTextAsync(path);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    private static JsonElement Load(string modelName)
+    {
+        var path = ResolveSchemaPath(modelName);
+        var json = File.ReadAllText(path);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    private static string ResolveSchemaPath(string modelName)
+    {
         var path = Path.Combine(SchemaDir, modelName + ".json");
         if (!File.Exists(path))
         {
@@ -32,9 +48,7 @@ internal static class EventSchemas
                 $"expected emitted schema at {path} (did `tsp compile` run and emit {modelName}?)", path);
         }
 
-        var json = await File.ReadAllTextAsync(path);
-        using var doc = JsonDocument.Parse(json);
-        return doc.RootElement.Clone();
+        return path;
     }
 
     /// <summary>Returns true if a schema document for the given model name was emitted.</summary>
@@ -70,7 +84,7 @@ internal static class EventSchemas
             var refName = Path.GetFileNameWithoutExtension(refEl.GetString());
             if (refName is not null)
             {
-                var refRoot = LoadAsync(refName).GetAwaiter().GetResult();
+                var refRoot = Load(refName);
                 if (refRoot.TryGetProperty("enum", out var refEnum) && refEnum.ValueKind == JsonValueKind.Array)
                 {
                     return ReadStrings(refEnum);

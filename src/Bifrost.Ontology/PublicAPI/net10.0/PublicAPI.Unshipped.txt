@@ -1,1 +1,3 @@
 #nullable enable
+Bifrost.Ontology.OntologyGraphBuilder.BuildAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.OntologyGraph!>!
+static Bifrost.Ontology.Configuration.OntologyServiceCollectionExtensions.InitializeOntologyAsync(this System.IServiceProvider! services, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.OntologyGraph!>!

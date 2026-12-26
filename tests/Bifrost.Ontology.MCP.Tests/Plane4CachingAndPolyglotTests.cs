@@ -142,7 +142,7 @@ public sealed class Plane4CachingAndPolyglotTests
         };
 
         var source = new InMemoryPolyglotSource([orderDescriptor, skuDescriptor, edgeDescriptor]);
-        var graph = new OntologyGraphBuilder().AddSources([source]).Build();
+        var graph = await new OntologyGraphBuilder().AddSources([source]).BuildAsync();
         var provider = new InMemoryObjectSetProvider(graph);
 
         var order = new Dictionary<string, object?> { ["Id"] = "ord-1" };
@@ -282,7 +282,7 @@ public sealed class Plane4CachingAndPolyglotTests
         };
 
         var source = new InMemoryPolyglotSource([orderDescriptor, skuDescriptor, edgeDescriptor]);
-        var graph = new OntologyGraphBuilder().AddSources([source]).Build();
+        var graph = await new OntologyGraphBuilder().AddSources([source]).BuildAsync();
         var provider = new InMemoryObjectSetProvider(graph);
 
         await provider.StoreAsync("AbsOrder", new Dictionary<string, object?> { ["Id"] = "ord-1" });

@@ -52,19 +52,17 @@ public static class OntologyServiceCollectionExtensions
 
         graphBuilder.AddWorkflowMetadata(options.WorkflowMetadata);
 
-        if (options.SourceFactories.Count > 0)
+        if (options.SourceFactories.Count == 0)
         {
-            var sources = new IOntologySource[options.SourceFactories.Count];
-            for (var i = 0; i < options.SourceFactories.Count; i++)
-            {
-                sources[i] = options.SourceFactories[i]();
-            }
-
-            graphBuilder.AddSources(sources);
+            var graph = graphBuilder.Build();
+            services.AddSingleton(graph);
         }
-
-        var graph = graphBuilder.Build();
-        services.AddSingleton(graph);
+        else
+        {
+            var factories = options.SourceFactories.ToArray();
+            services.AddSingleton(_ => new DeferredOntologyGraphHolder(graphBuilder, factories));
+            services.AddSingleton<OntologyGraph>(sp => sp.GetRequiredService<DeferredOntologyGraphHolder>().GetInitializedGraph());
+        }
 
         services.AddSingleton<IOntologyQuery>(sp =>
         {
@@ -102,6 +100,80 @@ public static class OntologyServiceCollectionExtensions
         }
 
         return services;
+    }
+
+    /// <summary>
+    /// Asynchronously drains any <see cref="IOntologySource"/> implementations registered via
+    /// <see cref="OntologyOptions.AddSource{T}"/> and freezes the singleton <see cref="OntologyGraph"/>.
+    /// </summary>
+    /// <param name="services">The built service provider.</param>
+    /// <param name="cancellationToken">Cancels the asynchronous source drain.</param>
+    /// <returns>The composed <see cref="OntologyGraph"/>.</returns>
+    public static Task<OntologyGraph> InitializeOntologyAsync(
+        this IServiceProvider services,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        if (services.GetService<DeferredOntologyGraphHolder>() is { } holder)
+        {
+            return holder.InitializeAsync(cancellationToken);
+        }
+
+        return Task.FromResult(services.GetRequiredService<OntologyGraph>());
+    }
+
+    private sealed class DeferredOntologyGraphHolder(
+        OntologyGraphBuilder templateBuilder,
+        Func<IOntologySource>[] sourceFactories) : IDisposable
+    {
+        private readonly SemaphoreSlim gate = new(1, 1);
+        private OntologyGraph? initializedGraph;
+        private bool sourcesAdded;
+
+        public OntologyGraph GetInitializedGraph() =>
+            Volatile.Read(ref this.initializedGraph)
+            ?? throw new InvalidOperationException(
+                "OntologyGraph has registered asynchronous IOntologySource instances that have not been drained yet. "
+                + "Call 'await serviceProvider.InitializeOntologyAsync(cancellationToken)' at startup before resolving OntologyGraph or IOntologyQuery.");
+
+        public async Task<OntologyGraph> InitializeAsync(CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref this.initializedGraph) is { } existing)
+            {
+                return existing;
+            }
+
+            await this.gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (this.initializedGraph is { } cached)
+                {
+                    return cached;
+                }
+
+                if (!this.sourcesAdded)
+                {
+                    var sources = new IOntologySource[sourceFactories.Length];
+                    for (var i = 0; i < sourceFactories.Length; i++)
+                    {
+                        sources[i] = sourceFactories[i]();
+                    }
+
+                    templateBuilder.AddSources(sources);
+                    this.sourcesAdded = true;
+                }
+
+                var built = await templateBuilder.BuildAsync(cancellationToken);
+                Volatile.Write(ref this.initializedGraph, built);
+                return built;
+            }
+            finally
+            {
+                this.gate.Release();
+            }
+        }
+
+        public void Dispose() => this.gate.Dispose();
     }
 
     // Preserve the original lifetime so callers that registered the
