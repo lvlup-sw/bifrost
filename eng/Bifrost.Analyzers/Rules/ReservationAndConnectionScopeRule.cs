@@ -127,7 +127,7 @@ internal static class ReservationAndConnectionScopeRule
     private static bool IsProperlyScopedOrTransferred(IOperation operation)
     {
         var current = operation.Parent;
-        while (current is IConversionOperation or IAwaitOperation)
+        while (current is IConversionOperation or IAwaitOperation or IConditionalOperation)
         {
             current = current.Parent;
         }
@@ -172,12 +172,14 @@ internal static class ReservationAndConnectionScopeRule
             return false;
         }
 
+        var innerReceiver = ExtractOpenReceiverSymbol(openCall, model);
         for (var node = openCall.Parent; node is not null; node = node.Parent)
         {
             if (node is UsingStatementSyntax usingStmt
                 && usingStmt.Declaration is { } decl
                 && IsConnectionType(model.GetTypeInfo(decl.Type).Type, symbols)
-                && !decl.Span.Contains(openCall.Span))
+                && !decl.Span.Contains(openCall.Span)
+                && MatchesOuterReceiver(decl, innerReceiver, model))
             {
                 return true;
             }
@@ -186,14 +188,15 @@ internal static class ReservationAndConnectionScopeRule
             {
                 foreach (var statement in block.Statements)
                 {
-                    if (statement.SpanStart >= openCall.SpanStart)
+                    if (statement.SpanStart >= openCall.SpanStart || statement.Span.Contains(openCall.Span))
                     {
                         break;
                     }
 
                     if (statement is LocalDeclarationStatementSyntax localDecl
                         && !localDecl.UsingKeyword.IsKind(SyntaxKind.None)
-                        && IsConnectionType(model.GetTypeInfo(localDecl.Declaration.Type).Type, symbols))
+                        && IsConnectionType(model.GetTypeInfo(localDecl.Declaration.Type).Type, symbols)
+                        && MatchesOuterReceiver(localDecl.Declaration, innerReceiver, model))
                     {
                         return true;
                     }
@@ -202,6 +205,41 @@ internal static class ReservationAndConnectionScopeRule
         }
 
         return false;
+    }
+
+    private static bool MatchesOuterReceiver(VariableDeclarationSyntax declaration, ISymbol? innerReceiver, SemanticModel model)
+    {
+        if (innerReceiver is null)
+        {
+            return true;
+        }
+
+        foreach (var variable in declaration.Variables)
+        {
+            var initExpr = variable.Initializer?.Value;
+            if (initExpr is AwaitExpressionSyntax awaited)
+            {
+                initExpr = awaited.Expression;
+            }
+
+            var outerReceiver = initExpr is not null ? ExtractOpenReceiverSymbol(initExpr, model) : null;
+            if (outerReceiver is null || SymbolEqualityComparer.Default.Equals(outerReceiver, innerReceiver))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static ISymbol? ExtractOpenReceiverSymbol(SyntaxNode expr, SemanticModel model)
+    {
+        if (expr is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access })
+        {
+            return model.GetSymbolInfo(access.Expression).Symbol;
+        }
+
+        return null;
     }
 
     private static bool IsConnectionType(ITypeSymbol? type, BfiSymbolCache symbols)

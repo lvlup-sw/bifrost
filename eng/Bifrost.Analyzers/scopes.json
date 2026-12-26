@@ -42,7 +42,43 @@
             "Bifrost.Durable.EntityFrameworkCore.ProducerSession",
             "Bifrost.Durable.Wolverine.WolverineDurableInboxTransaction",
             "Bifrost.Durable.RabbitMQ.DeliveryWorker",
-            "Bifrost.Durable.RabbitMQ.DeliveryReceiver"
+            "Bifrost.Durable.RabbitMQ.DeliveryReceiver",
+            "Bifrost.Durable.Allocation.PlannerPinnedCommand",
+            "Bifrost.Durable.Allocation.PostgresAllocator",
+            "Bifrost.Durable.Allocation.PostgresWakeNotifier",
+            "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
+            "Bifrost.Durable.Hosting.DurableHealthCheck",
+            "Bifrost.Durable.Hosting.PostgresScheduleHealthCheck",
+            "Bifrost.Durable.PostgresWorkerDemandSource",
+            "Bifrost.Durable.Selection.PostgresBeliefStore",
+            "Bifrost.Durable.Workflow.DurableCapacityWakes",
+            "Bifrost.Durable.Workflow.DurableDependencyHistory",
+            "Bifrost.Durable.Workflow.DurableDispatcher",
+            "Bifrost.Durable.Workflow.DurableRemoteJobAdmission",
+            "Bifrost.Durable.Workflow.DurableSchemaPreflight",
+            "Bifrost.Durable.Workflow.DurableStandaloneJobStore",
+            "Bifrost.Durable.Workflow.DurableTenantCounts",
+            "Bifrost.Durable.Workflow.DurableWorkflowRegistration",
+            "Bifrost.Durable.Workflow.Effects.DurablePeerMailbox",
+            "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal",
+            "Bifrost.Durable.Workflow.ExecutionDiagnostics",
+            "Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer",
+            "Bifrost.Durable.Workflow.PostgresDurableMessageTransport",
+            "Bifrost.Durable.Workflow.PostgresWorkflowInspectionSource",
+            "Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate",
+            "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryCatalog",
+            "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate",
+            "Bifrost.Durable.Workflow.Recovery.RecoveryPartition",
+            "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot",
+            "Bifrost.Durable.Workflow.Recovery.RestoredEffectCensus",
+            "Bifrost.Durable.Workflow.Recovery.RestoredMutationCensus",
+            "Bifrost.Durable.Workflow.Registry.WorkflowCatalogChangeListener",
+            "Bifrost.Durable.Workflow.RetainedBifrostJournal",
+            "Bifrost.Durable.Workflow.TaskLogJournal",
+            "Bifrost.Durable.Workflow.WorkflowBatchGroup",
+            "Bifrost.Durable.Workflow.WorkflowHistoryReader",
+            "Bifrost.Durable.Workflow.WorkflowHistoryRecorder",
+            "Bifrost.Durable.Workflow.WorkflowRunAccess"
           ],
           "tables": {
             "Bifrost.Durable.Workflow.Kernel.WorkflowKernel": [
@@ -263,6 +299,191 @@
               "bifrost_producer.inbox",
               "bifrost_producer.ordered_receipt",
               "bifrost_producer.receiver_checkpoint"
+            ],
+            "Bifrost.Durable.Allocation.PlannerPinnedCommand": [],
+            "Bifrost.Durable.Allocation.PostgresAllocator": [
+              "bifrost_allocation.admit_remote_v1",
+              "bifrost_allocation.allow_grant",
+              "bifrost_allocation.attempt_event",
+              "bifrost_allocation.complete_lease_batch_fast",
+              "bifrost_allocation.complete_relaxed_shard_batch",
+              "bifrost_allocation.complete_workflow_batch",
+              "bifrost_allocation.ensure_pool_shards",
+              "bifrost_allocation.find_unconfirmed_effect_permits",
+              "bifrost_allocation.finish_wake_fifo",
+              "bifrost_allocation.generation",
+              "bifrost_allocation.grant_relaxed_shard_batch",
+              "bifrost_allocation.grant_relaxed_shard_core",
+              "bifrost_allocation.grant_workflow_batch",
+              "bifrost_allocation.handoff_fast_fifo",
+              "bifrost_allocation.handoff_freed_slots_batch_fast",
+              "bifrost_allocation.handoff_relaxed_shard_batch",
+              "bifrost_allocation.handoff_workflow_batch",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.lock_wake_fifo",
+              "bifrost_allocation.locked_open_tenant_count",
+              "bifrost_allocation.locked_open_work_count",
+              "bifrost_allocation.open_work",
+              "bifrost_allocation.outcome",
+              "bifrost_allocation.pool",
+              "bifrost_allocation.pool_shard",
+              "bifrost_allocation.pool_shard_key",
+              "bifrost_allocation.pool_tenant_active",
+              "bifrost_allocation.read_attempt_journal",
+              "bifrost_allocation.read_work_outcomes",
+              "bifrost_allocation.shard_held_work",
+              "bifrost_allocation.sweep_idle_key_turns",
+              "bifrost_allocation.try_record_and_lease_direct_batch_fast",
+              "bifrost_allocation.workflow_key_turn",
+              "bifrost_allocation.workflow_pending",
+              "bifrost_diagnostics.receipt"
+            ],
+            "Bifrost.Durable.Allocation.PostgresWakeNotifier": [],
+            "Bifrost.Durable.Allocation.PostgresWorkDispatcher": [
+              "bifrost_allocation.allow_grant",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.operator_queue",
+              "bifrost_allocation.workflow_pending"
+            ],
+            "Bifrost.Durable.Hosting.DurableHealthCheck": [],
+            "Bifrost.Durable.Hosting.PostgresScheduleHealthCheck": [
+              "bifrost_schedule.occurrence",
+              "bifrost_schedule.schedule"
+            ],
+            "Bifrost.Durable.PostgresWorkerDemandSource": [
+              "bifrost_allocation.dependency_bucket",
+              "bifrost_allocation.generation",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.open_work",
+              "bifrost_allocation.pool_tenant_active",
+              "bifrost_allocation.shard_held_work",
+              "bifrost_allocation.supervisor_launch",
+              "bifrost_allocation.visit_record",
+              "bifrost_allocation.workflow_pending",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_slot"
+            ],
+            "Bifrost.Durable.Selection.PostgresBeliefStore": [
+              "bifrost_effects.agent_belief"
+            ],
+            "Bifrost.Durable.Workflow.DurableCapacityWakes": [
+              "bifrost_allocation.workflow_pending"
+            ],
+            "Bifrost.Durable.Workflow.DurableDependencyHistory": [
+              "bifrost_allocation.read_work_history"
+            ],
+            "Bifrost.Durable.Workflow.DurableDispatcher": [
+              "bifrost_allocation.generation",
+              "bifrost_allocation.intent",
+              "bifrost_allocation.workflow_pending"
+            ],
+            "Bifrost.Durable.Workflow.DurableRemoteJobAdmission": [],
+            "Bifrost.Durable.Workflow.DurableSchemaPreflight": [],
+            "Bifrost.Durable.Workflow.DurableStandaloneJobStore": [],
+            "Bifrost.Durable.Workflow.DurableTenantCounts": [
+              "bifrost_allocation.intent"
+            ],
+            "Bifrost.Durable.Workflow.DurableWorkflowRegistration": [],
+            "Bifrost.Durable.Workflow.Effects.DurablePeerMailbox": [
+              "bifrost_effects.provider_authority"
+            ],
+            "Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal": [
+              "bifrost_allocation.intent",
+              "bifrost_allocation.materialize_virtual_outcome",
+              "bifrost_allocation.outcome",
+              "bifrost_effects.attempt_step_memo",
+              "bifrost_effects.decision",
+              "bifrost_effects.event",
+              "bifrost_effects.outcome_effect",
+              "bifrost_effects.provider_authority",
+              "bifrost_effects.provider_budget",
+              "bifrost_effects.publication_anchor",
+              "bifrost_effects.review_case",
+              "bifrost_effects.shared_command",
+              "bifrost_effects.shared_result"
+            ],
+            "Bifrost.Durable.Workflow.ExecutionDiagnostics": [
+              "bifrost_diagnostics.receipt"
+            ],
+            "Bifrost.Durable.Workflow.PostgresAttemptStepMemoizer": [
+              "bifrost_effects.attempt_step_memo"
+            ],
+            "Bifrost.Durable.Workflow.PostgresDurableMessageTransport": [
+              "bifrost_allocation.handled_message",
+              "bifrost_allocation.internal_message"
+            ],
+            "Bifrost.Durable.Workflow.PostgresWorkflowInspectionSource": [
+              "bifrost_allocation.intent",
+              "bifrost_allocation.open_work",
+              "bifrost_allocation.pool",
+              "bifrost_allocation.pool_tenant_active",
+              "bifrost_allocation.shard_held_work",
+              "bifrost_allocation.workflow_pending",
+              "bifrost_server.workflow_queue",
+              "bifrost_server.workflow_run",
+              "bifrost_server.workflow_slot"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.ManagedRecoveryRuntimeGate": [
+              "bifrost_allocation.managed_epoch"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryCatalog": [
+              "bifrost_recovery.artifact_registration",
+              "bifrost_recovery.point"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.PostgresRecoveryRuntimeGate": [
+              "bifrost_allocation.ingress_receipt",
+              "bifrost_allocation.workload_receipt",
+              "bifrost_recovery_control.effect_send",
+              "bifrost_recovery_control.fence",
+              "bifrost_recovery_control.installation",
+              "bifrost_recovery_control.permit",
+              "bifrost_recovery_control.scope",
+              "bifrost_recovery_control.scope_observation"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.RecoveryPartition": [
+              "bifrost_partition.definition",
+              "bifrost_partition.owner",
+              "bifrost_partition.release",
+              "bifrost_partition.revision"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot": [
+              "bifrost_allocation.intent",
+              "bifrost_allocation.outcome",
+              "bifrost_allocation.read_work_outcomes",
+              "bifrost_allocation.supervisor_launch",
+              "bifrost_allocation.visit_record",
+              "bifrost_allocation.work_result",
+              "bifrost_server.portable_program",
+              "bifrost_server.portable_program_pointer",
+              "bifrost_server.workflow_activation",
+              "bifrost_server.workflow_emission_receipt",
+              "bifrost_server.workflow_run"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.RestoredEffectCensus": [
+              "bifrost_effects.review_case",
+              "bifrost_recovery_control.effect_send"
+            ],
+            "Bifrost.Durable.Workflow.Recovery.RestoredMutationCensus": [
+              "bifrost_allocation.ingress_receipt",
+              "bifrost_allocation.workload_receipt"
+            ],
+            "Bifrost.Durable.Workflow.Registry.WorkflowCatalogChangeListener": [],
+            "Bifrost.Durable.Workflow.RetainedBifrostJournal": [],
+            "Bifrost.Durable.Workflow.TaskLogJournal": [
+              "bifrost_diagnostics.run_budget",
+              "bifrost_diagnostics.segment",
+              "bifrost_diagnostics.task_log"
+            ],
+            "Bifrost.Durable.Workflow.WorkflowBatchGroup": [],
+            "Bifrost.Durable.Workflow.WorkflowHistoryReader": [
+              "bifrost_allocation.generation"
+            ],
+            "Bifrost.Durable.Workflow.WorkflowHistoryRecorder": [
+              "bifrost_allocation.generation"
+            ],
+            "Bifrost.Durable.Workflow.WorkflowRunAccess": [
+              "bifrost_allocation.generation"
             ]
           },
           "entryPoint": "the typed conditional command of the store that owns the row"
@@ -406,7 +627,24 @@
       "entryPoint": "CommittedMoveReceipt or AuthorizedEscrowCertificate post-commit witness"
     },
     "BFI006": {
-      "projects": []
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
+      "owners": [
+        "Bifrost.Durable.Allocation.PostgresWorkDispatcher",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel",
+        "Bifrost.Durable.Workflow.Kernel.WorkflowKernel`2",
+        "Bifrost.Durable.Workflow.EmbeddedWorkflowKernelService",
+        "Bifrost.Durable.Workflow.Kernel.DispatcherKernelWorkerPool"
+      ],
+      "symbols": [
+        "Bifrost.Durable.Allocation.PostgresWorkDispatcher.TryDispatchReservedDirectGrant"
+      ],
+      "receipts": [
+        "Bifrost.Durable.Workflow.SlotReservation"
+      ],
+      "entryPoint": "PostgresWorkDispatcher.TryDispatchReservedDirectGrant(ref SlotReservation, grant)"
     },
     "BFI008": {
       "projects": []
@@ -415,7 +653,15 @@
       "projects": []
     },
     "BFI011": {
-      "projects": []
+      "projects": [
+        "Bifrost.Durable",
+        "Bifrost.Server"
+      ],
+      "scopedResources": [
+        "Bifrost.Durable.Workflow.SlotReservation",
+        "Bifrost.Durable.Workflow.WorkflowConnectionScope"
+      ],
+      "entryPoint": "using var reservation = ... or pass WorkflowConnectionScope"
     },
     "BFI012": {
       "projects": [

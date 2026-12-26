@@ -33,8 +33,10 @@ public sealed class ScopeFileTests
                 BfiCatalog.Bfi003,
                 BfiCatalog.Bfi004,
                 BfiCatalog.Bfi005,
+                BfiCatalog.Bfi006,
                 BfiCatalog.Bfi007,
                 BfiCatalog.Bfi009,
+                BfiCatalog.Bfi011,
                 BfiCatalog.Bfi012,
                 BfiCatalog.Bfi015,
                 BfiCatalog.Bfi016,
@@ -267,13 +269,13 @@ public sealed class ScopeFileTests
         var sources = DurableSources();
         string probe = Path.Combine(RepoRoot.Path, "src", DurableProject, "Workflow", "Probe.cs");
         sources[probe] = "namespace Bifrost.Durable.Workflow; internal static class Probe { const string Sql = \"UPDATE bifrost_server.workflow_run SET revision = 2\"; }";
-        string inspection = sources.Keys.Single(file => file.EndsWith(Path.Combine("Workflow", "PostgresWorkflowInspectionSource.cs"), StringComparison.Ordinal));
-        sources[inspection] += "\n// INSERT INTO bifrost_allocation.intent (tenant) VALUES ('t')";
+        string intentProbe = Path.Combine(RepoRoot.Path, "src", DurableProject, "Workflow", "ProbeIntentWriter.cs");
+        sources[intentProbe] = "namespace Bifrost.Durable.Workflow; internal static class ProbeIntentWriter { const string Sql = \"INSERT INTO bifrost_allocation.intent (tenant) VALUES ('t')\"; }";
 
         var problems = KernelTableWriteProblems(sources);
 
         await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/Probe.cs writes bifrost_server.workflow_run and declares no owner");
-        await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/PostgresWorkflowInspectionSource.cs writes bifrost_allocation.intent and declares no owner");
+        await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/ProbeIntentWriter.cs writes bifrost_allocation.intent and declares no owner");
     }
 
     /// <summary>
@@ -702,14 +704,6 @@ public sealed class ScopeFileTests
     /// </summary>
     private static readonly string[] IntentWriterFiles =
     [
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.FusedWorkflow.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Outcomes.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Supervision.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkStop.cs",
-        "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.Drain.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
         "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Operations.cs",
     ];
@@ -799,7 +793,7 @@ public sealed class ScopeFileTests
 
     /// <summary>Gives the repo-relative paths of the files that declare an owner of BFI001 in its namespace.</summary>
     private static HashSet<string> OwnerFiles(IReadOnlyDictionary<string, string> sources) =>
-        WorkflowOwners.Concat(ServerOwners).SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
+        RepositoryTables().Keys.SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Lists each file of <c>Bifrost.Durable</c> that writes a kernel table and declares no owner. A write to

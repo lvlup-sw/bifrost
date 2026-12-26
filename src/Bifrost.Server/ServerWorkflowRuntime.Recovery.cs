@@ -235,50 +235,35 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        object? reservedRunToken = null;
-        int reserved = 0;
         int claimLimit = freeSlots < 0 ? 64 : Math.Min(64, freeSlots);
+        using var reservation = freeSlots > 0 ? lane.Dispatcher.ReserveDirectSlots(claimLimit) : default;
         if (freeSlots > 0)
         {
-            reserved = lane.Dispatcher.TryReserveDirectSlots(claimLimit, out reservedRunToken);
-            if (reserved <= 0)
+            if (reservation.IsEmpty)
             {
                 return;
             }
 
-            claimLimit = reserved;
+            claimLimit = reservation.Count;
         }
 
-        int used = 0;
-        try
+        var claimed = await lane.Kernel.ClaimQueuedLeasesAsync(
+            lane.PendingLimits,
+            lane.AllocationLimits,
+            claimLimit,
+            cancellationToken);
+        lane.Kernel.RecordQueuedStartsClaimed(claimed.Count);
+        foreach (var step in claimed)
         {
-            var claimed = await lane.Kernel.ClaimQueuedLeasesAsync(
-                lane.PendingLimits,
-                lane.AllocationLimits,
-                claimLimit,
-                cancellationToken);
-            lane.Kernel.RecordQueuedStartsClaimed(claimed.Count);
-            foreach (var step in claimed)
+            step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
+            if (!reservation.IsEmpty)
             {
-                step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
-                if (reservedRunToken is not null && used < reserved)
-                {
-                    used++;
-                    _ = lane.Dispatcher.TryDispatchReservedDirectGrant(reservedRunToken, step.Grant);
-                    continue;
-                }
+                _ = lane.Dispatcher.TryDispatchReservedDirectGrant(reservation, step.Grant);
+                continue;
+            }
 
-                Guid leaseId = step.Grant.Lease!.LeaseId;
-                this.StartRecoveredGrantTask(leaseId, step.Grant, leaseId, cancellationToken, lane);
-            }
-        }
-        finally
-        {
-            int unused = reserved - used;
-            if (unused > 0 && reservedRunToken is not null)
-            {
-                lane.Dispatcher.ReleaseReservedDirectSlots(reservedRunToken, unused);
-            }
+            Guid leaseId = step.Grant.Lease!.LeaseId;
+            this.StartRecoveredGrantTask(leaseId, step.Grant, leaseId, cancellationToken, lane);
         }
     }
 

@@ -83,7 +83,7 @@ public sealed record PostgresWorkDispatcherOptions
 /// handler returns after its lease time is refused: the lease is committed already expired, so lease recovery offers the
 /// work again.
 /// </remarks>
-public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
+public sealed partial class PostgresWorkDispatcher : IAsyncDisposable, Workflow.ISlotReservationOwner
 {
     private static readonly AllocationOutcome DefaultFailureOutcome = new(AllocationOutcomeKind.Failed, Reason: "UnhandledHandlerException");
     private readonly NpgsqlDataSource dataSource;
@@ -366,6 +366,28 @@ public sealed partial class PostgresWorkDispatcher : IAsyncDisposable
         }
 
         this.RecordCompletions(count);
+    }
+
+    void Workflow.ISlotReservationOwner.ReleaseReservedDirectSlots(object runToken, int count) =>
+        this.ReleaseReservedDirectSlots(runToken, count);
+
+    internal Workflow.SlotReservation ReserveDirectSlots(int requestedCount)
+    {
+        int granted = this.TryReserveDirectSlots(requestedCount, out var runToken);
+        return granted > 0 && runToken is not null
+            ? new Workflow.SlotReservation(this, runToken, granted)
+            : default;
+    }
+
+    internal bool TryDispatchReservedDirectGrant(Workflow.SlotReservation reservation, AllocatedWorkGrant grant)
+    {
+        if (reservation.IsEmpty)
+        {
+            return false;
+        }
+
+        object token = reservation.Transfer(1);
+        return this.TryDispatchReservedDirectGrant(token, grant);
     }
 
     internal bool TryReserveSingleDirectSlot([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? runToken) =>

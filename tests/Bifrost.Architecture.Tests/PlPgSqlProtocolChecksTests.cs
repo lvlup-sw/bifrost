@@ -445,6 +445,173 @@ public sealed partial class PlPgSqlProtocolChecksTests
         return problems;
     }
 
+    [Test]
+    public async Task PG003_LockWaitCasesTsvCoversEveryRegisteredLockWaitTestCase()
+    {
+        var problems = ValidateLockWaitCasesTsv(ReadLockWaitCaseLines());
+        await Assert.That(problems).IsEmpty().Because(string.Join("\n", problems));
+    }
+
+    [Test]
+    public async Task PG003_BrokenControl_DetectsMissingOrOrphanLockWaitCase()
+    {
+        var lines = ReadLockWaitCaseLines()
+            .Where(line => !line.Contains("kernel wait registration", StringComparison.Ordinal))
+            .Append("Bifrost.Nonexistent.Tests\torphan case")
+            .ToList();
+        var problems = ValidateLockWaitCasesTsv(lines);
+        await Assert.That(problems).Contains(p => p.Contains("kernel wait registration", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(p => p.Contains("Bifrost.Nonexistent.Tests", StringComparison.Ordinal));
+    }
+
+    [Test]
+    public async Task PG005_SqlCounterConservationOracleEnforcesExactCountAndCeilings()
+    {
+        var schemaText = string.Join(
+            "\n",
+            Directory.EnumerateFiles(RepoTree.RequireDirectory("src/Bifrost.Schema"), "*.cs", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal)
+                .Select(File.ReadAllText));
+
+        await Assert.That(schemaText).Contains("pool_tenant_active");
+        await Assert.That(schemaText).Contains("open_work");
+
+        var validSnapshot = new CounterConservationSnapshot(
+            PoolCeiling: 16,
+            PerTenantCeiling: 8,
+            RecordedPoolCount: 5,
+            ActualOpenWorkRows: 5,
+            RecordedTenantCount: 3,
+            ActualTenantOpenWorkRows: 3,
+            RecordedCarrierCount: 2,
+            ActualCarrierRows: 2);
+        await Assert.That(CheckCounterConservation(validSnapshot)).IsEmpty();
+
+        var drifted = validSnapshot with { RecordedPoolCount = 17, ActualTenantOpenWorkRows = 4 };
+        var problems = CheckCounterConservation(drifted);
+        await Assert.That(problems).Contains(p => p.Contains("pool_count", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(p => p.Contains("ceiling", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(p => p.Contains("tenant_count", StringComparison.Ordinal));
+    }
+
+    private static List<string> ReadLockWaitCaseLines()
+    {
+        var path = RepoTree.RequireFile("scripts/ci/lock-wait-cases.tsv");
+        return File.ReadAllLines(path)
+            .Select(line => line.Trim())
+            .Where(line => !string.IsNullOrEmpty(line) && !line.StartsWith('#'))
+            .ToList();
+    }
+
+    private static List<string> ValidateLockWaitCasesTsv(IReadOnlyList<string> lines)
+    {
+        var problems = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var caseNames = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var line in lines)
+        {
+            var parts = line.Split('\t');
+            if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0]) || string.IsNullOrWhiteSpace(parts[1]))
+            {
+                problems.Add($"PG003: malformed lock-wait-cases.tsv line '{line}'");
+                continue;
+            }
+
+            if (!seen.Add(line))
+            {
+                problems.Add($"PG003: duplicate lock-wait case '{line}'");
+            }
+
+            var testProjectDir = Path.Combine(RepoTree.Root, "tests", parts[0]);
+            if (!Directory.Exists(testProjectDir))
+            {
+                problems.Add($"PG003: lock-wait assembly '{parts[0]}' has no directory under tests/");
+            }
+
+            caseNames.Add(parts[1]);
+        }
+
+        string[] requiredFamilies =
+        [
+            "carrier rotate",
+            "carrier park",
+            "kernel rotate_carrier_v1, carried step",
+            "kernel park_carrier_v1, carried step",
+            "kernel wait registration",
+            "kernel wait input",
+            "kernel finish",
+            "kernel carrier finish",
+            "kernel hand-off",
+            "kernel carrier hand-off",
+            "kernel cross-pool hand-off",
+            "kernel carrier retry rotation",
+            "kernel carrier park",
+            "kernel carrier yield",
+            "kernel carrier release",
+            "kernel lease renewal",
+            "kernel migrate",
+            "kernel abandon",
+            "kernel carrier materialize",
+            "effect journal lease decision",
+            "kernel batch settle",
+            "server memo, kernel lease",
+            "server effect authorization, carrier lease",
+            "agent session commit",
+        ];
+
+        foreach (var family in requiredFamilies)
+        {
+            if (!caseNames.Any(name => name.StartsWith(family, StringComparison.Ordinal)))
+            {
+                problems.Add($"PG003: required lease-expiry family '{family}' is missing from scripts/ci/lock-wait-cases.tsv");
+            }
+        }
+
+        return problems;
+    }
+
+    private static List<string> CheckCounterConservation(CounterConservationSnapshot snapshot)
+    {
+        var problems = new List<string>();
+        if (snapshot.RecordedPoolCount != snapshot.ActualOpenWorkRows)
+        {
+            problems.Add($"PG005: pool_count ({snapshot.RecordedPoolCount}) != COUNT(*) open_work ({snapshot.ActualOpenWorkRows})");
+        }
+
+        if (snapshot.RecordedTenantCount != snapshot.ActualTenantOpenWorkRows)
+        {
+            problems.Add($"PG005: tenant_count ({snapshot.RecordedTenantCount}) != COUNT(*) tenant open_work ({snapshot.ActualTenantOpenWorkRows})");
+        }
+
+        if (snapshot.RecordedCarrierCount != snapshot.ActualCarrierRows)
+        {
+            problems.Add($"PG005: carrier_count ({snapshot.RecordedCarrierCount}) != COUNT(*) carriers ({snapshot.ActualCarrierRows})");
+        }
+
+        if (snapshot.RecordedPoolCount > snapshot.PoolCeiling || snapshot.RecordedPoolCount < 0)
+        {
+            problems.Add($"PG005: pool_count ({snapshot.RecordedPoolCount}) exceeds pool ceiling ({snapshot.PoolCeiling})");
+        }
+
+        if (snapshot.RecordedTenantCount > snapshot.PerTenantCeiling || snapshot.RecordedTenantCount < 0)
+        {
+            problems.Add($"PG005: tenant_count ({snapshot.RecordedTenantCount}) exceeds per-tenant ceiling ({snapshot.PerTenantCeiling})");
+        }
+
+        return problems;
+    }
+
+    private sealed record CounterConservationSnapshot(
+        int PoolCeiling,
+        int PerTenantCeiling,
+        int RecordedPoolCount,
+        int ActualOpenWorkRows,
+        int RecordedTenantCount,
+        int ActualTenantOpenWorkRows,
+        int RecordedCarrierCount,
+        int ActualCarrierRows);
+
     [GeneratedRegex(@"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex ForUpdateRegex();
 
