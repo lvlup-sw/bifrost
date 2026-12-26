@@ -35,6 +35,16 @@ public sealed partial class WorkflowCoordinatorTests
     private const string Pool = "durable-test-pool";
 
     [Test]
+    public async Task CoordinatorFixtureHostsTheRegisteredKernelOnce()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await using var scope = fixture.OpenEffectScope();
+        var provider = scope.ServiceProvider;
+        var hosted = provider.GetServices<IHostedService>().OfType<EmbeddedWorkflowKernelService>().Single();
+        await Assert.That(hosted).IsSameReferenceAs(provider.GetRequiredService<EmbeddedWorkflowKernelService>());
+    }
+
+    [Test]
     [Arguments("none", false)]
     [Arguments("jobs", false)]
     [Arguments("current", true)]
@@ -713,8 +723,6 @@ public sealed partial class WorkflowCoordinatorTests
                         }
 
                         options.Services.AddScoped<DurableCoordinator>();
-                        options.Services.AddSingleton<EmbeddedWorkflowKernelService>();
-                        options.Services.AddSingleton<IHostedService>(static provider => provider.GetRequiredService<EmbeddedWorkflowKernelService>());
                     }
 
                     options.Services.AddScoped<DurableDispatcher>();
