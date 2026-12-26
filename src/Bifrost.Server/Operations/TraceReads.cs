@@ -20,7 +20,7 @@ public sealed partial class OperationsStore
                     (run_id = nullif($2, '')::uuid OR scope = nullif($3, ''))
                 ORDER BY generation DESC, run_id LIMIT 1),
             tree AS (
-                SELECT id AS root_id, id AS run_id, tenant, workflow_name, workflow_version, scope, generation, ''::text AS path, ARRAY[id] AS seen FROM selected
+                SELECT id AS root_id, id AS run_id, tenant, workflow_name, workflow_version, scope, generation, ''::text COLLATE "C" AS path, ARRAY[id] AS seen FROM selected
                 UNION ALL
                 SELECT r.root_id, next_node.run_id, next_node.tenant, next_node.workflow_name, next_node.workflow_version,
                        next_node.scope, next_node.generation, next_node.path, next_node.seen
@@ -76,36 +76,34 @@ public sealed partial class OperationsStore
                 LEFT JOIN bifrost_allocation.supervisor_launch l ON l.service_schema = $4 AND l.work_id = v.work_id AND l.tenant = $1
             ),
             kernel_visits AS (
-                SELECT r.root_id,
-                       COALESCE(
-                           CASE WHEN wc.staged_dispatch->>'i' ~ '^[0-9a-fA-F-]{32,36}$' THEN (wc.staged_dispatch->>'i')::uuid END,
-                           CASE WHEN wc.effect_scope ~ '^[0-9a-f]{32}$' THEN wc.effect_scope::uuid END) AS invocation_id,
-                       wc.node_key,
-                       COALESCE(wc.staged_dispatch->>'job', wc.node_key) AS role_name,
+                SELECT r.root_id, dispatch.invocation_id, wc.node_key,
+                       COALESCE(l.payload#>>'{Request,Executable,Handler}', wc.staged_dispatch->>'job', wc.node_key) AS role_name,
                        nullif(rtrim(r.path, ' ›'), '') AS branch_path,
                        l.launch_id,
                        COALESCE(l.launch_number, ae.attempt, 1) AS attempt_num,
-                       COALESCE(l.payload->>'Failure' IS NOT NULL, false) AS failed,
-                       NULL::text AS handler_digest
+                       (l.payload->>'Failure' IS NOT NULL) AS failed,
+                       l.payload#>>'{Request,Executable,HandlerDigest}' AS handler_digest
                 FROM tree r
                 JOIN bifrost_server.workflow_checkpoint wc
                     ON wc.run_id = r.run_id AND wc.generation = r.generation AND wc.revision >= 1
                    AND wc.node_key IS NOT NULL
-                   AND (wc.effect_scope ~ '^[0-9a-f]{32}$' OR wc.staged_dispatch->>'i' ~ '^[0-9a-fA-F-]{32,36}$')
-                LEFT JOIN bifrost_server.workflow_attempt_event ae
-                    ON ae.run_id = wc.run_id AND ae.revision = wc.revision
-                LEFT JOIN bifrost_allocation.supervisor_launch l
-                    ON l.service_schema = $4 AND l.work_id = ae.work_id AND l.tenant = $1
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM recorded_visits rv
-                    WHERE rv.invocation_id = COALESCE(
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(
                         CASE WHEN wc.staged_dispatch->>'i' ~ '^[0-9a-fA-F-]{32,36}$' THEN (wc.staged_dispatch->>'i')::uuid END,
-                        CASE WHEN wc.effect_scope ~ '^[0-9a-f]{32}$' THEN wc.effect_scope::uuid END))
+                        CASE WHEN wc.effect_scope ~ '^[0-9a-f]{32}$' THEN wc.effect_scope::uuid END) AS invocation_id
+                ) AS dispatch
+                LEFT JOIN bifrost_allocation.supervisor_launch l
+                    ON l.service_schema = $4 AND l.tenant = r.tenant AND l.scope = r.scope AND l.generation = r.generation
+                   AND l.invocation_id = dispatch.invocation_id
+                LEFT JOIN bifrost_server.workflow_attempt_event ae
+                    ON l.launch_id IS NULL AND ae.run_id = wc.run_id AND ae.revision = wc.revision
+                WHERE dispatch.invocation_id IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM recorded_visits rv WHERE rv.invocation_id = dispatch.invocation_id)
             ),
             all_visits AS (
                 SELECT * FROM recorded_visits
                 UNION ALL
-                SELECT * FROM kernel_visits WHERE invocation_id IS NOT NULL
+                SELECT * FROM kernel_visits
             )
             SELECT s.id, s.scope, s.graph_digest, v.invocation_id, v.node_key, v.role_name,
                    v.branch_path, v.launch_id, v.attempt_num, v.failed, v.handler_digest
