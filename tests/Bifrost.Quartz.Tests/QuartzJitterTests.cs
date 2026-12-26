@@ -25,7 +25,7 @@ public sealed partial class QuartzWakeTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
-        var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = NpgsqlDataSource.Create(connectionString);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync(ct);
@@ -41,14 +41,14 @@ public sealed partial class QuartzWakeTests
         var interval = TimeSpan.FromSeconds(30);
         var scheduleDefinition = new ScheduleDefinition(scope.Key, 1, job.Key, CadenceDefinition.Every(interval, 0.2, TimeSpan.FromSeconds(15)),
             "UTC", MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], schema.Id));
-        var graph = ServiceCompiler.Compile(new ServiceDefinition(scope.Service, 1, [pool], [job], [], [scheduleDefinition], [], [], [])).Service!;
+        var graph = ServiceCompiler.Compile(new ServiceDefinition(scope.Service, 1, [pool], [job], [], [scheduleDefinition], [], [], [])).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var spec = new WorkflowSchedule(scope, graph.Dispatcher.Schedules.Single(), graph.Digest, anchor,
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
         await journal.RegisterAsync(spec, ct);
         var restoredJournal = new PostgresWorkflowScheduleJournal(source);
-        var restored = (await restoredJournal.ReadScheduleAsync(scope, ct))!;
+        var restored = (await restoredJournal.ReadScheduleAsync(scope, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var nominal = anchor.Add(interval);
-        var due = restored.NextAt!.Value;
+        var due = restored.NextAt ?? throw new InvalidOperationException("Expected non-null value.");
         string occurrenceId = ScheduleOccurrenceCalculator.OccurrenceId(scope, 1, nominal);
         await Assert.That(restored.NextNominalAt).IsEqualTo(nominal);
         await Assert.That((due - nominal).Duration()).IsLessThanOrEqualTo(TimeSpan.FromSeconds(6));

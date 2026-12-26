@@ -37,7 +37,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(callbackRan).IsFalse();
         await Assert.That(await fixture.Effects.ListVisitAsync(other.Address)).IsEmpty();
 
-        var retried = (await fixture.Effects.AuthorizeExternalAsync(winner, effect))!;
+        var retried = (await fixture.Effects.AuthorizeExternalAsync(winner, effect)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(retried.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
         await Assert.That(retried.Case!.Id).IsEqualTo(initial.Id);
         await Assert.That(retried.Case.WorkId).IsEqualTo(winner.WorkId);
@@ -57,7 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
         var (_, owner) = await StartEffectVisitAsync(fixture);
         var (_, other) = await StartEffectVisitAsync(fixture);
         var effect = NewEffect("historical-collision");
-        var original = (await fixture.Effects.AuthorizeExternalAsync(owner, effect)).Case!;
+        var original = (await fixture.Effects.AuthorizeExternalAsync(owner, effect)).Case ?? throw new InvalidOperationException("Expected non-null value.");
         var historicalCaseId = Guid.NewGuid();
         await fixture.ExecuteEffectFixtureSqlAsync("""
             WITH imported AS (
@@ -76,7 +76,7 @@ public sealed partial class WorkflowCoordinatorTests
             """, other.Address.Scope, other.Address.Generation, other.Address.InvocationId, historicalCaseId, other.WorkId,
             owner.Address.Tenant, original.Id);
 
-        var imported = (await fixture.Effects.FindAsync(other.Address, historicalCaseId))!;
+        var imported = (await fixture.Effects.FindAsync(other.Address, historicalCaseId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(imported.WorkId).IsEqualTo(other.WorkId);
         await Assert.That((await fixture.Effects.ObserveAsync(owner, original.Id, original.Revision, Exclude(original))).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Recorded);
@@ -87,7 +87,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Effects.AuthorizeExternalAsync(other, effect)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Conflict);
 
-        var saved = (await fixture.Effects.FindAsync(owner.Address, original.Id))!;
+        var saved = (await fixture.Effects.FindAsync(owner.Address, original.Id)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(saved.LastSendRevision).IsEqualTo(1L);
         await Assert.That(saved.ReplayUntil).IsEqualTo(original.ReplayUntil);
         await Assert.That((await fixture.Effects.FindAsync(other.Address, historicalCaseId))!.LastSendRevision).IsEqualTo(1L);

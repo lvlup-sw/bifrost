@@ -14,9 +14,9 @@ public sealed partial class ServiceDeclarationTests
     public async Task EveryNodeKindPreservesVisitPoliciesAndIndependentLabels(string role)
     {
         var golden = JsonNode.Parse(Fixture("order-export.service.json"))!;
-        golden["jobs"]!.AsArray().Single(job => job!["key"]!["name"]!.GetValue<string>() == "preview-orders")!["recovery"] = "Idempotent";
-        var workflow = golden["workflows"]!.AsArray().Single(w => w!["key"]!["name"]!.GetValue<string>() == "prepare-export")!;
-        var nodes = workflow["nodes"]!.AsArray().ToDictionary(n => n!["key"]!.GetValue<string>(), n => n!);
+        (golden["jobs"]!.AsArray().Single(job => (job ?? throw new InvalidOperationException("Expected non-null value."))["key"]!["name"]!.GetValue<string>() == "preview-orders") ?? throw new InvalidOperationException("Expected non-null value."))["recovery"] = "Idempotent";
+        var workflow = golden["workflows"]!.AsArray().Single(w => (w ?? throw new InvalidOperationException("Expected non-null value."))["key"]!["name"]!.GetValue<string>() == "prepare-export") ?? throw new InvalidOperationException("Expected non-null value.");
+        var nodes = workflow["nodes"]!.AsArray().ToDictionary(n => (n ?? throw new InvalidOperationException("Expected non-null value."))["key"]!.GetValue<string>(), n => (n ?? throw new InvalidOperationException("Expected non-null value.")));
         var compensation = nodes["preview"]["compensation"]!.DeepClone();
         foreach (var node in nodes.Values)
         {
@@ -28,8 +28,8 @@ public sealed partial class ServiceDeclarationTests
         }
 
         nodes["load-metadata"]["edges"]![0]!["label"] = "window-arm";
-        nodes["write"]["edges"]!.AsArray().Single(e => e!["kind"]!.GetValue<string>() == "Success")!["label"] = "file-ready";
-        var cancelled = nodes["preview"]["edges"]!.AsArray().Single(e => e!["kind"]!.GetValue<string>() == "Cancelled")!;
+        (nodes["write"]["edges"]!.AsArray().Single(e => (e ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Success") ?? throw new InvalidOperationException("Expected non-null value."))["label"] = "file-ready";
+        var cancelled = nodes["preview"]["edges"]!.AsArray().Single(e => e!["kind"]!.GetValue<string>() == "Cancelled") ?? throw new InvalidOperationException("Expected non-null value.");
         cancelled["target"] = "closed";
         cancelled["label"] = "abandoned";
 
@@ -44,7 +44,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(imported.Diagnostics).IsEmpty();
         var result = RunForRole(role, routes);
         await Assert.That(result.Diagnostics.ExceptReviewReducers()).IsEmpty();
-        await Assert.That(PortableJson(result)).IsEqualTo(expected.Service!.PortableJson);
+        await Assert.That(PortableJson(result)).IsEqualTo((expected.Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson);
         await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
     }
 
@@ -55,7 +55,7 @@ public sealed partial class ServiceDeclarationTests
         var nodes = workflow.Members.OfType<PropertyDeclarationSyntax>().ToArray();
         var updated = workflow.ReplaceNodes(nodes, (property, _) =>
         {
-            var creation = (ImplicitObjectCreationExpressionSyntax)property.Initializer!.Value;
+            var creation = (ImplicitObjectCreationExpressionSyntax)(property.Initializer ?? throw new InvalidOperationException("Expected non-null value.")).Value;
             var initializer = creation.Initializer ?? SyntaxFactory.InitializerExpression(SyntaxKind.ObjectInitializerExpression);
             var assignments = new List<string>
             {
@@ -85,16 +85,16 @@ public sealed partial class ServiceDeclarationTests
         var json = JsonNode.Parse(Fixture("assurance.service.json"))!;
         foreach (var flow in json["workflows"]!.AsArray())
         {
-            foreach (var node in flow!["nodes"]!.AsArray().Where(n => n!["kind"]!.GetValue<string>() == "Dispatch"))
+            foreach (var node in (flow ?? throw new InvalidOperationException("Expected non-null value."))["nodes"]!.AsArray().Where(n => (n ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Dispatch"))
             {
-                var success = node!["edges"]!.AsArray().Single(e => e!["kind"]!.GetValue<string>() == "Success")!;
+                var success = (node ?? throw new InvalidOperationException("Expected non-null value."))["edges"]!.AsArray().Single(e => (e ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Success") ?? throw new InvalidOperationException("Expected non-null value.");
                 node["edges"] = new JsonArray(success.DeepClone());
             }
         }
 
         await Assert.That(ServiceCompiler.CompileJson(json.ToJsonString()).IsSuccess).IsFalse();
         json["normalizationVersion"] = 2;
-        var expected = ServiceCompiler.CompileJson(json.ToJsonString()).Service!;
+        var expected = ServiceCompiler.CompileJson(json.ToJsonString()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var imported = RunForRole(role, string.Empty, new TestFile("sparse.service.json", json.ToJsonString()));
         await Assert.That(imported.Diagnostics).IsEmpty();
         var routes = Source("AssuranceRoutes").Replace("public static Pool Reviews",

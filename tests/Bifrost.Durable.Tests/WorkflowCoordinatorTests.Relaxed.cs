@@ -26,9 +26,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(second.Status).IsEqualTo(AdmissionStatus.Accepted);
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(eligible.Address))).Receipt).IsEqualTo(second.Receipt);
 
-        var visit = (await fixture.ReadVisitAsync(eligible.InvocationId))!;
+        var visit = (await fixture.ReadVisitAsync(eligible.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(visit.Route.Limits.RelaxedPriority).IsEqualTo(limits.RelaxedPriority);
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var connection = await source.OpenConnectionAsync();
         await using var read = new NpgsqlCommand("""
             SELECT relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes,
@@ -58,6 +58,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(mismatch!.Message).Contains("different priority topology");
 
         async Task<DispatchIntent> Start(string tenant, int value) =>
-            (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(value), input))!;
+            (await fixture.StageDispatchAsync(fixture.NewRun(tenant), Json(value), input)) ?? throw new InvalidOperationException("Expected non-null value.");
     }
 }

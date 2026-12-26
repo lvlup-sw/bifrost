@@ -69,7 +69,7 @@ public sealed class OperationConsumerTests
         };
         await using var dispatcher = new LocalDispatcher(service.Dispatcher, worker, service.Digest, limits, capabilities: capabilities);
         var request = new LocalDispatchRequest<string>("tenant", Guid.NewGuid(), new("sync"), DateTimeOffset.UtcNow.AddMinutes(1), "start");
-        var first = dispatcher.TryDispatch(job, request).Ticket!;
+        var first = dispatcher.TryDispatch(job, request).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await firstSend.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var second = dispatcher.TryDispatchValue(job, request).Ticket;
         await Assert.That(await first.Completion.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo("start...");

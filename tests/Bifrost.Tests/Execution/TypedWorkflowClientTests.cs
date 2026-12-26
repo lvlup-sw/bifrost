@@ -20,7 +20,7 @@ public sealed class TypedWorkflowClientTests
         await Assert.That(item.TimedOutLabel).IsEqualTo("expired");
         var before = new Invoice(15);
         await Assert.That(item.OnSignaled(before, new Payment(5))).IsEqualTo(new Invoice(10));
-        await Assert.That(item.OnTimedOut!(before)).IsEqualTo(before with { Overdue = true });
+        await Assert.That((item.OnTimedOut ?? throw new InvalidOperationException("Expected non-null value."))(before)).IsEqualTo(before with { Overdue = true });
         await Assert.That(before).IsEqualTo(new Invoice(15));
     }
 
@@ -60,7 +60,7 @@ public sealed class TypedWorkflowClientTests
     [Test]
     public async Task ConsumerCanAwaitCompletionButCannotAwaitARunOrUseARejectedRun()
     {
-        var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+        var files = ((string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? throw new InvalidOperationException("Expected non-null value."))).Split(Path.PathSeparator)
             .Append(typeof(WorkflowRun<>).Assembly.Location)
             .Append(typeof(WorkflowCompletion<>).Assembly.Location)
             .Distinct();

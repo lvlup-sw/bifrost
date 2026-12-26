@@ -379,7 +379,7 @@ public sealed class DuplicateAttemptStepKeyAnalyzerTests
         bool includeSdkReference = true)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
-        string trustedAssemblies = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
+        string trustedAssemblies = (string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? throw new InvalidOperationException("Expected non-null value."));
         var baseReferences = trustedAssemblies
             .Split(Path.PathSeparator)
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))

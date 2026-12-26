@@ -60,7 +60,7 @@ public sealed class TypedActionCalculusTests
         var analysis = ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, downstream);
 
         await Assert.That(analysis.Status).IsEqualTo(ActionCompositionAnalysisStatus.Refuted);
-        await Assert.That(analysis.Contract!.VerificationStatus)
+        await Assert.That((analysis.Contract ?? throw new InvalidOperationException("Expected non-null value.")).VerificationStatus)
             .IsEqualTo(ActionContractVerificationStatus.Refuted);
         await Assert.That(analysis.Seams.Single().Counterexample.Single().Resource)
             .IsEqualTo("property|Status");

@@ -105,7 +105,7 @@ public sealed partial class HybridStepExecutionLedgerTests
 
         var l1Task = ledger1.TryGetCachedResultAsync<PackedOutput>("step-l2", "hash-1", CancellationToken.None);
         await Assert.That(l1Task.IsCompletedSuccessfully).IsTrue();
-        await Assert.That((await l1Task)!.Value).IsEqualTo("from-l1");
+        await Assert.That(((await l1Task) ?? throw new InvalidOperationException("Expected non-null value.")).Value).IsEqualTo("from-l1");
 
         var fromL2 = await ledger2.TryGetCachedResultAsync<PackedOutput>("step-l2", "hash-1", CancellationToken.None);
         await Assert.That(fromL2).IsNotNull();

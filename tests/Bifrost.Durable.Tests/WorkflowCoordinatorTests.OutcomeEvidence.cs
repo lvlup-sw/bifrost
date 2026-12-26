@@ -19,10 +19,10 @@ public sealed partial class WorkflowCoordinatorTests
             effects: true, effectPlan: plan, terminalFirst: true, exactEvidence: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var claim = await ClaimSupervisedAsync(fixture, intent);
         var launched = await fixture.Supervisor.AdvanceAsync(claim);
-        var effectOccurrence = runner.EffectIdFor(launched.LaunchId!.Value);
+        var effectOccurrence = runner.EffectIdFor(launched.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         var selected = await ApplyExactEffectAsync(fixture, claim, effectOccurrence, "first");
         var sibling = await ApplyExactEffectAsync(fixture, claim, effectOccurrence, "second");
         await Assert.That(selected.Id).IsNotEqualTo(sibling.Id);
@@ -55,7 +55,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var compensated = await fixture.Coordinator.CancelAndCompensateAsync(run, compensate);
         await Assert.That(compensated.Applied).IsTrue();
-        await Assert.That(compensated.Receipt!.Effect).IsEqualTo(selected.Id.ToString("N"));
+        await Assert.That((compensated.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Effect).IsEqualTo(selected.Id.ToString("N"));
         await Assert.That(compensated.Receipt.State.GetInt32()).IsEqualTo(-27);
     }
 
@@ -68,13 +68,13 @@ public sealed partial class WorkflowCoordinatorTests
             effects: true, effectPlan: plan, terminalFirst: true, exactEvidence: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var claim = await ClaimSupervisedAsync(fixture, intent);
         var launched = await fixture.Supervisor.AdvanceAsync(claim);
-        await ApplyExactEffectAsync(fixture, claim, runner.EffectIdFor(launched.LaunchId!.Value), "second");
+        await ApplyExactEffectAsync(fixture, claim, runner.EffectIdFor(launched.LaunchId ?? throw new InvalidOperationException("Expected non-null value.")), "second");
         runner.Succeed(launched.LaunchId.Value, 27);
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsEqualTo(EdgeKind.ReviewRequired);
+        await Assert.That(((await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.")).TerminalOutcome).IsEqualTo(EdgeKind.ReviewRequired);
         await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(2);
         using var documents = fixture.Documents.QuerySession();
         await Assert.That(await documents.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(claim.WorkId, 1))).IsNull();
@@ -104,10 +104,10 @@ public sealed partial class WorkflowCoordinatorTests
         var authority = new WorkflowEffectClaim(claim.Address, claim.WorkId, claim.LeaseId);
         var authorized = await fixture.Effects.AuthorizeExternalAsync(authority, SupervisorEffectPlan.Create(occurrence, item));
         await Assert.That(authorized.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
-        var effect = authorized.Case!;
+        var effect = authorized.Case ?? throw new InvalidOperationException("Expected non-null value.");
         var observed = await fixture.Effects.ObserveAsync(authority, effect.Id, effect.Revision, Applied(effect));
         await Assert.That(observed.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
-        return observed.Case!;
+        return observed.Case ?? throw new InvalidOperationException("Expected non-null value.");
     }
 
     private sealed class CompensationEffectPlan : IWorkerEffectPlan

@@ -12,12 +12,12 @@ public sealed partial class ServiceDeclarationTests
         var authored = Run(Declaration);
         await Assert.That(authored.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var golden = Fixture("exports.service.json");
-        var canonical = ServiceCompiler.CompileJson(golden).Service!;
+        var canonical = ServiceCompiler.CompileJson(golden).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(PortableJson(authored)).IsEqualTo(canonical.PortableJson);
         var nightly = canonical.Graph.Schedules.Single(schedule => schedule.Key == "nightly");
         await Assert.That(nightly.Target).IsEqualTo(ScheduleTargetKind.Workflow);
         await Assert.That(nightly.Job).IsEqualTo(new VersionedKey("export", 1));
-        await Assert.That(nightly.Input!.OutputSchema).IsEqualTo("exports.state.v1");
+        await Assert.That((nightly.Input ?? throw new InvalidOperationException("Expected non-null value.")).OutputSchema).IsEqualTo("exports.state.v1");
         await Assert.That(canonical.Dispatcher.Schedules.Single(schedule => schedule.Key == "nightly").Target)
             .IsEqualTo(ScheduleTargetKind.Workflow);
     }
@@ -27,8 +27,8 @@ public sealed partial class ServiceDeclarationTests
     {
         var json = JsonNode.Parse(Fixture("exports.service.json"))!;
         var schedules = json["schedules"]!.AsArray();
-        await Assert.That(schedules.Single(schedule => (string)schedule!["key"]! == "daily")!["target"]!.GetValue<string>()).IsEqualTo("Job");
-        var compiled = ServiceCompiler.CompileJson(json.ToJsonString()).Service!;
+        await Assert.That((schedules.Single(schedule => (string)(schedule ?? throw new InvalidOperationException("Expected non-null value."))["key"]! == "daily") ?? throw new InvalidOperationException("Expected non-null value."))["target"]!.GetValue<string>()).IsEqualTo("Job");
+        var compiled = ServiceCompiler.CompileJson(json.ToJsonString()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(compiled.PortableJson).DoesNotContain("\"target\":\"Job\"");
         foreach (var schedule in schedules)
         {
@@ -38,7 +38,7 @@ public sealed partial class ServiceDeclarationTests
             }
         }
 
-        await Assert.That(ServiceCompiler.CompileJson(json.ToJsonString()).Service!.Digest).IsEqualTo(compiled.Digest);
+        await Assert.That((ServiceCompiler.CompileJson(json.ToJsonString()).Service ?? throw new InvalidOperationException("Expected non-null value.")).Digest).IsEqualTo(compiled.Digest);
     }
 
     [Test]
@@ -57,7 +57,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task PortableWorkflowScheduleMustMatchTheWorkflowState(string field, string value)
     {
         var json = JsonNode.Parse(Fixture("exports.service.json"))!;
-        var nightly = json["schedules"]!.AsArray().Single(schedule => (string)schedule!["key"]! == "nightly")!;
+        var nightly = json["schedules"]!.AsArray().Single(schedule => (string)(schedule ?? throw new InvalidOperationException("Expected non-null value."))["key"]! == "nightly") ?? throw new InvalidOperationException("Expected non-null value.");
         if (field == "job")
         {
             nightly["job"]!["name"] = value;

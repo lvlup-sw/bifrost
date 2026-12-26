@@ -69,7 +69,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Ingress(principal with { ActorId = "impersonator" }, true, true)
                 .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
             var ambiguous = Ingress(principal, true, true);
-            ((ClaimsIdentity)ambiguous.User.Identity!).AddClaim(new Claim(ClaimTypes.NameIdentifier, "impersonator"));
+            ((ClaimsIdentity)(ambiguous.User.Identity ?? throw new InvalidOperationException("Expected non-null value."))).AddClaim(new Claim(ClaimTypes.NameIdentifier, "impersonator"));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ambiguous
                 .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
             var otherScope = run with { Scope = "other" };
@@ -80,7 +80,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var intent = (await authorized.StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs,
-            fixture.Coordinator.StartAuthenticatedAsync))!;
+            fixture.Coordinator.StartAuthenticatedAsync)) ?? throw new InvalidOperationException("Expected non-null value.");
         var repeated = await fixture.Coordinator.StartAuthenticatedAsync(principal with { ActorId = "impersonator" }, run, Json(2), inputs);
         await Assert.That(repeated?.InvocationId).IsEqualTo(intent.InvocationId);
         await Assert.That((await fixture.ReadRunAsync(run))!.IngressActor).IsEqualTo(principal.ActorId);
@@ -88,7 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await ClaimSupervisedAsync(fixture, intent);
         var workId = claim.WorkId;
         var launched = await fixture.Supervisor.AdvanceAsync(claim);
-        var request = runner.Assignment(launched.LaunchId!.Value);
+        var request = runner.Assignment(launched.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(request.IngressActor).IsEqualTo(principal.ActorId);
         await Assert.That(JsonSerializer.Serialize(request)).DoesNotContain(claim.LeaseId.ToString());
 
@@ -135,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
             var recorded = (await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Single();
             await Assert.That(recorded.IsolatedLaunchId).IsEqualTo(request.LaunchId);
             await Assert.That(recorded.Provenance.Actor).IsEqualTo(principal.ActorId);
-            await Assert.That(recorded.Provenance.Retrieval!.IndexVersion).IsEqualTo("index-v3");
+            await Assert.That((recorded.Provenance.Retrieval ?? throw new InvalidOperationException("Expected non-null value.")).IndexVersion).IsEqualTo("index-v3");
             await Assert.That(recorded.Artifact).IsEqualTo(runner.VerifiedArtifact);
             await Assert.That(recorded.Artifact!.ObjectVersion).IsEqualTo("inference-version-one");
         }
@@ -189,7 +189,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return new RecoveryArtifactRead.KeyUnavailable();
             }
 
-            var stream = await runner.OpenAsync(this.request!, this.artifact!, cancellationToken);
+            var stream = await runner.OpenAsync(this.request ?? throw new InvalidOperationException("Expected non-null value."), this.artifact ?? throw new InvalidOperationException("Expected non-null value."), cancellationToken);
             return stream is null ? new RecoveryArtifactRead.VersionUnavailable() : new RecoveryArtifactRead.Available(stream);
         }
     }

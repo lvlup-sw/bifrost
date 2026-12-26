@@ -17,7 +17,7 @@ public sealed partial class WorkflowCoordinatorTests
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
         var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), actor: "supervisor-test");
-        var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!.WorkId;
+        var work = ((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
         var measurements = new ConcurrentQueue<(double Seconds, int TagCount)>();
         using var listener = new MeterListener
         {
@@ -35,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Admit);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.ClaimAsync(intent.Address, work));
         await Assert.That(measurements).IsEmpty();
-        var claim = (await fixture.Supervisor.ClaimAsync(intent.Address, work))!;
+        var claim = (await fixture.Supervisor.ClaimAsync(intent.Address, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(measurements.Count).IsEqualTo(1);
         await Assert.That(measurements.Single().Seconds).IsGreaterThanOrEqualTo(0d);
         await Assert.That(measurements.Single().TagCount).IsEqualTo(0);
@@ -43,7 +43,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await fixture.ExpireLeaseAsync(claim);
         var replacement = fixture.NewSupervisor(runner, limits);
-        var takeover = (await replacement.ClaimAsync(intent.Address, work))!;
+        var takeover = (await replacement.ClaimAsync(intent.Address, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(takeover.LeaseId).IsNotEqualTo(claim.LeaseId);
         await Assert.That(measurements.Count).IsEqualTo(1);
     }
@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync();
         var run = fixture.NewRun("tenant-telemetry-private");
-        var intent = (await fixture.StageDispatchAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var observed = new ConcurrentQueue<(string Name, long Count, KeyValuePair<string, object?>[] Tags)>();
         using var listener = new MeterListener
         {
@@ -80,8 +80,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(Total("bifrost.dispatch.grants")).IsEqualTo(1L);
         await Assert.That(Total("bifrost.dispatch.admissions")).IsEqualTo(2L);
 
-        var workId = first.Receipt!.WorkId;
-        var lease = (await fixture.ClaimAsync(run.Tenant, workId))!;
+        var workId = (first.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
+        var lease = (await fixture.ClaimAsync(run.Tenant, workId)) ?? throw new InvalidOperationException("Expected non-null value.");
         var outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "private-handler-failure");
         fixture.Fault.Cut(ExecutionTransaction.Outcome);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(intent.Address, workId, lease.LeaseId, outcome));

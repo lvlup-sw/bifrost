@@ -151,7 +151,7 @@ public class ObjectTypeBuilderTests
 
         var descriptor = builder.Build();
 
-        var selfLoop = descriptor.Lifecycle!.Transitions
+        var selfLoop = (descriptor.Lifecycle ?? throw new InvalidOperationException("Expected non-null value.")).Transitions
             .FirstOrDefault(t => t.FromState == "Open" && t.ToState == "Open" && t.TriggerActionName == "ViewPosition");
         await Assert.That(selfLoop).IsNotNull();
     }
@@ -192,9 +192,9 @@ public class ObjectTypeBuilderTests
 
         var descriptor = builder.Build();
 
-        var pending = descriptor.Lifecycle!.Transitions
+        var pending = (descriptor.Lifecycle ?? throw new InvalidOperationException("Expected non-null value.")).Transitions
             .Any(t => t.FromState == "Pending" && t.ToState == "Pending" && t.TriggerActionName == "ExecuteTrade");
-        var active = descriptor.Lifecycle!.Transitions
+        var active = (descriptor.Lifecycle ?? throw new InvalidOperationException("Expected non-null value.")).Transitions
             .Any(t => t.FromState == "Active" && t.ToState == "Active" && t.TriggerActionName == "ExecuteTrade");
         await Assert.That(pending).IsTrue();
         await Assert.That(active).IsTrue();
@@ -239,7 +239,7 @@ public class ObjectTypeBuilderTests
         var descriptor = builder.Build();
 
         await Assert.That(descriptor.Name).IsEqualTo("archived_items");
-        var selfLoop = descriptor.Lifecycle!.Transitions
+        var selfLoop = (descriptor.Lifecycle ?? throw new InvalidOperationException("Expected non-null value.")).Transitions
             .FirstOrDefault(t => t.FromState == "Open" && t.ToState == "Open" && t.TriggerActionName == "ViewItem");
         await Assert.That(selfLoop).IsNotNull();
     }

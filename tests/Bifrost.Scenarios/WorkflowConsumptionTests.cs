@@ -28,7 +28,7 @@ public sealed class WorkflowConsumptionTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var ct = timeout.Token;
         string tenant = "t" + Guid.NewGuid().ToString("N");
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(Database)!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(Database) ?? throw new InvalidOperationException("Expected non-null value."));
         var first = new Invoice("INV-1");
         var second = new Invoice("INV-2");
         WorkflowRunId automatic;
@@ -47,7 +47,7 @@ public sealed class WorkflowConsumptionTests
             var saved = await WorkflowConsumption.SaveAndStartAsync(client, connection, second, ct);
             await using var query = new NpgsqlCommand("SELECT run_id FROM invoices WHERE id = $1", connection);
             query.Parameters.AddWithValue(second.Id);
-            staged = new WorkflowRunId((string)(await query.ExecuteScalarAsync(ct))!);
+            staged = new WorkflowRunId((string)((await query.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value.")));
             await Assert.That(staged).IsEqualTo(saved);
             await host.StopAsync(ct);
         }

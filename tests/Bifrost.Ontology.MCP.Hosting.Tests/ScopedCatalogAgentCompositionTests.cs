@@ -30,7 +30,7 @@ public sealed partial class ProviderBoundDispatchTests
         var visibleSymbols = ReadProperty(mcp, "items").EnumerateArray()
             .Select(row => ReadProperty(row, "symbol").GetString()!).ToArray();
 
-        await Assert.That(candidate!.ReadOutput(PositionResultJson)!).IsEquivalentTo(visibleSymbols);
+        await Assert.That((candidate ?? throw new InvalidOperationException("Expected non-null value.")).ReadOutput(PositionResultJson) ?? throw new InvalidOperationException("Expected non-null value.")).IsEquivalentTo(visibleSymbols);
         await Assert.That(candidate.Evidence.Length).IsEqualTo(visibleSymbols.Length);
     }
 
@@ -42,7 +42,7 @@ public sealed partial class ProviderBoundDispatchTests
         var service = Service.Create("scoped-positions");
         var job = service.Job("summarize", 1, new Schema<string>("position.request"), new Schema<string[]>("position.result"))
             .In(service.Pool("inference")).Handler("positions.inference");
-        return AgentWorkerBinding.FromManifest(ServiceCompiler.Compile(service.Build()).Service!.Worker, job.Key);
+        return AgentWorkerBinding.FromManifest((ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.")).Worker, job.Key);
     }
 
     private sealed class ScopedPositionProvider : IAgentProvider<string, string, string[]>

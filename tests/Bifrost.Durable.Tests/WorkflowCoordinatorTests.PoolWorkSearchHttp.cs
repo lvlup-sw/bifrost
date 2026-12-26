@@ -26,11 +26,11 @@ public sealed partial class WorkflowCoordinatorTests
         var recentRun = fixture.NewRun();
         var now = DateTimeOffset.UtcNow;
         var inputs = Inputs(now.AddMinutes(5));
-        var first = (await fixture.StageDispatchAsync(firstRun, Json(1), inputs))!;
-        var firstReceipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
-        var recent = (await fixture.StageDispatchAsync(recentRun, Json(2), inputs))!;
-        var recentReceipt = (await fixture.Dispatcher.AdmitAsync(new(recent.Address))).Receipt!;
-        poolAccess.PhysicalPool = (await fixture.ReadVisitAsync(recent.InvocationId))!.Route.Pool;
+        var first = (await fixture.StageDispatchAsync(firstRun, Json(1), inputs)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var firstReceipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+        var recent = (await fixture.StageDispatchAsync(recentRun, Json(2), inputs)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var recentReceipt = (await fixture.Dispatcher.AdmitAsync(new(recent.Address))).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+        poolAccess.PhysicalPool = ((await fixture.ReadVisitAsync(recent.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Route.Pool;
         scopeAccess.AllowedScope = firstRun.Scope;
         var job = ToWire(recent).Job;
         var query = new JobPoolSearchV1(1, job, firstRun.Tenant, poolAccess.PhysicalPool, now.AddMinutes(-1), now.AddMinutes(1), 1);
@@ -41,7 +41,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await new BifrostClient(http).SearchPoolAsync(query)).IsNull();
             var exact = new JobScopeSearchV1(1, job, firstRun.Tenant, firstRun.Scope, firstRun.Generation,
                 query.AdmittedFrom, query.AdmittedBefore, 1);
-            await Assert.That((await new BifrostClient(http).SearchScopeAsync(exact))!.Items.Single().Receipt.WorkId)
+            await Assert.That(((await new BifrostClient(http).SearchScopeAsync(exact)) ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single().Receipt.WorkId)
                 .IsEqualTo(firstReceipt.WorkId.ToString("N"));
         }
 
@@ -55,27 +55,27 @@ public sealed partial class WorkflowCoordinatorTests
         using var historyDenied = await submitOnly.GetAsync($"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{recentReceipt.WorkId:N}/history");
         await Assert.That(historyDenied.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         var client = new BifrostClient(producer);
-        var firstPage = (await client.SearchPoolAsync(query))!;
+        var firstPage = (await client.SearchPoolAsync(query)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(firstPage.PhysicalPool).IsEqualTo(query.PhysicalPool);
         await Assert.That(firstPage.Items.Single().Receipt.WorkId).IsEqualTo(recentReceipt.WorkId.ToString("N"));
         await Assert.That(firstPage.Cursor).IsNotNull();
         await Assert.That(firstPage.Cursor!.Contains(recentReceipt.WorkId.ToString("N"), StringComparison.Ordinal)).IsFalse();
 
-        var interactive = (await client.SearchPoolByClassAsync(query, WorkflowWorkClass.Interactive))!;
+        var interactive = (await client.SearchPoolByClassAsync(query, WorkflowWorkClass.Interactive)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(interactive.Items.Single()).IsEqualTo(firstPage.Items.Single());
-        await Assert.That((await client.SearchPoolByClassAsync(query, WorkflowWorkClass.Batch))!.Items).IsEmpty();
+        await Assert.That(((await client.SearchPoolByClassAsync(query, WorkflowWorkClass.Batch)) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
         var interactiveContinuation = query with { Cursor = interactive.Cursor };
-        await Assert.That((await client.SearchPoolByClassAsync(interactiveContinuation, WorkflowWorkClass.Interactive))!.Items.Single().Receipt.WorkId)
+        await Assert.That(((await client.SearchPoolByClassAsync(interactiveContinuation, WorkflowWorkClass.Interactive)) ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single().Receipt.WorkId)
             .IsEqualTo(firstReceipt.WorkId.ToString("N"));
         await RefusedAsync(producer, poolPath + "/batch", interactiveContinuation, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, interactiveContinuation, HttpStatusCode.BadRequest);
         await RefusedAsync(foreign, poolPath + "/interactive", query, HttpStatusCode.NotFound);
 
         var continuation = query with { Cursor = firstPage.Cursor };
-        var nextPage = (await client.SearchPoolAsync(continuation))!;
+        var nextPage = (await client.SearchPoolAsync(continuation)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(nextPage.Items.Single().Receipt.WorkId).IsEqualTo(firstReceipt.WorkId.ToString("N"));
         await Assert.That(nextPage.Cursor).IsNull();
-        await Assert.That((await new BifrostClient(anotherActor).SearchPoolAsync(query))!.Items.Single()).IsEqualTo(firstPage.Items.Single());
+        await Assert.That(((await new BifrostClient(anotherActor).SearchPoolAsync(query)) ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single()).IsEqualTo(firstPage.Items.Single());
         await RefusedAsync(anotherActor, poolPath, continuation, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, continuation with { PhysicalPool = "another-pool" }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, continuation with { Limit = 2 }, HttpStatusCode.BadRequest);
@@ -84,10 +84,10 @@ public sealed partial class WorkflowCoordinatorTests
         await RefusedAsync(producer, poolPath, continuation with { Cursor = "tampered" }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, query with { AdmittedBefore = now.AddDays(32) }, HttpStatusCode.BadRequest);
         var month = query with { AdmittedBefore = query.AdmittedFrom.AddDays(30) };
-        await Assert.That((await client.SearchPoolAsync(month))!.Items.Single()).IsEqualTo(firstPage.Items.Single());
+        await Assert.That(((await client.SearchPoolAsync(month)) ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single()).IsEqualTo(firstPage.Items.Single());
         var monthScope = new JobScopeSearchV1(1, job, firstRun.Tenant, firstRun.Scope, firstRun.Generation,
             month.AdmittedFrom, month.AdmittedBefore, 1);
-        await Assert.That((await client.SearchScopeAsync(monthScope))!.Items.Single().Receipt.WorkId)
+        await Assert.That(((await client.SearchScopeAsync(monthScope)) ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single().Receipt.WorkId)
             .IsEqualTo(firstReceipt.WorkId.ToString("N"));
         await RefusedAsync(producer, poolPath, query with { Job = job with { Version = job.Version + 1 } }, HttpStatusCode.NotFound);
         await RefusedAsync(foreign, poolPath, query, HttpStatusCode.NotFound);

@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         var client = new BifrostClient(http);
         var query = new RunSearchV1 { Limit = 5, IncludeTotal = true, Status = "Running" };
         var page = await client.SearchRunsAsync(query);
-        int total = page.Total!.Value;
+        int total = page.Total ?? throw new InvalidOperationException("Expected non-null value.");
         await MarkSearchRunFailedAsync(fixture, seed);
         await SeedRunsAsync(fixture, fixture.Database, store, seed, 15);
         var seen = new HashSet<string>();

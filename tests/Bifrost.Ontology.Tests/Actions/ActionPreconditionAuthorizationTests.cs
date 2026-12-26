@@ -23,7 +23,7 @@ public sealed class ActionPreconditionAuthorizationTests
 
         await Assert.That(result.IsSuccess).IsTrue();
         await inner.Received(1).DispatchAsync(
-            Arg.Is<ActionContext>(value => value.ActionDescriptor!.Name == "Ship"),
+            Arg.Is<ActionContext>(value => value.ActionDescriptor != null && value.ActionDescriptor.Name == "Ship"),
             Arg.Any<object>(),
             Arg.Any<CancellationToken>());
     }
@@ -40,7 +40,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { Quantity = 100 });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Unsatisfied);
         await inner.DidNotReceive().DispatchAsync(
             Arg.Any<ActionContext>(),
@@ -60,7 +60,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
     }
 
@@ -75,7 +75,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
     }
 
@@ -115,7 +115,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
         await relationResolver.Received(1).HoldsAsync(
             Arg.Any<ActionContext>(),
@@ -149,7 +149,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
     }
 
@@ -194,7 +194,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
         await Assert.That(customEvaluator.CallCount).IsEqualTo(0);
         await inner.DidNotReceive().DispatchAsync(
@@ -222,7 +222,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
         await Assert.That(customEvaluator.CallCount).IsEqualTo(0);
         await inner.DidNotReceive().DispatchAsync(
@@ -247,7 +247,7 @@ public sealed class ActionPreconditionAuthorizationTests
             new { });
 
         await Assert.That(result.IsSuccess).IsFalse();
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Indeterminate);
         await inner.DidNotReceive().DispatchAsync(
             Arg.Any<ActionContext>(),
@@ -402,7 +402,7 @@ public sealed class ActionPreconditionAuthorizationTests
         string actionName,
         bool enforcePreconditions)
     {
-        var descriptor = graph.GetObjectType("runtime", nameof(RuntimeOrder))!
+        var descriptor = (graph.GetObjectType("runtime", nameof(RuntimeOrder)) ?? throw new InvalidOperationException("Expected non-null value."))
             .Actions.Single(action => action.Name == actionName);
         return new ActionContext(
             new ActionPrincipal("User", "user-1"),

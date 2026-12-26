@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         var effect = NewEffect("main");
         var competing = await Task.WhenAll(fixture.Effects.AuthorizeExternalAsync(claim, effect),
             fixture.Effects.AuthorizeExternalAsync(claim, effect));
-        var initial = competing.Single(item => item.Disposition == WorkflowEffectDisposition.SendAuthorized).Case!;
+        var initial = competing.Single(item => item.Disposition == WorkflowEffectDisposition.SendAuthorized).Case ?? throw new InvalidOperationException("Expected non-null value.");
         var existing = competing.Single(item => item.Disposition == WorkflowEffectDisposition.Existing).Case!;
         await Assert.That(initial.Id).IsEqualTo(existing.Id);
         await Assert.That(initial.FirstSendAt).IsEqualTo(existing.FirstSendAt);
@@ -33,7 +33,7 @@ public sealed partial class WorkflowCoordinatorTests
             effect with { Destination = EffectDestination with { Account = "wrong" } })).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
         await Assert.That((await fixture.Effects.ObserveAsync(claim, initial.Id, initial.Revision,
-            new WorkflowEffectObservation.ProvenNotApplied("empty lookup", initial.LastSendRevision!.Value))).Disposition)
+            new WorkflowEffectObservation.ProvenNotApplied("empty lookup", initial.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value.")))).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
 
         var ambiguous = (await fixture.Effects.ObserveAsync(claim, initial.Id, initial.Revision,
@@ -62,7 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Effects.ObserveAsync(claim, repeated.Id, repeated.Revision, Applied(repeated))).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
 
-        var nextLease = (await fixture.ClaimAsync(claim.Address.Tenant, claim.WorkId))!;
+        var nextLease = (await fixture.ClaimAsync(claim.Address.Tenant, claim.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         var replacement = claim with { LeaseId = nextLease.LeaseId };
         await using var recoveringScope = fixture.OpenEffectScope();
         var restoredJournal = recoveringScope.ServiceProvider.GetRequiredService<WorkflowEffectJournal>();
@@ -105,7 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
             "SELECT count(*) FROM public.bifrost_fixture_write WHERE effect_id = $1", effectId)).IsEqualTo((object)0L);
         var committed = await fixture.Effects.ExecuteTransactionalAsync(claim, effect, ApplyAsync);
         await Assert.That(committed.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
-        await Assert.That(committed.Case!.Id).IsEqualTo(effectId);
+        await Assert.That((committed.Case ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo(effectId);
         await Assert.That((await fixture.Effects.ExecuteTransactionalAsync(claim, effect, ApplyAsync)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Existing);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(
@@ -119,8 +119,8 @@ public sealed partial class WorkflowCoordinatorTests
         var (intent, claim) = await StartEffectVisitAsync(fixture);
         var firstEffect = NewEffect("one");
         var secondEffect = NewEffect("two") with { Key = firstEffect.Key with { ItemKey = "two" } };
-        var one = (await fixture.Effects.AuthorizeExternalAsync(claim, firstEffect)).Case!;
-        var two = (await fixture.Effects.AuthorizeExternalAsync(claim, secondEffect)).Case!;
+        var one = (await fixture.Effects.AuthorizeExternalAsync(claim, firstEffect)).Case ?? throw new InvalidOperationException("Expected non-null value.");
+        var two = (await fixture.Effects.AuthorizeExternalAsync(claim, secondEffect)).Case ?? throw new InvalidOperationException("Expected non-null value.");
         var review = await fixture.Writer.CompleteAsync(intent.Address, claim.WorkId, claim.LeaseId,
             new(AllocationOutcomeKind.ReviewRequired, Reason: "unresolved write"));
         var firstDecision = Decision(one, Applied(one));
@@ -129,16 +129,16 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That((await fixture.Effects.DecideAsync(intent.Address, one.Id, firstDecision, complete)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Conflict);
-        await Assert.That((await fixture.Effects.FindAsync(intent.Address, one.Id))!.Revision).IsEqualTo(one.Revision);
+        await Assert.That(((await fixture.Effects.FindAsync(intent.Address, one.Id)) ?? throw new InvalidOperationException("Expected non-null value.")).Revision).IsEqualTo(one.Revision);
         var uncertainty = Decision(one, new WorkflowEffectObservation.Unknown("waiting for destination evidence"));
         var firstReceipt = await fixture.Effects.DecideAsync(intent.Address, one.Id, uncertainty);
         await Assert.That(firstReceipt.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
         await Assert.That((await fixture.Effects.DecideAsync(intent.Address, one.Id,
-            firstDecision with { ExpectedRevision = firstReceipt.CaseRevision!.Value })).Disposition)
+            firstDecision with { ExpectedRevision = firstReceipt.CaseRevision ?? throw new InvalidOperationException("Expected non-null value.") })).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Recorded);
 
         var priorAudit = await fixture.Effects.FindDecisionAuditAsync(intent.Address, one.Id, uncertainty.DecisionId);
-        await Assert.That(priorAudit!.Observation).IsEqualTo(uncertainty.Observation);
+        await Assert.That((priorAudit ?? throw new InvalidOperationException("Expected non-null value.")).Observation).IsEqualTo(uncertainty.Observation);
         await Assert.That(priorAudit.Receipt).IsEqualTo(firstReceipt);
         await Assert.That((await fixture.Effects.DecideAsync(intent.Address, two.Id, secondDecision, complete with { Result = null })).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Conflict);
@@ -148,7 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Effects.DecideAsync(intent.Address, two.Id, secondDecision, complete));
         await Assert.That(await fixture.FindOutcomeAsync(intent.Run.Tenant, claim.WorkId, 2)).IsNull();
         await Assert.That(await fixture.Effects.FindDecisionAuditAsync(intent.Address, two.Id, secondDecision.DecisionId)).IsNull();
-        await Assert.That((await fixture.Effects.FindAsync(intent.Address, two.Id))!.Revision).IsEqualTo(two.Revision);
+        await Assert.That(((await fixture.Effects.FindAsync(intent.Address, two.Id)) ?? throw new InvalidOperationException("Expected non-null value.")).Revision).IsEqualTo(two.Revision);
         var competing = secondDecision with { DecisionId = Guid.NewGuid(), Actor = "other" };
         var results = await Task.WhenAll(fixture.Effects.DecideAsync(intent.Address, two.Id, secondDecision, complete),
             fixture.Effects.DecideAsync(intent.Address, two.Id, competing, complete));
@@ -158,7 +158,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(durable.WorkRevision).IsEqualTo(2);
         await Assert.That(await fixture.Effects.DecideAsync(intent.Address, two.Id, winner, complete)).IsEqualTo(durable);
         var audit = await fixture.Effects.FindDecisionAuditAsync(intent.Address, two.Id, winner.DecisionId);
-        await Assert.That(audit!.DecisionId).IsEqualTo(winner.DecisionId);
+        await Assert.That((audit ?? throw new InvalidOperationException("Expected non-null value.")).DecisionId).IsEqualTo(winner.DecisionId);
         await Assert.That(audit.CaseId).IsEqualTo(two.Id);
         await Assert.That(audit.Actor).IsEqualTo(winner.Actor);
         await Assert.That(audit.Reason).IsEqualTo(winner.Reason);
@@ -188,7 +188,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync(effects: true);
         var (intent, claim) = await StartEffectVisitAsync(fixture);
-        var effect = (await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("cancel"))).Case!;
+        var effect = (await fixture.Effects.AuthorizeExternalAsync(claim, NewEffect("cancel"))).Case ?? throw new InvalidOperationException("Expected non-null value.");
         var cancelled = await fixture.Writer.DecideAsync(intent.Address, claim.WorkId,
             new(Guid.NewGuid(), 0, "operator", "cancelled", new(AllocationOutcomeKind.Cancelled, Reason: "cancelled")));
         await Assert.That(cancelled.Status).IsEqualTo(OutcomeStatus.Applied);
@@ -201,7 +201,7 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(WorkflowEffectDisposition.Conflict);
         var evidence = await fixture.Effects.DecideAsync(intent.Address, effect.Id, decision);
         await Assert.That(evidence.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
-        await Assert.That((await fixture.Effects.FindAsync(intent.Address, effect.Id))!.Observation).IsEqualTo(Applied(effect));
+        await Assert.That(((await fixture.Effects.FindAsync(intent.Address, effect.Id)) ?? throw new InvalidOperationException("Expected non-null value.")).Observation).IsEqualTo(Applied(effect));
         await Assert.That(await fixture.FindOutcomeAsync(intent.Run.Tenant, claim.WorkId, 2)).IsNull();
     }
 
@@ -212,7 +212,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         var expired = await StageEffectIntentAsync(fixture, run, DateTimeOffset.UtcNow.AddMinutes(-1));
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(expired.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
-        var reviewed = (await fixture.Effects.OpenPreAdmissionReviewAsync(expired.Address)).Case!;
+        var reviewed = (await fixture.Effects.OpenPreAdmissionReviewAsync(expired.Address)).Case ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(reviewed.Intent).IsNull();
         await Assert.That(reviewed.WorkId).IsNull();
         await Assert.That((await fixture.Effects.DecideAsync(expired.Address, reviewed.Id, Decision(reviewed, Applied(reviewed)))).Disposition)
@@ -267,7 +267,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<DispatchIntent> StageEffectIntentAsync(Fixture fixture, WorkflowRunIdentity run, DateTimeOffset admissionDeadline, bool reservePending = false)
     {
-        var started = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var started = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         return await StageIssuedIntentAsync(fixture, started with { AdmissionDeadline = admissionDeadline }, reservePending);
     }
 
@@ -276,7 +276,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var scope = fixture.OpenEffectScope();
         var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
         var routes = scope.ServiceProvider.GetRequiredService<DurableDispatchRoutes>();
-        var route = routes.Find(intent.Run.GraphDigest, intent.Job)!;
+        var route = routes.Find(intent.Run.GraphDigest, intent.Job) ?? throw new InvalidOperationException("Expected non-null value.");
         var visit = new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission, null, 0, false), route, PendingReserved: reservePending);
         await using var conn = await fixture.Database.OpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
@@ -325,7 +325,7 @@ public sealed partial class WorkflowCoordinatorTests
         var intent = await StageEffectIntentAsync(fixture, run, DateTimeOffset.UtcNow.AddMinutes(5));
         var admitted = await fixture.Dispatcher.AdmitAsync(new(intent.Address));
         var work = (admitted.Receipt ?? throw new InvalidOperationException($"Expected admission receipt, got {admitted.Status}.")).WorkId;
-        var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
+        var lease = (await fixture.ClaimAsync(run.Tenant, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         return (intent, new(intent.Address, work, lease.LeaseId));
     }
 
@@ -336,7 +336,7 @@ public sealed partial class WorkflowCoordinatorTests
         new("accepted:" + effect.Id.ToString("N"));
 
     private static WorkflowEffectObservation.ProvenNotApplied Exclude(WorkflowEffectCase effect) =>
-        new("excluding:" + effect.Id.ToString("N"), effect.LastSendRevision!.Value);
+        new("excluding:" + effect.Id.ToString("N"), effect.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value."));
 
     private static WorkflowEffectDecision Decision(WorkflowEffectCase effect, WorkflowEffectObservation observation) =>
         new(Guid.NewGuid(), effect.Revision, "operator", "verified destination", observation, "review-owner");

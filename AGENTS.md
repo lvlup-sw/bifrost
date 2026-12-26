@@ -17,6 +17,19 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 - A change to a `PublicAPI.*.txt` file, `src/Bifrost.Platform.Contracts/` or `docs/architecture/invariants/` makes a priority PR, which also gets a CodeRabbit review.
 - Open the PR ready for review. Do not post `/bk` or ask for approval: the delivery steward does both.
 
+## Static Conventions & Primitives
+
+All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `contracts/`, `scripts/`, `verification/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
+
+Reach for these canonical owners first rather than raw APIs:
+
+- **SQL / Npgsql**: route through a declared `BFI001` store owner, `WorkflowConnectionScope`, and zero-alloc `SlotReservation` (`readonly struct`).
+- **HTTP / ingress**: use `AuthenticatedRouteBuilders`, `BoundedIngress`, and `Http2RelayClient`.
+- **Loops & drains**: use `TrackedLoopOwner` and `BatchDrainRunner.ForEachIsolatedAsync` (no detached `Task.Run` or sync-over-async).
+- **Ring 2 tests**: use auto-linked `AsyncResourceStack`, `DeterministicLatch`, `RunScopedExchangeCounter`, and `StrictSequenceAssert` instead of raw `Task.Delay`, `Process.Start`, `CREATE DATABASE`/`CREATE ROLE`, `WebApplication.StartAsync`, or `.Zip`.
+- **Nullability**: guard with `?? throw` or declaration XML doc rather than unexplained postfix `!`.
+- **TypeScript SDK**: use `BoundedUtf8StreamReader`, `Http2Responder`, and `AttemptController.runFenced`.
+
 ## Tech Stack
 
 - **Language**: C# (.NET 10)
@@ -58,7 +71,7 @@ contracts/                       # LevelUp.Bifrost.Contracts and the @lvlup-sw/b
 samples/                         # runnable examples (ProjectReference into src/)
 scripts/                         # codegen, schema diff, packed-artifact probes, drift checks
 docs/                            # Astro + Starlight site (src/content/docs/) + adrs/ architecture/ designs/ plans/ specs/ research/ handoffs/ diagnostics/
-.exarchos/invariants.md          # machine-readable invariants catalog (U-1..U-19); .exarchos.yml registers it
+.exarchos/invariants.md          # machine-readable invariants catalog (U-1..U-20); .exarchos.yml registers it
 .agents/skills/                  # agent skills (design-invariants indexes docs/architecture/invariants/)
 ```
 

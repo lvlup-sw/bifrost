@@ -15,13 +15,13 @@ public sealed partial class ServiceDeclarationTests
         var module = new ModuleFile("shared.service.json", moduleJson, 7);
         var modules = new Dictionary<VersionedKey, ServiceDefinition>
         {
-            [new("catalog-shared", 7)] = ServiceCompiler.CompileJson(moduleJson).Service!.Graph,
+            [new("catalog-shared", 7)] = (ServiceCompiler.CompileJson(moduleJson).Service ?? throw new InvalidOperationException("Expected non-null value.")).Graph,
         };
         var bindings = Fixture("CatalogBindings.cs.txt");
         var routes = RunForRole(role, Fixture("CatalogRoutes.cs.txt") + "\n" + bindings, module);
         var golden = Fixture("catalog.service.json");
         var imported = RunForRole(role, string.Empty, module, new TestFile("catalog.service.json", golden));
-        var canonical = ServiceCompiler.CompileJson(golden, modules).Service!;
+        var canonical = ServiceCompiler.CompileJson(golden, modules).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
         await Assert.That(PortableJson(routes)).IsEqualTo(canonical.PortableJson);
@@ -38,7 +38,7 @@ public sealed partial class ServiceDeclarationTests
         var routes = Run(source);
         await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var golden = Fixture("catalog-module.service.json");
-        await Assert.That(PortableJson(routes)).IsEqualTo(ServiceCompiler.CompileJson(golden).Service!.PortableJson);
+        await Assert.That(PortableJson(routes)).IsEqualTo((ServiceCompiler.CompileJson(golden).Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson);
     }
 
     [Test]
@@ -106,7 +106,7 @@ public sealed partial class ServiceDeclarationTests
             """;
         var generated = Run(source);
         await Assert.That(generated.Diagnostics).IsEmpty();
-        var service = ServiceCompiler.CompileJson(PortableJson(generated)).Service!;
+        var service = ServiceCompiler.CompileJson(PortableJson(generated)).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(service.Dispatcher.Jobs.Single().Batch).IsEqualTo(new BatchPolicy() { KeySelector = "account.v1", MaxItems = 3, MaxAge = TimeSpan.FromSeconds(5), MaxBytes = 1024, MaxAttempts = 2 });
         await Assert.That(service.Worker.Jobs.Single().Batch).IsEqualTo(service.Dispatcher.Jobs.Single().Batch);
         await Assert.That(service.Dispatcher.Header.RequiredCapabilities).Contains(BatchPolicy.Capability);
@@ -135,7 +135,7 @@ public sealed partial class ServiceDeclarationTests
             """;
         var generated = Run(source);
         await Assert.That(generated.Diagnostics).IsEmpty();
-        var service = ServiceCompiler.CompileJson(PortableJson(generated)).Service!;
+        var service = ServiceCompiler.CompileJson(PortableJson(generated)).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(service.Dispatcher.Jobs.Single().OperationDependencies[0]).IsEqualTo("backup");
         await Assert.That(service.Worker.Jobs.Single().OperationDependencies[1]).IsEqualTo("supplier");
         await Assert.That(service.Dispatcher.Header.RequiredCapabilities).Contains("operation-quota.v1");

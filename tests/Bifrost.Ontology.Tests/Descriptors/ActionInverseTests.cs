@@ -190,7 +190,7 @@ public sealed class ActionInverseTests
         var analysis = ActionCalculus.AnalyzeInverse(forward, authored, lattice);
 
         await Assert.That(analysis.Status).IsEqualTo(ActionInverseAnalysisStatus.Proven);
-        await Assert.That(analysis.DerivedContract!.RequiredAuthority.Coordinates["access"])
+        await Assert.That((analysis.DerivedContract ?? throw new InvalidOperationException("Expected non-null value.")).RequiredAuthority.Coordinates["access"])
             .IsEqualTo("write");
     }
 
@@ -366,10 +366,10 @@ public sealed class ActionInverseTests
 
         await Assert.That(plan.Kind).IsEqualTo(ActionRollbackPlanKind.Sequence);
         await Assert.That(string.Join(",", plan.Children.Select(child =>
-                child.Leaf!.ForwardAction.ActionName)))
+                (child.Leaf ?? throw new InvalidOperationException("Expected non-null value.")).ForwardAction.ActionName)))
             .IsEqualTo("second,first");
         await Assert.That(string.Join(",", plan.Children.Select(child =>
-                child.Leaf!.InverseAction!.ActionName)))
+                (child.Leaf!.InverseAction ?? throw new InvalidOperationException("Expected non-null value.")).ActionName)))
             .IsEqualTo("undo-second,undo-first");
         await Assert.That(plan.IsCompensable).IsTrue();
     }
@@ -405,7 +405,7 @@ public sealed class ActionInverseTests
         await Assert.That(parallel.Frame.Resources).IsEquivalentTo(
             [ActionResource.Property("left-state"), ActionResource.Property("right-state")]);
         await Assert.That(string.Join(",", parallel.Children.Select(child =>
-                child.Leaf!.ForwardAction.ActionName)))
+                (child.Leaf ?? throw new InvalidOperationException("Expected non-null value.")).ForwardAction.ActionName)))
             .IsEqualTo("left,right");
         await Assert.That(innerScope.Kind).IsEqualTo(ActionRollbackPlanKind.Scope);
         await Assert.That(innerScope.Children.Single().Kind)
@@ -564,7 +564,7 @@ public sealed class ActionInverseTests
 
         await Assert.That(outer.Kind).IsEqualTo(ActionRollbackPlanKind.Sequence);
         await Assert.That(string.Join(",", outer.Children.Select(child =>
-                child.Leaf!.InverseAction!.ActionName)))
+                ((child.Leaf ?? throw new InvalidOperationException("Expected non-null value.")).InverseAction ?? throw new InvalidOperationException("Expected non-null value.")).ActionName)))
             .IsEqualTo("undo-third,undo-second,undo-first");
     }
 
@@ -615,7 +615,7 @@ public sealed class ActionInverseTests
 
         await Assert.That(analysis.Status).IsEqualTo(ActionInverseAnalysisStatus.Refuted);
         await Assert.That(plan.IsCompensable).IsFalse();
-        await Assert.That(plan.Leaf!.InverseAction).IsNull();
+        await Assert.That((plan.Leaf ?? throw new InvalidOperationException("Expected non-null value.")).InverseAction).IsNull();
     }
 
     [Test]

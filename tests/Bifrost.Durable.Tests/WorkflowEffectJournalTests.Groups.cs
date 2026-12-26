@@ -46,7 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await receiver.CountAsync(token)).IsEqualTo(1L);
             await using var rows = fixture.Database.CreateCommand("SELECT count(*) FROM bifrost_effects.shared_command WHERE queue=$1");
             rows.Parameters.AddWithValue(group.Queue);
-            await Assert.That((long)(await rows.ExecuteScalarAsync(token))!).IsEqualTo(1L);
+            await Assert.That((long)((await rows.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
         }
 
         await using var restarted = await Fixture.StartAsync(effects: true, connectionString: CommandConnection);
@@ -72,12 +72,12 @@ public sealed partial class WorkflowCoordinatorTests
             SELECT count(*) FROM bifrost_effects.shared_command WHERE queue=$1 AND status='succeeded'
             """);
         census.Parameters.AddWithValue(group.Queue);
-        await Assert.That((long)(await census.ExecuteScalarAsync(token))!).IsEqualTo(2L);
+        await Assert.That((long)((await census.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(2L);
         await using var checkpoints = restarted.Database.CreateCommand("""
             SELECT count(*) FROM bifrost_effects.attempt_step_memo WHERE tenant='red' AND effect_scope=$1
             """);
         checkpoints.Parameters.AddWithValue($"group/{first.Group.CommandId:D}");
-        await Assert.That((long)(await checkpoints.ExecuteScalarAsync(token))!).IsEqualTo(3L);
+        await Assert.That((long)((await checkpoints.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(3L);
         await using var expire = restarted.Database.CreateCommand("""
             UPDATE bifrost_effects.shared_command SET expires_at=clock_timestamp() WHERE command_id=$1
             """);

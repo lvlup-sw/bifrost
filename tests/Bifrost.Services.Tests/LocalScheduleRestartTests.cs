@@ -32,7 +32,7 @@ public sealed class LocalScheduleRestartTests
         service.Schedule("scheduled-report", 1, job,
             CadenceDefinition.Custom("faulting-cadence", 1, "{}", TimeSpan.FromSeconds(1)))
             .Input("project.request", Project);
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var typedJob = TypedJob<string, string>.From(job);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(typedJob, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();

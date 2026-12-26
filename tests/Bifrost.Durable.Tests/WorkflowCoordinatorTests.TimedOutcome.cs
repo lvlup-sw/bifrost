@@ -11,7 +11,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync();
         var queue = Dedicated();
         var work = await EnqueueAsync(fixture, queue);
-        var lease = (await fixture.ClaimAsync(queue.Tenant, work))!;
+        var lease = (await fixture.ClaimAsync(queue.Tenant, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         using var diagnostics = new ExecutionDiagnostics(fixture.Database, [], _ => { });
         await diagnostics.InstallAsync();
         var start = DateTimeOffset.UtcNow;
@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync();
         var queue = Dedicated();
         var work = await EnqueueAsync(fixture, queue);
-        var lease = (await fixture.ClaimAsync(queue.Tenant, work))!;
+        var lease = (await fixture.ClaimAsync(queue.Tenant, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         using var diagnostics = new ExecutionDiagnostics(fixture.Database, [], _ => { });
         await diagnostics.InstallAsync();
         await using var conn = await fixture.Database.OpenConnectionAsync();

@@ -79,14 +79,14 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(original.Diagnostics).IsEmpty();
         await Assert.That(PortableJson(typed)).IsEqualTo(PortableJson(original));
         await Assert.That(RoleArtifact(typed)).IsEqualTo(RoleArtifact(original));
-        var compiled = ServiceCompiler.CompileJson(PortableJson(typed)).Service!;
+        var compiled = ServiceCompiler.CompileJson(PortableJson(typed)).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(compiled.Digest).IsEqualTo("685f60fac4bd9255ae6d2bd6596649f008690d2941b0ca5eacaeae80b9d86268");
         var table = compiled.Transitions.Single();
         var wait = table.Nodes["await-payment"];
         await Assert.That(wait.Signal).IsEqualTo(new SignalDefinition("billing.payment-received", "billing.payment-received.v1"));
         await Assert.That(wait.Timeout).IsEqualTo(TimeSpan.FromDays(7));
-        await Assert.That(table.FindEdge(wait.Key, EdgeKind.Signaled)!.Function!.Id).IsEqualTo("invoice.apply-payment");
-        await Assert.That(table.FindEdge(wait.Key, EdgeKind.TimedOut)!.Function!.Id).IsEqualTo("invoice.mark-overdue");
+        await Assert.That(((table.FindEdge(wait.Key, EdgeKind.Signaled) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo("invoice.apply-payment");
+        await Assert.That((table.FindEdge(wait.Key, EdgeKind.TimedOut) ?? throw new InvalidOperationException("Expected non-null value.")).Function!.Id).IsEqualTo("invoice.mark-overdue");
     }
 
     [Test]
@@ -102,16 +102,16 @@ public sealed partial class ServiceDeclarationTests
                 throw new InvalidOperationException(string.Join("\n", result.Diagnostics.Concat(emitted.Diagnostics)));
             }
 
-            return (System.Reflection.Assembly.Load(stream.ToArray()).GetType("BillingContinuationBindings", throwOnError: true)!,
-                ServiceCompiler.CompileJson(PortableJson(result)).Service!);
+            return (System.Reflection.Assembly.Load(stream.ToArray()).GetType("BillingContinuationBindings", throwOnError: true) ?? throw new InvalidOperationException("Expected non-null value."),
+                ServiceCompiler.CompileJson(PortableJson(result)).Service ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         var (type, service) = Build(TypedInvoice);
-        var typed = (IContinuationBindings)Activator.CreateInstance(type, JsonSerializerOptions.Web)!;
-        var original = (IContinuationBindings)Activator.CreateInstance(Build(OriginalInvoice).Type, JsonSerializerOptions.Web)!;
+        var typed = (IContinuationBindings)(Activator.CreateInstance(type, JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."));
+        var original = (IContinuationBindings)(Activator.CreateInstance(Build(OriginalInvoice).Type, JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."));
         var catalog = new WorkflowSignalCatalog(service, typed);
         catalog.Validate();
-        var activated = type.GetMethod("Activate")!.Invoke(typed, [service.Coordinator, new string('a', 64)])!;
+        var activated = (type.GetMethod("Activate") ?? throw new InvalidOperationException("Expected non-null value.")).Invoke(typed, [service.Coordinator, new string('a', 64)]) ?? throw new InvalidOperationException("Expected non-null value.");
         new WorkflowSignalCatalog(service, activated).Validate();
         var metadata = ((IEnumerable<(string Name, string Schema, int Version, JsonTypeInfo Reader)>)activated).Single();
         await Assert.That(metadata.Version).IsEqualTo(1);
@@ -120,7 +120,7 @@ public sealed partial class ServiceDeclarationTests
         var payment = JsonSerializer.SerializeToElement(new { amount = 10m });
         foreach (var kind in new[] { EdgeKind.Signaled, EdgeKind.TimedOut })
         {
-            var reducer = service.Transitions.Single().FindEdge("await-payment", kind)!.Function!;
+            var reducer = (service.Transitions.Single().FindEdge("await-payment", kind) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
             var args = kind == EdgeKind.Signaled ? new[] { state, payment } : [state];
             var actual = typed.Invoke(reducer, [.. args]);
             await Assert.That(actual.GetRawText()).IsEqualTo(original.Invoke(reducer, [.. args]).GetRawText());
@@ -195,7 +195,7 @@ public sealed partial class ServiceDeclarationTests
         using var stream = new MemoryStream();
         var emitted = stale.Emit(stream);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
-        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("BillingContinuationBindings", throwOnError: true)!;
+        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("BillingContinuationBindings", throwOnError: true) ?? throw new InvalidOperationException("Expected non-null value.");
         var error = await Assert.ThrowsAsync<TargetInvocationException>(() =>
             Task.FromResult(Activator.CreateInstance(type, JsonSerializerOptions.Web)));
         await Assert.That(error!.InnerException).IsTypeOf<InvalidOperationException>();

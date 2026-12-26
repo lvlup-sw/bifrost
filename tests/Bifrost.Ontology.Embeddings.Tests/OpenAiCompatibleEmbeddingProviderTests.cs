@@ -66,7 +66,7 @@ public class OpenAiCompatibleEmbeddingProviderTests
 
         var provider = CreateProvider(async request =>
         {
-            capturedBody = await request.Content!.ReadAsStringAsync();
+            capturedBody = await (request.Content ?? throw new InvalidOperationException("Expected non-null value.")).ReadAsStringAsync();
             capturedAuth = request.Headers.Authorization?.ToString();
             capturedUri = request.RequestUri?.ToString();
             return CreateEmbeddingResponse([new[] { 0.1f }]);
@@ -120,7 +120,7 @@ public class OpenAiCompatibleEmbeddingProviderTests
         var provider = CreateProvider(async request =>
         {
             Interlocked.Increment(ref callCount);
-            var body = await request.Content!.ReadAsStringAsync();
+            var body = await (request.Content ?? throw new InvalidOperationException("Expected non-null value.")).ReadAsStringAsync();
             var doc = JsonDocument.Parse(body);
             var inputCount = doc.RootElement.GetProperty("input").GetArrayLength();
             var embeddings = Enumerable.Range(0, inputCount).Select(_ => new[] { 0.1f }).ToArray();

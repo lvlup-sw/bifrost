@@ -66,7 +66,7 @@ public sealed class LocalPoolP15Tests
             .PerTenantConcurrency(1);
         var jobDecl = builder.Job("work", 1, intSchema, intSchema).In(pool).Handler("p15.work");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var blockingHandlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

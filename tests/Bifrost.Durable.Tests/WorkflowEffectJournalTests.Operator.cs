@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         var intent = await StageEffectIntentAsync(fixture, run, DateTimeOffset.UtcNow.AddMinutes(-1));
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
-        var stored = (await fixture.ReadRunAsync(run))!;
+        var stored = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         await fixture.ExecuteEffectFixtureSqlAsync("""
             INSERT INTO bifrost_allocation.workflow_pending (tenant, invocation_id, pool, priority)
             SELECT tenant, invocation_id, pool, 0 FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2
@@ -30,7 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
         var schema = "operator" + Guid.NewGuid().ToString("N");
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
         {
-            options.UseBifrostWorkflowPostgresql(Environment.GetEnvironmentVariable(ConnectionVariable)!,
+            options.UseBifrostWorkflowPostgresql(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."),
                 new DurableWorkflowSchemas { Documents = fixture.Documents.Options.DatabaseSchemaName, Messages = schema + "msg", Queues = schema + "queue" });
             options.Discovery.DisableConventionalDiscovery();
             options.Services.AddBifrostWorkflowEffects([]);
@@ -47,7 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(services.GetService<IIsolatedWorkerLauncher>()).IsNull();
 
             var journal = services.GetRequiredService<WorkflowEffectJournal>();
-            var effect = (await journal.OpenPreAdmissionReviewAsync(intent.Address)).Case!;
+            var effect = (await journal.OpenPreAdmissionReviewAsync(intent.Address)).Case ?? throw new InvalidOperationException("Expected non-null value.");
             var decision = Decision(effect, new WorkflowEffectObservation.ProvenNotApplied("admission expired", 0));
             var closure = new WorkflowPreAdmissionClosure(stored.Revision, intent.CursorId, intent.Node);
             var result = await journal.CloseBeforeAdmissionAsync(intent.Address, effect.Id, decision, closure);
@@ -56,7 +56,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(result.WorkRevision).IsNull();
             await Assert.That(await journal.CloseBeforeAdmissionAsync(intent.Address, effect.Id, decision, closure)).IsEqualTo(result);
             var audit = await journal.FindDecisionAuditAsync(intent.Address, effect.Id, decision.DecisionId);
-            await Assert.That(audit!.Receipt).IsEqualTo(result);
+            await Assert.That((audit ?? throw new InvalidOperationException("Expected non-null value.")).Receipt).IsEqualTo(result);
             await Assert.That(audit.Observation).IsEqualTo(decision.Observation);
             await Assert.That(audit.RecordedAt >= effect.CreatedAt).IsTrue();
             await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.Phase).IsEqualTo(DispatchPhase.Completed);

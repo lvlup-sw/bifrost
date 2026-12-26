@@ -140,8 +140,8 @@ public sealed partial class LocalFairnessTests
             for (int i = 0; i < count; ++i)
             {
                 var caller = i < count / 2 ? first.Token : second.Token;
-                tickets[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{i}"),
-                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", i, false)), caller).Ticket!.Completion;
+                tickets[i] = (dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{i}"),
+                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", i, false)), caller).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
             }
 
             await first.CancelAsync();

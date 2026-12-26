@@ -23,45 +23,45 @@ public sealed partial class WorkflowCoordinatorTests
         var recent = await AdmitAsync(fixture.NewRun());
         var foreign = await AdmitAsync(fixture.NewRun("foreign-tenant"));
         var job = ToWire(recent.Intent).Job;
-        var pool = (await fixture.ReadVisitAsync(recent.Intent.InvocationId))!.Route.Pool;
+        var pool = ((await fixture.ReadVisitAsync(recent.Intent.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Route.Pool;
         access.PhysicalPool = pool;
         access.Hidden = hidden.Intent.InvocationId;
         var query = new WorkflowPoolWorkSearchQuery(job, pool, from, DateTimeOffset.UtcNow.AddMinutes(1), Limit: 1);
-        var search = fixture.RemotePoolWorkSearch!;
+        var search = fixture.RemotePoolWorkSearch ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(fixture.RemoteWorkSearch).IsNull();
         await Assert.That(await fixture.RemoteStatusByWorkId.FindStatusByWorkIdAsync(principal, job, recent.Receipt.WorkId)).IsNotNull();
         await Assert.That(await search.SearchAsync(principal, query)).IsNull();
 
         access.Discovery = true;
-        var claim = (await fixture.ClaimAsync(firstRun.Tenant, recent.Receipt.WorkId))!;
+        var claim = (await fixture.ClaimAsync(firstRun.Tenant, recent.Receipt.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         var settled = await fixture.Writer.CompleteAsync(recent.Intent.Address, recent.Receipt.WorkId, claim.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(7)));
         await Assert.That(settled.Status).IsEqualTo(OutcomeStatus.Applied);
 
-        await Assert.That((await search.SearchAsync(principal, query with { WorkClass = WorkflowWorkClass.Batch }))!.Items).IsEmpty();
+        await Assert.That(((await search.SearchAsync(principal, query with { WorkClass = WorkflowWorkClass.Batch })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
         var firstPage = (await search.SearchAsync(principal, query))!;
         await Assert.That(firstPage.Items.Single().Receipt.WorkId).IsEqualTo(recent.Receipt.WorkId.ToString("N"));
         await Assert.That(firstPage.Items.Single().State).IsEqualTo(JobStateV1.Succeeded);
         await Assert.That(firstPage.Next).IsNotNull();
         var next = query with { Cursor = firstPage.Next };
-        var secondPage = (await search.SearchAsync(principal, next))!;
+        var secondPage = (await search.SearchAsync(principal, next)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(secondPage.Items.Single().Receipt.WorkId).IsEqualTo(first.Receipt.WorkId.ToString("N"));
         await Assert.That(secondPage.Next).IsNull();
         var preciseWindow = (await search.SearchAsync(principal, query with
         {
             AdmittedFrom = first.Receipt.AdmittedAt,
             AdmittedBefore = first.Receipt.AdmittedAt.AddTicks(1),
-        }))!;
+        })) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(preciseWindow.Items.Single().Receipt.WorkId).IsEqualTo(first.Receipt.WorkId.ToString("N"));
-        var month = (await search.SearchAsync(principal, query with { AdmittedFrom = from.AddDays(-30), Limit = 2 }))!;
+        var month = (await search.SearchAsync(principal, query with { AdmittedFrom = from.AddDays(-30), Limit = 2 })) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(month.Items.Select(item => item.Receipt.WorkId)).IsEquivalentTo(
             [recent.Receipt.WorkId.ToString("N"), first.Receipt.WorkId.ToString("N")]);
         await Assert.That(async () => await search.SearchAsync(principal, query with { AdmittedFrom = from.AddDays(-31) }))
             .Throws<ArgumentException>();
-        var foreignPage = (await search.SearchAsync(principal with { TenantId = "foreign-tenant" }, query))!;
+        var foreignPage = (await search.SearchAsync(principal with { TenantId = "foreign-tenant" }, query)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(foreignPage.Items.Single().Receipt.WorkId).IsEqualTo(foreign.Receipt.WorkId.ToString("N"));
         await Assert.That(foreignPage.Next).IsNull();
-        await Assert.That((await search.SearchAsync(principal, query with { State = JobStateV1.Succeeded }))!.Next).IsNull();
+        await Assert.That(((await search.SearchAsync(principal, query with { State = JobStateV1.Succeeded })) ?? throw new InvalidOperationException("Expected non-null value.")).Next).IsNull();
 
         await Assert.That(await search.SearchAsync(principal with { ActorId = "different-actor" }, next)).IsNull();
         await Assert.That(await search.SearchAsync(principal with { TenantId = "foreign-tenant" }, next)).IsNull();
@@ -69,11 +69,11 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await search.SearchAsync(principal, next with { State = JobStateV1.Succeeded })).IsNull();
         await Assert.That(await search.SearchAsync(principal, next with { AdmittedFrom = from.AddSeconds(1) })).IsNull();
         await Assert.That(await search.SearchAsync(principal, next with { PhysicalPool = "another-pool" })).IsNull();
-        await Assert.That((await search.SearchAsync(principal, query with { Job = job with { Version = job.Version + 1 } }))!.Items).IsEmpty();
-        await Assert.That((await search.SearchAsync(principal, query with { Job = job with { Job = "other-job" } }))!.Items).IsEmpty();
+        await Assert.That(((await search.SearchAsync(principal, query with { Job = job with { Version = job.Version + 1 } })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
+        await Assert.That(((await search.SearchAsync(principal, query with { Job = job with { Job = "other-job" } })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
 
         access.PhysicalPool = "another-pool";
-        await Assert.That((await search.SearchAsync(principal, query with { PhysicalPool = access.PhysicalPool }))!.Items).IsEmpty();
+        await Assert.That(((await search.SearchAsync(principal, query with { PhysicalPool = access.PhysicalPool })) ?? throw new InvalidOperationException("Expected non-null value.")).Items).IsEmpty();
         await Assert.That(await search.SearchAsync(principal, query)).IsNull();
         access.PhysicalPool = pool;
         access.Hidden = recent.Intent.InvocationId;
@@ -93,13 +93,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(bounded.WindowTooBroad).IsTrue();
         await Assert.That(bounded.Items).IsEmpty();
         await Assert.That(bounded.Next).IsNull();
-        var narrower = (await search.SearchAsync(principal, query with { AdmittedFrom = first.Receipt.AdmittedAt.AddSeconds(-1) }))!;
+        var narrower = (await search.SearchAsync(principal, query with { AdmittedFrom = first.Receipt.AdmittedAt.AddSeconds(-1) })) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(narrower.WindowTooBroad).IsFalse();
         await Assert.That(narrower.Items.Single().Receipt.WorkId).IsEqualTo(first.Receipt.WorkId.ToString("N"));
 
         async Task<(DispatchIntent Intent, AllocationReceipt Receipt)> AdmitAsync(WorkflowRunIdentity run)
         {
-            var intent = (await fixture.StageDispatchAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+            var intent = (await fixture.StageDispatchAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
             var admission = await fixture.Dispatcher.AdmitAsync(new(intent.Address));
             await Assert.That(admission.Status).IsEqualTo(AdmissionStatus.Accepted);
             return (intent, admission.Receipt!);

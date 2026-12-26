@@ -25,7 +25,7 @@ public sealed partial class QuartzWakeTests
     [QuartzWakeTests.QuartzPostgresRequired]
     public async Task ClusteredPollKeepsTheSharedCalendarThroughHostReplacement(bool spring)
     {
-        var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = NpgsqlDataSource.Create(connectionString);
         var firstJournal = new PostgresWorkflowScheduleJournal(source);
         var secondJournal = new PostgresWorkflowScheduleJournal(source);

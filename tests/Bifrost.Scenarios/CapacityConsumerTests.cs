@@ -41,8 +41,8 @@ public sealed class CapacityConsumerTests
         });
 
         var all = new List<Task<string>>();
-        void Submit(string tenant, int n) => all.Add(host.TryDispatch(job, new LocalDispatchRequest<string>(tenant,
-            Guid.NewGuid(), new("render"), DateTimeOffset.UtcNow.AddMinutes(1), n.ToString(System.Globalization.CultureInfo.InvariantCulture))).Ticket!.Completion);
+        void Submit(string tenant, int n) => all.Add((host.TryDispatch(job, new LocalDispatchRequest<string>(tenant,
+            Guid.NewGuid(), new("render"), DateTimeOffset.UtcNow.AddMinutes(1), n.ToString(System.Globalization.CultureInfo.InvariantCulture))).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion);
         try
         {
             for (int i = 0; i < 12; ++i) Submit("A", i);

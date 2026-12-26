@@ -31,7 +31,7 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
-                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 var results = new List<BindingEvaluateResultV1>(batch.Items.Count);
                 foreach (var item in batch.Items)
                 {
@@ -128,7 +128,7 @@ public sealed partial class BifrostServerTests
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
                 Interlocked.Increment(ref stepExecutions);
-                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 http.Response.StatusCode = StatusCodes.Status200OK;
                 http.Response.ContentType = "application/x-ndjson";
 
@@ -144,7 +144,7 @@ public sealed partial class BifrostServerTests
                         ResultDigest = ServerStepStore.ComputePrefixedSha256(computedPayload),
                         SpeculativeContinuation = new SpeculativeContinuationV1
                         {
-                            ExpectedRunRevision = req.ContinuationContext!.ExpectedRunRevision,
+                            ExpectedRunRevision = (req.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                             NextState = nextState,
                             NextNode = "cooldown-sleep",
                             SleepDurationMs = 600_000,
@@ -255,7 +255,7 @@ public sealed partial class BifrostServerTests
             await using var verifyConn = new NpgsqlConnection(db.ConnectionString);
             await verifyConn.OpenAsync(attachCts.Token);
             await using var qCmd = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_queue", verifyConn);
-            long remainingQueue = (long)(await qCmd.ExecuteScalarAsync(attachCts.Token))!;
+            long remainingQueue = (long)((await qCmd.ExecuteScalarAsync(attachCts.Token)) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(remainingQueue).IsEqualTo(0L);
         }
     }

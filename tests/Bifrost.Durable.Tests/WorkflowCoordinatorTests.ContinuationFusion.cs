@@ -468,7 +468,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<(DispatchIntent Intent, SupervisedClaim Claim)> StartFusedStepAsync(Fixture fixture, WorkflowRunIdentity run)
     {
-        var first = (await fixture.Coordinator.StartAsync(run, Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var first = (await fixture.Coordinator.StartAsync(run, Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var claim = await ClaimSupervisedAsync(fixture, first);
         await Assert.That(claim.Address).IsEqualTo(first.Address);
         return (first, claim);

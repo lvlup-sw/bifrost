@@ -104,14 +104,14 @@ public sealed partial class ServiceDeclarationTests
     {
         const string digest = "42c611ef1d739b188732876495822cb162095e0e3b8ee6decd7931d1712f1169";
         var legacy = Fixture("workflow-policies.service.json").Replace("Idempotent", "Reconcile", StringComparison.Ordinal);
-        var definition = GraphValidator.Normalize(ServiceCompiler.ReadPortableJson(legacy, out _)!);
+        var definition = GraphValidator.Normalize(ServiceCompiler.ReadPortableJson(legacy, out _) ?? throw new InvalidOperationException("Expected non-null value."));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(definition, CompilerJsonContext.Default.ServiceDefinition);
         await Assert.That(PortablePlatform.Sha256Hex(bytes)).IsEqualTo(digest);
         var artifact = RoleArtifacts.Coordinator(definition, digest);
         var retained = RoleArtifacts.ReadCoordinator(RoleArtifacts.Write(artifact), artifact.Header.RoleSchemaVersion, digest);
         var table = RoleArtifacts.TransitionsFor(retained, new("process", 1));
         await Assert.That(table.Nodes["dispatch"].Retry).IsEqualTo(new RetryPolicy(3, TimeSpan.FromSeconds(4)));
-        await Assert.That(table.FindEdge("dispatch", EdgeKind.Success)!.Target).IsEqualTo("decision");
+        await Assert.That((table.FindEdge("dispatch", EdgeKind.Success) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsEqualTo("decision");
         var refused = ServiceCompiler.CompileJson(legacy);
         await Assert.That(refused.Service).IsNull();
         await Assert.That(refused.Diagnostics.Single().Message).Contains("JobRecovery.Idempotent");
@@ -205,10 +205,10 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(Run(unsafeRoute).Diagnostics.Single(error => error.Id == "BF002").GetMessage()).Contains("JobRecovery.Idempotent");
         }
 
-        var service = ServiceCompiler.CompileJson(PortableJson(RunForRole("Coordinator", safe))).Service!;
+        var service = ServiceCompiler.CompileJson(PortableJson(RunForRole("Coordinator", safe))).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var dispatch = service.Transitions.Single().Nodes["reserve-step"];
         await Assert.That(dispatch.Retry).IsNull();
-        await Assert.That(dispatch.Compensation!.Dispatch!.Retry).IsEqualTo(Retry.UpTo(2, TimeSpan.FromSeconds(5)));
+        await Assert.That(((dispatch.Compensation ?? throw new InvalidOperationException("Expected non-null value.")).Dispatch ?? throw new InvalidOperationException("Expected non-null value.")).Retry).IsEqualTo(Retry.UpTo(2, TimeSpan.FromSeconds(5)));
 
         var reduced = OutcomeService(true).Replace("reduce: Reduce", "reduce: Reduce, key: \"parcel\", retry: Retry.UpTo(2)", StringComparison.Ordinal);
         await Assert.That(Run(reduced).Diagnostics.Single().GetMessage()).Contains("JobRecovery.Idempotent");
@@ -265,10 +265,10 @@ public sealed partial class ServiceDeclarationTests
         {
             await Assert.That(service.Digest).IsEqualTo("29651bbe26544766a0a435672810c0cae8e9fefb66f893e16156e95c9f80fe9e");
             var flow = service.Transitions.Single();
-            var fork = flow.FindFork("fork")!;
+            var fork = flow.FindFork("fork") ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(string.Join(",", fork.Arms.Select(arm => arm.Label))).IsEqualTo("right,left");
             await Assert.That(string.Join(",", flow.Nodes["join"].JoinSources)).IsEqualTo("right,left");
-            await Assert.That(flow.Nodes["join"].Function!.Id).IsEqualTo("count.merge");
+            await Assert.That((flow.Nodes["join"].Function ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo("count.merge");
             await Assert.That(flow.SelectBranch("decision", _ => true).Label).IsEqualTo("nonnegative");
             await Assert.That(flow.SelectBranch("decision", b => b.Id == "count.positive").Label).IsEqualTo("positive");
             await Assert.That(flow.SelectBranch("decision", _ => false).Target).IsEqualTo("reconcile");
@@ -277,16 +277,16 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(dispatch.Timeout).IsEqualTo(TimeSpan.FromMinutes(2));
             await Assert.That(dispatch.Context).IsEqualTo("count.context");
             await Assert.That(dispatch.Diagnostic).IsEqualTo("count.diagnostic");
-            await Assert.That(dispatch.Dispatch!.Operation).IsNull();
+            await Assert.That((dispatch.Dispatch ?? throw new InvalidOperationException("Expected non-null value.")).Operation).IsNull();
             foreach (var (kind, binding, target) in Outcomes)
             {
-                var edge = flow.FindEdge("dispatch", kind)!;
+                var edge = flow.FindEdge("dispatch", kind) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(edge.Function!.Id).IsEqualTo(binding);
                 await Assert.That(edge.Target).IsEqualTo(target);
             }
 
-            await Assert.That(flow.FindEdge("reconcile", EdgeKind.Rejected)!.Target).IsNull();
-            await Assert.That(flow.FindEdge("final-step", EdgeKind.Next)!.Target).IsNull();
+            await Assert.That((flow.FindEdge("reconcile", EdgeKind.Rejected) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsNull();
+            await Assert.That((flow.FindEdge("final-step", EdgeKind.Next) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsNull();
         }
     }
 

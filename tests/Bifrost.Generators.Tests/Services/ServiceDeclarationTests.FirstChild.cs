@@ -16,7 +16,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(service.Coordinator.Header.RequiredCapabilities).Contains(SubworkflowDefinition.Capability);
             await Assert.That(service.Worker.Header.RequiredCapabilities).DoesNotContain(SubworkflowDefinition.Capability);
             var table = service.Transitions.Single(t => t.Key.Name == "parent");
-            await Assert.That(table.Nodes["wait"].Subworkflow!.MaxOutstanding).IsEqualTo(2);
+            await Assert.That((table.Nodes["wait"].Subworkflow ?? throw new InvalidOperationException("Expected non-null value.")).MaxOutstanding).IsEqualTo(2);
         }
     }
 

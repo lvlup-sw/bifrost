@@ -24,13 +24,13 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.ExpireLeaseAsync(claim);
         var replacement = fixture.NewSupervisor(runner, limits);
         runner.VerifyAuthority = replacement.VerifyLaunchAuthorityAsync;
-        var takeover = (await replacement.ClaimAsync(claim.Address, claim.WorkId))!;
+        var takeover = (await replacement.ClaimAsync(claim.Address, claim.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await replacement.AdvanceAsync(takeover)).LaunchId).IsEqualTo(started.LaunchId);
         runner.Fail(started.LaunchId!.Value);
         await Assert.That((await replacement.AdvanceAsync(takeover)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
 
         var calls = runner.ReceivedReferences.ToArray();
-        await Assert.That(calls.Skip(1).Select(call => call.Reference!)).All().Satisfy(reference => reference.IsEqualTo("provider-job-17"));
+        await Assert.That(calls.Skip(1).Select(call => (call.Reference ?? throw new InvalidOperationException("Expected non-null value.")))).All().Satisfy(reference => reference.IsEqualTo("provider-job-17"));
         await Assert.That(calls.Select(call => call.Call)).Contains("stop");
         var issued = runner.RequestFor(started.LaunchId.Value);
         var handed = runner.Received.Where(call => call.Call is "lookup" or "stop").ToArray();
@@ -43,7 +43,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(stop is null || stop.Authority == takeover).IsTrue();
         }
 
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
     }
 
@@ -55,13 +55,13 @@ public sealed partial class WorkflowCoordinatorTests
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: fallback, supervisedLimits: limits);
         var visit = await StartSupervisedAsync(fixture);
-        var job = (await fixture.ReadVisitAsync(visit.Address.InvocationId))!.Visit.Intent.Job.Name;
+        var job = ((await fixture.ReadVisitAsync(visit.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Job.Name;
         await fixture.ExpireLeaseAsync(visit);
         var supervisor = fixture.NewRoutedSupervisor(fallback, limits, new IsolatedWorkerLaunchers(
             new Dictionary<string, IIsolatedWorkerLauncher> { [job] = routed }));
         fallback.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         routed.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId))!;
+        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That(routed.StartCount).IsEqualTo(1);
@@ -90,18 +90,18 @@ public sealed partial class WorkflowCoordinatorTests
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: fallback, supervisedLimits: limits);
         var visit = await StartSupervisedAsync(fixture);
-        var job = (await fixture.ReadVisitAsync(visit.Address.InvocationId))!.Visit.Intent.Job.Name;
+        var job = ((await fixture.ReadVisitAsync(visit.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Job.Name;
         await fixture.ExpireLeaseAsync(visit);
         var supervisor = fixture.NewRoutedSupervisor(fallback, limits, new IsolatedWorkerLaunchers(
             new Dictionary<string, IIsolatedWorkerLauncher> { [job] = routed }), new RejectingVerifier());
         routed.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId))!;
+        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         var started = await supervisor.AdvanceAsync(claim);
-        routed.Succeed(started.LaunchId!.Value, 27);
+        routed.Succeed(started.LaunchId ?? throw new InvalidOperationException("Expected non-null value."), 27);
 
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(routed.VerifiedArtifact?.ObjectVersion).IsEqualTo("version-one");
     }
@@ -114,19 +114,19 @@ public sealed partial class WorkflowCoordinatorTests
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: fallback, supervisedLimits: limits);
         var visit = await StartSupervisedAsync(fixture);
-        var job = (await fixture.ReadVisitAsync(visit.Address.InvocationId))!.Visit.Intent.Job.Name;
+        var job = ((await fixture.ReadVisitAsync(visit.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent.Job.Name;
         await fixture.ExpireLeaseAsync(visit);
         var supervisor = fixture.NewRoutedSupervisor(fallback, limits, new IsolatedWorkerLaunchers(
             new Dictionary<string, IIsolatedWorkerLauncher> { [job] = routed }));
         routed.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId))!;
+        var claim = (await supervisor.ClaimAsync(visit.Address, visit.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         var started = await supervisor.AdvanceAsync(claim);
-        routed.Fail(started.LaunchId!.Value);
+        routed.Fail(started.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(routed.Reconciled).IsEqualTo(1);
         await Assert.That(fallback.Reconciled).IsEqualTo(0);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Failed);
     }
 

@@ -378,7 +378,7 @@ public sealed class LocalWorkflowHostTests
                 .Subworkflow("child", flow, "begin", Request, "complete", Sent, "done").End("done");
         }
 
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var services = new ServiceCollection();
         if (identity)
         {
@@ -390,7 +390,7 @@ public sealed class LocalWorkflowHostTests
     }
 
     private static T Resolve<T>(IServiceCollection services, IServiceProvider provider) =>
-        (T)services.Single(descriptor => descriptor.ServiceType == typeof(T)).ImplementationFactory!(provider);
+        (T)(services.Single(descriptor => descriptor.ServiceType == typeof(T)).ImplementationFactory ?? throw new InvalidOperationException("Expected non-null value."))(provider);
 
     private sealed class LocalHost : IAsyncDisposable
     {
@@ -538,7 +538,7 @@ public sealed class LocalWorkflowHostTests
 
         private JsonElement Reverse(int state)
         {
-            undone!.Enqueue(state);
+            (undone ?? throw new InvalidOperationException("Expected non-null value.")).Enqueue(state);
             rollback?.Pause();
             if (failRollback)
             {

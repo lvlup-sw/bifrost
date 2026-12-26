@@ -26,7 +26,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(routes.Diagnostics.ExceptReviewReducers()).IsEmpty();
         var canonical = PortableJson(routes);
         var golden = Fixture(emit ? "emitting.service.json" : "assurance.service.json");
-        await Assert.That(ServiceCompiler.CompileJson(golden).Service!.PortableJson).IsEqualTo(canonical);
+        await Assert.That((ServiceCompiler.CompileJson(golden).Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson).IsEqualTo(canonical);
         var imported = RunForRole(role, string.Empty, new TestFile("assurance.service.json", golden));
         await Assert.That(imported.Diagnostics).IsEmpty();
         await Assert.That(RoleArtifact(imported)).IsEqualTo(RoleArtifact(routes));
@@ -138,7 +138,7 @@ public sealed partial class ServiceDeclarationTests
         var invalid = repair.Replace("Then(ApprovePatch)", "Then(AuthorizeSpend)", StringComparison.Ordinal);
         var errors = RunWithSources("Worker", [("Catalog.cs", catalog), ("Repair.cs", invalid), ("Bindings.cs", bindings)]);
         var location = errors.Diagnostics.ExceptReviewReducers().Single(diagnostic => diagnostic.Id == "BF002").Location;
-        await Assert.That(location.SourceTree!.FilePath).IsEqualTo("Repair.cs");
+        await Assert.That((location.SourceTree ?? throw new InvalidOperationException("Expected non-null value.")).FilePath).IsEqualTo("Repair.cs");
         await Assert.That(invalid.Substring(location.SourceSpan.Start, location.SourceSpan.Length)).Contains("Then");
     }
 
@@ -234,14 +234,14 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(service.PortableJson).IsEqualTo(reference.PortableJson);
             await Assert.That(service.Digest).IsEqualTo(reference.Digest);
             var table = service.Transitions.Single();
-            var success = table.FindEdge("send", EdgeKind.Success)!;
+            var success = table.FindEdge("send", EdgeKind.Success) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(success.Target).IsEqualTo("payment");
-            await Assert.That(table.FindEdge("send", EdgeKind.Failure)!.Target).IsEqualTo("attempt-failed");
+            await Assert.That((table.FindEdge("send", EdgeKind.Failure) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsEqualTo("attempt-failed");
             var state = JsonSerializer.SerializeToElement(new { id = "invoice", deadline = DateTimeOffset.UnixEpoch });
             foreach (var (code, expected) in new[] { ("authorized", "paid"), ("declined", "refused"), ("inconclusive", "manual") })
             {
                 var receipt = JsonSerializer.SerializeToElement(new { code });
-                var committed = adapter.Invoke(success.Function!, [state, receipt]);
+                var committed = adapter.Invoke(success.Function ?? throw new InvalidOperationException("Expected non-null value."), [state, receipt]);
                 await Assert.That(committed.GetProperty("code").GetString()).IsEqualTo(code);
                 var selected = table.SelectBranch("payment", guard => adapter.Invoke(guard, [committed]).GetBoolean());
                 await Assert.That(selected.Target).IsEqualTo(expected);

@@ -30,7 +30,7 @@ public sealed partial class WorkflowCoordinatorTests
             declaration.RetryDurableStandaloneAttempts(2, TimeSpan.Zero);
         }
 
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var job = compiled.Worker.Jobs.Single();
         var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = decision };
@@ -49,19 +49,19 @@ public sealed partial class WorkflowCoordinatorTests
             .StartAsync(caller, new(1, key, "delivery", job.InputSchema, Json(2)), default);
         await Assert.That(result).IsTypeOf<JobStartResult.Accepted>();
         var start = (JobStartResult.Accepted)result;
-        var visit = (await fixture.ReadVisitAsync(Guid.Parse(start.Receipt.InvocationId)))!.Visit;
+        var visit = ((await fixture.ReadVisitAsync(Guid.Parse(start.Receipt.InvocationId))) ?? throw new InvalidOperationException("Expected non-null value.")).Visit;
         await Assert.That(visit.Intent.AuthoredRetry?.MaxAttempts).IsEqualTo(retry ? (int?)2 : null);
-        var claim = (await supervisor.ClaimAsync(visit.Intent.Address, Guid.Parse(start.Receipt.WorkId), default))!;
+        var claim = (await supervisor.ClaimAsync(visit.Intent.Address, Guid.Parse(start.Receipt.WorkId), default)) ?? throw new InvalidOperationException("Expected non-null value.");
         for (int attempt = 1; attempt <= expectedAttempts; attempt++)
         {
             var launch = await supervisor.AdvanceAsync(claim);
-            runner.Fail(launch.LaunchId!.Value);
+            runner.Fail(launch.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
             var observed = await supervisor.AdvanceAsync(claim);
             await Assert.That(observed.Disposition).IsEqualTo(attempt == expectedAttempts ? SupervisorDisposition.Committed : SupervisorDisposition.Waiting);
         }
 
         await Assert.That(runner.StartCount).IsEqualTo(expectedAttempts);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind).IsEqualTo(terminal);
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(terminal);
     }
 
     // Drop the first accepting response, then recover using only the producer's original delivery.
@@ -171,20 +171,20 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<SupervisedClaim> Start(RemoteJobPrincipal who, string delivery)
         {
             var start = (JobStartResult.Accepted)await store.StartAsync(who, new(1, key, delivery, job.InputSchema, Json(2)), default);
-            var visit = (await fixture.ReadVisitAsync(Guid.Parse(start.Receipt.InvocationId)))!;
-            return (await supervisor.ClaimAsync(visit.Visit.Intent.Address, Guid.Parse(start.Receipt.WorkId), default))!;
+            var visit = (await fixture.ReadVisitAsync(Guid.Parse(start.Receipt.InvocationId))) ?? throw new InvalidOperationException("Expected non-null value.");
+            return (await supervisor.ClaimAsync(visit.Visit.Intent.Address, Guid.Parse(start.Receipt.WorkId), default)) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         var first = await Start(caller, "one");
         var second = await Start(caller, "two");
         var other = await Start(caller with { TenantId = caller.TenantId + "-other" }, "one");
         var active = await supervisor.AdvanceAsync(first);
-        runner.Wait(active.LaunchId!.Value);
+        runner.Wait(active.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That((await supervisor.AdvanceAsync(first)).LaunchId).IsEqualTo(active.LaunchId);
         await Assert.That((await supervisor.AdvanceAsync(second)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
         await Assert.That((await supervisor.AdvanceAsync(other)).LaunchId).IsNotNull();
         await Assert.That(runner.StartCount).IsEqualTo(2);
-        await Assert.That((await store.GetStatusAsync(caller, key, first.WorkId, default))!.State).IsEqualTo(JobStateV1.Waiting);
+        await Assert.That(((await store.GetStatusAsync(caller, key, first.WorkId, default)) ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(JobStateV1.Waiting);
         await Assert.That(await supervisor.ReadProviderOccupancyAsync(caller.TenantId)).IsEqualTo(new SupervisorProviderOccupancy(2, 1, 1, 1));
         runner.Succeed(active.LaunchId.Value, 27);
         await Assert.That((await supervisor.AdvanceAsync(first)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
@@ -229,7 +229,7 @@ public sealed partial class WorkflowCoordinatorTests
         var updated = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 29, "head-b");
         await Assert.That(updated.Receipt.Scope).IsEqualTo(first.Receipt.Scope);
         await Assert.That(updated.Receipt.Generation).IsEqualTo(2L);
-        var superseded = (await fixture.FindOutcomeAsync(tenant, work, 1))!;
+        var superseded = (await fixture.FindOutcomeAsync(tenant, work, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(superseded.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Superseded);
         var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
         await using (var connection = await fixture.Database.OpenConnectionAsync())
