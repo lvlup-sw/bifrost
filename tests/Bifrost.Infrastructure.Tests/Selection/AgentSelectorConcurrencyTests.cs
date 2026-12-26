@@ -139,9 +139,10 @@ public sealed class AgentSelectorConcurrencyTests
     [Test]
     public async Task ContextualAgentSelector_MultipleCandidates_FetchesBeliefsConcurrently()
     {
-        var delayingStore = new ConcurrencyTrackingBeliefStore(TimeSpan.FromMilliseconds(30));
+        string[] agents = ["agent-1", "agent-2", "agent-3", "agent-4", "agent-5"];
+        var gatedStore = new ConcurrencyTrackingBeliefStore(expectedConcurrentFetches: agents.Length, TimeSpan.FromSeconds(5));
         var selector = new ContextualAgentSelector(
-            delayingStore,
+            gatedStore,
             new KeywordTaskFeatureExtractor(NullLogger<KeywordTaskFeatureExtractor>.Instance),
             new DefaultBeliefPriorFactory(),
             randomSeed: 42);
@@ -151,12 +152,22 @@ public sealed class AgentSelectorConcurrencyTests
             WorkflowId = Guid.NewGuid(),
             StepName = "parallel-fetch-step",
             TaskDescription = "Implement a sorting algorithm",
-            AvailableAgents = ["agent-1", "agent-2", "agent-3", "agent-4", "agent-5"],
+            AvailableAgents = agents,
         };
 
-        var result = await selector.SelectAgentAsync(context);
+        var selectTask = selector.SelectAgentAsync(context);
+        try
+        {
+            await gatedStore.AllStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(gatedStore.MaxConcurrentFetches).IsEqualTo(agents.Length);
+        }
+        finally
+        {
+            gatedStore.Release();
+        }
+
+        var result = await selectTask.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(result.IsSuccess).IsTrue();
-        await Assert.That(delayingStore.MaxConcurrentFetches).IsGreaterThan(1);
     }
 
     private static async Task RunConcurrentStressAsync(
@@ -254,12 +265,18 @@ public sealed class AgentSelectorConcurrencyTests
             ValueTask.FromResult(Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
     }
 
-    private sealed class ConcurrencyTrackingBeliefStore(TimeSpan delay) : IBeliefStore
+    private sealed class ConcurrencyTrackingBeliefStore(int expectedConcurrentFetches, TimeSpan timeout) : IBeliefStore
     {
+        private readonly TaskCompletionSource allStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource releaseGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int currentFetches;
         private int maxFetches;
 
+        public Task AllStarted => this.allStarted.Task;
+
         public int MaxConcurrentFetches => Volatile.Read(ref this.maxFetches);
+
+        public void Release() => this.releaseGate.TrySetResult();
 
         public async ValueTask<Result<AgentBelief>> GetBeliefAsync(
             string agentId,
@@ -278,9 +295,14 @@ public sealed class AgentSelectorConcurrencyTests
             }
             while (Interlocked.CompareExchange(ref this.maxFetches, current, observed) != observed);
 
+            if (current >= expectedConcurrentFetches)
+            {
+                this.allStarted.TrySetResult();
+            }
+
             try
             {
-                await Task.Delay(delay, cancellationToken);
+                await this.releaseGate.Task.WaitAsync(timeout, cancellationToken);
                 return Result<AgentBelief>.Success(AgentBelief.CreatePrior(agentId, taskCategory));
             }
             finally

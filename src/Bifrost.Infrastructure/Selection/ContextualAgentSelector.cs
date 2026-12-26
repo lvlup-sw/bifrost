@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 using Bifrost.Abstractions;
@@ -350,30 +351,51 @@ public sealed class ContextualAgentSelector : IAgentSelector
             rentedTasks[0] = firstPendingTask;
             pendingCount = 1;
 
-            for (var i = firstPendingIndex + 1; i < available.Count; i++)
+            ExceptionDispatchInfo? firstFailure = null;
+            try
             {
-                var agentId = available[i];
-                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+                for (var i = firstPendingIndex + 1; i < available.Count; i++)
                 {
-                    continue;
-                }
+                    var agentId = available[i];
+                    if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+                    {
+                        continue;
+                    }
 
-                rentedAgents[pendingCount] = agentId;
-                rentedTasks[pendingCount] = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
-                pendingCount++;
+                    var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
+                    rentedAgents[pendingCount] = agentId;
+                    rentedTasks[pendingCount] = pendingTask;
+                    pendingCount++;
+                }
+            }
+            catch (Exception ex)
+            {
+                firstFailure = ExceptionDispatchInfo.Capture(ex);
             }
 
             for (var p = 0; p < pendingCount; p++)
             {
-                var beliefResult = await rentedTasks[p];
-                SampleGenericCandidate(
-                    rentedAgents[p],
-                    beliefResult,
-                    features,
-                    ref bestAgentId,
-                    ref bestTheta,
-                    ref bestObservationCount);
+                try
+                {
+                    var beliefResult = await rentedTasks[p];
+                    if (firstFailure is null)
+                    {
+                        SampleGenericCandidate(
+                            rentedAgents[p],
+                            beliefResult,
+                            features,
+                            ref bestAgentId,
+                            ref bestTheta,
+                            ref bestObservationCount);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    firstFailure ??= ExceptionDispatchInfo.Capture(ex);
+                }
             }
+
+            firstFailure?.Throw();
         }
         finally
         {
