@@ -32,7 +32,7 @@ public sealed partial class BifrostServerTests
     private static readonly AsyncLocal<object?> QualificationMetricScope = new();
 
     /// <summary>
-    /// Runs a full five-store v4.1.0 to v4.2.0 fenced cutover (allocator 44->54, effects 7->10, workflow 3->11,
+    /// Runs a full five-store v4.1.0 to v4.2.0 fenced cutover (allocator 44->55, effects 7->10, workflow 3->11,
     /// scheduler 11->14, control 2->3), verifies schema fence refusal while a host session is open, snapshots
     /// an independent backup database at the cutover boundary, verifies Event 5410 adoption counts, validates all
     /// seven portable-alerts.json rules (BFA001-BFA007) including active observation of both metric instruments,
