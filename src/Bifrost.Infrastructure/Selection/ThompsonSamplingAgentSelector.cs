@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 using Microsoft.Extensions.Logging;
@@ -38,6 +39,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
     private readonly ITaskCategoryClassifier _classifier;
     private readonly ILogger<ThompsonSamplingAgentSelector> _logger;
     private readonly Random _random;
+    private readonly Lock? _randomLock;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ThompsonSamplingAgentSelector"/> class.
@@ -58,7 +60,16 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
         _beliefStore = beliefStore;
         _classifier = classifier;
         _logger = logger;
-        _random = randomSeed.HasValue ? new Random(randomSeed.Value) : new Random();
+        if (randomSeed.HasValue)
+        {
+            _random = new Random(randomSeed.Value);
+            _randomLock = new Lock();
+        }
+        else
+        {
+            _random = Random.Shared;
+            _randomLock = null;
+        }
     }
 
     /// <inheritdoc/>
@@ -239,7 +250,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
             obsCount = 0;
         }
 
-        var theta = BetaSampler.SampleBeta(_random, alpha, beta);
+        var theta = SampleBeta(alpha, beta);
         if (theta > bestTheta || bestAgentId is null)
         {
             bestTheta = theta;
@@ -342,30 +353,50 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
             rentedTasks[0] = firstPendingTask;
             pendingCount = 1;
 
-            for (var i = firstPendingIndex + 1; i < available.Count; i++)
+            ExceptionDispatchInfo? firstFailure = null;
+            try
             {
-                var agentId = available[i];
-                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+                for (var i = firstPendingIndex + 1; i < available.Count; i++)
                 {
-                    continue;
-                }
+                    var agentId = available[i];
+                    if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+                    {
+                        continue;
+                    }
 
-                var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
-                rentedAgents[pendingCount] = agentId;
-                rentedTasks[pendingCount] = pendingTask;
-                pendingCount++;
+                    var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
+                    rentedAgents[pendingCount] = agentId;
+                    rentedTasks[pendingCount] = pendingTask;
+                    pendingCount++;
+                }
+            }
+            catch (Exception ex)
+            {
+                firstFailure = ExceptionDispatchInfo.Capture(ex);
             }
 
             for (var p = 0; p < pendingCount; p++)
             {
-                var beliefResult = await rentedTasks[p];
-                SampleBeliefResult(
-                    rentedAgents[p],
-                    beliefResult,
-                    ref bestAgentId,
-                    ref bestTheta,
-                    ref bestObservationCount);
+                try
+                {
+                    var beliefResult = await rentedTasks[p];
+                    if (firstFailure is null)
+                    {
+                        SampleBeliefResult(
+                            rentedAgents[p],
+                            beliefResult,
+                            ref bestAgentId,
+                            ref bestTheta,
+                            ref bestObservationCount);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    firstFailure ??= ExceptionDispatchInfo.Capture(ex);
+                }
             }
+
+            firstFailure?.Throw();
         }
         finally
         {
@@ -410,12 +441,25 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
             obsCount = 0;
         }
 
-        var theta = BetaSampler.SampleBeta(_random, alpha, beta);
+        var theta = SampleBeta(alpha, beta);
         if (theta > bestTheta || bestAgentId is null)
         {
             bestTheta = theta;
             bestAgentId = agentId;
             bestObservationCount = obsCount;
+        }
+    }
+
+    private double SampleBeta(double alpha, double beta)
+    {
+        if (_randomLock is null)
+        {
+            return BetaSampler.SampleBeta(_random, alpha, beta);
+        }
+
+        using (_randomLock.EnterScope())
+        {
+            return BetaSampler.SampleBeta(_random, alpha, beta);
         }
     }
 

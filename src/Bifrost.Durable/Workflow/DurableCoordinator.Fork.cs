@@ -386,7 +386,8 @@ public sealed partial class DurableCoordinator
         CoordinatorExecution execution, WorkflowForkDocument frame, ImmutableDictionary<string, int> iterations)
     {
         var merge = execution.Table.Nodes[frame.Join].Function!;
-        var state = InvokeJoinMerge(execution.Bindings, merge, frame.Seed, frame.Arms);
+        var state = InvokeJoinMerge(execution.Bindings, merge, frame.Seed,
+            [.. frame.Arms.Select(arm => new KernelForkArmOutcome(arm.Label, arm.State, arm.Terminal))]);
         return ResolveCursor(execution, execution.Table.FindEdge(frame.Join, EdgeKind.Next)?.Target, state, iterations, stateAlreadyCloned: true);
     }
 
@@ -415,7 +416,7 @@ public sealed partial class DurableCoordinator
         IContinuationBindings bindings,
         BindingReference merge,
         JsonElement seed,
-        ImmutableArray<WorkflowForkArmState> arms)
+        ImmutableArray<KernelForkArmOutcome> arms)
     {
         var buffer = joinMergeBuffer;
         if (buffer is null)
@@ -488,3 +489,5 @@ public sealed partial class DurableCoordinator
         Cursor Cursor, Guid? CursorId, DispatchIntent? SingleIntent = null, DispatchIntent? FirstIntent = null,
         ImmutableArray<(string Label, Cursor Cursor)> ArmTerminals = default);
 }
+
+internal readonly record struct KernelForkArmOutcome(string Label, JsonElement State, string? Terminal);

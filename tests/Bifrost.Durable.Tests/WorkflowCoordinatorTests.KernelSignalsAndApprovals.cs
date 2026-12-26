@@ -480,9 +480,7 @@ internal sealed class FluentStartAtApprovalWorkflow : Workflow<KernelSignalAppro
 public sealed partial class WorkflowCoordinatorTests
 {
     /// <summary>
-    /// Three early signals are buffered and consumed in arrival order, with the same result on both paths.
-    /// The kernel run can have more revisions than the document run: the kernel protocol commits each wait registration
-    /// and each consumed signal as its own transition (DR-7), so the revisions are compared with "at least".
+    /// Fluent and imperative workflows buffer the same three early signals in arrival order.
     /// </summary>
     [Test]
     [Arguments(true)]
@@ -491,19 +489,20 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         string workflowKey = imperative ? "imperative-three-signal-fifo" : "fluent-three-signal-fifo";
-        var martenObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, useWorkflowKernel: false);
+        var peerKey = (imperative ? "fluent" : "imperative") + workflowKey[workflowKey.IndexOf('-')..];
+        var peer = await RunThreeSignalFifoArmAsync(peerKey, deadline, useWorkflowKernel: true);
         var kernelObs = await RunThreeSignalFifoArmAsync(workflowKey, deadline, useWorkflowKernel: true);
 
         await Assert.That(kernelObs.FirstSignalDisposition).IsEqualTo(WorkflowSignalDisposition.Buffered);
         await Assert.That(kernelObs.DuplicateDisposition).IsEqualTo(WorkflowSignalDisposition.Duplicate);
         await Assert.That(kernelObs.ConflictDisposition).IsEqualTo(WorkflowSignalDisposition.Conflict);
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
+        await Assert.That(kernelObs.Completion).IsEqualTo(peer.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(peer.Snapshot);
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(102030L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(175);
         await Assert.That(kernelObs.Snapshot.State.Status).IsEqualTo("settled");
-        await Assert.That(kernelObs.Revision).IsGreaterThanOrEqualTo(martenObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
+        await Assert.That(kernelObs.Revision).IsEqualTo(peer.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(peer.TerminalOutcome);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -521,13 +520,14 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey = deliverBeforeTimeout
             ? (imperative ? "imperative-active-signal" : "fluent-active-signal")
             : (imperative ? "imperative-signal-timeout" : "fluent-signal-timeout");
-        var martenObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, useWorkflowKernel: false);
+        var peerKey = (imperative ? "fluent" : "imperative") + workflowKey[workflowKey.IndexOf('-')..];
+        var peer = await RunActiveSignalOrTimeoutArmAsync(peerKey, deliverBeforeTimeout, deadline, useWorkflowKernel: true);
         var kernelObs = await RunActiveSignalOrTimeoutArmAsync(workflowKey, deliverBeforeTimeout, deadline, useWorkflowKernel: true);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
+        await Assert.That(kernelObs.Completion).IsEqualTo(peer.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(peer.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(peer.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(peer.TerminalOutcome);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
 
@@ -560,7 +560,8 @@ public sealed partial class WorkflowCoordinatorTests
         string workflowKey = isTimeout
             ? (imperative ? "imperative-approval-timeout" : "fluent-approval-timeout")
             : (imperative ? "imperative-approval-gate" : "fluent-approval-gate");
-        var martenObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, useWorkflowKernel: false);
+        var peerKey = (imperative ? "fluent" : "imperative") + workflowKey[workflowKey.IndexOf('-')..];
+        var peer = await RunApprovalGateArmAsync(peerKey, mode, deadline, useWorkflowKernel: true);
         var kernelObs = await RunApprovalGateArmAsync(workflowKey, mode, deadline, useWorkflowKernel: true);
 
         if (!isTimeout)
@@ -569,12 +570,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(kernelObs.UnauthorizedRejected).IsTrue();
         }
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome ?? EdgeKind.Success);
+        await Assert.That(kernelObs.Completion).IsEqualTo(peer.Completion);
+        await Assert.That(kernelObs.Snapshot).IsEqualTo(peer.Snapshot);
+        await Assert.That(kernelObs.Revision).IsEqualTo(peer.Revision);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(peer.TerminalOutcome);
         string expectedStatus = mode switch { "approve" => "Approved", "reject" => "Rejected", _ => "TimedOut" };
-        foreach (var observed in new[] { kernelObs, martenObs })
+        foreach (var observed in new[] { kernelObs, peer })
         {
             await Assert.That(observed.ResolvedApprovalStatus).IsEqualTo(expectedStatus);
             await Assert.That(observed.Snapshot.State.OrderScore).IsEqualTo(mode == "approve" ? 1L : 0L);
@@ -590,12 +591,10 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task KernelStartDirectlyAtApprovalOpensPendingTicketAndCompletesWithoutDispatch()
     {
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
-        var martenObs = await RunStartAtApprovalArmAsync(deadline, useWorkflowKernel: false);
         var kernelObs = await RunStartAtApprovalArmAsync(deadline, useWorkflowKernel: true);
-
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot).IsEqualTo(martenObs.Snapshot);
-        await Assert.That(kernelObs.Revision).IsEqualTo(martenObs.Revision);
+        await Assert.That(kernelObs.Completion).IsEqualTo(new WorkflowCompletion<KernelSignalApprovalOrder>.Succeeded(kernelObs.Snapshot.State));
+        await Assert.That(kernelObs.Snapshot.Completion).IsEqualTo(kernelObs.Completion);
+        await Assert.That(kernelObs.Revision).IsEqualTo(2L);
         await Assert.That(kernelObs.Snapshot.State.OrderScore).IsEqualTo(7L);
         await Assert.That(kernelObs.Snapshot.State.Value).IsEqualTo(60);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
@@ -1023,8 +1022,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         NewSupervisorLimits(),
-                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel)
+                        new() { Interval = TimeSpan.FromMilliseconds(20), MaxOwned = 8, ScanBatch = 16 })
                     .Bind(KernelSignalsApprovalsCatalog.Jobs.PrepareV1, prepareHandler)
                     .Bind(KernelSignalsApprovalsCatalog.Jobs.SettleV1, settleHandler);
             })

@@ -50,9 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
                 input => input == 3 ? "other" : "stripe", "stripe"),
             operationPolicy: EffectFreeReentryPlan.Policy, inProcessWorker: (input, _, _) => ValueTask.FromResult(input));
         var stripe = await ReserveLaunchAsync(fixture, token);
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var work = await fixture.WaitForAsync("second supplier", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
-        var claim = (await fixture.Supervisor.ClaimAsync(intent.Address, work, token))!;
+        var claim = await StartSupervisedAsync(fixture, token: token, state: 3);
         var operations = fixture.Supervisor.Operations;
         var gpt = new OperationCall(claim, (await operations.BeginAsync(claim, token)).Launch!.Request, "supplier", "prompt", Schema);
         await operations.AcquireAsync(stripe, token);

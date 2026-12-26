@@ -35,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         var started = new List<DispatchIntent>();
         for (int i = 0; i < 3; i++)
         {
-            started.Add((await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!);
+            started.Add(await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs));
         }
 
         var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
@@ -72,7 +72,7 @@ public sealed partial class WorkflowCoordinatorTests
         var started = new List<DispatchIntent>();
         for (int i = 0; i < 3; i++)
         {
-            started.Add((await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!);
+            started.Add(await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs));
         }
 
         var claims = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
@@ -93,8 +93,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs))!;
-        var second = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var first = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), inputs);
+        var second = await fixture.StageDispatchAsync(fixture.NewRun(), Json(1), inputs);
 
         var foreign = DispatcherRole() with { ActivationId = "another-activation" };
         await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [foreign], BatchLease, 4, default)).IsNull();
@@ -116,7 +116,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 });
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(deadline)))!;
+        var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(deadline));
 
         var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
         await Assert.That(visit.Visit.Phase).IsEqualTo(DispatchPhase.AwaitingAdmission);
@@ -132,7 +132,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task APoolTheBatchCannotServeKeepsThePerVisitPathInABatchHost()
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 1, PerTenant = 1 }, externalWork: _ => new(TimeSpan.FromMinutes(2)));
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
 
         var visit = (await fixture.ReadVisitAsync(intent.InvocationId))!;
         await Assert.That(visit.CapacityRetry).IsFalse();
@@ -146,7 +146,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, eagerAdmission: true);
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var started = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs)));
+        var started = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs)));
 
         foreach (var intent in started)
         {
@@ -184,7 +184,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task BatchGrantIsUnavailableWhenTheHostTurnsItOff()
     {
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, batchDispatch: false);
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
 
         await Assert.That(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 4, default)).IsNull();
         await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.WakeAt).IsNotEqualTo(intent.AdmissionDeadline);
@@ -201,8 +201,8 @@ public sealed partial class WorkflowCoordinatorTests
         HostActivationCheck[] roles = [Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher))];
         await using var fixture = await StartBatchFixtureAsync(new() { Pool = 4, PerTenant = 4 }, service: service);
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs);
-        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs);
+        await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), inputs);
+        await fixture.StageDispatchAsync(fixture.NewRun(), Json(1), inputs);
         const string turns = "SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1";
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
 
@@ -239,7 +239,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(0L);
 
-        await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), inputs);
+        await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), inputs);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(turns, fixture.PhysicalPool)).IsEqualTo(1L);
     }
 

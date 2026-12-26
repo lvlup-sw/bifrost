@@ -210,8 +210,8 @@ public sealed partial class WorkflowCoordinatorTests
     /// </summary>
     /// <remarks>
     /// The step pump of a host with an in-process worker already sweeps expired leases on its idle ticks. The live host
-    /// of this test ticks every 25 seconds, so within the test only the timer of the timed read can find the lease, as on
-    /// a host whose pools have no step pump.
+    /// of this test scales its four-second lease, 25-second idle tick and one-minute heartbeat lease together.
+    /// The 15-second wait ends before the first idle tick, so only the timed read can recover the lost lease.
     /// Broken control: a run that the other host holds with a lease of one hour is never taken. Kill probe: with the lease
     /// left out of the timed read, the live host never sweeps the pool again, and the wait for the first run times out.
     /// </remarks>
@@ -254,12 +254,13 @@ public sealed partial class WorkflowCoordinatorTests
             var limits = (new WorkflowPendingLimits { Pool = 64, PerTenant = 16 }, new AllocationLimits { Pool = 128, PerTenant = 128 });
             string ordering = limits.Item2.OrderingIdentity;
             await using var claimConnection = await source.OpenConnectionAsync();
-            var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4), ordering)
+            double scale = TestTiming.Scale;
+            var lost = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromSeconds(4) * scale, ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
             var held = (await new WaitProtocolKernel(source, documentSchema, pool, TimeSpan.FromHours(1), ordering)
                 .ClaimQueuedLeasesOnConnectionAsync(claimConnection, pool, limits.Item1, limits.Item2, 1, CancellationToken.None)).Single();
 
-            await using var live = await RestingFixtureAsync(service, schema, policy, pumpInterval: TimeSpan.FromSeconds(25));
+            await using var live = await RestingFixtureAsync(service, schema, policy, pumpScale: scale);
             await using (var still = source.CreateCommand(
                 "SELECT lease_id = $3 AND lease_expires_at > clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
             {
@@ -466,13 +467,18 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static Task<Fixture> RestingFixtureAsync(
-        CompiledService service, string schema, PerDeliveryTransactionPolicy policy, string? connectionString = null, TimeSpan? pumpInterval = null) =>
+        CompiledService service, string schema, PerDeliveryTransactionPolicy policy, string? connectionString = null, double? pumpScale = null) =>
         Fixture.StartAsync(
             service: service,
             providerSchema: schema,
             physicalPool: Pool + schema,
-            supervisedLimits: NewSupervisorLimits(),
-            polling: new SupervisorPollingPolicy { Interval = pumpInterval ?? TimeSpan.FromMilliseconds(15), MaxOwned = 8, ScanBatch = 16 },
+            supervisedLimits: NewSupervisorLimits() with { HeartbeatLease = TimeSpan.FromMinutes(1) * (pumpScale ?? 1) },
+            polling: new SupervisorPollingPolicy
+            {
+                Interval = pumpScale is { } scale ? TimeSpan.FromSeconds(25) * scale : TimeSpan.FromMilliseconds(15),
+                MaxOwned = 8,
+                ScanBatch = 16,
+            },
             effects: true,
             effectPlan: new FixtureRerunEffectPlan(),
             productionFastPath: true,

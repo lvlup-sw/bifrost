@@ -18,7 +18,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Property("Consumer", "305")]
     public async Task ReplicasShareReadState()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(90)));
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(SearchReplica) is { } setting)
         {
@@ -36,6 +36,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync();
         var source = fixture.Database;
         var seed = await SearchSeedAsync(fixture);
+        var pending = await fixture.StageDispatchAsync(fixture.NewRun(seed.Run.Tenant), Json(1),
+            Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token);
         var shared = new SearchHost(fixture.Documents.Options.DatabaseSchemaName, seed.Run.Tenant, RandomNumberGenerator.GetBytes(32));
         var store = new OperationsStore(source, shared.Schema, shared.Key);
         await store.InstallAsync(token);
@@ -66,10 +68,10 @@ public sealed partial class WorkflowCoordinatorTests
             var query = new RunSearchV1 { Limit = 3 };
             var first = await client.SearchRunsAsync(query, token);
             var second = await client.SearchRunsAsync(query with { Cursor = first.Cursor }, token);
-            var operation = new OperationsQueryV1 { View = "Operation", Id = seed.FirstInvocation!.Value.ToString("D") };
+            var operation = new OperationsQueryV1 { View = "Operation", Id = pending.InvocationId.ToString("D") };
             var one = await client.ObserveAsync(operation, token);
             var two = await client.ObserveAsync(operation, token);
-            await Assert.That(one.Status).IsNotEqualTo("Unknown");
+            await Assert.That(one.Status).IsEqualTo("Pending");
             await Assert.That(one with { ObservedAt = two.ObservedAt }).IsEqualTo(two);
             var resume = query with { Cursor = second.Cursor };
             http.DefaultRequestHeaders.Add("test-actor", "unauthorized");

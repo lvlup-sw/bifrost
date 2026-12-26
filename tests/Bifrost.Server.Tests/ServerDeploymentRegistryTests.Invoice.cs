@@ -555,7 +555,7 @@ namespace Bifrost.Server.Tests
             var app = await StartPortableHostAsync(connectionString, counter: null, configure: static opts =>
             {
                 opts.AddPool("payments", 8);
-                opts.StepLeaseDuration = TimeSpan.FromSeconds(2);
+                opts.StepLeaseDuration = TimeSpan.FromSeconds(Math.Min(10, 2 * TestTiming.Scale));
             });
             return app;
         }

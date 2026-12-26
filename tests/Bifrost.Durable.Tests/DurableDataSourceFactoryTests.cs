@@ -80,7 +80,6 @@ public sealed class DurableDataSourceFactoryTests
         var messages = (IMessageDatabase)host.Services.GetRequiredService<IMessageStore>();
 
         await Assert.That(transport.TransportSchemaName).IsEqualTo(QueueSchema);
-        await Assert.That(transport.Queues.Contains(DurableWorkflowRegistration.OutcomeQueue)).IsTrue();
         await Assert.That(transport.Queues.Contains(DurableWorkflowRegistration.AdmissionQueue)).IsTrue();
         await Assert.That(messages.DataSource).IsSameReferenceAs(supplied);
         await Assert.That(DurableWorkflowRegistration.DataSource(host.Services)).IsSameReferenceAs(supplied);
@@ -104,7 +103,7 @@ public sealed class DurableDataSourceFactoryTests
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
         var messages = (IMessageDatabase)host.Services.GetRequiredService<IMessageStore>();
 
-        await Assert.That(transport.Queues.Contains(DurableWorkflowRegistration.OutcomeQueue)).IsTrue();
+        await Assert.That(transport.Queues.Contains(DurableWorkflowRegistration.AdmissionQueue)).IsTrue();
         await Assert.That(messages.DataSource).IsSameReferenceAs(DurableWorkflowRegistration.DataSource(host.Services));
     }
 

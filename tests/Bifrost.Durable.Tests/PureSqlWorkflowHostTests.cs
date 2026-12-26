@@ -24,9 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// with zero Wolverine runtime and zero Marten dependencies across both kernel and record paths.
     /// </summary>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task PureSqlApplicationHostExecutesWorkflowsAndCallerTransactionsWithoutWolverine(bool kernel)
+    public async Task PureSqlApplicationHostExecutesWorkflowsAndCallerTransactionsWithoutWolverine()
     {
         var service = CompileThreeStepWorkflow();
         var deployment = Deployment(service);
@@ -49,11 +47,6 @@ public sealed partial class WorkflowCoordinatorTests
                 .ConfigureLogging(logging => logging.ClearProviders())
                 .ConfigureServices(services =>
                 {
-                    if (!kernel)
-                    {
-                        services.AddSingleton<IDurableTransactionOutbox, ForwardingOutbox>();
-                    }
-
                     services.AddSingleton<IDurableWorkflowStartPolicy>(new KernelTestAllowAllStartPolicy());
                     services.AddScoped(_ => new RemoteJobPrincipal { TenantId = tenant, ActorId = actor });
                     services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
@@ -64,8 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
                             deployment,
                             routes,
                             NewSupervisorLimits(),
-                            new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 },
-                            kernel ? null : o => o.UseWorkflowKernel = false)
+                            new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
                         .Bind(HostJob(service), async (_, input, _, token) =>
                         {
                             if (input == 99)
@@ -81,7 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(host.Services.GetService<IWolverineRuntime>()).IsNull();
             var outbox = host.Services.GetRequiredService<IDurableTransactionOutbox>();
-            await Assert.That(outbox.GetType()).IsEqualTo(kernel ? typeof(PostgresDurableMessageTransport) : typeof(ForwardingOutbox));
+            await Assert.That(outbox.GetType()).IsEqualTo(typeof(PostgresDurableMessageTransport));
 
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.StartAsync(ct);
@@ -135,16 +127,8 @@ public sealed partial class WorkflowCoordinatorTests
             await started.Task.WaitAsync(ct);
             var cancellation = await toCancel.Run.RequestCancellationAsync(ct);
             release.TrySetResult();
-            if (kernel)
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
-                await Assert.That(await toCancel.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
-            }
-            else
-            {
-                await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Refused>();
-                await Assert.That(await toCancel.Run.WaitForCompletionAsync(ct)).IsEqualTo(new WorkflowCompletion<int>.Succeeded(129));
-            }
+            await Assert.That(cancellation).IsTypeOf<WorkflowCancellationResult<int>.Completed>();
+            await Assert.That(await toCancel.Run.WaitForCompletionAsync(ct)).IsTypeOf<WorkflowCompletion<int>.Cancelled>();
 
             await host.StopAsync(ct);
             await Assert.That(transport.IsRunning).IsFalse();

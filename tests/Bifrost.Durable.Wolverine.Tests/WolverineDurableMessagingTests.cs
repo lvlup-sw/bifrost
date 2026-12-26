@@ -325,7 +325,6 @@ public sealed class WolverineDurableMessagingTests
                     opts.UseBifrostDurableWorkflow(
                         connStr,
                         schemas,
-                        wf => wf.UseWorkflowKernel = true,
                         checks);
                     opts.UseBifrostStepExecution();
                     opts.AddBifrostWolverineMessaging();

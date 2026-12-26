@@ -147,8 +147,8 @@ public sealed partial class WorkflowCoordinatorTests
         var inputs = WorkflowActivationInputs.Capture(clock, JsonSerializer.SerializeToElement(clock.AddMinutes(10)));
         var intent = (await host.Coordinator.StartAsync(run, Json(2), inputs))!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var work = await host.WaitForAsync("admission", async () => (await host.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, timeout.Token);
-        var claim = (await host.Supervisor.ClaimAsync(intent.Address, work))!;
+        var claim = await ClaimSupervisedAsync(host, intent, timeout.Token);
+        var work = claim.WorkId;
         var original = (await host.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
         runner.Wait(original);
         await Assert.That((await host.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);

@@ -40,7 +40,7 @@ public sealed partial class DurableStandaloneJobStore : IBatchItemStore
                     if (group.Open)
                     {
                         var remaining = group.Members.Remove(id);
-                        var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
+                        var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, ct);
                         group = group with
                         {
                             Members = remaining, Bytes = group.Bytes - item.Payload.Length, Open = !remaining.IsEmpty,

@@ -36,15 +36,17 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelSubworkflowParityService();
 
-        var martenObs = await ExecuteSubworkflowParityArmAsync(service, useWorkflowKernel: false, childFails, ct);
         var kernelObs = await ExecuteSubworkflowParityArmAsync(service, useWorkflowKernel: true, childFails, ct);
 
-        await Assert.That(kernelObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelObs.Snapshot.State).IsEqualTo(martenObs.Snapshot.State);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
+        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(childFails ? EdgeKind.Failure : EdgeKind.Success);
+        if (!childFails)
+        {
+            await Assert.That(kernelObs.Completion).IsEqualTo(new WorkflowCompletion<int>.Succeeded(820));
+            await Assert.That(kernelObs.Snapshot.State).IsEqualTo(820);
+        }
+
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
-        await Assert.That(martenObs.MartenDocumentCount).IsGreaterThan(0);
     }
 
     [Test]
@@ -54,18 +56,13 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelFirstChildParityService();
 
-        var martenObs = await ExecuteFirstChildParityArmAsync(service, useWorkflowKernel: false, ct);
         var kernelObs = await ExecuteFirstChildParityArmAsync(service, useWorkflowKernel: true, ct);
 
-        await Assert.That(kernelObs.FinalState).IsEqualTo(martenObs.FinalState);
         await Assert.That(kernelObs.FinalState).IsEqualTo(2134);
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Success);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
         await Assert.That(kernelObs.MaxConcurrentObserved).IsLessThanOrEqualTo(2);
         await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo("B");
-        await Assert.That(kernelObs.FirstSelectionWinnerKey).IsEqualTo(martenObs.FirstSelectionWinnerKey);
         await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(4);
-        await Assert.That(kernelObs.SelectionChainLength).IsEqualTo(martenObs.SelectionChainLength);
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
     }
@@ -77,11 +74,11 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelFourArmForkJoinService();
 
-        var martenObs = await ExecuteFourArmForkJoinArmAsync(service, useWorkflowKernel: false, twoHosts: false, ct);
+        var singleHost = await ExecuteFourArmForkJoinArmAsync(service, useWorkflowKernel: true, twoHosts: false, ct);
         var kernelRaceObs = await ExecuteFourArmForkJoinArmAsync(service, useWorkflowKernel: true, twoHosts: true, ct);
 
-        await Assert.That(kernelRaceObs.Completion).IsEqualTo(martenObs.Completion);
-        await Assert.That(kernelRaceObs.FinalState).IsEqualTo(martenObs.FinalState);
+        await Assert.That(kernelRaceObs.Completion).IsEqualTo(singleHost.Completion);
+        await Assert.That(kernelRaceObs.FinalState).IsEqualTo(singleHost.FinalState);
         await Assert.That(kernelRaceObs.FinalState).IsEqualTo(11_223_349);
         await Assert.That(kernelRaceObs.PostJoinExecutionCount).IsEqualTo(1);
         await Assert.That(kernelRaceObs.MartenDocumentCount).IsEqualTo(0);
@@ -95,14 +92,10 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         var service = CompileKernelSagaCompensationService();
 
-        var martenObs = await ExecuteReverseCompensationSagaArmAsync(service, useWorkflowKernel: false, ct);
         var kernelObs = await ExecuteReverseCompensationSagaArmAsync(service, useWorkflowKernel: true, ct);
 
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
-        await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(martenObs.TerminalOutcome);
-        await Assert.That(kernelObs.FinalState).IsEqualTo(martenObs.FinalState);
-        await Assert.That(kernelObs.UnwindOrders).IsEquivalentTo([3, 1]);
-        await Assert.That(kernelObs.UnwindOrders.SequenceEqual(martenObs.UnwindOrders)).IsTrue();
+        await Assert.That(kernelObs.UnwindOrders.SequenceEqual([3, 1])).IsTrue();
         await Assert.That(kernelObs.RollbackCompleted).IsTrue();
         await Assert.That(kernelObs.MartenDocumentCount).IsEqualTo(0);
         await Assert.That(kernelObs.AllocatorIntentCount).IsEqualTo(0L);
@@ -932,8 +925,7 @@ public sealed partial class WorkflowCoordinatorTests
                         deployment,
                         routes,
                         supLimits,
-                        new() { Interval = pollInterval ?? TimeSpan.FromMilliseconds(20), MaxOwned = hostLimit ?? maxInFlight, ScanBatch = Math.Max(16, hostLimit ?? maxInFlight) },
-                        configure: workflowOptions => workflowOptions.UseWorkflowKernel = useWorkflowKernel);
+                        new() { Interval = pollInterval ?? TimeSpan.FromMilliseconds(20), MaxOwned = hostLimit ?? maxInFlight, ScanBatch = Math.Max(16, hostLimit ?? maxInFlight) });
 
                 foreach (var (jobName, handler) in jobHandlers)
                 {

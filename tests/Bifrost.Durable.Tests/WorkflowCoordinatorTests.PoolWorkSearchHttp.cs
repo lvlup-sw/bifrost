@@ -26,9 +26,9 @@ public sealed partial class WorkflowCoordinatorTests
         var recentRun = fixture.NewRun();
         var now = DateTimeOffset.UtcNow;
         var inputs = Inputs(now.AddMinutes(5));
-        var first = (await fixture.Coordinator.StartAsync(firstRun, Json(1), inputs))!;
+        var first = (await fixture.StageDispatchAsync(firstRun, Json(1), inputs))!;
         var firstReceipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
-        var recent = (await fixture.Coordinator.StartAsync(recentRun, Json(2), inputs))!;
+        var recent = (await fixture.StageDispatchAsync(recentRun, Json(2), inputs))!;
         var recentReceipt = (await fixture.Dispatcher.AdmitAsync(new(recent.Address))).Receipt!;
         poolAccess.PhysicalPool = (await fixture.ReadVisitAsync(recent.InvocationId))!.Route.Pool;
         scopeAccess.AllowedScope = firstRun.Scope;

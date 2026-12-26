@@ -346,14 +346,12 @@ public sealed partial class BifrostServerTests
     }
 
     /// <summary>
-    /// The host stops while runs rest at a signal, at an approval, at a decision that it saved but did not apply, and in a
-    /// pause. A fresh host with empty queues applies the signal and the decision from the bound visits, finds the saved
-    /// decision from its run-ready row and finishes that run, and resumes the paused run so that its signal applies.
+    /// A fresh host recovers signals, approvals, saved decisions and paused runs from the database.
+    /// The fixture writes the older host's decisions between hosts so the first host cannot consume the wake.
     /// </summary>
     /// <remarks>
-    /// Broken controls: a second saved decision has its run-ready row removed, as a registration that stages no wake would
-    /// leave it, and nothing finds that run. A second paused run is not resumed, and its signal is not applied by the fresh
-    /// host: the hold is kept across the restart.
+    /// The second saved decision loses its run-ready row and must stay waiting. A second paused run stays
+    /// on hold across the restart and rejects its signal.
     /// </remarks>
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
@@ -377,8 +375,9 @@ public sealed partial class BifrostServerTests
 
         const string tenant = "tenant-restart-waits";
         const string approvals = "server-approval-flow";
+        string[] savedScopes = ["saved", "saved-control"];
         var grants = new HashSet<string>(StringComparer.Ordinal) { "orders.approve" };
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         ApprovalVisitRow approval;
         await using (var first = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri))
         {
@@ -386,10 +385,9 @@ public sealed partial class BifrostServerTests
             await runtime.StartWorkflowAsync(tenant, StartOf(SignalFlow, "signal", SignalDeployment), deadline.Token);
             await runtime.StartWorkflowAsync(tenant, StartOf(approvals, "approval", "dep-restart-approvals"), deadline.Token);
             approval = await ReadApprovalVisitAsync(db.ConnectionString, tenant, "approval");
-            foreach (string scope in new[] { "saved", "saved-control" })
+            foreach (string scope in savedScopes)
             {
                 await runtime.StartWorkflowAsync(tenant, StartOf(approvals, scope, "dep-restart-approvals"), deadline.Token);
-                await SaveDecisionAsAnOlderHostDidAsync(db.ConnectionString, (await ReadApprovalVisitAsync(db.ConnectionString, tenant, scope)).ApprovalId, Guid.CreateVersion7());
             }
 
             foreach (string scope in new[] { "paused", "paused-control" })
@@ -398,6 +396,12 @@ public sealed partial class BifrostServerTests
                 var paused = await runtime.PauseWorkflowAsync(tenant, SignalFlow, 1, scope, cancellationToken: deadline.Token);
                 await Assert.That(paused.Status).IsEqualTo(ServerWorkflowRunStatus.Paused);
             }
+        }
+
+        foreach (string scope in savedScopes)
+        {
+            var visit = await ReadApprovalVisitAsync(db.ConnectionString, tenant, scope);
+            await SaveDecisionAsAnOlderHostDidAsync(db.ConnectionString, visit.ApprovalId, Guid.CreateVersion7());
         }
 
         await using (var connection = new NpgsqlConnection(db.ConnectionString))

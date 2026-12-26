@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         var finish = new List<Func<Task<OutcomeResult>>>();
         for (int i = 0; i < 2; i++)
         {
-            var visit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!;
+            var visit = await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs);
             var receipt = (await fixture.Dispatcher.DispatchNextAsync(new(visit.Address), null, default)).Receipt!;
             var lease = (await fixture.ClaimAsync(visit.Run.Tenant, receipt.WorkId))!;
             work.Add(receipt.WorkId);
@@ -49,7 +49,7 @@ public sealed partial class WorkflowCoordinatorTests
         var replacements = new List<Guid>();
         for (int i = 0; i < 2; i++)
         {
-            var visit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i + 2), inputs))!;
+            var visit = await fixture.StageDispatchAsync(fixture.NewRun(), Json(i + 2), inputs);
             replacements.Add(visit.InvocationId);
         }
 
@@ -140,8 +140,8 @@ public sealed partial class WorkflowCoordinatorTests
                 services.AddSingleton<DurableCompletionBatch>();
             });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs))!;
-        var second = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var first = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), inputs);
+        var second = await fixture.StageDispatchAsync(fixture.NewRun(), Json(1), inputs);
         var duration = TimeSpan.FromMinutes(1);
         await Assert.That(await fixture.Dispatcher.GrantAndClaimAsync(pool, [role with { ActivationId = "other" }], duration, default)).IsNull();
         fixture.Fault.Cut(ExecutionTransaction.Admit);
@@ -171,8 +171,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 });
         var input = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var winner = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(0), input))!;
-        var source = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-b"), Json(1), input))!;
+        var winner = await fixture.StageDispatchAsync(fixture.NewRun("tenant-a"), Json(0), input);
+        var source = await fixture.StageDispatchAsync(fixture.NewRun("tenant-b"), Json(1), input);
         var wake = new DurableAdmissionMessage(source.Address);
         fixture.Fault.Cut(ExecutionTransaction.Admit);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.DispatchNextAsync(wake, null, default));
@@ -200,10 +200,10 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 },
             configureProducer: services => services.AddSingleton<DurableCapacityWakes>());
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), window))!;
+        var active = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), window);
         var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt!;
-        var waiting = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window))!;
-        var source = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), window))!;
+        var waiting = await fixture.StageDispatchAsync(fixture.NewRun(), Json(1), window);
+        var source = await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), window);
         var first = paused
             ? await fixture.Dispatcher.DeferAdmissionAsync(new(waiting.Address), TimeSpan.FromMinutes(1))
             : await fixture.Dispatcher.DispatchNextAsync(new(waiting.Address), null, default);
@@ -237,7 +237,7 @@ public sealed partial class WorkflowCoordinatorTests
         var completed = new List<Func<Task>>();
         for (int i = 0; i < 2; i++)
         {
-            var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!;
+            var active = await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs);
             var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt!;
             var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId))!;
             completed.Add(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
@@ -248,7 +248,7 @@ public sealed partial class WorkflowCoordinatorTests
         var waiting = new List<Guid>();
         for (int i = 0; i < 3; i++)
         {
-            var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i + 2), inputs))!;
+            var intent = await fixture.StageDispatchAsync(fixture.NewRun(), Json(i + 2), inputs);
             await Assert.That((await fixture.Dispatcher.DispatchNextAsync(new(intent.Address), null, default)).Status)
                 .IsEqualTo(AdmissionStatus.Full);
             waiting.Add(intent.InvocationId);
@@ -275,8 +275,8 @@ public sealed partial class WorkflowCoordinatorTests
         var epoch = await gate.InitializeAsync($"grant-next-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 }, recovery: new(gate, epoch));
         var input = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var winner = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(0), input))!;
-        var source = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-b"), Json(1), input))!;
+        var winner = await fixture.StageDispatchAsync(fixture.NewRun("tenant-a"), Json(0), input);
+        var source = await fixture.StageDispatchAsync(fixture.NewRun("tenant-b"), Json(1), input);
         await fixture.Dispatcher.DispatchNextAsync(new(source.Address), null, default);
         foreach (var intent in new[] { winner, source })
         {

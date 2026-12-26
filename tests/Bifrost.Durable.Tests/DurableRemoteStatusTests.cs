@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         authority.Scope = run.Scope;
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(27), inputs))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(27), inputs))!;
         var request = ToWire(intent);
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -90,7 +90,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(denied!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         await Assert.That(await new BifrostClient(otherTenant).FindStatusAsync(request with { TenantId = "other-tenant" })).IsNull();
 
-        var otherScope = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(10), inputs))!;
+        var otherScope = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(10), inputs))!;
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(otherScope.Address))).Receipt).IsNotNull();
         await Assert.That(await client.FindStatusAsync(ToWire(otherScope))).IsNull();
         await ExpectAsync(JobStateV1.Succeeded, 2);

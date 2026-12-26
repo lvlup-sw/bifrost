@@ -72,7 +72,7 @@ public sealed partial class ScheduleJournalTests
         {
             Anchor = now.AddSeconds(-4),
             MissedAfter = TimeSpan.Zero,
-            AdmissionWindow = TimeSpan.FromSeconds(3),
+            AdmissionWindow = TestTiming.Deadline(TimeSpan.FromSeconds(3)),
             Definition = spec.Definition with
             {
                 Cadence = CadenceDefinition.Every(TimeSpan.FromSeconds(1)),
@@ -81,7 +81,7 @@ public sealed partial class ScheduleJournalTests
             },
         };
         await Assert.That(await journal.RegisterAsync(spec, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
-        var oldManual = await DeliverManualAsync(spec.Scope, "old-manual");
+        var oldManual = await DeliverManualAsync(spec.Scope, "old-manual", now);
         var wake = (await journal.ReadScheduleAsync(spec.Scope, ct))!.Wake!;
         await Assert.That(await journal.ReconcileAsync(wake, now, ct)).IsEqualTo(4);
         var automatic = new List<WorkflowOccurrenceReceipt>();
@@ -123,8 +123,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await reopened.TriggerAsync(spec.Scope, new(1, 0), "old-manual", now, ct))
             .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, oldManual.Occurrence.Id));
 
-        var lateManual = await DeliverManualAsync(spec.Scope, "late-manual",
-            ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow));
+        var lateManual = await DeliverManualAsync(spec.Scope, "late-manual");
         await WaitForDeadlineAsync(lateManual);
         await gate.PauseClaimsAsync(epoch, ct);
         clock.Advance(interval);
@@ -139,15 +138,16 @@ public sealed partial class ScheduleJournalTests
 
         async Task<WorkflowOccurrenceReceipt> DeliverManualAsync(ScheduleScope scope, string request, DateTimeOffset? at = null)
         {
-            var registered = await journal.TriggerAsync(scope, new(1, 0), request, at ?? now, ct);
-            var receipt = await DeliverNextAsync(at);
+            var requestedAt = at ?? ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+            var registered = await journal.TriggerAsync(scope, new(1, 0), request, requestedAt, ct);
+            var receipt = await DeliverNextAsync(requestedAt);
             await Assert.That(receipt.Occurrence.Id).IsEqualTo(registered.OccurrenceId!);
             return receipt;
         }
 
         async Task<WorkflowOccurrenceReceipt> DeliverNextAsync(DateTimeOffset? at = null)
         {
-            var claim = (await journal.ClaimAsync(spec.Scope.Service, at ?? now, TimeSpan.FromSeconds(3), ct))!;
+            var claim = (await journal.ClaimAsync(spec.Scope.Service, at ?? now, spec.AdmissionWindow, ct))!;
             var route = new DurableJobRoute(Digest, Job, spec.Scope.Service, new AllocationLimits { Pool = 16, PerTenant = 16 });
             var delivered = await journal.AdmitAsync(claim, route, JsonSerializer.SerializeToElement("payload"), at ?? now, Lease, ct);
             await Assert.That(delivered?.Status).IsEqualTo(AdmissionStatus.Accepted);

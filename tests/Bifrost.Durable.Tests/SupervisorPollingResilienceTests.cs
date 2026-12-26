@@ -256,7 +256,7 @@ public sealed partial class WorkflowCoordinatorTests
             ? throw new InvalidOperationException("provider exploded") : Task.CompletedTask;
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var launch = await fixture.WaitForAsync("launch after launcher faults", () => Task.FromResult(runner.LaunchFor(intent.Address)));
-        var work = (await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value;
+        var work = (await fixture.ReadAssignedWorkAsync(intent))!.Value;
         runner.Succeed(launch, 27);
         await fixture.WaitForAsync("outcome after launcher faults", async () =>
             (await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1))?.Outcome.Kind == AllocationOutcomeKind.Succeeded ? launch : (Guid?)null);

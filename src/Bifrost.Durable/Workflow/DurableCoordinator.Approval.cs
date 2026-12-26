@@ -1,5 +1,3 @@
-using Npgsql;
-
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Execution;
@@ -280,10 +278,6 @@ public sealed partial class DurableCoordinator
         }, cancellationToken);
     }
 
-    internal static async Task<DateTimeOffset> DatabaseNowAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
-    {
-        await using var query = new NpgsqlCommand("SELECT clock_timestamp()", context.Transaction.Connection, context.Transaction);
-        var timestamp = (DateTime)(await query.ExecuteScalarAsync(cancellationToken))!;
-        return new DateTimeOffset(timestamp);
-    }
+    internal static Task<DateTimeOffset> DatabaseNowAsync(WorkflowTransactionContext context, CancellationToken cancellationToken) =>
+        EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
 }

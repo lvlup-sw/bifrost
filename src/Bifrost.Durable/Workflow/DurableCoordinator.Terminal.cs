@@ -2,10 +2,6 @@ using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Durable.Workflow;
 
-internal sealed record WorkflowTerminalArrival(
-    WorkflowRunDocument Run, string End, WorkflowApprovalDocument? Approval, string? Grant,
-    OutcomeNotification? Dispatch, Guid? ChildCall, string? Arm = null);
-
 public sealed partial class DurableCoordinator
 {
     private async Task StageTerminalAsync(WorkflowTransactionContext context, CoordinatorExecution execution, CursorEntry entry, WorkflowRunDocument run,

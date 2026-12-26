@@ -26,6 +26,7 @@ public sealed partial class WorkflowCoordinatorTests
         var approval = (await fixture.ReadRunAsync(run))!;
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" });
         var visit = (await fixture.Coordinator.DecideApprovalAsync(approval.Run, approval.CursorId!.Value, decision, ct)).NextIntent!;
+        await StageIssuedIntentAsync(fixture, visit);
         var request = ToWire(visit);
         int submits = 0;
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, (context, next) =>

@@ -48,14 +48,17 @@ public static class SimdCosineSimilarity
         double dot;
         double normLeft;
         double normRight;
+        var usedSimd = false;
 
         if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
         {
             ComputeVector256(ref leftRef, ref rightRef, length, out dot, out normLeft, out normRight);
+            usedSimd = true;
         }
         else if (Vector.IsHardwareAccelerated && length >= Vector<float>.Count)
         {
             ComputeVectorPortable(ref leftRef, ref rightRef, length, out dot, out normLeft, out normRight);
+            usedSimd = true;
         }
         else
         {
@@ -63,14 +66,15 @@ public static class SimdCosineSimilarity
         }
 
         var denomProduct = normLeft * normRight;
-        if (denomProduct <= 0.0)
+        if (usedSimd && (denomProduct <= 0.0 || !double.IsFinite(denomProduct) || !double.IsFinite(dot)))
         {
             ComputeScalar(ref leftRef, ref rightRef, 0, length, out dot, out normLeft, out normRight);
             denomProduct = normLeft * normRight;
-            if (denomProduct <= 0.0)
-            {
-                return 0.0;
-            }
+        }
+
+        if (denomProduct <= 0.0)
+        {
+            return 0.0;
         }
 
         var similarity = dot / Math.Sqrt(denomProduct);

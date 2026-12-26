@@ -338,7 +338,7 @@ internal static class SuiteARunner
 
                     services.AddBifrost(graph, SuiteAJson.Default.Options)
                         .UsePostgres(connection, schemas)
-                        .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling, workflow => workflow.UseWorkflowKernel = true)
+                        .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling)
                         .Bind(SuiteAService.Jobs.ArmWorkV1, (_, input, _, _) => ValueTask.FromResult(input + 1))
                         .Bind(SuiteAService.Jobs.FinalizeWorkV1, async (_, input, _, _) =>
                         {

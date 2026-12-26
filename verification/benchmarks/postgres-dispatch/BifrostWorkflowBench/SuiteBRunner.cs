@@ -616,7 +616,7 @@ internal static class SuiteBRunner
 
                     services.AddBifrost(graph, SuiteBJson.Default.Options)
                         .UsePostgres(dataSource, schemas)
-                        .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling, workflow => workflow.UseWorkflowKernel = true)
+                        .AddAllRoles<Program.AllowAll>(deployment, routes, limits, polling)
                         .Bind(SuiteBService.Jobs.AfterWakeV1, async (_, input, _, _) =>
                         {
                             if (onAfterWakeEnter is not null)

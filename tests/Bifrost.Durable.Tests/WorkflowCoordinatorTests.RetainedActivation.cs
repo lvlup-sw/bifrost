@@ -149,8 +149,8 @@ public sealed partial class WorkflowCoordinatorTests
         {
             using var scope = original.OpenEffectScope();
             retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
-            intent = (await original.Coordinator.StartAsync(original.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-            work = await original.WaitForAsync("retained visit admission", async () => (await original.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
+            intent = await original.StageDispatchAsync(original.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct, actor: "producer");
+            work = (await original.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: ct)).Receipt!.WorkId;
         }
 
         var seen = new TaskCompletionSource<JobAttemptContext>(TaskCreationOptions.RunContinuationsAsynchronously);

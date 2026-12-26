@@ -83,7 +83,9 @@ public sealed partial class WorkflowCoordinatorTests
     [CountGate("three-step-same-pool", CountHost.Embedded)]
     public async Task ASameRunOfThreeStepsTakesFourLaneCallsAndReadsNoSnapshot()
     {
-        await using var bench = await CountBench.StartAsync();
+        await using var bench = await CountBench.StartAsync(
+            pollInterval: TimeSpan.FromSeconds(10),
+            clock: new FakeTimeProvider(DateTimeOffset.UtcNow));
         await bench.RunToEndAsync("three");
 
         long before = bench.LaneCalls;

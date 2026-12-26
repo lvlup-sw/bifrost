@@ -51,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Supervisor.AdvanceAsync(other, ct);
         await Assert.That(await AdvanceUntilSettledAsync(fixture, other, ct)).IsEqualTo(SupervisorDisposition.Committed);
 
-        var late = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-test"), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var late = (await fixture.StageDispatchAsync(fixture.NewRun("tenant-test"), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), actor: "supervisor-test"))!;
         var refused = await fixture.Dispatcher.DispatchNextAsync(new(late.Address), null, ct);
         await Assert.That(refused.Receipt).IsNull();
         await Assert.That((await fixture.ReadVisitAsync(late.InvocationId))?.Visit.WorkId).IsNull();
@@ -161,7 +161,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await ReadClosedRetryAsync(fixture, parked, firstLaunch, ct)).RetryAt).IsNotNull();
         await MakeRetryDueAsync(fixture, firstLaunch, ct);
 
-        var competing = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-test"), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var competing = (await fixture.StageDispatchAsync(fixture.NewRun("tenant-test"), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), actor: "supervisor-test"))!;
 
         var (reached, release) = fixture.Fault.Hold(ExecutionTransaction.Admit, "supervisor-launch-reserved");
         var retryTask = fixture.Supervisor.AdvanceAsync(parked, ct);

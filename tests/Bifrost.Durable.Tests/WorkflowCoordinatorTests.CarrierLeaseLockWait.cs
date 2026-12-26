@@ -102,11 +102,11 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task AWriteWhoseLeaseExpiresDuringTheLockWaitIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool parkable, bool document)
         {
             await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, parkable, document);
-            StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(bench.Case(Name(carried, park, document), Statement(carried, park, document), follower, bench.FailAndWaitBehindTheWriteAsync(follower)));
 
+            StoredRows before = bench.LockedRows;
             await AssertBlockedAsync(result, Start(carried, park, document), before);
             await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
             await Assert.That(StaleWriteViolations(before, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty();
@@ -120,7 +120,6 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task TheCarrierSqlFromBeforeTheFixWritesAfterTheExpiryInTheSameCase(bool park)
         {
             await using CarrierBench bench = await CarrierBench.StartAsync(carried: true, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, parkable: park);
-            StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
             Guid rotatedLease = Guid.CreateVersion7();
 
@@ -130,11 +129,12 @@ public sealed partial class WorkflowCoordinatorTests
                 follower,
                 async token =>
                 {
-                    await bench.RunSqlFromBeforeTheFixAsync(park, before, rotatedLease, token);
+                    await bench.RunSqlFromBeforeTheFixAsync(park, bench.LockedRows, rotatedLease, token);
                     await follower.Rows.WaitAsync(token);
                     return bench.Attempts;
                 }));
 
+            StoredRows before = bench.LockedRows;
             await AssertBlockedAsync(result, StartFromBeforeTheFix, before);
             await Assert.That(result.BlockObservedAt).IsLessThan(result.LeaseExpiry);
             StoredRows after = await bench.ReadRowsAsync();
@@ -277,12 +277,12 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task AWriteUnderALeaseThatIsExpiredAtEntryIsStaleAndTheNextOwnerRetriesTheStep(bool carried, bool park, bool document)
         {
             await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, document: document);
-            StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(
                 bench.Case(Name(carried, park, document) + ", expired at entry", Statement(carried, park, document), follower, bench.FailAndWaitBehindTheWriteAsync(follower)) with { StartAfterExpiry = true });
 
+            StoredRows before = bench.LockedRows;
             await AssertBlockedAsync(result, Start(carried, park, document), before);
             await Assert.That(result.BlockObservedAt).IsGreaterThan(result.LeaseExpiry).Because("the write started after the lease had expired");
             await Assert.That(StaleWriteViolations(before, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty();
@@ -295,7 +295,6 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task AWriteAfterAnotherOwnerTookTheRowIsStaleAndLeavesTheNewLeaseIntact(bool carried, bool park, bool document)
         {
             await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, document: document);
-            StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
             Guid replacement = Guid.CreateVersion7();
 
@@ -306,6 +305,7 @@ public sealed partial class WorkflowCoordinatorTests
                     Release = LockWaitRelease.Commit,
                 });
 
+            StoredRows before = bench.LockedRows;
             await AssertBlockedAsync(result, Start(carried, park, document), before);
             StoredRows taken = before with { LeaseId = replacement, LeaseExpiresAt = DateTimeOffset.Parse(ReplacementLeaseExpiry, CultureInfo.InvariantCulture) };
             await Assert.That(StaleWriteViolations(taken, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty();
@@ -316,7 +316,6 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task AWriteOnARowOfAnotherGenerationIsStaleAndChangesNothing(bool carried, bool park, bool document)
         {
             await using CarrierBench bench = await CarrierBench.StartAsync(carried, park ? TestTiming.Deadline(RetryDelay) : TimeSpan.Zero, Lease, document: document);
-            StoredRows before = await bench.ReadRowsAsync();
             await using LockWaitFollower follower = bench.Follower();
 
             LockWaitResult<int> result = await LockWaitHarness.RunAsync(
@@ -326,6 +325,7 @@ public sealed partial class WorkflowCoordinatorTests
                     Release = LockWaitRelease.Commit,
                 });
 
+            StoredRows before = bench.LockedRows;
             await AssertBlockedAsync(result, Start(carried, park, document), before);
             StoredRows moved = before with { Generation = before.Generation + 1, LeaseExpiresAt = DateTimeOffset.Parse(ReplacementLeaseExpiry, CultureInfo.InvariantCulture) };
             await Assert.That(StaleWriteViolations(moved, await bench.ReadRowsAsync(), result.RequireOutcome())).IsEmpty()
@@ -480,6 +480,7 @@ public sealed partial class WorkflowCoordinatorTests
             private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource retried = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private StoredRows? lockedRows;
             private bool holdSecondAttempt;
             private int attempts;
             private WorkflowRun<int>? run;
@@ -514,6 +515,8 @@ public sealed partial class WorkflowCoordinatorTests
             public string Prefix { get; }
 
             public Guid WorkId { get; private set; }
+
+            public StoredRows LockedRows => this.lockedRows ?? throw new LockWaitHarnessException("The holder has no row snapshot.");
 
             public int Attempts => Volatile.Read(ref this.attempts);
 
@@ -613,7 +616,11 @@ public sealed partial class WorkflowCoordinatorTests
                     BlockedStatement = statement,
                     Follower = follower,
                     Release = LockWaitRelease.Rollback,
-                    Write = write,
+                    Write = async token =>
+                    {
+                        this.lockedRows = await this.ReadRowsAsync();
+                        return await write(token);
+                    },
                 };
 
             /// <summary>Makes the session that waits behind the write and keeps the row from the next owner.</summary>

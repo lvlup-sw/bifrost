@@ -31,9 +31,8 @@ public sealed partial class OperationsStore
         this.key = cursorKey.ToArray();
     }
 
-    /// <summary>Enrolls this service in the run index of allocator migration 50 and adds its existing runs. Existing completions have unknown completion time.</summary>
-    /// <remarks>The index follows the run records of hosts that set <c>UseWorkflowKernel = false</c>. The installer holds a
-    /// write lock on the run records while it adds history, so use a maintenance window on a large database.</remarks>
+    /// <summary>Enrolls this service in the run index and adds its existing workflow runs. Existing completions have unknown completion time.</summary>
+    /// <remarks>The installer locks both run stores while adding history. Use a maintenance window on a large database.</remarks>
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
@@ -44,11 +43,41 @@ public sealed partial class OperationsStore
             await gate.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        bool hasWorkflowRuns;
+        await using (var check = new NpgsqlCommand(
+            "SELECT to_regclass('bifrost_server.workflow_run') IS NOT NULL", connection, tx))
+        {
+            hasWorkflowRuns = await check.ExecuteScalarAsync(cancellationToken) is true;
+        }
+
+        if (hasWorkflowRuns)
+        {
+            await using var gate = new NpgsqlCommand(
+                "LOCK TABLE bifrost_server.workflow_run IN SHARE ROW EXCLUSIVE MODE", connection, tx);
+            await gate.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await using (var enroll = new NpgsqlCommand(
             "INSERT INTO bifrost_allocation.operations_index(service_schema) VALUES ($1) ON CONFLICT DO NOTHING", connection, tx))
         {
             enroll.Parameters.AddWithValue(this.service);
             await enroll.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (hasWorkflowRuns)
+        {
+            await using var backfill = new NpgsqlCommand("""
+                SELECT bifrost_allocation.project_operations_workflow_run(
+                    d.service_schema, d.tenant, d.run_id, d.workflow_name, d.scope,
+                    d.started_at, d.status, d.operation_key, d.run_origin, true)
+                FROM bifrost_server.workflow_run d
+                WHERE d.service_schema = $1
+                  AND NOT EXISTS (SELECT FROM bifrost_allocation.operations_run i
+                      WHERE i.service_schema = d.service_schema AND i.tenant = d.tenant
+                        AND i.run_id = d.run_id AND i.retired IS NULL)
+                """, connection, tx);
+            backfill.Parameters.AddWithValue(this.service);
+            await backfill.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using (var backfill = new NpgsqlCommand("""

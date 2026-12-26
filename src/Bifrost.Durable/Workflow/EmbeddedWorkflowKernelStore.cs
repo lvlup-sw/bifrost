@@ -1839,7 +1839,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ? null
             : JsonSerializer.Deserialize(snapshot.RunOriginJson, DurableDefaultJsonContext.Default.EmbeddedKernelRunOrigin);
         var inputs = origin is not null
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(snapshot.TakenAt ?? nowUtc, "{}");
         WorkflowWorkClass? workClass = origin?.WorkClass is { } wc ? (WorkflowWorkClass)wc : null;
         using var stateDoc = JsonDocument.Parse(snapshot.StateJson);
@@ -2173,7 +2173,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             ActivationId = row.ActivationId,
         };
         var inputs = row.Origin is { } origin
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
         using var stateDoc = JsonDocument.Parse(row.StateJson);
         JsonElement state = stateDoc.RootElement.Clone();

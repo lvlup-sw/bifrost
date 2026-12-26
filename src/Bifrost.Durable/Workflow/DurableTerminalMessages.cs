@@ -15,6 +15,10 @@ using Npgsql;
 
 namespace Bifrost.Durable.Workflow;
 
+internal sealed record WorkflowTerminalArrival(
+    WorkflowRunDocument Run, string End, WorkflowApprovalDocument? Approval, string? Grant,
+    OutcomeNotification? Dispatch, Guid? ChildCall, string? Arm = null);
+
 /// <summary>Committed JSON and provenance for one named End occurrence.</summary>
 public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completion, string Schema, int MessageVersion,
     string CodecDigest, string PayloadDigest, string Payload)
@@ -155,7 +159,7 @@ internal sealed class DurableTerminalMessages : IAsyncDisposable
         await SqlDeliveryAndEmissionStore.InsertEmissionAsync(context, receipt, cancellationToken);
         if (context.RecordHistory)
         {
-            var at = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            var at = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, cancellationToken);
             context.Record(arrival.Run.Run, "TerminalEmitted", arrival.End, at, receipt.Id, detail: codec.Schema);
         }
 

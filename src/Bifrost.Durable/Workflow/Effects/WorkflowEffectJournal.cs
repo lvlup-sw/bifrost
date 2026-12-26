@@ -259,6 +259,12 @@ public sealed partial class WorkflowEffectJournal(
         }
 
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
+        if (visit is null && transactions.EmbeddedKernel is { } kernel)
+        {
+            visit = (await kernel.ReadSupervisedStepAsync(
+                context.Transaction, address, claim.WorkId, lockRun: true, cancellationToken))?.View;
+        }
+
         if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
             visit.Visit.Phase != DispatchPhase.AwaitingOutcome || visit.Visit.CancellationRequested)
         {
@@ -442,7 +448,7 @@ public sealed partial class WorkflowEffectJournal(
             reader.GetFieldValue<DateTimeOffset>(19) - created));
     }
 
-    private static Guid Identity(DispatchAddress address, WorkflowEffectKey? key)
+    internal static Guid Identity(DispatchAddress address, WorkflowEffectKey? key)
     {
         int maxBytes = 5 + Encoding.UTF8.GetMaxByteCount(address.Tenant.Length)
             + 5 + Encoding.UTF8.GetMaxByteCount(address.Scope.Length)

@@ -122,7 +122,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await ModuleCountAsync(source)).IsEqualTo(0L);
         await Assert.ThrowsAsync<InvalidOperationException>(() => FinishAsync(store, Guid.NewGuid()));
         await Assert.That(await ModuleCountAsync(fixture.Database)).IsEqualTo(0L);
-        await Assert.That(await CountOutcomeNoticesAsync(fixture)).IsEqualTo(0L);
         await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNull();
         if (ambient)
         {
@@ -133,7 +132,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await rolledBack.AfterCommitAsync();
-            await Assert.That(await CountOutcomeNoticesAsync(fixture)).IsEqualTo(0L);
+            await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNull();
             CallerTransactionCommit committed;
             using (var commit = ProducerScope())
             {
@@ -149,7 +148,6 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(await ModuleCountAsync(fixture.Database)).IsEqualTo(1L);
-        await Assert.That(await CountOutcomeNoticesAsync(fixture)).IsEqualTo(1L);
         await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNotNull();
     }
 

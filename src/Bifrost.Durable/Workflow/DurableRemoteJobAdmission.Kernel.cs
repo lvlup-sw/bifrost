@@ -637,7 +637,7 @@ internal sealed partial class DurableRemoteJobAdmission
             ActivationId = row.ActivationId,
         };
         var inputs = row.Origin is { } origin
-            ? new WorkflowActivationInputs(origin.CapturedAt, origin.FactsJson)
+            ? origin.ToActivationInputs()
             : new WorkflowActivationInputs(row.StartedAt, "{}");
         var plan = DurableActivationExecutionCache.ResolveCurrent(
             activations,

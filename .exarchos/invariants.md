@@ -412,7 +412,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/DurableCoordinator.Sleep.cs
+      - src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.WaitInputs.cs
       - docs/architecture/kernel-v1.md
     severity:
       default: blocking

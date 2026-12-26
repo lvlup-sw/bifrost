@@ -47,7 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
         var page = await client.SearchRunsAsync(query);
         var observed = page.ObservedAt;
         await SeedRunsAsync(fixture, source, store, seed, 3);
-        await StoreDocumentAsync(fixture, seed with { TerminalOutcome = EdgeKind.Failure });
+        await MarkSearchRunFailedAsync(fixture, seed);
         var actual = new List<RunObservationV1>();
         while (true)
         {
@@ -250,21 +250,38 @@ public sealed partial class WorkflowCoordinatorTests
         var list = new List<WorkflowRunDocument>();
         await using var connection = await database.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        await using var session = fixture.Documents.LightweightSession(transaction);
+        string serviceSchema = fixture.Documents.Options.DatabaseSchemaName;
         string[] names = ["import", "poll", "heartbeat"];
         for (int i = 0; i < count; i++)
         {
             var run = fixture.NewRun(seed.Run.Tenant) with { Workflow = new(names[i % 3], 1) };
+            var capturedAt = seed.Inputs.CapturedAt.AddMinutes(-i / 3);
             var doc = seed with
             {
                 Run = run, Id = WorkflowRunDocument.Key(run), TerminalOutcome = i % 4 == 1 ? null : EdgeKind.Failure,
-                Inputs = seed.Inputs with { CapturedAt = seed.Inputs.CapturedAt.AddMinutes(-i / 3) },
+                Inputs = seed.Inputs with { CapturedAt = capturedAt },
             };
-            session.Insert(doc);
+            await using var insert = new NpgsqlCommand("""
+                INSERT INTO bifrost_server.workflow_run (
+                    tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
+                    generation, revision, status, started_at, updated_at, service_schema)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $10, $11)
+                """, connection, transaction);
+            insert.Parameters.AddWithValue(run.Tenant);
+            insert.Parameters.AddWithValue(run.Workflow.Name);
+            insert.Parameters.AddWithValue(run.Workflow.Version);
+            insert.Parameters.AddWithValue(run.Scope);
+            insert.Parameters.AddWithValue(doc.Id);
+            insert.Parameters.AddWithValue(run.ActivationId ?? "test");
+            insert.Parameters.AddWithValue(run.GraphDigest);
+            insert.Parameters.AddWithValue(run.Generation);
+            insert.Parameters.AddWithValue(doc.TerminalOutcome is null ? "Running" : "Failed");
+            insert.Parameters.AddWithValue(capturedAt);
+            insert.Parameters.AddWithValue(serviceSchema);
+            await insert.ExecuteNonQueryAsync();
             list.Add(doc);
         }
 
-        await session.SaveChangesAsync();
         for (int i = 0; i < count; i++)
         {
             await store.DescribeStartAsync(transaction, seed.Run.Tenant, list[i].Id, "Manual", "test",

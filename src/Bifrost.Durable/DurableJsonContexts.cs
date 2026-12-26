@@ -168,9 +168,14 @@ internal sealed record EmbeddedKernelRunOrigin(
     [property: JsonPropertyName("u"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FirstCursorId = null,
     [property: JsonPropertyName("k"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StoredFirstKey = null,
     [property: JsonPropertyName("d"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DeliveryId = null,
-    [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null)
+    [property: JsonPropertyName("initial"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? SubmittedState = null,
+    [property: JsonPropertyName("ed"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ExecutionDeadline = null)
 {
     /// <summary>Gets the operation key of the first dispatch. The origin stores no key when it is the first invocation id in its <c>N</c> form.</summary>
     [JsonIgnore]
     public string? FirstOperationKey => this.StoredFirstKey ?? this.FirstInvocationId?.ToString("N");
+
+    /// <summary>Reconstructs the persisted activation inputs including any execution deadline.</summary>
+    public WorkflowActivationInputs ToActivationInputs() =>
+        new(this.CapturedAt, this.FactsJson) { ExecutionDeadline = this.ExecutionDeadline };
 }

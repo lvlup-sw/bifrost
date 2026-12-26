@@ -32,7 +32,7 @@ The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel
 ## Repo-grounded checks
 
 - No mechanical check before BFI007 is active; the recovery suite is the evidence
-- `src/Bifrost.Durable/Workflow/DurableCoordinator.Sleep.cs`: a position that parks with a wake token
+- `src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.WaitInputs.cs`: a kernel wait position that parks with a wake token
 - [`deterministic-checks.md`](deterministic-checks.md): the registration checks 10.1 to 10.5 apply to this entry
 
 ## Severity guide

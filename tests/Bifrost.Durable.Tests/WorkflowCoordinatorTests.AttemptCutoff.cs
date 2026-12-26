@@ -13,7 +13,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task StalledAttemptUsesOwnTimeout()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
         var ct = timeout.Token;
         using var child = new Process { StartInfo = new ProcessStartInfo("sleep") { ArgumentList = { "90" } } };
         bool started = false;
@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await child.WaitForExitAsync(token);
             },
         };
-        var limits = NewSupervisorLimits() with { ExecutionTimeout = TimeSpan.FromSeconds(1) };
+        var limits = NewSupervisorLimits() with { ExecutionTimeout = TestTiming.Deadline(TimeSpan.FromSeconds(1)) };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
@@ -84,12 +84,13 @@ public sealed partial class WorkflowCoordinatorTests
                 return ValueTask.FromResult(input + 10);
             });
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var intent = await fixture.StageDispatchAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)),
+            ct, actor: "supervisor-test", wakePool: true);
         Guid work;
         try
         {
             await entered.Task.WaitAsync(ct);
-            work = (await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value;
+            work = (await fixture.ReadAssignedWorkAsync(intent))!.Value;
             if (shutdown) fixture.Services.GetRequiredService<DurableWorkerDrain>().BeginDrain();
             await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await fixture.WaitForAsync("noncooperative execution to enter review",

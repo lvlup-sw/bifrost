@@ -40,20 +40,14 @@ internal static class Program
     private const int Steps = 3;
     private static readonly int PollMs = int.TryParse(Environment.GetEnvironmentVariable("BENCH_SUPERVISOR_POLL_MS"), CultureInfo.InvariantCulture, out int ms) ? ms : 10;
 
-    // Unset exercises the public host defaults. Explicit modes are for diagnosis.
-    private static readonly bool? KernelOverride = Environment.GetEnvironmentVariable("BIFROST_BENCH_WORKFLOW_KERNEL") switch
-    {
-        "0" => false,
-        "1" => true,
-        null => null,
-        _ => throw new ArgumentException("BIFROST_BENCH_WORKFLOW_KERNEL must be 0 or 1."),
-    };
-
-    private static bool UseWorkflowKernel => KernelOverride ?? true;
-
     public static async Task Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WORKFLOW_KERNEL") is not (null or "1"))
+        {
+            throw new ArgumentException("The benchmark requires the workflow kernel. Unset BIFROST_BENCH_WORKFLOW_KERNEL or set it to 1.");
+        }
+
         if (args.Length >= 4 && string.Equals(args[0], "--suite-c3-worker", StringComparison.Ordinal))
         {
             int submitRuns = args.Length >= 5 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 0;
@@ -195,15 +189,12 @@ internal static class Program
                 var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
                 services.AddBifrost(graph, BenchJson.Default.Options)
                     .UsePostgres(connection, schemas)
-                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling,
-                        KernelOverride is { } enabled ? workflow => workflow.UseWorkflowKernel = enabled : null)
+                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling)
                     .Bind(BenchFlow.Jobs.StepV1, async (_, input, _, _) =>
                     {
                         if (input == 1)
                         {
-                            string sql = UseWorkflowKernel
-                                ? "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2"
-                                : "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run' AND coalesce(payload#>>'{State,value}', payload#>>'{State,Value}')::int >= 1";
+                            const string sql = "SELECT count(*) FROM bifrost_server.workflow_run WHERE revision >= 2";
                             Volatile.Write(ref step1DurableCount, await ScalarAsync(probeConn, sql));
                         }
 
@@ -304,8 +295,7 @@ internal static class Program
                 var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(PollMs), MaxOwned = Slots, ScanBatch = Slots };
                 services.AddBifrost(graph, BenchJson.Default.Options)
                     .UsePostgres(connection, schemas)
-                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling,
-                        KernelOverride is { } enabled ? workflow => workflow.UseWorkflowKernel = enabled : null)
+                    .AddAllRoles<AllowAll>(deployment, routes, limits, polling)
                     .Bind(BenchFlow.Jobs.StepV1, (_, input, _, _) => ValueTask.FromResult(input + 1));
             }).Build();
             await app.Services.MigrateBifrostWorkflowStorageAsync(CancellationToken.None);
@@ -332,14 +322,11 @@ internal static class Program
                 var after = await ReadCountersAsync(monitorConn, dbName);
                 await TraceStatementsAsync(monitorConn, dbName, $"embedded/{runs}");
                 await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
-                await WorkflowCensus.VerifyAsync(harnessConn, WarmupRuns + runs, Steps, embedded: !UseWorkflowKernel);
-                if (UseWorkflowKernel)
+                await WorkflowCensus.VerifyAsync(harnessConn, WarmupRuns + runs, Steps, embedded: false);
+                long documents = await ScalarAsync(harnessConn, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
+                if (documents != 0)
                 {
-                    long documents = await ScalarAsync(harnessConn, "SELECT count(*) FROM bifrost_allocation.coordinator_record WHERE service_schema = 'bench_docs' AND record_kind = 'run'");
-                    if (documents != 0)
-                    {
-                        throw new InvalidOperationException($"Kernel runs wrote {documents} fallback workflow run records.");
-                    }
+                    throw new InvalidOperationException($"Kernel runs wrote {documents} fallback workflow run records.");
                 }
 
                 double n = runs;
@@ -391,34 +378,22 @@ internal static class Program
     }
 
     /// <summary>Waits for durable success of all runs in this fresh database, including warm-up.</summary>
-    /// <remarks>Sequential steps share a carrier, so one terminal intent per run suffices to start checking documents.</remarks>
     private static async Task<long> WaitForSuccessAsync(string connection, int expected, TimeSpan timeout)
     {
         await using var conn = new NpgsqlConnection(connection.Replace("bifrost-worker", HarnessTag, StringComparison.Ordinal));
         await conn.OpenAsync();
         await using var steps = new NpgsqlCommand(
-            UseWorkflowKernel
-                ? $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_server.workflow_run WHERE status <> 'Running'"
-                : $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_allocation.intent WHERE outcome_kind IS NOT NULL",
+            $"/* {HarnessTag} */ SELECT count(*) FROM bifrost_server.workflow_run WHERE status <> 'Running'",
             conn);
         await using var outcomes = new NpgsqlCommand(
-            UseWorkflowKernel
-                ? $"""
-                  /* {HarnessTag} */
-                  SELECT count(*) FILTER (WHERE status = 'Succeeded' AND revision = @revision), count(*)
-                  FROM bifrost_server.workflow_run
-                  WHERE status <> 'Running'
-                  """
-                : $"""
-                  /* {HarnessTag} */
-                  SELECT count(*) FILTER (WHERE payload->>'TerminalOutcome' IN (@number, @name)), count(*)
-                  FROM bifrost_allocation.coordinator_record
-                  WHERE service_schema = 'bench_docs' AND record_kind = 'run' AND payload->>'TerminalOutcome' IS NOT NULL
-                  """,
+            $"""
+            /* {HarnessTag} */
+            SELECT count(*) FILTER (WHERE status = 'Succeeded' AND revision = @revision), count(*)
+            FROM bifrost_server.workflow_run
+            WHERE status <> 'Running'
+            """,
             conn);
         outcomes.Parameters.AddWithValue("revision", Steps + 1);
-        outcomes.Parameters.AddWithValue("number", ((int)EdgeKind.Success).ToString(CultureInfo.InvariantCulture));
-        outcomes.Parameters.AddWithValue("name", nameof(EdgeKind.Success));
         long start = Stopwatch.GetTimestamp();
         long done = 0;
         long succeeded = 0;

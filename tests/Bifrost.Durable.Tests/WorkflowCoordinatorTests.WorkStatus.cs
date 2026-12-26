@@ -19,7 +19,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: compiled,
             allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(8), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(8), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var request = ToWire(intent);
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
         var address = new Uri(app.Urls.Single());

@@ -15,7 +15,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync();
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var portable = ToWire(intent);
         var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var denied = producer with { ActorId = "untrusted" };
@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Remote.FindReceiptAsync(producer, portable)).Receipt).IsEqualTo(receipt);
         await Assert.That((await fixture.Remote.FindReceiptAsync(denied, portable)).Receipt).IsNull();
 
-        var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5))))!;
+        var expired = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5))))!;
         await Assert.That((await fixture.Remote.SubmitAsync(producer, ToWire(expired))).Disposition)
             .IsEqualTo(RemoteJobAdmissionDisposition.DeadlineElapsed);
         await Assert.That((await fixture.ReadVisitAsync(expired.InvocationId))!.Visit.WorkId).IsNull();

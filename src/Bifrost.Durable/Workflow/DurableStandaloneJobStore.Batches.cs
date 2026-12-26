@@ -132,7 +132,7 @@ public sealed partial class DurableStandaloneJobStore
             route.Pool, route.Dependency, WorkflowBatchGroup.Digest(operations), route.WorkClass?.ToString(), visit.FairnessKey, projected);
         await WorkflowBatchGroup.LockAsync(context, partition, true, token);
         await WorkflowBatchGroup.LockAsync(context, budget, true, token);
-        var now = await DurableCoordinator.DatabaseNowAsync(context, token);
+        var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, token);
         if (intent.AdmissionDeadline <= now) throw new AdmissionRejected(JobStartFailure.Expired);
         if (await Supervisor.SqlSupervisorAndBatchStore.CountPendingBatchItemsByBudgetAsync(context, budget, token) >= binding.Pending ||
             await Supervisor.SqlSupervisorAndBatchStore.CountPendingBatchItemsByPartitionAsync(context, partition, token) >= binding.PendingPerKey)
@@ -227,7 +227,7 @@ public sealed partial class DurableStandaloneJobStore
                 {
                     if (!await WorkflowBatchGroup.LockAsync(context, candidate.Partition, false, ct)) return false;
                     var group = await Supervisor.SqlSupervisorAndBatchStore.LoadBatchGroupAsync(context, candidate.Id, ct);
-                    var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
+                    var now = await EmbeddedWorkflowKernelStore.DatabaseNowAsync(context, ct);
                     if (group?.CheckAt is not { } check || check > now) return false;
                     if (group.Open) group = group.Seal(group.TimerReason, now);
                     var visit = group.Template;

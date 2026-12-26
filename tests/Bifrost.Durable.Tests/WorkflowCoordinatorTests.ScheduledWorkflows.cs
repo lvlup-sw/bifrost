@@ -76,12 +76,14 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await bindings.DeliverAsync(journal, claim, DateTimeOffset.UtcNow, TimeSpan.FromSeconds(1), ct)).IsNull();
             var settled = (await journal.ReadOccurrenceAsync(schedule, trigger.OccurrenceId!, ct))!;
             await Assert.That(settled.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
-            var visit = (await fixture.ReadVisitAsync(settled.WorkId!.Value))!;
-            var run = visit.Visit.Intent.Run;
-            await Assert.That(run.Tenant).IsEqualTo(tenant);
-            await Assert.That(run.Workflow).IsEqualTo(new VersionedKey("flow", 1));
-            await Assert.That(run.Scope).IsEqualTo($"schedule-nightly-{trigger.OccurrenceId}");
-            await Assert.That(JsonSerializer.Deserialize<int>(visit.Visit.Intent.InputBytes.AsSpan())).IsEqualTo(5);
+            var run = new WorkflowRunIdentity(tenant, $"schedule-nightly-{trigger.OccurrenceId}", 1, new("flow", 1), compiled.Digest);
+            var saved = (await fixture.ReadRunAsync(run))!;
+            await Assert.That(saved.Run.Tenant).IsEqualTo(tenant);
+            await Assert.That(saved.Run.Workflow).IsEqualTo(new VersionedKey("flow", 1));
+            await Assert.That(saved.Run.Scope).IsEqualTo(run.Scope);
+            await Assert.That(saved.FirstInvocation).IsNotNull();
+            await Assert.That(saved.FirstInvocation).IsEqualTo(settled.WorkId);
+            await Assert.That(saved.State.GetInt32()).IsEqualTo(5);
 
             await using var replayScope = fixture.OpenEffectScope();
             var coordinator = replayScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
