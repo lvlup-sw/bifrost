@@ -34,6 +34,34 @@ public sealed partial class WorkflowCoordinatorTests
     private const string Schema = "durable.value";
     private const string Pool = "durable-test-pool";
 
+    [Test]
+    [Arguments("none", false)]
+    [Arguments("jobs", false)]
+    [Arguments("current", true)]
+    [Arguments("retained", true)]
+    public async Task DispatcherPreflightRequiresWorkflowStorageOnlyForWorkflows(string catalog, bool needsWorkflow)
+    {
+        var compiled = DurableDefaultAlignmentTests.CompileSampleService(includeWorkflow: catalog == "current");
+        var services = new ServiceCollection();
+        services.AddBifrostDurableWorkflow(
+            DurableDefaultAlignmentTests.SampleConnectionString,
+            new DurableWorkflowSchemas { Documents = "test_docs", Messages = "test_messages", Queues = "test_queues" },
+            DurableDefaultAlignmentTests.CheckRole(compiled.Dispatcher, compiled.Digest));
+        if (catalog != "none")
+        {
+            var current = FixtureActivation(compiled, (_, _, _) => throw new InvalidOperationException());
+            WorkflowActivation[] retained = catalog == "retained"
+                ? [FixtureActivation(DurableDefaultAlignmentTests.CompileSampleService(), (_, _, _) => throw new InvalidOperationException())]
+                : [];
+            services.AddSingleton(new WorkflowActivationCatalog(current, retained));
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        var stores = provider.GetServices<DurableSchemaPreflight.RequiredStore>().Select(store => store.Name).ToHashSet();
+        await Assert.That(stores.Contains("allocator")).IsTrue();
+        await Assert.That(stores.Contains("workflow")).IsEqualTo(needsWorkflow);
+    }
+
     private static WorkflowActivationInputs Inputs(DateTimeOffset deadline) =>
         WorkflowActivationInputs.Capture(DateTimeOffset.UtcNow, JsonSerializer.SerializeToElement(deadline));
 

@@ -435,8 +435,8 @@ public static class DurableWorkflowRegistration
     }
 
     /// <summary>Adds startup preflight for a coordinator, dispatcher or worker on the durable backend.</summary>
-    /// <remarks>Only dispatchers with a workflow activation catalog run the embedded kernel. Resolve
-    /// the store after registration so job-only dispatchers can use an allocator-only database role.</remarks>
+    /// <remarks>Check current and retained workflows after registration. A job-only dispatcher
+    /// still uses the catalog for its jobs and needs only the allocator store.</remarks>
     /// <param name="services">Service collection for the durable host.</param>
     /// <param name="activation">The role manifest and actual host registrations.</param>
     /// <returns>The same service collection.</returns>
@@ -454,7 +454,7 @@ public static class DurableWorkflowRegistration
         {
             services.AddSingleton(provider => new DurableSchemaPreflight.RequiredStore(
                 activation.Role == ServiceRole.Coordinator ||
-                provider.GetRequiredService<IServiceProviderIsService>().IsService(typeof(WorkflowActivationCatalog))
+                EmbeddedWorkflowKernelService.HasWorkflows(provider.GetService<WorkflowActivationCatalog>())
                     ? "workflow"
                     : "allocator"));
             services.TryAddSingleton<EmbeddedWorkflowKernelService>();

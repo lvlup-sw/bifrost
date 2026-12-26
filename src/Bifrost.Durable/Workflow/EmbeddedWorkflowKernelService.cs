@@ -349,12 +349,16 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         }
     }
 
+    internal static bool HasWorkflows(WorkflowActivationCatalog? catalog) =>
+        catalog?.Activations.Any(activation => !activation.Coordinator.Workflows.IsEmpty) == true;
+
     /// <remarks>A polling supervisor without a local executor owns every pool, as in SupervisorPollingService.</remarks>
     private async Task InitializeKernelAsync(CancellationToken cancellationToken)
     {
         if ((this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
             (rootServices.GetService<RecoveryRuntimeSession>() is { } unsupported && !KernelRecoveryFence.Supports(unsupported)) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
+            (this.coordinatorRoles.Length == 0 && !HasWorkflows(resolvedActivations)) ||
             rootServices.GetService<DurableRecordStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
         {
             return;
