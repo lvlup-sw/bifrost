@@ -105,6 +105,7 @@ internal sealed partial class ServerWorkflowStore
                 current_effect_scope = $13,
                 staged_dispatch = $14::jsonb,
                 active_work_id = NULL,
+                attempt = 0,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
               AND workflow_name = $2
@@ -131,6 +132,18 @@ internal sealed partial class ServerWorkflowStore
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = string.IsNullOrWhiteSpace(nextNode) ? DBNull.Value : effectScope });
         updateCmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = (object?)stagedJson ?? DBNull.Value });
         return await updateCmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Reads whether the join of a fork has the outcome of an arm.</summary>
+    internal static async Task<bool> HasArmOutcomeAsync(NpgsqlTransaction tx, Guid barrierId, Guid armRunId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM bifrost_server.workflow_arm_outcome WHERE barrier_id = $1 AND run_id = $2)",
+            tx.Connection,
+            tx);
+        command.Parameters.AddWithValue(barrierId);
+        command.Parameters.AddWithValue(armRunId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     internal static async Task<int> RestartWorkflowRunInTransactionAsync(
@@ -162,6 +175,7 @@ internal sealed partial class ServerWorkflowStore
                 current_effect_scope = $12,
                 staged_dispatch = $13::jsonb,
                 active_work_id = NULL,
+                attempt = 0,
                 updated_at = clock_timestamp()
             WHERE tenant = $1
               AND workflow_name = $2

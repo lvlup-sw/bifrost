@@ -23,6 +23,7 @@ using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Execution;
 using Bifrost.Server.Sdk;
+using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -74,7 +75,7 @@ public static partial class BifrostServerRegistration
         services.AddSingleton(provider =>
         {
             int capacity = provider.GetRequiredService<BifrostServerOptions>().DefaultPoolCapacity;
-            string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, Math.Min(capacity, 128) + 32);
+            string sized = DurableWorkflowRegistration.SizeConnectionPool(normalized, WorkersOf(capacity) + 32);
             return new ServerDataSourceHolder(NpgsqlDataSource.Create(sized), OwnsDataSource: true);
         });
         services.TryAddSingleton(static provider => provider.GetRequiredService<ServerDataSourceHolder>().DataSource);
@@ -1021,9 +1022,46 @@ public static partial class BifrostServerRegistration
     }
 
     /// <summary>
+    /// Refuses a program with a node that the server cannot run, with the node in the reason. Activation checks it too,
+    /// because another host, or a server of an earlier version, can have stored the program.
+    /// </summary>
+    /// <param name="program">The compiled program.</param>
+    /// <returns>The refusal, or null when the server can run the program.</returns>
+    private static IResult? RefuseUnservedProgram(CompiledService program) =>
+        ServerDeploymentRegistry.UnservedProgramNode(program) is { } unserved
+            ? Results.BadRequest(new { error = "The server cannot run this program: " + unserved })
+            : null;
+
+    private static readonly Action<ILogger, string, string, int, string, int, Exception?> TenantLimitNotApplied =
+        LoggerMessage.Define<string, string, int, string, int>(
+            LogLevel.Warning,
+            new EventId(5411, "TenantLimitNotApplied"),
+            "The program {Digest} states for its pool {Pool} a perTenantConcurrency of {Stated}. The server does not apply it. In the served pool {ServedPool}, one tenant can run {TenantLimit} steps at the same time.");
+
+    /// <summary>
+    /// Logs each pool of a stored program whose <c>perTenantConcurrency</c> the server does not apply. Publish and
+    /// activate do it one time for each new commit, so a repeated call logs nothing.
+    /// </summary>
+    /// <param name="services">The services of the host.</param>
+    /// <param name="program">The compiled program, or null when it does not compile.</param>
+    private static void ReportUnappliedTenantLimits(IServiceProvider services, CompiledService? program)
+    {
+        if (program is null)
+        {
+            return;
+        }
+
+        var logger = services.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Programs") ?? NullLogger.Instance;
+        foreach (var (pool, stated, servedPool, tenantLimit) in services.GetRequiredService<ServerWorkflowRuntime>().UnappliedTenantLimits(program))
+        {
+            TenantLimitNotApplied(logger, program.Digest, pool, stated, servedPool, tenantLimit, null);
+        }
+    }
+
+    /// <summary>
     /// Maps the program routes (DR-9): publish, activate and retire. Each route needs an authenticated actor, and the
     /// program registry asks <see cref="BifrostServerOptions.ProgramAuthorizationPolicy"/>. Without that policy each
-    /// route answers 403 and stores nothing.
+    /// route answers 403 and stores nothing. Publish and activate refuse a program with a node that the server cannot run.
     /// </summary>
     private static void MapProgramRoutes(RouteGroupBuilder group)
     {
@@ -1053,10 +1091,22 @@ public static partial class BifrostServerRegistration
                 return Results.BadRequest(new { error = "The digest is not the SHA-256 of the UTF-8 bytes of the document." });
             }
 
+            var candidate = await programs.AllowsAsync(principal!, ProgramRegistryOperation.Publish, cancellationToken)
+                ? ProgramRegistry.CompileProgram(document)
+                : null;
+            if (candidate is not null && RefuseUnservedProgram(candidate) is { } refusal)
+            {
+                return refusal;
+            }
+
             var outcome = await programs.PublishAsync(principal!, document, proved: null, cancellationToken);
             planner.Invalidate(principal!.TenantId);
             return outcome.Match(
-                published: stored => Results.Json(PublishReceipt(stored, ServerCommitDispositionV1.Committed), WireOptions, statusCode: StatusCodes.Status201Created),
+                published: stored =>
+                {
+                    ReportUnappliedTenantLimits(http.RequestServices, candidate);
+                    return Results.Json(PublishReceipt(stored, ServerCommitDispositionV1.Committed), WireOptions, statusCode: StatusCodes.Status201Created);
+                },
                 duplicate: stored => Results.Json(PublishReceipt(stored, ServerCommitDispositionV1.Duplicate), WireOptions),
                 invalid: reason => Results.BadRequest(new { error = reason }),
                 overByteLimit: _ => Results.Json(new { error = "The tenant has no room for the bytes of this program." }, WireOptions, statusCode: StatusCodes.Status413PayloadTooLarge),
@@ -1114,6 +1164,11 @@ public static partial class BifrostServerRegistration
 
             var program = ProgramRegistry.CompileProgram(target.Bytes!)
                 ?? throw new InvalidOperationException($"The stored program '{digest}' does not compile.");
+            if (RefuseUnservedProgram(program) is { } refusal)
+            {
+                return refusal;
+            }
+
             string activationId = repeat && active!.ActivationId is { } held ? held : Guid.NewGuid().ToString("D");
             string? expectedActivationId = request.ExpectedActivationId is null
                 ? active?.ActivationId
@@ -1122,7 +1177,11 @@ public static partial class BifrostServerRegistration
             var outcome = await programs.ActivateAsync(principal, command, cancellationToken);
             planner.Invalidate(principal.TenantId);
             return outcome.Match(
-                activated: pointer => Results.Json(ActivationReceipt(pointer, active?.ActivationId), WireOptions),
+                activated: pointer =>
+                {
+                    ReportUnappliedTenantLimits(http.RequestServices, program);
+                    return Results.Json(ActivationReceipt(pointer, active?.ActivationId), WireOptions);
+                },
                 duplicate: pointer => Results.Json(ActivationReceipt(pointer, previous: null), WireOptions),
                 conflict: static _ => Results.Conflict(new { error = "Another activation changed the service first." }),
                 notFound: static () => Results.NotFound(),
@@ -1242,6 +1301,8 @@ public static partial class BifrostServerRegistration
     /// Maps the approval route (DR-12): <c>POST /approvals/{approvalId}/decisions</c>. The actor and the grants come
     /// from the principal, and the tenant check is part of the route: an approval of another tenant is not found. The
     /// same decision id with the same outcome returns the first receipt, and with another outcome is a conflict (U-17).
+    /// A decision that the server cannot store now, because another transaction holds the run or the worker does not
+    /// evaluate it, is a conflict as on the signal route, and the caller sends it again.
     /// </summary>
     private static void MapApprovalRoute(RouteGroupBuilder group)
     {
@@ -1270,8 +1331,17 @@ public static partial class BifrostServerRegistration
             }
 
             bool approved = request.Outcome == ApprovalOutcomeV1.Approved;
-            var decision = await runtime.DecideTenantApprovalAsync(
-                principal!.TenantId, approvalId, decisionId, principal.ActorId, approved, GrantsOf(http.User), cancellationToken);
+            ServerApprovalDecision decision;
+            try
+            {
+                decision = await runtime.DecideTenantApprovalAsync(
+                    principal!.TenantId, approvalId, decisionId, principal.ActorId, approved, GrantsOf(http.User), cancellationToken);
+            }
+            catch (InvalidOperationException error)
+            {
+                return Results.Conflict(new { error = error.Message });
+            }
+
             return decision.Match(
                 committed: approval => Results.Json(ApprovalReceipt(approval, request.Outcome, ServerCommitDispositionV1.Committed), WireOptions),
                 replayed: approval => Results.Json(ApprovalReceipt(approval, request.Outcome, ServerCommitDispositionV1.Duplicate), WireOptions),
@@ -1426,7 +1496,7 @@ public static partial class BifrostServerRegistration
             ThreadPool.SetMinThreads(Math.Max(minWorkers, targetMinThreads), Math.Max(minIo, targetMinThreads));
         }
 
-        int workerCount = Math.Clamp(cap, 1, 64);
+        int workerCount = WorkersOf(cap);
         services.AddBifrostSingletonPostgresWorkDispatcher(
             options.DefaultPool,
             new AllocationLimits { Pool = cap, PerTenant = cap, FirstInFirstOut = true },
@@ -1483,6 +1553,7 @@ public static partial class BifrostServerRegistration
                 additionalPools.ToDictionary(static pool => pool, pool => provider.GetRequiredKeyedService<PostgresWorkDispatcher>(pool), StringComparer.Ordinal))
             {
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
+                Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerWorkflowRuntime>() ?? (ILogger)NullLogger.Instance,
             };
             runtime.AttachBucketDirectoryCache(provider.GetRequiredService<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>());
             return runtime;
@@ -1594,6 +1665,12 @@ public static partial class BifrostServerRegistration
     }
 
     /// <summary>
+    /// Gives the number of handlers that a pool runs at the same time: its capacity, up to 128. The dispatcher of each
+    /// pool and the connection pool of the server are sized from it.
+    /// </summary>
+    private static int WorkersOf(int capacity) => Math.Clamp(capacity, 1, 128);
+
+    /// <summary>
     /// Registers one dispatcher for each pool of <see cref="BifrostServerOptions.AdditionalPools"/> (DR-12). Each one
     /// runs the steps of its pool with its own capacity, through <see cref="ServerWorkflowRuntime.ExecutePoolGrantAsync"/>.
     /// </summary>
@@ -1613,7 +1690,7 @@ public static partial class BifrostServerRegistration
             }
 
             int capacity = options.AdditionalPools[pool];
-            int workers = Math.Clamp(capacity, 1, 64);
+            int workers = WorkersOf(capacity);
             if (options.DeferredStartupSystemIdentifier is not null)
             {
                 services.AddKeyedSingleton<DeferredPoolStartup>(pool, (provider, _) =>
@@ -2685,6 +2762,11 @@ public static partial class BifrostServerRegistration
             new EventId(1, "RecoverySweepFailed"),
             "The recovery sweep could not reach the database. It runs again on the next tick.");
 
+        private static readonly Action<ILogger, Exception?> DueWaitNotServed = LoggerMessage.Define(
+            LogLevel.Warning,
+            new EventId(2, "DueWaitNotServed"),
+            "The recovery sweep could not serve a due wait. It claims the wait again when its claim ends.");
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             TimeSpan cadence = TimeSpan.FromMilliseconds(Math.Clamp(options.StepLeaseDuration.TotalMilliseconds / 2.0, 50.0, 500.0));
@@ -2711,6 +2793,10 @@ public static partial class BifrostServerRegistration
                     catch (NpgsqlException ex) when (ex is not PostgresException)
                     {
                         SweepFailed(logger, ex);
+                    }
+                    catch (ServerWorkflowRuntime.DueWaitNotServedException ex)
+                    {
+                        DueWaitNotServed(logger, ex);
                     }
 
                     if (!await timer.WaitForNextTickAsync(stoppingToken))

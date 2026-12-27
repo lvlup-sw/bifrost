@@ -250,6 +250,66 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(accepted.DeploymentId).IsEqualTo("dep-plain-graph");
     }
 
+    /// <summary>
+    /// A program with a node that the server cannot run is refused when it is published, with the node in the reason, and
+    /// nothing is stored. A program that is already in the store, because another host published it, is refused when it is
+    /// activated, and no pointer names it. The control is a program without such a node: it is published and activated.
+    /// </summary>
+    [Test]
+    [Arguments("emission", "node 'finish' of workflow 'unserved-flow@1' is an emission at an end.")]
+    public async Task AProgramThatTheServerCannotRunIsRefusedAtPublishAndAtActivation(string feature, string reason)
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var program = PortableProgram(UnservedFlow(feature));
+        using var http = PublisherClient(server.BaseUri);
+
+        using var publish = await http.PostAsync(
+            "/bifrost/v1/programs:publish",
+            JsonBody(new ProgramPublishRequestV1 { Format = 4, Digest = program.Digest, Document = program.PortableJson }));
+        string publishError = await publish.Content.ReadAsStringAsync();
+        await Assert.That(publish.StatusCode).IsEqualTo(HttpStatusCode.BadRequest).Because(publishError);
+        await Assert.That(ErrorOf(publishError)).Contains(reason);
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program WHERE tenant = $1", PortableTenant)).IsEqualTo(0L);
+
+        await ExecuteAlertSetupAsync(
+            db.ConnectionString,
+            "SELECT o_code FROM bifrost_server.publish_program_v1($1, $2, $3, 4::smallint, 1, 'other-host', '{}'::text[], 67108864, 60, interval '1 hour')",
+            PortableTenant,
+            program.Digest,
+            Encoding.UTF8.GetBytes(program.PortableJson));
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
+        using var activate = await http.PostAsync(
+            "/bifrost/v1/programs:activate",
+            JsonBody(new ProgramActivateRequestV1 { ServiceSchema = "accounts", ServiceKey = program.Graph.ServiceKey, Digest = program.Digest }));
+        string activateError = await activate.Content.ReadAsStringAsync();
+        await Assert.That(activate.StatusCode).IsEqualTo(HttpStatusCode.BadRequest).Because(activateError);
+        await Assert.That(ErrorOf(activateError)).Contains(reason);
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program_pointer WHERE tenant = $1", PortableTenant)).IsEqualTo(0L);
+
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(ChainFlow()));
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.portable_program_pointer WHERE tenant = $1", PortableTenant)).IsEqualTo(1L);
+    }
+
+    private static StringContent JsonBody<T>(T body) => new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+
+    private static string ErrorOf(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        return document.RootElement.GetProperty("error").GetString()!;
+    }
+
+    /// <summary>A workflow with one feature that the server does not run. The first such node of the text is the one that the feature names.</summary>
+    private static string UnservedFlow(string feature)
+    {
+        string end = feature switch
+        {
+            "emission" => $$$$"""{"kind":"End","key":"finish","emit":{"messageSchema":"{{{{PortableSchema}}}}","messageVersion":1,"projection":{{{{Field()}}}}}}""",
+            _ => throw new ArgumentOutOfRangeException(nameof(feature), feature, "The feature has no workflow."),
+        };
+        return $$$$"""{"key":{"name":"unserved-flow","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"charge","steps":[{{{{Dispatch("charge", "finish", "finish", Result())}}}},{{{{end}}}}]}""";
+    }
+
     private static readonly string[] PortableLaneFunctions =
     [
         "advance_leases_v2(",
@@ -420,9 +480,9 @@ public sealed partial class ServerDeploymentRegistryTests
     private static string SetCount(string value) =>
         "{\"kind\":\"update\",\"target\":" + Field() + ",\"set\":[{\"path\":[\"count\"],\"value\":" + value + "}]}";
 
-    private static string Dispatch(string key, string success, string failure, string successExpression) =>
+    private static string Dispatch(string key, string success, string failure, string successExpression, string? policy = null) =>
         $$$$"""
-        {"kind":"Dispatch","key":"{{{{key}}}}","dispatch":{"job":{"name":"add","version":1},"request":{{{{Field()}}}},
+        {"kind":"Dispatch","key":"{{{{key}}}}",{{{{(policy is null ? string.Empty : policy + ",")}}}}"dispatch":{"job":{"name":"add","version":1},"request":{{{{Field()}}}},
          "operation":{"kind":"text","parts":[{"kind":"literal","value":{"type":"string","value":"{{{{key}}}}-"}},{"kind":"unary","op":"integer-to-string","operand":{{{{Field("count")}}}}}]},
          "deadline":{"kind":"literal","value":{"type":"instant","value":"9000-01-01T00:00:00.000Z"}}},
          "routes":[{"kind":"Success","label":"success","target":"{{{{success}}}}","expression":{{{{successExpression}}}}},

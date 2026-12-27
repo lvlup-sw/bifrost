@@ -242,19 +242,19 @@ internal static class CountGates
     [
         new("pure-nodes", Both, "0 exchanges for each pure node", ServerFrom("5.1", "WorkflowPlanner")),
         new("three-step-same-pool", Both, "4 lane calls, no snapshot read, no allocator row"),
-        new("compensable-job", Both, "1 exchange, 2 with an external evidence provider", ServerFrom("5.1", "Compensate")),
+        new("compensable-job", Both, "1 exchange, 2 with an external evidence provider"),
         new("cross-pool-step", Both, "1 exchange with room, 1 and a claim without"),
         new("wait-entry", Both, "1 exchange to enter a wait or buffer an early signal"),
         new("approval-or-signal", Both, "2 exchanges, warm or cold"),
         new("lost-race", Both, "3 exchanges after one lost race"),
-        new("settle-child-or-arm", Both, "1 exchange, then 2 for the parent", ServerFrom("5.1", "StartChildrenAsync")),
+        new("settle-child-or-arm", Both, "1 exchange, then 2 for the parent"),
         new("buffered-signal-chain", Both, "1 more exchange for each further buffered signal"),
         new("statements-per-run", [CountHost.Embedded], "at most 0.20 statements for each run"),
         new("wal-bytes-per-run", Both, "at most 4,750 (embedded) and 5,400 (server) bytes for each run"),
         new("hot-ratio", Both, "at least 0.99 of the updates of workflow_run are HOT"),
         new("seq-scans", Both, "0 sequential scans of workflow_run"),
         new("allocator-rows", Both, "0 allocator rows for a run in a plain pool, also after an approval, a signal or a failure"),
-        new("fork-wal", Both, "the WAL of one arm settlement does not grow with the number of arms", ServerFrom("5.1", "StartChildrenAsync")),
+        new("fork-wal", Both, "the WAL of one arm settlement does not grow with the number of arms"),
         new("idle-statements", Both, "an idle host sends no statement that v4.1.0 does not send"),
         new("admission-buffers", Both, "10,000 run-ready and overdue rows add 0 buffers to a start"),
     ];
@@ -389,7 +389,6 @@ internal static class RecoveryCases
     public static IReadOnlyDictionary<(string Position, CountHost Host), Deferral> Deferred { get; } =
         new Dictionary<(string Position, CountHost Host), Deferral>
         {
-            [("AwaitingParticipants", CountHost.Server)] = new("5.1", "StartChildrenAsync"),
             [("DeliveryPending", CountHost.Server)] = new("5.1", "ClaimEmissionRelaysAsync"),
             [("CarriedStep", CountHost.Server)] = new("5.5", "ClaimCarriedStepsAsync"),
         };

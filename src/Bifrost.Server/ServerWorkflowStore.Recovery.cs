@@ -442,6 +442,10 @@ internal sealed partial class ServerWorkflowStore
           AND NOT EXISTS (
               SELECT 1 FROM bifrost_server.workflow_child_link AS l
               WHERE l.parent_run_id = wr.run_id AND l.parent_generation = wr.generation AND l.parent_revision = wr.revision)
+          AND NOT EXISTS (
+              SELECT 1 FROM bifrost_server.workflow_queue AS q
+              WHERE q.tenant = wr.tenant AND q.workflow_name = wr.workflow_name AND q.workflow_version = wr.workflow_version
+                AND q.scope = wr.scope AND q.queue_kind = 1)
         ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
         LIMIT $5
         """;
@@ -598,6 +602,106 @@ internal sealed partial class ServerWorkflowStore
             DateTime dt => new AllocationLease(workId, nextLeaseId, new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)), payloadJson),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Ends an attempt whose result is lost and whose lease is on a carrier intent: the intent gets a new lease id when no
+    /// effect of the attempt is open.
+    /// </summary>
+    /// <remarks>
+    /// The transaction locks the run and then the intent. The call that opens an effect permit locks the intent and reads
+    /// its lease id, so a permit is open before this transaction, which then sees it, or it does not open.
+    /// </remarks>
+    /// <returns>The end of the lease, or null when it did not change, and whether an effect of the attempt is open.</returns>
+    internal static async Task<(DateTimeOffset? ExpiresAt, bool EffectOpen)> TryEndCarrierAttemptAsync(
+        NpgsqlDataSource dataSource,
+        string tenant,
+        WorkflowKernel.Run run,
+        Guid invocationId,
+        Guid workId,
+        Guid leaseId,
+        Guid nextLeaseId,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using (var lockRun = new NpgsqlCommand(
+            """
+            SELECT 1
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND generation = $5 AND status = 'Running'
+            FOR NO KEY UPDATE
+            """,
+            conn,
+            tx))
+        {
+            lockRun.Parameters.AddWithValue(tenant);
+            lockRun.Parameters.AddWithValue(run.WorkflowName);
+            lockRun.Parameters.AddWithValue(run.WorkflowVersion);
+            lockRun.Parameters.AddWithValue(run.Scope);
+            lockRun.Parameters.AddWithValue(run.Generation);
+            if (await lockRun.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                return (null, false);
+            }
+        }
+
+        await using (var lockIntent = new NpgsqlCommand(
+            """
+            SELECT 1
+            FROM bifrost_allocation.intent
+            WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND outcome_kind IS NULL
+            FOR NO KEY UPDATE
+            """,
+            conn,
+            tx))
+        {
+            lockIntent.Parameters.AddWithValue(tenant);
+            lockIntent.Parameters.AddWithValue(workId);
+            lockIntent.Parameters.AddWithValue(leaseId);
+            if (await lockIntent.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                return (null, false);
+            }
+        }
+
+        if (await ServerStepStore.HasUnconfirmedExternalEffectsInTransactionAsync(tx, tenant, invocationId, workId, cancellationToken))
+        {
+            return (null, true);
+        }
+
+        await using var end = new NpgsqlCommand(
+            """
+            UPDATE bifrost_allocation.intent AS i
+            SET lease_id = $4,
+                fast_lease_id = CASE WHEN i.fast_claim AND i.fast_lease_id IS NOT NULL THEN $4 ELSE i.fast_lease_id END,
+                lease_expires_at = t.now + $5
+            FROM (SELECT clock_timestamp() AS now OFFSET 0) AS t
+            WHERE i.tenant = $1 AND i.work_id = $2 AND i.lease_id = $3 AND i.lease_expires_at > t.now
+            RETURNING i.lease_expires_at
+            """,
+            conn,
+            tx);
+        end.Parameters.AddWithValue(tenant);
+        end.Parameters.AddWithValue(workId);
+        end.Parameters.AddWithValue(leaseId);
+        end.Parameters.AddWithValue(nextLeaseId);
+        end.Parameters.AddWithValue(NpgsqlDbType.Interval, leaseDuration);
+        DateTimeOffset expiresAt;
+        await using (var reader = await end.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return (null, false);
+            }
+
+            expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return (expiresAt, false);
     }
 
     internal static async Task<RecoveredIntentClaimResult> TryClaimOrQuarantineRecoveredIntentAsync(

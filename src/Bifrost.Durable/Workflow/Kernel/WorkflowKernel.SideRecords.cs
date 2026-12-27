@@ -26,10 +26,16 @@ internal abstract partial class WorkflowKernel
     /// </remarks>
     internal readonly record struct KernelSideRecord
     {
+        /// <summary>The kind of <see cref="LedgerEntry"/>.</summary>
+        internal const short LedgerEntryKind = 1;
+
         private KernelSideRecord(short kind) => this.Kind = kind;
 
         /// <summary>Gets the record kind of the store, from 1 to 6.</summary>
         internal short Kind { get; }
+
+        /// <summary>Gets a value indicating whether the record settles the run on its parent.</summary>
+        internal bool IsSettlement => this.Kind is 2 or 3;
 
         /// <summary>Gets the first id column.</summary>
         internal Guid? Uuid1 { get; private init; }
@@ -70,7 +76,7 @@ internal abstract partial class WorkflowKernel
         {
             ArgumentException.ThrowIfNullOrEmpty(node);
             ArgumentNullException.ThrowIfNull(effectId);
-            return new(1) { Uuid1 = invocation.Value, Uuid2 = work.Value, Uuid3 = fork, Int = armIndex, Big = outcomeRevision, Text1 = node, Text2 = effectId };
+            return new(LedgerEntryKind) { Uuid1 = invocation.Value, Uuid2 = work.Value, Uuid3 = fork, Int = armIndex, Big = outcomeRevision, Text1 = node, Text2 = effectId };
         }
 
         /// <summary>The settlement of a child run on the link of its parent. The last child wakes the parent.</summary>

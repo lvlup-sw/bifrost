@@ -862,95 +862,229 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     /// <summary>
-    /// Serves one due row of a pool: a sleep, the timeout of a signal wait or of an approval, or a run-ready row.
-    /// The claim returned the state of the run, so a timer costs one more exchange. A run-ready row means that an input
-    /// waits for the run: the host reads the snapshot and applies that input. For a parent, the input is a settled
-    /// child or a barrier with no arm left: one snapshot gives the children or the arms, and the fold or the join costs
-    /// two exchanges.
+    /// Serves one claimed page of due rows of a pool: sleeps, timeouts of a signal wait or of an approval, and run-ready
+    /// rows. The claim returned the state of each run, so the timers cost no read. The host plans them with no transaction
+    /// open, and then each successor pool gets one call for all of its timers.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The call of a pool never waits for a locked run, and one item never changes the result of another. When a call
+    /// fails for a reason that is not one item, the kernel sends its items one at a time. A successor that starts children
+    /// or a rollback, and a run-ready row, need more than one exchange, so each one is served alone, after the timers. In each pool the
+    /// granted steps start, and the unused places are free, before a hint can start a sweep that needs the places.
+    /// </para>
+    /// <para>
     /// This is also the recovery of a host that stopped between a registration and the input that was ready for it: the
     /// function wrote the run-ready row in the commit of the registration, and any host of the pool claims it.
+    /// </para>
     /// </remarks>
-    internal static async Task ApplyDueKernelWaitAsync(
+    /// <param name="host">The services of the calls. It has no caller transaction.</param>
+    /// <param name="page">The claimed rows.</param>
+    /// <param name="clock">The clock of the host for the plans. The function decides with its own clock.</param>
+    /// <param name="reportFailure">The report of an item or of a call that failed. The other items continue.</param>
+    /// <param name="cancellationToken">A token that stops the page. Committed items are still finished.</param>
+    /// <returns>A task that completes when each item is served and each local place has one owner.</returns>
+    internal static async Task ApplyDueKernelWaitsAsync(
         KernelWaitHost host,
-        WorkflowKernel.DueSleepCursor due,
-        DateTimeOffset now,
+        IReadOnlyList<WorkflowKernel.DueSleepCursor> page,
+        TimeProvider clock,
+        Action<Exception> reportFailure,
         CancellationToken cancellationToken)
     {
-        var key = KeyOf(due.Tenant, due.Run);
-        var runIdentity = new WorkflowRunIdentity(
-            due.Tenant, due.Run.Scope, due.Run.Generation, new VersionedKey(due.Run.WorkflowName, due.Run.WorkflowVersion), due.Run.GraphDigest)
+        var timers = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)>(page.Count);
+        try
+        {
+            foreach (var due in page)
+            {
+                if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (PlanDueKernelTimer(host, due, clock.GetUtcNow()) is { } plan)
+                    {
+                        timers.Add((due, await PlanRollbackAfterInputAsync(host, plan, due.RunOriginJson, cancellationToken)));
+                    }
+                }
+                catch (Exception error) when (IsItemFailure(error))
+                {
+                    reportFailure(error);
+                }
+            }
+
+            foreach (var group in timers.Where(static timer => !timer.Plan.FollowsInput).GroupBy(static timer => timer.Plan.Pool, StringComparer.Ordinal))
+            {
+                await ApplyGroupAsync([.. group], group.Key);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            foreach (var (due, plan) in timers)
+            {
+                if (plan.FollowsInput)
+                {
+                    await ServeAloneAsync(async () =>
+                    {
+                        var outcome = await ApplyInputThenFollowAsync(host, plan, waitForLock: false, cancellationToken);
+                        await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
+                        await ConsumeAfterTimerAsync(due, outcome);
+                    });
+                }
+            }
+
+            foreach (var due in page)
+            {
+                if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
+                {
+                    await ServeAloneAsync(() => ApplyKernelRunReadyAsync(host, due, cancellationToken));
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, plan) in timers)
+            {
+                plan.ReleaseSlot();
+            }
+        }
+
+        bool IsItemFailure(Exception error) => error is not OperationCanceledException || !cancellationToken.IsCancellationRequested;
+
+        async Task ServeAloneAsync(Func<Task> serve)
+        {
+            try
+            {
+                await serve();
+            }
+            catch (Exception error) when (IsItemFailure(error))
+            {
+                reportFailure(error);
+            }
+        }
+
+        async Task ApplyGroupAsync(List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group, string pool)
+        {
+            var results = await host.Kernel.ApplyWaitInputPageAsync(
+                group.ConvertAll(static timer => timer.Plan.Input), host.Options(pool, waitForLock: false), reportFailure, cancellationToken);
+
+            var applied = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan, KernelInputOutcome Outcome)>(group.Count);
+            for (int index = 0; index < group.Count; index++)
+            {
+                var (due, plan) = group[index];
+                try
+                {
+                    if (results[index] is { } result && StartGrantedKernelStep(plan, result) is { Applied: true } outcome)
+                    {
+                        applied.Add((due, plan, outcome));
+                    }
+                }
+                catch (Exception error)
+                {
+                    reportFailure(error);
+                }
+                finally
+                {
+                    plan.ReleaseSlot();
+                }
+            }
+
+            foreach (var (due, plan, outcome) in applied)
+            {
+                await ServeAloneAsync(async () =>
+                {
+                    await FlushRelayWakesAsync(plan.CarriedWakes, host.ReportWakeFailure);
+                    await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
+                });
+            }
+
+            foreach (var (due, _, outcome) in applied)
+            {
+                await ServeAloneAsync(() => ConsumeAfterTimerAsync(due, outcome));
+            }
+        }
+
+        Task ConsumeAfterTimerAsync(WorkflowKernel.DueSleepCursor due, KernelInputOutcome outcome) =>
+            AppliedOf(outcome.Result) is { BufferedSignal: { } next } applied && outcome.Transition is { NextNode: { } nextNode } transition
+                ? ConsumeBufferedKernelSignalsAsync(
+                    host, due.Tenant, due.Run, IdentityOf(due), applied.Revision.Value, nextNode, transition.StateElement, transition.LoopIterations,
+                    due.RunOriginJson, next, applied.Now, cancellationToken, waitForLock: false)
+                : Task.CompletedTask;
+    }
+
+    private static WorkflowRunIdentity IdentityOf(WorkflowKernel.DueSleepCursor due) =>
+        new(due.Tenant, due.Run.Scope, due.Run.Generation, new VersionedKey(due.Run.WorkflowName, due.Run.WorkflowVersion), due.Run.GraphDigest)
         {
             ActivationId = due.Run.DeploymentId,
         };
-        if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
-        {
-            var view = await host.Kernel.ReadRunSnapshotAsync(key, null, cancellationToken);
-            if (view is null || view.Status != "Waiting" || view.Node is null || view.StateJson is null)
-            {
-                return;
-            }
 
-            if (view.VisitKind == WorkflowKernel.WaitKindSignal && view.NextSignal is { } buffered)
-            {
-                await ConsumeBufferedKernelSignalsAsync(
-                    host, due.Tenant, due.Run, runIdentity, view.Revision, view.Node, ParseState(view.StateJson), ParseLoops(view.LoopsJson),
-                    view.OriginJson, buffered, view.Now, cancellationToken, waitForLock: false);
-            }
-            else if (view.VisitKind == WorkflowKernel.WaitKindApproval && view.VisitStatus != "Pending")
-            {
-                _ = await ApplySavedKernelApprovalAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken, waitForLock: false);
-            }
-            else if (view.VisitKind is WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork)
-            {
-                await ApplyKernelParentWakeAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
-            }
-
-            return;
-        }
-
+    /// <summary>Plans the timer input of one claimed sleep, signal timeout or approval timeout from the state that the claim returned.</summary>
+    /// <returns>The plan, or null when the run has no transition from this wait.</returns>
+    private static KernelInputPlan? PlanDueKernelTimer(KernelWaitHost host, WorkflowKernel.DueSleepCursor due, DateTimeOffset now)
+    {
         DurableCoordinator.EmbeddedKernelTransition? transition;
-        WorkflowKernel.WaitInput input;
-        var visit = WorkflowKernel.VisitId.From(due.CursorId);
+        WorkflowKernel.TimerInput timer;
         if (due.QueueKind == WorkflowKernel.QueueKindSignalTimeout)
         {
             transition = DurableCoordinator.PlanEmbeddedKernelSignalTimeout(host.Activations, host.Routes, due, now);
-            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.SignalTimeout, visit, wakeToken: null);
+            timer = WorkflowKernel.TimerInput.SignalTimeout;
         }
         else if (due.QueueKind == WorkflowKernel.QueueKindApprovalTimeout)
         {
+            var runIdentity = IdentityOf(due);
             transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
                 host.Activations, host.Routes, runIdentity, due.Revision, due.CurrentNode, ParseState(due.StateJson), ParseLoops(due.LoopsJson),
                 due.RunOriginJson, DurableApprovalOutcome.TimedOut, now);
             transition = transition?.WithTerminalApproval(
                 BuildApprovalDocument(due.CursorId, runIdentity, due.CurrentNode, now, now, null, "TimedOut", due.CursorId, null, now, null),
                 transition.TerminalApprovalGrant);
-            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.ApprovalTimeout, visit, wakeToken: null);
+            timer = WorkflowKernel.TimerInput.ApprovalTimeout;
         }
         else
         {
             transition = DurableCoordinator.PlanEmbeddedKernelSleepWake(host.Activations, host.Routes, due, now);
-            input = WorkflowKernel.WaitInput.Timer(key, WorkflowKernel.TimerInput.Sleep, visit, wakeToken: null);
+            timer = WorkflowKernel.TimerInput.Sleep;
         }
 
-        if (transition is null)
+        return transition is null
+            ? null
+            : PlanKernelInput(
+                host,
+                due.Tenant,
+                due.Run,
+                WorkflowKernel.WaitInput.Timer(KeyOf(due.Tenant, due.Run), timer, WorkflowKernel.VisitId.From(due.CursorId), wakeToken: null),
+                due.Revision,
+                due.RunOriginJson,
+                transition);
+    }
+
+    /// <summary>
+    /// Serves one run-ready row. Such a row means that an input waits for the run: the host reads the snapshot and applies
+    /// that input. For a parent, the input is a settled child or a barrier with no arm left: one snapshot gives the
+    /// children or the arms, and the fold or the join costs two exchanges.
+    /// </summary>
+    private static async Task ApplyKernelRunReadyAsync(KernelWaitHost host, WorkflowKernel.DueSleepCursor due, CancellationToken cancellationToken)
+    {
+        var runIdentity = IdentityOf(due);
+        var view = await host.Kernel.ReadRunSnapshotAsync(KeyOf(due.Tenant, due.Run), null, cancellationToken);
+        if (view is null || view.Status != "Waiting" || view.Node is null || view.StateJson is null)
         {
             return;
         }
 
-        var outcome = await ApplyKernelInputAsync(host, due.Tenant, due.Run, input, due.Revision, due.RunOriginJson, transition, cancellationToken, waitForLock: false);
-        if (!outcome.Applied)
-        {
-            return;
-        }
-
-        await CompleteKernelWaitCommitAsync(host, due.Tenant, due.Run, outcome, cancellationToken);
-        if (AppliedOf(outcome.Result) is { BufferedSignal: { } next } applied && transition.NextNode is { } nextNode)
+        if (view.VisitKind == WorkflowKernel.WaitKindSignal && view.NextSignal is { } buffered)
         {
             await ConsumeBufferedKernelSignalsAsync(
-                host, due.Tenant, due.Run, runIdentity, applied.Revision.Value, nextNode, transition.StateElement, transition.LoopIterations,
-                due.RunOriginJson, next, applied.Now, cancellationToken, waitForLock: false);
+                host, due.Tenant, due.Run, runIdentity, view.Revision, view.Node, ParseState(view.StateJson), ParseLoops(view.LoopsJson),
+                view.OriginJson, buffered, view.Now, cancellationToken, waitForLock: false);
+        }
+        else if (view.VisitKind == WorkflowKernel.WaitKindApproval && view.VisitStatus != "Pending")
+        {
+            _ = await ApplySavedKernelApprovalAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken, waitForLock: false);
+        }
+        else if (view.VisitKind is WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork)
+        {
+            await ApplyKernelParentWakeAsync(host, due.Tenant, due.Run, runIdentity, view, cancellationToken);
         }
     }
 }

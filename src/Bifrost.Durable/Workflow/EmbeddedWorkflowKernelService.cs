@@ -1813,18 +1813,12 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 break;
             }
 
-            var waitHost = this.CreateWaitHost(poolKernel);
-            for (int i = 0; i < dueWaits.Count; i++)
-            {
-                try
-                {
-                    await EmbeddedWorkflowKernelStore.ApplyDueKernelWaitAsync(waitHost, dueWaits[i], clock.GetUtcNow(), cancellationToken);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    LogKernelSweepFailure(logger, poolKernel.PoolName, error);
-                }
-            }
+            await EmbeddedWorkflowKernelStore.ApplyDueKernelWaitsAsync(
+                this.CreateWaitHost(poolKernel),
+                dueWaits,
+                clock,
+                error => LogKernelSweepFailure(logger, poolKernel.PoolName, error),
+                cancellationToken);
 
             if (dueWaits.Count < 64)
             {
@@ -2965,6 +2959,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         transition.LoopIterations,
                         originJson,
                         finalOutcome.Reason,
+                        transition.SideRecords,
                         this.activations!,
                         this.routes,
                         this.DatabaseNow,
@@ -3348,6 +3343,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                 transition.LoopIterations,
                 originJson,
                 finalOutcome.Reason,
+                transition.SideRecords,
                 this.activations!,
                 this.routes,
                 this.DatabaseNow,
