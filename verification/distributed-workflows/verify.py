@@ -183,7 +183,7 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
             print(f"{name}: {summary.group()}", flush=True)
 
     if suite in ("all", "models", "controls", "suspension"):
-        for module in ("Contract", "Suspension", "SuspensionResources", "SuspensionCapacity"):
+        for module in ("Contract", "Suspension", "SuspensionResources", "SuspensionCapacity", "SuspensionRaces"):
             shutil.copyfile(ROOT / f"{module}.tla", work / f"{module}.tla")
         life = (ROOT / "Suspension.cfg").read_text()
         service = (ROOT / "SuspensionProgress.cfg").read_text()
@@ -193,7 +193,10 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
             "INVARIANTS Coverage Handoff Retention", "INVARIANTS Discovery ControllerFresh")
         capacity = life.replace("    MaxCrashes = 2", "").replace(
             "INVARIANTS Coverage Handoff Retention", "INVARIANTS Admission Cleanup Ownership")
+        races = life.replace("    MaxCrashes = 2", "").replace(
+            "INVARIANTS Coverage Handoff Retention", "INVARIANTS Discovery Retained Drained")
         if suite != "controls":
+            check("SuspensionRaces", races, module="SuspensionRaces")
             check("SuspensionCapacity", capacity, module="SuspensionCapacity")
             check("SuspensionLargerPool", capacity.replace("Last = 2", "Last = 3"), module="SuspensionCapacity")
             check("SuspensionResources", resources, module="SuspensionResources")
@@ -206,6 +209,9 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
                   .replace("MaxCrashes = 1", "MaxCrashes = 2"), module="Suspension")
         if suite != "models":
             for cfg, module, cases in (
+                (races, "SuspensionRaces", {"Discovery": ("ForgetLatest", "ReviveOld", "WrongGrace"),
+                                              "Retained": ("DropWake", "SweepAfterStop"),
+                                              "Drained": ("LateCallback", "EarlyRead")}),
                 (capacity, "SuspensionCapacity", {"Admission": ("PendingPool", "PendingTenant"),
                                                  "Cleanup": ("SkipCleanup",),
                                                  "Ownership": ("StealLease", "MixOwners")}),
@@ -222,6 +228,8 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
                               expected, module)
             check("SuspensionReclaimedRoom", capacity + "\nINVARIANT NoReclaimedRoom\n",
                   "NoReclaimedRoom", "SuspensionCapacity")
+            for goal in ("NoReview", "NoResume"):
+                check("Suspension" + goal, races + f"\nINVARIANT {goal}\n", goal, "SuspensionRaces")
             for cfg, goals in ((life, ("NoStop", "NoRecovery", "NoAlarmRepair", "NoDisabled", "NoReplay")),
                                (effects, ("NoReconciliation",))):
                 for goal in goals:

@@ -615,7 +615,8 @@ public sealed class OnDemandHostingTests
             await ExecuteAsync(source, $"""
                 CREATE OR REPLACE FUNCTION bifrost_server.read_wake_plan_v1(
                     service_key text, pools text[], pool_slots integer[], tenant_slots integer[],
-                    queues text[], schedule_service text DEFAULT NULL, supervisor_budget text DEFAULT NULL)
+                    queues text[], schedule_service text DEFAULT NULL, supervisor_budget text DEFAULT NULL,
+                    checkpoint_grace interval DEFAULT interval '2 seconds')
                 RETURNS TABLE(observed_at timestamptz, wake_at timestamptz)
                 LANGUAGE sql STABLE AS $bad$ {rows} $bad$;
                 """);

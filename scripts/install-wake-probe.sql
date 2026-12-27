@@ -2,6 +2,11 @@
 -- Run with psql as a deployment administrator, after storage migrations.
 -- Use two pre-provisioned, unprivileged roles. No passwords are required here.
 -- Variables: owner, reader, service, limits, queues, calendar, budget (empty if absent).
+-- Server probes use the same grace as the recovery sweep. The default is for leases >= 2 s.
+\if :{?checkpoint_grace_ms}
+\else
+    \set checkpoint_grace_ms 2000
+\endif
 BEGIN;
 SET LOCAL search_path = pg_catalog;
 SELECT count(*) = 2 AND bool_and(
@@ -34,7 +39,11 @@ FROM pg_roles r WHERE rolname IN (:'owner', :'reader') \gset
 CREATE SCHEMA IF NOT EXISTS bifrost_probe AUTHORIZATION :"owner";
 REVOKE ALL ON SCHEMA bifrost_probe FROM PUBLIC;
 GRANT USAGE ON SCHEMA bifrost_server, bifrost_allocation TO :"owner";
-GRANT EXECUTE ON FUNCTION bifrost_server.read_wake_plan_v1(text,text[],integer[],integer[],text[],text,text) TO :"owner";
+GRANT EXECUTE ON FUNCTION bifrost_server.read_wake_plan_v1(text,text[],integer[],integer[],text[],text,text,interval) TO :"owner";
+SELECT :'service' = '' AS server \gset
+\if :server
+    GRANT SELECT (run_id, revision, staged_dispatch) ON bifrost_server.workflow_checkpoint TO :"owner";
+\endif
 GRANT EXECUTE ON FUNCTION bifrost_allocation.read_work_outcomes(text,uuid) TO :"owner";
 GRANT SELECT ON
     bifrost_server.workflow_queue, bifrost_server.workflow_slot, bifrost_server.workflow_run,
@@ -65,7 +74,8 @@ SELECT format(
         BEGIN
             SELECT observed_at, wake_at INTO STRICT sampled, due
             FROM bifrost_server.read_wake_plan_v1(
-                %L, %L::text[], %L::integer[], %L::integer[], %L::text[], %L, %L);
+                %L, %L::text[], %L::integer[], %L::integer[], %L::text[], %L, %L,
+                %L::double precision * interval '1 millisecond');
             IF sampled IS NULL OR NOT isfinite(sampled) THEN
                 RAISE EXCEPTION 'No primary sample';
             END IF;
@@ -76,7 +86,8 @@ SELECT format(
         END
     $body$,
             :'service', array_agg(pool ORDER BY pool), array_agg(slots ORDER BY pool),
-            array_agg(per_tenant ORDER BY pool), :'queues'::text[], nullif(:'calendar',''), nullif(:'budget','')))
+            array_agg(per_tenant ORDER BY pool), :'queues'::text[], nullif(:'calendar',''), nullif(:'budget',''),
+            :'checkpoint_grace_ms'::double precision))
 FROM jsonb_to_recordset(:'limits'::jsonb) AS scope(pool text, slots integer, per_tenant integer)
 \gexec
 REVOKE ALL ON FUNCTION bifrost_probe.read_wake_plan_v1() FROM PUBLIC;

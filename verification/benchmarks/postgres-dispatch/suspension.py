@@ -339,6 +339,43 @@ def verify_slot_limits(sql, install):
     return {"invalid": rejected, "observations": results}
 
 
+def verify_staged_dispatch(sql, install):
+    """Only the owner reads the latest checkpoint. A caller sees just its recovery delay."""
+    server = install.replace(r"\set service target", r"\set service ''")
+    sql("\\set checkpoint_grace_ms 375\n" + server)
+    observed = sql("""
+        BEGIN;
+        INSERT INTO bifrost_server.workflow_run
+            (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
+             generation, revision, status, service_schema, updated_at)
+        VALUES ('a','job',1,'staged',gen_random_uuid(),'deployment','graph',1,1,'Running','',
+                clock_timestamp() + interval '1 minute');
+        INSERT INTO bifrost_server.workflow_checkpoint
+            (revision, run_id, loop_iterations, state_envelope, generation, staged_dispatch)
+        SELECT 1, run_id, '{}', '{}', 1, '{}' FROM bifrost_server.workflow_run WHERE scope='staged';
+        DO $$ BEGIN
+            PERFORM set_config('test.staged', updated_at::text, true)
+            FROM bifrost_server.workflow_run WHERE scope='staged';
+        END $$;
+        SELECT has_column_privilege('probe_owner','bifrost_server.workflow_checkpoint','staged_dispatch','SELECT'),
+               has_column_privilege('probe_owner','bifrost_server.workflow_checkpoint','state_envelope','SELECT'),
+               has_any_column_privilege('probe_reader','bifrost_server.workflow_checkpoint','SELECT');
+        SET LOCAL ROLE probe_reader;
+        SELECT wake_after_ms::bigint - floor(extract(epoch FROM
+            (current_setting('test.staged')::timestamptz - statement_timestamp())) * 1000)
+        FROM bifrost_probe.read_wake_plan_v1();
+        RESET ROLE;
+        UPDATE bifrost_server.workflow_run SET updated_at = clock_timestamp() - interval '1 second';
+        SET LOCAL ROLE probe_reader;
+        SELECT wake_after_ms FROM bifrost_probe.read_wake_plan_v1();
+        ROLLBACK;
+    """).splitlines()
+    if observed != ["t|f|f", "375", "0"]:
+        raise ValueError(f"Incorrect checkpoint access or recovery grace: {observed}")
+    sql(install)
+    return observed
+
+
 def verify_reader(sql):
     """Exercise exactly the fixed, execute-only read used by the provider."""
     installer = (ROOT / "scripts/install-wake-probe.sql").read_text()
@@ -427,7 +464,8 @@ def verify_reader(sql):
             BEGIN;
             CREATE OR REPLACE FUNCTION bifrost_server.read_wake_plan_v1(
                 service_key text, pools text[], pool_slots integer[], tenant_slots integer[],
-                queues text[], schedule_service text DEFAULT NULL, supervisor_budget text DEFAULT NULL)
+                queues text[], schedule_service text DEFAULT NULL, supervisor_budget text DEFAULT NULL,
+                checkpoint_grace interval DEFAULT interval '2 seconds')
             RETURNS TABLE(observed_at timestamptz, wake_at timestamptz)
             LANGUAGE sql STABLE AS $fn$ {rows} $fn$;
             SET LOCAL ROLE probe_reader;
@@ -441,7 +479,8 @@ def verify_reader(sql):
         """)
         rejected.append(name)
     return {"installer": hashlib.sha256(installer.encode()).hexdigest(), "refused_grants": unsafe_grants,
-            "observations": result, "rejected": rejected, "capacity": verify_slot_limits(sql, install)}
+            "observations": result, "rejected": rejected, "capacity": verify_slot_limits(sql, install),
+            "staged": verify_staged_dispatch(sql, install)}
 
 
 def main():

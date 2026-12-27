@@ -1423,7 +1423,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         CancellationToken cancellationToken,
         bool refreshTimedHorizon = false)
     {
-        if (!this.isReady || this.drain is { Paused: true })
+        using var sweep = this.drain is null ? null : await this.drain.BeginSweepAsync(cancellationToken);
+        if (!this.isReady || (this.drain is not null && sweep is null))
         {
             return;
         }

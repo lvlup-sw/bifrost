@@ -109,7 +109,7 @@ internal readonly record struct WorkflowWakePool(string Name, int Slots, int Per
 // Source discovery is owned by the relevant host. A caller cannot shorten
 // the list of pools or queues by supplying a second deployment manifest.
 internal sealed record WorkflowWakeScope(NpgsqlDataSource Source, string ServiceSchema, Func<WorkflowWakePool[]> Pools,
-    string[] Queues, Func<bool> Quiescent, string? SupervisorBudget = null);
+    string[] Queues, Func<bool> Quiescent, string? SupervisorBudget = null, TimeSpan? CheckpointGrace = null);
 
 internal abstract record WorkflowWakePlan
 {

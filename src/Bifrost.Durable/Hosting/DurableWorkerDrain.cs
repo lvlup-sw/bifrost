@@ -72,16 +72,39 @@ public sealed class DurableWorkerDrain : IDisposable
         }
     }
 
-    internal bool Paused => Volatile.Read(ref this.paused) != 0;
-
     // A maintenance tick must finish before handoff but an empty tick does not restart the idle clock.
     internal IDisposable? TryBeginMaintenance()
     {
         lock (this.admission)
         {
-            if (this.Paused) return null;
+            if (this.paused != 0) return null;
             this.maintenance++;
             return new Activity(this, true);
+        }
+    }
+
+    // A pool can receive just one wake for a timer. Keep it until a rejected
+    // handoff resumes the host, or a committed stop transfers responsibility.
+    internal async ValueTask<IDisposable?> BeginSweepAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task changed;
+            lock (this.admission)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (this.draining != 0) return null;
+                if (this.paused == 0)
+                {
+                    this.maintenance++;
+                    return new Activity(this, true);
+                }
+
+                this.maintenanceChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                changed = this.maintenanceChanged.Task;
+            }
+
+            await changed.WaitAsync(cancellationToken);
         }
     }
 
@@ -134,6 +157,7 @@ public sealed class DurableWorkerDrain : IDisposable
             if (this.version != expected || this.paused == 0 || this.draining != 0) return;
             this.version++;
             Volatile.Write(ref this.paused, 0);
+            this.SignalChange();
         }
     }
 

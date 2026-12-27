@@ -39,6 +39,8 @@ run_cmd do
     `Bifrost.Suspension.orphanWakes, `Bifrost.Suspension.liveSlot,
     `Bifrost.Suspension.executionRoom, `Bifrost.Suspension.keepDirect, `Bifrost.Suspension.freeLastSlot,
     `Bifrost.Suspension.noFalseIdle, `Bifrost.Suspension.noLateAlarm,
+    `Bifrost.Suspension.checkpointEligible, `Bifrost.Suspension.checkpointCovered,
+    `Bifrost.Suspension.wakeRetained, `Bifrost.Suspension.finalLedger,
     `Bifrost.Suspension.retained, `Bifrost.Suspension.handoff, `Bifrost.Suspension.earlierHint,
     `Bifrost.Suspension.retryAfterLoss, `Bifrost.Suspension.rejectedStop,
     `Bifrost.Suspension.sampledExit, `Bifrost.Suspension.prerequisites,

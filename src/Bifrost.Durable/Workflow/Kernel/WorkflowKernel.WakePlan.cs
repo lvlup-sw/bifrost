@@ -88,7 +88,7 @@ internal abstract partial class WorkflowKernel
         await using var query = scope.Source.CreateCommand(
             """
             SELECT CASE WHEN isfinite(observed_at) THEN observed_at END, wake_at
-            FROM bifrost_server.read_wake_plan_v1($1, $2, $3, $4, $5, $6, $7)
+            FROM bifrost_server.read_wake_plan_v1($1, $2, $3, $4, $5, $6, $7, $8)
             """);
         query.Parameters.AddWithValue(scope.ServiceSchema);
         query.Parameters.AddWithValue(Array.ConvertAll(pools, static pool => pool.Name));
@@ -97,6 +97,7 @@ internal abstract partial class WorkflowKernel
         query.Parameters.AddWithValue(scope.Queues);
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scheduleService ?? DBNull.Value });
         query.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)scope.SupervisorBudget ?? DBNull.Value });
+        query.Parameters.AddWithValue(scope.CheckpointGrace ?? TimeSpan.FromSeconds(2));
         await using var row = await query.ExecuteReaderAsync(cancellationToken);
         if (!await row.ReadAsync(cancellationToken) || await row.IsDBNullAsync(0, cancellationToken)) return new WorkflowWakePlan.Unavailable("No database sample.");
         var sample = row.GetDateTime(0);

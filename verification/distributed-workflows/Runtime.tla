@@ -204,8 +204,23 @@ CarrierSwitch ==
     IN /\ Len(rows)=2 /\ rows[1]= <<1,1,1,1>>
        /\ rows[2][1]+1=rows[1][4] /\ rows[2]= <<0,1,0,0>>
 
+HandoffRaces ==
+    LET sweeps == Frames[24]
+        checkpoints == Frames[25]
+        callbacks == Frames[26]
+    IN /\ sweeps = << <<0,1,0>>, <<0,0,1>> >>
+       /\ Len(checkpoints)=2 /\ Len(callbacks)=4
+       /\ \A i \in 1..2 :
+            LET grace == checkpoints[i][2]
+            IN grace=375 /\ checkpoints[i]= <<2-i,grace,grace,1,0,1,1,1,0>>
+       /\ \A i \in 1..4 :
+            LET writerDone == callbacks[i][1]
+                returned == callbacks[i][2]
+                sent == callbacks[i][4]
+            IN writerDone=0 /\ returned<=writerDone /\ sent=1 /\ callbacks[i]= <<0,0,1,sent,sent>>
+
 Correspondence == small =>
-    /\ Len(Frames)=23 /\ Execution /\ CarrierSwitch
+    /\ Len(Frames)=26 /\ Execution /\ CarrierSwitch /\ HandoffRaces
     /\ SupervisedEffects /\ ControllerReplay /\ WakeMinimum /\ ColdProcess /\ Epochs /\ Dedup
     /\ Handoffs(Frames[7],0) /\ Handoffs(Frames[8],2)
     /\ Len(Frames[9])=14 /\ Resize(SubSeq(Frames[9],1,6),1,2,1)

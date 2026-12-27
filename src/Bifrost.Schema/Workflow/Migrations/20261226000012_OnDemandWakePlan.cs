@@ -19,7 +19,8 @@ internal sealed class OnDemandWakePlan : Microsoft.EntityFrameworkCore.Migration
         migrationBuilder.Sql("""
             CREATE FUNCTION bifrost_server.read_wake_plan_v1(
                 service_key text, pools text[], pool_slots integer[], tenant_slots integer[],
-                queues text[], schedule_service text DEFAULT NULL, supervisor_budget text DEFAULT NULL)
+                queues text[], schedule_service text DEFAULT NULL, supervisor_budget text DEFAULT NULL,
+                checkpoint_grace interval DEFAULT interval '2 seconds')
             RETURNS TABLE(observed_at timestamptz, wake_at timestamptz)
             LANGUAGE plpgsql STABLE SECURITY INVOKER
             SET search_path = pg_catalog
@@ -40,6 +41,7 @@ internal sealed class OnDemandWakePlan : Microsoft.EntityFrameworkCore.Migration
                    OR cardinality(pools) <> (SELECT count(DISTINCT name) FROM unnest(pools) AS names(name))
                    OR EXISTS (SELECT FROM unnest(pools, pool_slots, tenant_slots) AS limits(name, slots, per_tenant)
                               WHERE nullif(btrim(name), '') IS NULL OR coalesce(slots, 0) < 1 OR coalesce(per_tenant, 0) < 1)
+                   OR checkpoint_grace IS NULL OR checkpoint_grace NOT BETWEEN interval '250 milliseconds' AND interval '2 seconds'
                    OR schedule_service = '' OR supervisor_budget = '' THEN
                     RAISE EXCEPTION 'A wake plan needs the primary and a complete deployment scope';
                 END IF;
@@ -174,6 +176,33 @@ internal sealed class OnDemandWakePlan : Microsoft.EntityFrameworkCore.Migration
                     FROM bifrost_allocation.batch_group WHERE service_schema = service_key
                 )
                 SELECT min(due) INTO next_wake FROM candidates;
+
+                -- A server can lose its process between committing the checkpoint and
+                -- admitting its dispatch. Match ScanUnadmittedCheckpointsSql, including
+                -- the latest checkpoint fallback and the active/latest intent rule.
+                IF service_key = '' AND (next_wake IS NULL OR next_wake > sampled) THEN
+                    SELECT least(next_wake, min(r.updated_at) + checkpoint_grace) INTO next_wake
+                    FROM bifrost_server.workflow_run r
+                    WHERE r.status = 'Running' AND r.service_schema = ''
+                      AND NOT EXISTS (SELECT FROM bifrost_server.workflow_slot s
+                                      WHERE s.tenant = r.tenant AND s.work_id = r.active_work_id)
+                      AND NOT EXISTS (SELECT FROM bifrost_server.workflow_queue q
+                                      WHERE (q.tenant, q.workflow_name, q.workflow_version, q.scope) =
+                                            (r.tenant, r.workflow_name, r.workflow_version, r.scope))
+                      AND (r.staged_dispatch IS NOT NULL OR (
+                          SELECT wc.staged_dispatch IS NOT NULL
+                          FROM bifrost_server.workflow_checkpoint wc
+                          WHERE wc.run_id = r.run_id
+                          ORDER BY wc.revision DESC LIMIT 1))
+                      AND (SELECT i.outcome_kind IS NULL
+                           FROM bifrost_allocation.intent i
+                           WHERE i.tenant = r.tenant
+                             AND i.scope = ('wf:' || r.workflow_name || '@' || r.workflow_version::text || ':' || r.scope) COLLATE "C"
+                             AND i.generation = r.generation AND i.pool = ANY(pools)
+                             AND i.work_id IS NOT NULL AND i.pruned_at IS NULL
+                           ORDER BY (i.work_id = r.active_work_id) DESC NULLS LAST, i.admitted_at DESC
+                           LIMIT 1) IS NOT TRUE;
+                END IF;
 
                 -- A saturated pool can still expire a pending admission. Drive the
                 -- lookup from the pool's queue, then use the run's primary key.

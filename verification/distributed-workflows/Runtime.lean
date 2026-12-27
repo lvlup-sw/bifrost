@@ -240,11 +240,32 @@ def switchFrames : List (List Nat) :=
   let remaining := (Suspension.afterSwitch false true none 1).getD 1
   [[if refused then 1 else 0,1,1,1],[remaining,if remaining = 0 then 1 else 0,0,0]]
 
+def sweepFrame (stop : Bool) : List Nat :=
+  let early := Suspension.wakeOwner none
+  let owner := Suspension.wakeOwner (some stop)
+  [(early != .waiting).toNat, (owner == .localOwner).toNat, (owner == .transferred).toNat]
+
+def checkpointFrame (onRun : Bool) : List Nat :=
+  let duties := Suspension.checkpointDuties onRun (!onRun) false 0 375
+  let deadline := (Suspension.earliest duties).getD 0
+  let fresh := Suspension.read 0 duties
+  let due := Suspension.read 1000 duties
+  let settled := Suspension.read 1000 (Suspension.checkpointDuties false false false 0 375)
+  [onRun.toNat,375,deadline,(fresh == .scheduled 375).toNat,(fresh == .ready).toNat,
+   (due == .ready).toNat,(due == .ready).toNat,(settled == .idle).toNat,(settled == .ready).toNat]
+
+def callbackFrame : List Nat :=
+  let gated := [Suspension.Callback.enter,.close].foldl Suspension.callback ⟨false,0,0⟩
+  let late := Suspension.callback gated .enter
+  let final := Suspension.callback late .commit
+  [gated.permits,(Suspension.ledger gated).isSome.toNat,(late == gated).toNat,final.permits,
+   (Suspension.ledger final == some 1).toNat]
+
 def agrees (frames : List (List (List Nat))) : Bool :=
   match frames with
   | [leases,barriers,turns,epochs,starts,replies,elastic,held,resize,small,large,pacing,
      adaptiveR14,recoveryFloorR14,escrowR14,crossDomainR14,bucketMoveR14,wakes,cold,controller,effects,
-     execution,switchover] =>
+     execution,switchover,sweeps,checkpoints,callbacks] =>
       leases == leaseFrames &&
       barriers == (List.range 5).map (fun n => barrierFrame ([2,0,3,1].take n)) &&
       turns.length == 9 && rotation [0,1,2] turns &&
@@ -259,6 +280,9 @@ def agrees (frames : List (List (List Nat))) : Bool :=
       bucketMoveR14Ok bucketMoveR14 && wakes == wakeFrames.map wakeFrame &&
       effects == effectFrames && controller == controllerFrames &&
       execution == executionFrames && switchover == switchFrames &&
+      sweeps == [sweepFrame false,sweepFrame true] &&
+      checkpoints == [checkpointFrame true,checkpointFrame false] &&
+      callbacks == List.replicate 4 callbackFrame &&
       cold == [coldFrame 3 0,coldFrame 3 0,coldFrame 1 0,coldFrame 0 1,coldFrame 0 1]
   | _ => false
 

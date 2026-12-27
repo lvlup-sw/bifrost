@@ -181,6 +181,76 @@ theorem noLateAlarm {now xs t} (h : read now xs = .scheduled t) :
         rw [e] at hx
         exact Option.some.inj hx ▸ le
 
+-- The run or the latest checkpoint may carry the staged dispatch.
+-- A queue, slot or open intent has a separate wake source.
+def checkpointDuties (onRun latest owned : Bool) (updated grace : Nat) : List Duty :=
+  if (onRun || latest) && !owned then [.due (updated + grace)] else []
+
+theorem checkpointEligible (onRun latest owned : Bool) (updated grace now : Nat) :
+    read now (checkpointDuties onRun latest owned updated grace) = .ready ↔
+      (onRun = true ∨ latest = true) ∧ owned = false ∧ updated + grace ≤ now := by
+  cases onRun <;> cases latest <;> cases owned <;>
+    simp [checkpointDuties, read, earliest] <;> split <;> simp_all
+
+theorem checkpointCovered {onRun latest : Bool} (staged : onRun = true ∨ latest = true)
+    (updated grace now : Nat) (other : List Duty) :
+    read now (checkpointDuties onRun latest false updated grace ++ other) ≠ .idle := by
+  intro idle
+  apply (noFalseIdle idle).2 (updated + grace)
+  rcases staged with h | h <;> simp [checkpointDuties, h]
+
+-- Admission linearizes under one lock. An admitted writer keeps its
+-- ticket until its transaction ends, even if the handler has returned.
+structure Gate where
+  closed : Bool
+  writers : Nat
+  permits : Nat
+  deriving DecidableEq, Repr
+
+inductive Callback where
+  | enter | close | commit | rollback
+
+def callback (g : Gate) : Callback → Gate
+  | .enter => if g.closed then g else {g with writers := g.writers + 1}
+  | .close => {g with closed := true}
+  | .commit => if g.writers = 0 then g else
+      {g with writers := g.writers - 1, permits := g.permits + 1}
+  | .rollback => {g with writers := g.writers - 1}
+
+def ledger (g : Gate) : Option Nat :=
+  if g.closed && g.writers == 0 then some g.permits else none
+
+theorem finalLedger {g : Gate} {n : Nat} (sample : ledger g = some n) (events : List Callback) :
+    events.foldl callback g = g ∧ g.permits = n := by
+  simp [ledger] at sample
+  obtain ⟨⟨closed, drained⟩, permits⟩ := sample
+  refine ⟨?_, permits⟩
+  induction events with
+  | nil => rfl
+  | cons event rest ih =>
+    have same : callback g event = g := by
+      cases g
+      cases event <;> simp_all [callback]
+    rw [List.foldl_cons, same, ih]
+
+-- A single fired timer remains owned while the decision is unknown.
+inductive Sweep where
+  | waiting | localOwner | transferred
+  deriving DecidableEq, Repr
+
+def wakeOwner : Option Bool → Sweep
+  | none => .waiting
+  | some false => .localOwner
+  | some true => .transferred
+
+theorem wakeRetained (decision : Option Bool) :
+    (wakeOwner decision = .waiting ↔ decision = none) ∧
+    (wakeOwner decision = .localOwner ↔ decision = some false) ∧
+    (wakeOwner decision = .transferred ↔ decision = some true) := by
+  cases decision with
+  | none => simp [wakeOwner]
+  | some accepted => cases accepted <;> simp [wakeOwner]
+
 -- One key, permanently bound to the request digest. Delivery can be
 -- repeated after loss of either acknowledgement. The pending copy can
 -- be dropped only after the transactional receipt exists.

@@ -338,6 +338,7 @@ Source sections 4 and 5. Conform to one signed handler contract and one platform
         "verification/distributed-workflows/Suspension.tla",
         "verification/distributed-workflows/SuspensionCapacity.tla",
         "verification/distributed-workflows/SuspensionProgress.cfg",
+        "verification/distributed-workflows/SuspensionRaces.tla",
         "verification/distributed-workflows/SuspensionResources.tla",
         "verification/distributed-workflows/runtime_replay.py",
         "verification/distributed-workflows/verification.sha256",

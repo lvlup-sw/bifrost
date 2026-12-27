@@ -21,6 +21,97 @@ public sealed partial class BifrostServerTests
     private const string SuspensionChild = "BIFROST_TEST_SUSPENSION_CHILD";
     private const string SuspensionRecovery = "BIFROST_TEST_SUSPENSION_RECOVERY";
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ACommittedDispatchWakesWhenTheRecoverySweepCanAdmitIt(bool stagedOnRun)
+    {
+        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        var bootstrap = GetBaseConnectionString() ?? throw new InvalidOperationException("Missing test database.");
+        await using var db = await PrivateDatabase.CreateAsync(bootstrap);
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Services.AddBifrostServer(db.ConnectionString, options =>
+        {
+            options.UseInsecureDevelopmentDefaults();
+            options.StepLeaseDuration = TimeSpan.FromMilliseconds(375);
+        });
+        await using var app = builder.Build();
+        var scope = app.Services.GetRequiredService<WorkflowWakeScope>();
+        var grace = scope.CheckpointGrace ?? throw new InvalidOperationException("Expected the server recovery grace.");
+        await Assert.That(grace).IsEqualTo(TimeSpan.FromMilliseconds(375));
+        var source = scope.Source;
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using (var tx = await connection.BeginTransactionAsync(token))
+        {
+            foreach (var store in new[] { "allocator", "effects", "workflow" })
+                await SchemaMigrator.ApplyAsync(store, SchemaMigrator.CurrentTarget(store), tx, token);
+            await tx.CommitAsync(token);
+        }
+
+        // Move the database row across the grace boundary without relying on wall-clock sleeps.
+        await using var seed = source.CreateCommand("""
+            WITH run AS (
+                INSERT INTO bifrost_server.workflow_run
+                    (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
+                     generation, revision, status, service_schema, updated_at, staged_dispatch)
+                VALUES ('a','job',1,'unadmitted',gen_random_uuid(),'deployment','graph',1,1,'Running','',
+                        clock_timestamp() + interval '1 minute', CASE WHEN $1 THEN '{}'::jsonb END)
+                RETURNING run_id, updated_at
+            ), checkpoint AS (
+                INSERT INTO bifrost_server.workflow_checkpoint
+                    (revision, run_id, loop_iterations, state_envelope, generation, staged_dispatch)
+                SELECT 1, run_id, '{}', '{}', 1, CASE WHEN NOT $1 THEN '{}'::jsonb END FROM run
+            )
+            SELECT updated_at FROM run
+            """);
+        seed.Parameters.AddWithValue(stagedOnRun);
+        var updated = (DateTime)(await seed.ExecuteScalarAsync(token) ?? throw new InvalidOperationException("Missing checkpoint."));
+        var scheduled = await WorkflowWakePlan.ReadAsync(scope, null, token) as WorkflowWakePlan.Scheduled
+            ?? throw new InvalidOperationException("Missing checkpoint wake.");
+        await Assert.That(scheduled.ObservedAt + scheduled.Delay).IsEqualTo(updated + grace);
+        var fresh = await ScanAsync();
+        await Assert.That(fresh.SawFreshUnadmitted).IsTrue();
+        await Assert.That(fresh.Candidates.Count).IsZero();
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope with { ServiceSchema = "embedded" }, null, token))
+            .IsTypeOf<WorkflowWakePlan.Idle>();
+
+        await using var expire = source.CreateCommand("""
+            UPDATE bifrost_server.workflow_run SET updated_at = clock_timestamp() - interval '1 second'
+            """);
+        await expire.ExecuteNonQueryAsync(token);
+        var due = await WorkflowWakePlan.ReadAsync(scope, null, token);
+        await Assert.That(due).IsTypeOf<WorkflowWakePlan.Ready>();
+        var stale = await ScanAsync();
+        await Assert.That(stale.Candidates.Single().Scope).IsEqualTo("unadmitted");
+
+        await using var advance = source.CreateCommand("""
+            WITH run AS (
+                UPDATE bifrost_server.workflow_run SET revision = 2, staged_dispatch = NULL RETURNING run_id
+            )
+            INSERT INTO bifrost_server.workflow_checkpoint(revision, run_id, loop_iterations, state_envelope, generation)
+            SELECT 2, run_id, '{}', '{}', 1 FROM run
+            """);
+        await advance.ExecuteNonQueryAsync(token);
+        var after = await WorkflowWakePlan.ReadAsync(scope, null, token);
+        await Assert.That(after).IsTypeOf<WorkflowWakePlan.Idle>();
+        var settled = await ScanAsync();
+        await Assert.That(settled.Candidates.Count).IsZero();
+        if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is { } folder)
+        {
+            int[][] frames = [[stagedOnRun ? 1 : 0, (int)grace.TotalMilliseconds,
+                (int)(scheduled.ObservedAt + scheduled.Delay - updated).TotalMilliseconds,
+                fresh.SawFreshUnadmitted ? 1 : 0, fresh.Candidates.Count, due is WorkflowWakePlan.Ready ? 1 : 0,
+                stale.Candidates.Count, after is WorkflowWakePlan.Idle ? 1 : 0, settled.Candidates.Count]];
+            await File.WriteAllTextAsync(Path.Combine(folder, stagedOnRun ? "staged_run.json" : "staged_latest.json"),
+                JsonSerializer.Serialize(frames), token);
+        }
+
+        Task<(List<ServerWorkflowRuntime.RecoverableWorkflowCandidate> Candidates, bool SawFreshUnadmitted)> ScanAsync() =>
+            ServerWorkflowStore.ScanRecoverableWorkflowCandidatesAsync(source, ["default"], 64, true, grace, null, token);
+    }
+
     // Kill the child between commit and acknowledgement. Advance both deadlines in PostgreSQL
     // and start a second process with no notifications, alarm, cached state or connection pool.
     [Test]

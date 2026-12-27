@@ -1462,7 +1462,8 @@ public static partial class BifrostServerRegistration
             var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
             return new WorkflowWakeScope(dataSourceResolver(provider), string.Empty,
                 runtime.WakePools, [],
-                () => startup is not { Ready: false } && !runtime.HasActiveRecovery);
+                () => startup is not { Ready: false } && !runtime.HasActiveRecovery,
+                CheckpointGrace: runtime.CheckpointGrace);
         });
         services.AddSingleton(provider => new ServerWorkflowStore.DirectClaimSession(dataSourceResolver(provider)));
 

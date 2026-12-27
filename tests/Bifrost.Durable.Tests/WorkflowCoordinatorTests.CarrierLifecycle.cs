@@ -137,6 +137,50 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AOneShotPoolWakeWaitsForTheHandoffDecision(bool committed)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        await using var host = await Fixture.StartAsync(
+            service: Compile(terminalFirst: true), connectionString: db.ConnectionString,
+            productionFastPath: true, useWorkflowKernel: true,
+            inProcessWorker: (input, _, _) => ValueTask.FromResult(input),
+            configureProducer: services => services.AddBifrostWorkerDrain(TimeSpan.FromSeconds(1)));
+        var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        var drain = host.Services.GetRequiredService<DurableWorkerDrain>();
+        await kernel.WaitForIdleAsync(ct);
+        var version = drain.IdleVersion ?? throw new InvalidOperationException("Expected an idle kernel.");
+        await Assert.That(await drain.TryPauseAsync(version, ct)).IsTrue();
+        try
+        {
+            // This is the single sweep delivered by a fired wake timer. A paused
+            // kernel must retain it even when no later transport message arrives.
+            Task wake = kernel.SweepPoolAsync(host.PhysicalPool, reclaimExpired: true, ct, checkTimedHorizon: true);
+            var quiet = kernel.Quiescent();
+            await Assert.That(quiet).IsFalse();
+            if (committed)
+                drain.BeginDrain();
+            else
+                drain.Resume(version);
+            await wake.WaitAsync(ct);
+            await kernel.WaitForIdleAsync(ct);
+            await Assert.That(kernel.IsReady).IsEqualTo(!committed);
+            if (RuntimeObservations.Directory is not null)
+            {
+                RuntimeObservations.Save<int>(committed ? "wake_stop" : "wake_resume",
+                    [[quiet ? 1 : 0, kernel.IsReady ? 1 : 0, drain.Stopping.IsCancellationRequested ? 1 : 0]]);
+            }
+        }
+        finally
+        {
+            drain.Resume(version);
+        }
+    }
+
+    [Test]
     [Arguments(false, "local dispatcher")]
     [Arguments(true, "supervisor polling")]
     public async Task StandaloneWakeRequiresAnAutonomousOwnerForEveryPool(bool manual, string missing)

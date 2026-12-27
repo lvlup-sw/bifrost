@@ -184,30 +184,75 @@ public sealed partial class ServerStepStore
     private readonly NpgsqlDataSource dataSource;
     private readonly ServerLeaseTokenCodec tokenCodec;
     private readonly TimeProvider clock;
-    private readonly ConcurrentDictionary<string, FetchHandlerBinding> activeFetch = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ActiveFetchAttempt> activeFetch = new(StringComparer.Ordinal);
 
-    internal IDisposable TrackFetch(string token, FetchHandlerBinding binding)
+    internal ActiveFetchAttempt TrackFetch(string token, FetchHandlerBinding binding)
     {
-        if (!binding.Callbacks || !this.activeFetch.TryAdd(token, binding))
+        var attempt = new ActiveFetchAttempt(this, token, binding);
+        if (!binding.Callbacks || !this.activeFetch.TryAdd(token, attempt))
             throw new InvalidOperationException("Fetch callbacks require a unique synchronous attempt.");
-        return new ActiveFetchAttempt(this, token);
+        return attempt;
     }
 
     internal bool AdmitsCallback(string? query, bool hasBinding, string tenant, string token)
     {
         if (string.IsNullOrEmpty(token)) return false;
-        if (this.activeFetch.TryGetValue(token, out var binding))
-            return binding.Query == query && binding.Tenant == tenant;
+        if (this.activeFetch.TryGetValue(token, out var attempt))
+            return attempt.Binding.Query == query && attempt.Binding.Tenant == tenant;
         return !hasBinding;
     }
 
-    private sealed class ActiveFetchAttempt(ServerStepStore store, string token) : IDisposable
+    // The endpoint check rejects misrouted requests. Only the ticket acquired
+    // after token validation admits a write, through commit or rollback.
+    internal sealed class ActiveFetchAttempt(ServerStepStore store, string token, FetchHandlerBinding binding) : IAsyncDisposable
     {
-        private int closed;
+        private readonly Lock gate = new();
+        private int writers;
+        private bool closed;
+        private TaskCompletionSource? drained;
 
-        public void Dispose()
+        internal FetchHandlerBinding Binding { get; } = binding;
+
+        internal IDisposable? TryEnter()
         {
-            if (Interlocked.Exchange(ref this.closed, 1) == 0) store.activeFetch.TryRemove(token, out _);
+            lock (this.gate)
+            {
+                if (this.closed) return null;
+                this.writers++;
+                return new Writer(this);
+            }
+        }
+
+        internal ValueTask CloseAsync()
+        {
+            lock (this.gate)
+            {
+                if (!this.closed)
+                {
+                    this.closed = true;
+                    store.activeFetch.TryRemove(new KeyValuePair<string, ActiveFetchAttempt>(token, this));
+                }
+
+                if (this.writers == 0) return ValueTask.CompletedTask;
+                this.drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return new ValueTask(this.drained.Task);
+            }
+        }
+
+        public ValueTask DisposeAsync() => this.CloseAsync();
+
+        private sealed class Writer(ActiveFetchAttempt attempt) : IDisposable
+        {
+            private ActiveFetchAttempt? owner = attempt;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref this.owner, null) is not { } active) return;
+                lock (active.gate)
+                {
+                    if (--active.writers == 0) active.drained?.TrySetResult();
+                }
+            }
         }
     }
 
@@ -300,7 +345,8 @@ public sealed partial class ServerStepStore
             request.EffectScope,
             request.InvocationId,
             request.WorkId,
-            out var claims);
+            out var claims, out var callback);
+        using var writer = callback;
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null, null);
@@ -356,7 +402,8 @@ public sealed partial class ServerStepStore
             return (LeaseFenceStatus.Unauthorized, null);
         }
 
-        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, request.EffectScope, invocationId, workId, out var claims);
+        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, request.EffectScope, invocationId, workId, out var claims, out var callback);
+        using var writer = callback;
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null);
@@ -588,7 +635,8 @@ public sealed partial class ServerStepStore
             return (LeaseFenceStatus.Unauthorized, null);
         }
 
-        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, request.EffectScope, invocationId, workId, out var claims);
+        var check = this.VerifyTokenClaims(request.LeaseToken, request.Tenant, request.EffectScope, invocationId, workId, out var claims, out var callback);
+        using var writer = callback;
         if (check != LeaseFenceStatus.Applied || claims is null)
         {
             return (check, null);
@@ -910,8 +958,10 @@ public sealed partial class ServerStepStore
         string? expectedEffectScope,
         Guid? expectedInvocationId,
         Guid? expectedWorkId,
-        out ScopedLeaseTokenClaims? claims)
+        out ScopedLeaseTokenClaims? claims,
+        out IDisposable? callback)
     {
+        callback = null;
         bool valid = this.tokenCodec.TryValidate(leaseToken, this.clock.GetUtcNow(), out claims, out bool expired);
         if (!valid || claims is null || leaseToken is null)
         {
@@ -919,13 +969,6 @@ public sealed partial class ServerStepStore
         }
 
         if (!string.Equals(claims.Tenant, expectedTenant, StringComparison.Ordinal))
-        {
-            return LeaseFenceStatus.Forbidden;
-        }
-
-        if (claims.FetchAttempt is { } attempt &&
-            (!this.activeFetch.TryGetValue(leaseToken, out var binding) ||
-             !attempt.StartsWith(binding.Digest + ".", StringComparison.Ordinal)))
         {
             return LeaseFenceStatus.Forbidden;
         }
@@ -941,6 +984,14 @@ public sealed partial class ServerStepStore
         }
 
         if (expectedWorkId.HasValue && claims.WorkId != expectedWorkId.Value)
+        {
+            return LeaseFenceStatus.Forbidden;
+        }
+
+        if (claims.FetchAttempt is { } attempt &&
+            (!this.activeFetch.TryGetValue(leaseToken, out var active) ||
+             !attempt.StartsWith(active.Binding.Digest + ".", StringComparison.Ordinal) ||
+             (callback = active.TryEnter()) is null))
         {
             return LeaseFenceStatus.Forbidden;
         }

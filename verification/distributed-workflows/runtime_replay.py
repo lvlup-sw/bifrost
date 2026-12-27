@@ -26,6 +26,7 @@ def capture(work, logs):
                "TransactionalAdmissionRunsOneEffectForDuplicateAndConflictingRequests",
                "ColdDiscoveryIncludesCommittedLockedWorkAndThePreviousOwnersLease",
                "WakeUsesTheClaimantsExecutionLimits",
+               "AOneShotPoolWakeWaitsForTheHandoffDecision",
                "ChangingToSupervisionReleasesOnlyOrphanedSlotsBeforeAdmittingTheNextRun",
                "CompletionReplayPreservesOneSqlOutcomeAndResultPerVisit",
                "OnlyTheSupervisedLeaseCanAuthorizeOneSendOrRecordItsReceipt",
@@ -44,7 +45,9 @@ def capture(work, logs):
     server = "tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj"
     subprocess.run(["dotnet", "run", "-c", "Release", "--project", server, "--",
                     "--maximum-parallel-tests", "1", "--treenode-filter",
-                    "/*/*/BifrostServerTests/IndependentProbeRecoversCommittedTimerAfterProcessLoss"],
+                    "/*/*/*/(IndependentProbeRecoversCommittedTimerAfterProcessLoss|"
+                    "ACommittedDispatchWakesWhenTheRecoverySweepCanAdmitIt|"
+                    "FetchWaitsForAnAdmittedPermitBeforeConsultingTheLedger)"],
                    cwd=ROOT.parents[1], env={**os.environ, "BIFROST_MODEL_CAPTURE": str(work)}, check=True)
     frames = [_load_frames(work / f"{name}.json")
               for name in ("lease", "barrier", "turns", "epochs", "admission", "replies",
@@ -65,6 +68,9 @@ def capture(work, logs):
     frames.append([row for case in ("128_1_1_b", "128_2_1_a", "128_2_1_b", "1_2_2_a", "1_3_2_a")
                    for row in _load_frames(work / f"execution_{case}.json")])
     frames.append(_load_frames(work / "carrier_switch.json"))
+    for group in (("wake_resume", "wake_stop"), ("staged_run", "staged_latest"),
+                  ("callback_completed", "callback_yield", "callback_truncated", "callback_unavailable")):
+        frames.append([row for case in group for row in _load_frames(work / f"{case}.json")])
     if os.environ.get("BIFROST_VERIFY_WORKERD") == "1":
         subprocess.run(["node", "test/workerd.mjs"], cwd=sdk, check=True)
     if logs:
@@ -102,9 +108,13 @@ def samples(frames):
             ("FullPoolWake", 21, 0, 5), ("FullTenantGrant", 21, 1, 6),
             ("LostNeighbor", 21, 2, 5), ("PendingVeto", 21, 3, 5),
             ("AbandonLease", 22, 0, 1), ("UnreleasedSlot", 22, 1, 0),
-            ("DuplicateCarrier", 22, 1, 2)]:
+            ("DuplicateCarrier", 22, 1, 2),
+            ("MissedWake", 23, 0, 0), ("LateSweep", 23, 1, 1),
+            ("WrongGrace", 24, 0, 2), ("ForgetLatest", 24, 1, 6), ("ReviveOld", 24, 1, 8),
+            ("EarlyRead", 25, 0, 1), ("LateCallback", 25, 1, 2),
+            ("TruncatedRetry", 25, 2, 4), ("StatusRetry", 25, 3, 4)]:
         changed = copy.deepcopy(frames)
-        decrease = ("LostNeighbor", "PendingVeto", "AbandonLease", "IgnoreOrphan",
+        decrease = ("ForgetLatest", "LateCallback", "TruncatedRetry", "StatusRetry", "LostNeighbor", "PendingVeto", "AbandonLease", "IgnoreOrphan",
                     "RejectedReplay", "MissingProof", "MissingReceipt", "LostJoin",
                     "OldEpoch", "Overwait", "AdaptiveOverwait", "RecoveryStarve")
         changed[series][row][index] += -1 if name in decrease else 1
