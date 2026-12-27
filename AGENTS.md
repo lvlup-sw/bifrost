@@ -14,6 +14,17 @@ When creating or updating a pull request, follow [the repository PR writing inst
 Before you push, follow the "PR shape" section of the same skill: one feature in one PR, at most 150 changed files, and a `gh stack` with one layer for each kind of change when the work is larger. The convention fleet copies that skill from lvlup-sw/.github, so change it there, not here. In this repository:
 
 - Validate locally with `scripts/ci/fast-gates.sh` and the affected test projects. `scripts/ci/local.sh` runs the Buildkite PR steps in their own CI images; `scripts/ci/test_local_pipeline.py` is the guard that every step has that local twin.
+- Scale local checks to the change, and run them once, when the change is ready to push. Do not run them after each edit. CI runs the full suites, which include PostgreSQL, on each layer.
+
+  | Change | Local checks |
+  |---|---|
+  | Docs or comments only | `scripts/ci/fast-gates.sh` |
+  | Code in one project | The gates, then build and test that project |
+  | Shared code, analyzers or public API | The gates, then the test projects that depend on it. Add one solution build if the change can break compilation in other projects |
+  | Restack without conflicts | The gates and one solution build, on the top layer only |
+  | Restack with conflicts | The same, plus the tests of each project with a resolved conflict |
+
+  Read the results before you push. Do not run the gates and a build at the same time in one worktree, because the gates also build. `Bifrost.Architecture.Tests` needs `dotnet restore bifrost.slnx` first, but not a solution build.
 - A change to a `PublicAPI.*.txt` file, `src/Bifrost.Platform.Contracts/` or `docs/architecture/invariants/` makes a priority PR, which also gets a CodeRabbit review.
 - Open the PR ready for review. Do not post `/bk` or ask for approval: the delivery steward does both.
 
