@@ -39,7 +39,7 @@ mkdir -p "$results/results"
 run=$(mktemp -d "$results/run.XXXXXXXX")
 # A cold harness build recompiles the product dependencies in its own directory.
 # The job's 30-minute limit still covers compilation and all measurements.
-dotnet run -c Release --project src/Bifrost.Benchmarks -- \
+dotnet run -c Release --project benchmarks/micro -- \
   --filter "${filters[@]}" --buildTimeout 300 --exporters json markdown --artifacts "$run"
 
 node scripts/normalize-benchmarks.mjs \

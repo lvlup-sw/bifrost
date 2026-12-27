@@ -43,4 +43,4 @@ for round in {0..5}; do
 done
 logfile=$(sql postgres "SELECT pg_current_logfile('jsonlog')")
 "$engine" exec "$container" cat "/var/lib/postgresql/data/$logfile" | \
-    python3 "$root/scripts/benchmarks/postgres-grant-locks.py" "$out" > "$out/lock-holds.csv"
+    python3 "$root/benchmarks/probes/postgres-grant-locks.py" "$out" > "$out/lock-holds.csv"

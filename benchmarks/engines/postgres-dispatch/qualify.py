@@ -19,7 +19,7 @@ import suite_schema
 MODES = ("inngest-live", "inngest-workflow", "inngest-latency")
 # These recorded variables select tools, or compare.py overrides them for every driver.
 HARMLESS_VARIABLES = ("DOTNET_ROOT", "DOTNET_CLI_", "DOTNET_NOLOGO", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "DOTNET_PROCESSOR_COUNT", "GOMAXPROCS", "GOTOOLCHAIN")
-SITE = compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"
+SITE = compare.ROOT / "benchmarks/probes/postgres-dispatch-site-data.py"
 
 
 def check_session(host, revision):

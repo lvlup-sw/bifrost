@@ -58,11 +58,12 @@ TERMS=(
 
 TERM_RE="$(IFS='|'; echo "${TERMS[*]}")"
 
-# Discover targets: root *.md, src/**/*.md, docs/**/*.md.
+# Discover targets: root *.md, src/**/*.md, benchmarks/micro/**/*.md, docs/**/*.md.
 mapfile -t FILES < <(
   {
     find "$REPO_ROOT" -maxdepth 1 -type f -name '*.md'
     find "$REPO_ROOT/src" -type f -name '*.md' 2>/dev/null
+    find "$REPO_ROOT/benchmarks/micro" -type f -name '*.md' 2>/dev/null
     find "$REPO_ROOT/docs" -type f -name '*.md' 2>/dev/null
   } | sort -u
 )

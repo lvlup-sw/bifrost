@@ -128,6 +128,7 @@ public sealed class AnalyzerWiringTests
         {
             ("tests/Bifrost.Tests/Bifrost.Tests.csproj", "Test"),
             ("samples/AgenticCoder.Tests/AgenticCoder.Tests.csproj", "Test"),
+            ("benchmarks/micro/Bifrost.Benchmarks.csproj", "Tool"),
             ("eng/Bifrost.Recovery/Bifrost.Recovery.csproj", "Tool"),
             ("src/Bifrost.Contracts/Bifrost.Contracts.csproj", "Product"),
             ("benchmarks/engines/postgres-dispatch/BifrostBench/BifrostBench.csproj", "Tool"),

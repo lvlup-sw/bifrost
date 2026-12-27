@@ -43,10 +43,10 @@ These points apply to this suite:
 
 The suite was rewritten. The parked loads now start 2,048 to 10,000 runs, prove from the store that all of them wait and hold no slot, and only then release them on a fixed schedule. RabbitMQ and Wolverine are two separate diagnostic arms.
 
-- [CONTRACT.md](../../../verification/benchmarks/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
-- [matrix.json](../../../verification/benchmarks/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
-- [profile.json](../../../verification/benchmarks/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
-- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../verification/benchmarks/postgres-dispatch/README.md#qualify-a-session).
+- [CONTRACT.md](../../../benchmarks/engines/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
+- [matrix.json](../../../benchmarks/engines/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
+- [profile.json](../../../benchmarks/engines/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
+- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../benchmarks/engines/postgres-dispatch/README.md#qualify-a-session).
 - The [design of 2026-12-27](../../designs/2026-12-27-cross-engine-benchmark-suites.md) gives the state of each item of #657.
 
 New figures need a full session on a dedicated host. They get their own dated report, and this one stays withdrawn.

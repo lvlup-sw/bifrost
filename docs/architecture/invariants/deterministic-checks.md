@@ -486,10 +486,10 @@ Expected: empty. Any added or grown exception in test fixtures fails with one fi
 
 ### Check 20.1: Durability barrier probes on every workflow arm
 
-Every workflow benchmark arm in `verification/benchmarks/postgres-dispatch/` implements a black-box `BarrierProbe` verified statically by `verification/benchmarks/postgres-dispatch/test_compare.py` and at runtime by `qualify.check_session` (`step_barrier_verified == True`).
+Every workflow benchmark arm in `benchmarks/engines/postgres-dispatch/` implements a black-box `BarrierProbe` verified statically by `benchmarks/engines/postgres-dispatch/test_compare.py` and at runtime by `qualify.check_session` (`step_barrier_verified == True`).
 
 ```bash
-python3 -m unittest discover -s verification/benchmarks/postgres-dispatch -p 'test_*.py'
+python3 -m unittest discover -s benchmarks/engines/postgres-dispatch -p 'test_*.py'
 ```
 
 Expected: exit 0 with passing `BarrierProbe` and broken-control assertions.
@@ -502,6 +502,6 @@ Expected: exit 0 from `scripts/ci/fast-gates.sh` benchmark harness parity tests.
 
 ### Check 20.3: Fail-closed publication gate
 
-`scripts/benchmarks/postgres-dispatch-site-data.py` (`validate_parity_preflight`) refuses to publish any session lacking `parity_preflight.passed == True` or any workflow arm lacking `step_barrier_verified == True`. Broken-control tests in `test_compare.py` verify both failure paths raise `ValueError`.
+`benchmarks/probes/postgres-dispatch-site-data.py` (`validate_parity_preflight`) refuses to publish any session lacking `parity_preflight.passed == True` or any workflow arm lacking `step_barrier_verified == True`. Broken-control tests in `test_compare.py` verify both failure paths raise `ValueError`.
 
 

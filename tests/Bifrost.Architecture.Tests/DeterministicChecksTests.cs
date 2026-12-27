@@ -956,7 +956,7 @@ public class DeterministicChecksTests
     [Test]
     public async Task NoRedundantConfigureAwaitFalseCalls()
     {
-        var files = RepoTree.Files(["src", "samples", "tests"], "*.cs");
+        var files = RepoTree.Files(["src", "samples", "tests", "benchmarks/micro"], "*.cs");
         var hits = RepoTree.Grep(files, ConfigureAwaitFalse)
             .Where(hit =>
                 !hit.Path.StartsWith("tests/Bifrost.Architecture.Tests/", StringComparison.Ordinal)

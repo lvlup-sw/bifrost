@@ -6,18 +6,18 @@ Source: [Issue #655 addendum](https://github.com/lvlup-sw/bifrost/issues/655#iss
 
 ## Owner
 
-The benchmark harness owner (`verification/benchmarks/**`, `scripts/benchmarks/**`, and `benchmarks/site/**`) for every workflow arm and publication pipeline.
+The benchmark harness owner (`benchmarks/engines/**`, `benchmarks/probes/**`, and `benchmarks/site/**`) for every workflow arm and publication pipeline.
 
 ## Three answers
 
 - **Construction** — Every workflow engine harness implements a black-box `BarrierProbe` proving durable per-step completion before returning (forbidding zero-barrier pipelining such as flushing a step without awaiting completion), disables per-invocation diagnostic logging symmetrically across .NET, Go, and Node harnesses, configures matching HTTP/2 concurrency ceilings (`MaxConcurrentStreams` / `MaxStreamsPerConnection`), and records its preflight verdict in `host.json`.
-- **Compilation** — `scripts/ci/fast-gates.sh` executes `python3 -m unittest discover -s verification/benchmarks/postgres-dispatch -p 'test_*.py'`, statically asserting `BarrierProbe` presence, zero-log configuration, HTTP/2 stream parity, and suite schema validation across every enrolled benchmark arm.
-- **Conformance** — `qualify.check_session` and `scripts/benchmarks/postgres-dispatch-site-data.py` (`validate_parity_preflight`) fail closed on any missing or failing `parity_preflight` verdict, any workflow arm lacking `step_barrier_verified: true`, or any row with `barrier_verified != 'true'` or `census_verified != 'true'`, verified by broken-control unit tests in `verification/benchmarks/postgres-dispatch/test_compare.py`.
+- **Compilation** — `scripts/ci/fast-gates.sh` executes `python3 -m unittest discover -s benchmarks/engines/postgres-dispatch -p 'test_*.py'`, statically asserting `BarrierProbe` presence, zero-log configuration, HTTP/2 stream parity, and suite schema validation across every enrolled benchmark arm.
+- **Conformance** — `qualify.check_session` and `benchmarks/probes/postgres-dispatch-site-data.py` (`validate_parity_preflight`) fail closed on any missing or failing `parity_preflight` verdict, any workflow arm lacking `step_barrier_verified: true`, or any row with `barrier_verified != 'true'` or `census_verified != 'true'`, verified by broken-control unit tests in `benchmarks/engines/postgres-dispatch/test_compare.py`.
 
 ## Enforcement scope
 
-- **v4.2.0 (workflow and cross-engine benchmarks)** — Active across `verification/benchmarks/postgres-dispatch/**`, `scripts/benchmarks/postgres-dispatch-site-data.py`, `benchmarks/site/**`, and `scripts/ci/fast-gates.sh` (Suites A–D and cross-engine comparisons against Restate Go, Restate .NET, DBOS, and Inngest).
-- **Second stack (future benchmark suites)** — Any new benchmark harness or engine arm added under `verification/benchmarks/**`, `scripts/benchmarks/**`, or `benchmarks/site/**` must enroll in the same static parity, `BarrierProbe`, and publication-gate checks before landing.
+- **v4.2.0 (workflow and cross-engine benchmarks)** — Active across `benchmarks/engines/postgres-dispatch/**`, `benchmarks/probes/postgres-dispatch-site-data.py`, `benchmarks/site/**`, and `scripts/ci/fast-gates.sh` (Suites A–D and cross-engine comparisons against Restate Go, Restate .NET, DBOS, and Inngest).
+- **Second stack (future benchmark suites)** — Any new benchmark harness or engine arm added under `benchmarks/engines/**`, `benchmarks/probes/**`, or `benchmarks/site/**` must enroll in the same static parity, `BarrierProbe`, and publication-gate checks before landing.
 
 ## Acceptance questions
 
@@ -28,9 +28,9 @@ The benchmark harness owner (`verification/benchmarks/**`, `scripts/benchmarks/*
 
 ## Repo-grounded checks
 
-- `verification/benchmarks/postgres-dispatch/test_compare.py`: static parity checks (`MaxConcurrentStreams`, `BarrierProbe` across Restate Go, Restate .NET, Bifrost Workflow, Bifrost Server, DBOS, and Suites A–D) and broken-control publication gate tests
-- `scripts/benchmarks/postgres-dispatch-site-data.py`: `validate_parity_preflight` fail-closed publication gate
-- `scripts/ci/fast-gates.sh`: executes `verification/benchmarks/postgres-dispatch/test_*.py` on every push
+- `benchmarks/engines/postgres-dispatch/test_compare.py`: static parity checks (`MaxConcurrentStreams`, `BarrierProbe` across Restate Go, Restate .NET, Bifrost Workflow, Bifrost Server, DBOS, and Suites A–D) and broken-control publication gate tests
+- `benchmarks/probes/postgres-dispatch-site-data.py`: `validate_parity_preflight` fail-closed publication gate
+- `scripts/ci/fast-gates.sh`: executes `benchmarks/engines/postgres-dispatch/test_*.py` on every push
 - [`deterministic-checks.md`](deterministic-checks.md): Checks 20.1 to 20.3
 
 ## Severity guide

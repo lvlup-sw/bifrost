@@ -27,7 +27,7 @@ const csv = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/ben
         <dt>Storage</dt><dd>Bifrost and DBOS Go 1.10.0 used PostgreSQL 16 with fsync and synchronous commit enabled.
           Restate 1.8.1 used RocksDB with .NET and Go handlers.</dd>
         <dt>Measurements</dt><dd>Store and worker CPU are separate. WAL bytes and syncs use each storage engine’s counters. PostgreSQL commits have no RocksDB equivalent. A dash means the harness did not report a value.</dd>
-        <dt>Runtime</dt><dd>Workers ran with two visible processors, tiered PGO disabled and the call counting delay set to zero. <a href="https://github.com/lvlup-sw/bifrost/tree/main/verification/benchmarks/postgres-dispatch">Reproduce the comparison</a></dd>
+        <dt>Runtime</dt><dd>Workers ran with two visible processors, tiered PGO disabled and the call counting delay set to zero. <a href="https://github.com/lvlup-sw/bifrost/tree/main/benchmarks/engines/postgres-dispatch">Reproduce the comparison</a></dd>
       </dl>
       <div class="links">
         <a href={csv+'summary.csv'}>Throughput summary</a>

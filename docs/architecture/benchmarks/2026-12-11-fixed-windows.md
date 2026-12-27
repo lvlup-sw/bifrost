@@ -39,7 +39,7 @@ The upgrade test queues nine FIFO jobs at migration 34 and 17 Relaxed jobs at 35
 
 Do not expand a rollout until the startup path is compatible. Use a schema-aware build for rollback and keep migration 36 installed. Stop new claims, drain committed work or let recovery reclaim expired leases, and check the receipts and per-tenant progress before resuming. Do not erase migration history or suppress the schema check in production.
 
-The allocator suite passed 135 cases including the upgrade. Its one skipped crash case passed under the [dedicated crash driver](../../../scripts/benchmarks/verify-postgresql-grant-recovery.sh). A prior run of the direct-claim test saw zero immediately reserved slots after warm-up, then passed five isolated runs. Listener startup pulses all pools. An empty poll can reserve slots before a direct admission. The test now consumes that initial pulse before admitting its warm-up job and still requires two direct claims, two pending jobs and five completions.
+The allocator suite passed 135 cases including the upgrade. Its one skipped crash case passed under the [dedicated crash driver](../../../benchmarks/probes/verify-postgresql-grant-recovery.sh). A prior run of the direct-claim test saw zero immediately reserved slots after warm-up, then passed five isolated runs. Listener startup pulses all pools. An empty poll can reserve slots before a direct admission. The test now consumes that initial pulse before admitting its warm-up job and still requires two direct claims, two pending jobs and five completions.
 
 ## Combined allocator follow-up
 

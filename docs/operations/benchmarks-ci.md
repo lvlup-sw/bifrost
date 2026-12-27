@@ -56,16 +56,16 @@ CLOUDFLARE_ACCOUNT_ID=6047912f8ca09cc1893f689240b21edb npm run deploy
 
 ## Cross-engine comparison harness
 
-No CI step measures the cross-engine suites in `verification/benchmarks/postgres-dispatch`. A maintainer runs them on a dedicated host and publishes the session. CI checks the harness itself:
+No CI step measures the cross-engine suites in `benchmarks/engines/postgres-dispatch`. A maintainer runs them on a dedicated host and publishes the session. CI checks the harness itself:
 
-- The `dispatch-benchmarks` step runs `scripts/ci/dispatch-benchmarks.sh` on `pr-large` in the default image. It builds each driver, starts two pinned PostgreSQL servers with `pg_stat_statements`, and runs the Go tests, the C# tests and the Python tests. `BENCH_REQUIRE_SERVER=1` makes a test fail if it has no server, so no test is skipped for that reason. The step measures no speed. It uses the Go of the image if that is version 1.26 or later, or can select it. Otherwise it installs the pinned archive and checks its SHA-256. A change to `verification/benchmarks/postgres-dispatch/**`, `tests/Bifrost.DispatchBenchmarks.Tests/**`, `scripts/bench/**`, `scripts/benchmarks/**` or `benchmarks/**` starts the step.
+- The `dispatch-benchmarks` step runs `scripts/ci/dispatch-benchmarks.sh` on `pr-large` in the default image. It builds each driver, starts two pinned PostgreSQL servers with `pg_stat_statements`, and runs the Go tests, the C# tests and the Python tests. `BENCH_REQUIRE_SERVER=1` makes a test fail if it has no server, so no test is skipped for that reason. The step measures no speed. It uses the Go of the image if that is version 1.26 or later, or can select it. Otherwise it installs the pinned archive and checks its SHA-256. A change to `benchmarks/engines/postgres-dispatch/**`, `verification/distributed-workflows/CombinerBench/**`, `tests/Bifrost.DispatchBenchmarks.Tests/**`, `benchmarks/probes/**` or `benchmarks/site/**` starts the step.
 - A change below `src/**` does not start that step. The `coverage` step runs for it and calls `scripts/ci/dispatch-benchmarks.sh drivers` after its own build. This builds the C# drivers and runs no test, so a change of the product API cannot break them without a failed check. They are not in `bifrost.slnx`, because they need the packages of the other engines. It took about 40 seconds on 4 CPUs with a warm NuGet cache.
 - `scripts/ci/dispatch-benchmarks.sh python` runs only the Python tests of the harness, of `azure-gate.sh` and of `suite-site-data.py`. They use a stub driver and stubs of `az` and `ssh`, so they need no container, .NET build or Go build. `scripts/ci/fast-gates.sh` runs them if the branch changes those files.
-- The `coverage` step builds `tests/Bifrost.DispatchBenchmarks.Tests` with the solution and runs it without a database. These tests cover the C# library in `verification/benchmarks/postgres-dispatch/Shared`. The counter tests need a server, so this step skips them and `dispatch-benchmarks` runs them. The [library README](../../verification/benchmarks/postgres-dispatch/Shared/README.md#test-it) tells how to run them.
+- The `coverage` step builds `tests/Bifrost.DispatchBenchmarks.Tests` with the solution and runs it without a database. These tests cover the C# library in `benchmarks/engines/postgres-dispatch/Shared`. The counter tests need a server, so this step skips them and `dispatch-benchmarks` runs them. The [library README](../../benchmarks/engines/postgres-dispatch/Shared/README.md#test-it) tells how to run them.
 - `qualify.py --suites SESSION REVISION` is the gate for a session of Suites A to D. Run it before you publish. `qualify.py SESSION REVISION` is the gate for the baseline.
-- `suite-site-data.py SESSION REVISION` in `scripts/benchmarks/` runs the gate and then writes the session to `benchmarks/site/src/data/suites.json`, the only source of the suite explorer. `--plan` refreshes the list of planned workloads after a change of `profile.json` or `matrix.json`. A test fails if that list is old.
+- `suite-site-data.py SESSION REVISION` in `benchmarks/probes/` runs the gate and then writes the session to `benchmarks/site/src/data/suites.json`, the only source of the suite explorer. `--plan` refreshes the list of planned workloads after a change of `profile.json` or `matrix.json`. A test fails if that list is old.
 
-The [harness README](../../verification/benchmarks/postgres-dispatch/README.md#suites-a-to-d) tells how to run, resume, qualify, read and publish a session. `scripts/bench/azure-gate.sh` runs one on an Azure VM.
+The [harness README](../../benchmarks/engines/postgres-dispatch/README.md#suites-a-to-d) tells how to run, resume, qualify, read and publish a session. `benchmarks/probes/azure-gate.sh` runs one on an Azure VM.
 
 ## Local Developer Commands
 
@@ -86,8 +86,8 @@ node --test scripts/normalize-benchmarks.test.mjs
 Normalize local BenchmarkDotNet artifacts and `--schedule-overhead` output:
 
 ```bash
-dotnet run -c Release --project src/Bifrost.Benchmarks -- --filter '*AgentSelectionBenchmarks*' --exporters json markdown --artifacts artifacts/bdn-verify
-dotnet run -c Release --no-build --project src/Bifrost.Benchmarks -- --schedule-overhead > artifacts/bdn-verify/scheduling-overhead.json
+dotnet run -c Release --project benchmarks/micro -- --filter '*AgentSelectionBenchmarks*' --exporters json markdown --artifacts artifacts/bdn-verify
+dotnet run -c Release --no-build --project benchmarks/micro -- --schedule-overhead > artifacts/bdn-verify/scheduling-overhead.json
 node scripts/normalize-benchmarks.mjs \
   --input artifacts/bdn-verify \
   --schedule-overhead artifacts/bdn-verify/scheduling-overhead.json \
