@@ -377,6 +377,17 @@ class Contract(unittest.TestCase):
         for late, text in (([(theirs, 3)], f"no ratio: {theirs} did not sustain the load"), ([(ours, 1), (theirs, 5)], f"no ratio: {ours} and {theirs} did not sustain the load")):
             row, count = verdict(*late)
             self.assertEqual((row["verdict"], "ratio" in row, row["rounds"], count["verdicts"]), (text, False, 5, 1))
+        for late, text in (((), "no comparison in this bucket"), ([("inngest-wf-fork4-paced", 2)], "no ratio: inngest-wf-fork4-paced did not sustain the load")):
+            changed = [dict(r, saturated="true") if (r["arm"], r["run"]) in late else r for r in rows]
+            alone = next(r for r in schema.comparisons(changed, cells, standard) if r["arm"].startswith("inngest"))
+            self.assertEqual((alone["against"], alone["verdict"], "ratio" in alone), ("", text, False), "a ranked arm never disappears")
+
+    def test_an_arm_that_does_not_sustain_the_load_does_not_fail_its_block(self):
+        standard, digest = profile()
+        for cell in cells_of("suite-c", workloads=["noisy-neighbor"], engines=["bifrost"]):
+            row = {k: str(v) for k, v in stub.row(cell, standard, digest).items()}
+            self.assertEqual(schema.check_row(dict(row, saturated="true"), cell, standard, digest), [], cell["arm"])
+            self.assertTrue(schema.check_row(dict(row, work_verified="false"), cell, standard, digest), "a backlog that is too small still fails")
 
 
 class Process(unittest.TestCase):

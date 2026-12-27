@@ -564,7 +564,8 @@ def comparisons(rows: list[dict], cells: list[dict], profile: dict) -> list[dict
         ours = [c for c in group if c["engine"].startswith("bifrost")]
         others = [c for c in group if c not in ours]
         if not ours or not others:
-            result += [dict(base, arm=c["arm"], against="", verdict="no comparison in this bucket") for c in group]
+            result += [dict(base, arm=c["arm"], against="", verdict=f"no ratio: {c['arm']} did not sustain the load" if key_of(c) in saturated
+                            else "no comparison in this bucket") for c in group]
         for left in ours:
             for right in others:
                 a, b = (values.get(key_of(c), {}) for c in (left, right))
