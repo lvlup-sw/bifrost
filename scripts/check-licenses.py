@@ -35,7 +35,7 @@ APACHE_TEXT = ROOT / "LICENSE-APACHE"
 FIRST_PARTY = re.compile(r"^(Bifrost|LevelUp\.Bifrost|bifrost-)")
 BUNDLE_SUFFIXES = (".dll", ".exe", ".so", ".dylib", ".wasm", ".js", ".mjs", ".cjs", ".css",
                    ".woff", ".woff2", ".ttf", ".otf")
-NPM_PROJECTS = ("contracts", "src/Bifrost.Platform.Contracts", "docs", "benchmarks", "contracts/sdk")
+NPM_PROJECTS = ("contracts", "src/Bifrost.Platform.Contracts", "docs", "benchmarks/site", "contracts/sdk")
 PUBLISHED_NPM = ("contracts", "contracts/sdk")
 
 errors: list[str] = []

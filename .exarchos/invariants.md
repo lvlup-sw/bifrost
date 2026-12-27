@@ -681,7 +681,7 @@ invariants:
     applies-to:
       - verification/benchmarks/**
       - scripts/benchmarks/**
-      - benchmarks/**
+      - benchmarks/site/**
     summary: >
       Owner: The benchmark harness owner for each workflow arm and publication
       pipeline. Cross-engine and internal workflow benchmarks compare equivalent

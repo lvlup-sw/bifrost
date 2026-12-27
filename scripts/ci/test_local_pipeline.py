@@ -203,7 +203,7 @@ class RepositoryPipelineTests(unittest.TestCase):
                 'tests/Bifrost.DispatchBenchmarks.Tests/SuiteCountersTests.cs',
                 'scripts/bench/azure-gate.sh',
                 'scripts/benchmarks/suite-site-data.py',
-                'benchmarks/src/data/suites.json',
+                'benchmarks/site/src/data/suites.json',
                 'scripts/ci/services.sh',
             ]),
             ('package-consumers', 'scripts/ci/durable-validation.sh installed-with-consumers', [

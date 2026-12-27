@@ -261,7 +261,7 @@ Use a host that runs nothing else, with at least four physical cores, 32 GB of m
    python3 scripts/benchmarks/suite-site-data.py "$sessions/suite-a" "$revision"
    ```
 
-   Commit `benchmarks/src/data/suites.json` with a dated report in `docs/architecture/benchmarks/`. Take each statement about a difference from `suite-comparisons.csv`, name the revision and the host, and repeat the notes and exclusions of the workload. State the number of verdicts and how many would be wrong by chance.
+   Commit `benchmarks/site/src/data/suites.json` with a dated report in `docs/architecture/benchmarks/`. Take each statement about a difference from `suite-comparisons.csv`, name the revision and the host, and repeat the notes and exclusions of the workload. State the number of verdicts and how many would be wrong by chance.
 
 After a change of `profile.json` or `matrix.json`, run `python3 scripts/benchmarks/suite-site-data.py --plan`. The site then shows the new list of planned workloads. A test fails if the list is old.
 

@@ -347,7 +347,7 @@ class ParityInvariants(unittest.TestCase):
         site_globals = runpy.run_path(str(compare.ROOT / "scripts/benchmarks/postgres-dispatch-site-data.py"))
         self.assertNotIn("restate-workflow", site_globals["WORKFLOWS"])
         self.assertIn("restate-go-workflow", site_globals["WORKFLOWS"])
-        report_ts = (compare.ROOT / "benchmarks/src/lib/report.ts").read_text(encoding="utf-8")
+        report_ts = (compare.ROOT / "benchmarks/site/src/lib/report.ts").read_text(encoding="utf-8")
         wf_section = report_ts.split("id: 'workflows'")[1].split("id: 'jobs'")[0]
         self.assertNotIn("'restate-workflow'", wf_section)
         self.assertIn("'restate-go-workflow'", wf_section)
@@ -380,7 +380,7 @@ class ParityInvariants(unittest.TestCase):
                 validate_parity(session, {"bifrost-workflow"})
 
     def test_report_separates_embedded_and_server_topologies(self):
-        report_ts = (compare.ROOT / "benchmarks/src/lib/report.ts").read_text(encoding="utf-8")
+        report_ts = (compare.ROOT / "benchmarks/site/src/lib/report.ts").read_text(encoding="utf-8")
         embedded = {
             "Bifrost Fifo", "Bifrost Relaxed", "Bifrost KeyedRelaxed", "bifrost-workflow",
             "dbos-default", "dbos-keyed-local", "dbos-keyed-poll10", "dbos-workflow", "dbos-latency",
@@ -448,9 +448,9 @@ class ParityInvariants(unittest.TestCase):
         self.assertIn("Bifrost.Durable.Wolverine", (self.HERE / "BifrostWolverineBench/BifrostWolverineBench.csproj").read_text(encoding="utf-8"))
 
     def test_the_site_reads_only_verified_suite_rows_and_every_topology_bucket(self):
-        suites_ts = (compare.ROOT / "benchmarks/src/lib/suites.ts").read_text(encoding="utf-8")
+        suites_ts = (compare.ROOT / "benchmarks/site/src/lib/suites.ts").read_text(encoding="utf-8")
         for token in (*suite_schema.TOPOLOGY_BUCKETS, "barrier_verified !== 'true'", "census_verified !== 'true'"):
-            self.assertIn(token, suites_ts, f"benchmarks/src/lib/suites.ts missing U-20 guard {token!r}")
+            self.assertIn(token, suites_ts, f"benchmarks/site/src/lib/suites.ts missing U-20 guard {token!r}")
 
 
 if __name__ == "__main__":

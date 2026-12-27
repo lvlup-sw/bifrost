@@ -301,7 +301,7 @@ steps:
       - "tests/Bifrost.DispatchBenchmarks.Tests/**"
       - "scripts/bench/**"
       - "scripts/benchmarks/**"
-      - "benchmarks/**"
+      - "benchmarks/site/**"
       - "scripts/ci/dispatch-benchmarks.sh"
       - "scripts/ci/services.sh"
       - "scripts/ci/lib.sh"
@@ -404,7 +404,7 @@ steps:
     timeout_in_minutes: 10
     cancel_on_build_failing: true
     if_changed:
-      - "benchmarks/**"
+      - "benchmarks/site/**"
       - "scripts/normalize-benchmarks.mjs"
       - "scripts/normalize-benchmarks.test.mjs"
       - "scripts/ci/benchmarks-site.sh"

@@ -6,7 +6,7 @@ Source: [Issue #655 addendum](https://github.com/lvlup-sw/bifrost/issues/655#iss
 
 ## Owner
 
-The benchmark harness owner (`verification/benchmarks/**`, `scripts/benchmarks/**`, and `benchmarks/**`) for every workflow arm and publication pipeline.
+The benchmark harness owner (`verification/benchmarks/**`, `scripts/benchmarks/**`, and `benchmarks/site/**`) for every workflow arm and publication pipeline.
 
 ## Three answers
 
@@ -16,8 +16,8 @@ The benchmark harness owner (`verification/benchmarks/**`, `scripts/benchmarks/*
 
 ## Enforcement scope
 
-- **v4.2.0 (workflow and cross-engine benchmarks)** — Active across `verification/benchmarks/postgres-dispatch/**`, `scripts/benchmarks/postgres-dispatch-site-data.py`, `benchmarks/**`, and `scripts/ci/fast-gates.sh` (Suites A–D and cross-engine comparisons against Restate Go, Restate .NET, DBOS, and Inngest).
-- **Second stack (future benchmark suites)** — Any new benchmark harness or engine arm added under `verification/benchmarks/**`, `scripts/benchmarks/**`, or `benchmarks/**` must enroll in the same static parity, `BarrierProbe`, and publication-gate checks before landing.
+- **v4.2.0 (workflow and cross-engine benchmarks)** — Active across `verification/benchmarks/postgres-dispatch/**`, `scripts/benchmarks/postgres-dispatch-site-data.py`, `benchmarks/site/**`, and `scripts/ci/fast-gates.sh` (Suites A–D and cross-engine comparisons against Restate Go, Restate .NET, DBOS, and Inngest).
+- **Second stack (future benchmark suites)** — Any new benchmark harness or engine arm added under `verification/benchmarks/**`, `scripts/benchmarks/**`, or `benchmarks/site/**` must enroll in the same static parity, `BarrierProbe`, and publication-gate checks before landing.
 
 ## Acceptance questions
 
