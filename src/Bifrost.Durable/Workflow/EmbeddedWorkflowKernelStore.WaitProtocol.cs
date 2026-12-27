@@ -60,6 +60,69 @@ internal static partial class EmbeddedWorkflowKernelStore
         internal bool Applied => this.Code == WorkflowKernel.WaitInputCode.Applied;
     }
 
+    /// <summary>
+    /// One input with its planned successor, ready to send. The plan opens no transaction, so a page of plans can go to
+    /// the function as one set.
+    /// </summary>
+    private sealed class KernelInputPlan(string tenant, WorkflowKernel.Run run, int expectedRevision)
+    {
+        /// <summary>Gets the tenant of the run.</summary>
+        internal string Tenant { get; } = tenant;
+
+        /// <summary>Gets the run.</summary>
+        internal WorkflowKernel.Run Run { get; } = run;
+
+        /// <summary>Gets the revision from which the host planned.</summary>
+        internal int ExpectedRevision { get; } = expectedRevision;
+
+        /// <summary>Gets or sets the input with its proposal.</summary>
+        internal WorkflowKernel.WaitInput Input { get; set; } = null!;
+
+        /// <summary>Gets or sets the transition to commit. It can differ from the first plan: a composition can fold it.</summary>
+        internal DurableCoordinator.EmbeddedKernelTransition Transition { get; set; } = null!;
+
+        /// <summary>Gets or sets the pool of the call: the pool of the successor.</summary>
+        internal string Pool { get; set; } = null!;
+
+        /// <summary>Gets or sets the children that the successor starts, or null.</summary>
+        internal KernelCompositionPlan.Start? Children { get; set; }
+
+        /// <summary>
+        /// Gets or sets the first step of the rollback that the input begins in place of the end of the run, or null. It is
+        /// planned from the revision after the input, and its marks hold the records of the transition.
+        /// </summary>
+        internal KernelRollbackStep? Rollback { get; set; }
+
+        /// <summary>Gets a value indicating whether the input needs a second call in its transaction.</summary>
+        internal bool FollowsInput => this.Children is not null || this.Rollback is not null;
+
+        /// <summary>Gets or sets the relay wake of a terminal message, or null.</summary>
+        internal IOutboxFlushHandle? RelayWake { get; set; }
+
+        /// <summary>Gets or sets the relay wakes that a folded composition carries.</summary>
+        internal IReadOnlyList<IOutboxFlushHandle> CarriedWakes { get; set; } = [];
+
+        /// <summary>Gets or sets the pool whose local place this plan holds, or null when it holds none.</summary>
+        internal EmbeddedWorkflowKernelService.EmbeddedPoolKernel? ReservedKernel { get; set; }
+
+        /// <summary>Gets or sets the invocation of a dispatch successor.</summary>
+        internal Guid InvocationId { get; set; }
+
+        /// <summary>Gets or sets the effect of a dispatch successor.</summary>
+        internal Guid EffectId { get; set; }
+
+        /// <summary>Gets or sets the effect scope of a dispatch successor.</summary>
+        internal string? EffectScope { get; set; }
+
+        /// <summary>Gives back the local place, when this plan still holds it. A second call does nothing.</summary>
+        internal void ReleaseSlot()
+        {
+            var held = this.ReservedKernel;
+            this.ReservedKernel = null;
+            held?.SlotTracker.Release(1);
+        }
+    }
+
     /// <summary>The services that one wait call of the embedded host needs.</summary>
     internal sealed class KernelWaitHost
     {
@@ -314,7 +377,7 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <para>
     /// A terminal message is projected before the call and commits as a side record. A run that ends as a child or as a
     /// fork arm sends its settlement as a side record too, so its outcome and the wake of its parent are one commit. A
-    /// successor that starts children or a fork is planned before the call, and the input and the start are one
+    /// successor that starts children, a fork or a rollback is planned before the call, and the input and the start are one
     /// transaction.
     /// </para>
     /// </remarks>
@@ -329,6 +392,53 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken,
         Func<bool, Task>? staged = null,
         bool waitForLock = true)
+    {
+        if (PlanKernelInput(host, tenant, run, input, expectedRevision, runOriginJson, transition) is not { } plan)
+        {
+            return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null);
+        }
+
+        try
+        {
+            plan = await PlanRollbackAfterInputAsync(host, plan, runOriginJson, cancellationToken);
+            if (staged is not null)
+            {
+                await staged(plan.Input.Proposal!.SideRecords.Count > 0);
+            }
+
+            if (plan.FollowsInput)
+            {
+                return await ApplyInputThenFollowAsync(host, plan, waitForLock, cancellationToken);
+            }
+
+            var result = (await host.Kernel.ApplyWaitInputsAsync([plan.Input], host.Options(plan.Pool, waitForLock), cancellationToken))[0];
+            var outcome = StartGrantedKernelStep(plan, result);
+            if (outcome.Applied && host.CallerTransaction is null)
+            {
+                await FlushRelayWakesAsync(plan.CarriedWakes, host.ReportWakeFailure);
+            }
+
+            return outcome;
+        }
+        finally
+        {
+            plan.ReleaseSlot();
+        }
+    }
+
+    /// <summary>
+    /// Plans the successor of one input and, for a dispatch in a pool of this process, reserves one local place. It
+    /// reads no store. The caller gives the place back with <see cref="KernelInputPlan.ReleaseSlot"/>.
+    /// </summary>
+    /// <returns>The plan, or null when the transition has no successor that the kernel can commit.</returns>
+    private static KernelInputPlan? PlanKernelInput(
+        KernelWaitHost host,
+        string tenant,
+        WorkflowKernel.Run run,
+        WorkflowKernel.WaitInput input,
+        int expectedRevision,
+        string? runOriginJson,
+        DurableCoordinator.EmbeddedKernelTransition transition)
     {
         var expected = WorkflowKernel.RunRevision.From(expectedRevision);
         string pool = host.Pool;
@@ -361,26 +471,13 @@ internal static partial class EmbeddedWorkflowKernelStore
                     children = composition as KernelCompositionPlan.Start;
                     if (children is null)
                     {
-                        return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null);
+                        return null;
                     }
                 }
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
-                var inputKind = input.Kind switch
-                {
-                    1 => WorkflowKernel.DecisionInputKind.Approval,
-                    2 => WorkflowKernel.DecisionInputKind.Signal,
-                    3 => WorkflowKernel.DecisionInputKind.Timer,
-                    4 => WorkflowKernel.DecisionInputKind.Child,
-                    5 => WorkflowKernel.DecisionInputKind.Arm,
-                    _ => WorkflowKernel.DecisionInputKind.Position,
-                };
-                var compositionFailure = WorkflowKernel.DecisionFailure.Of(
-                    error,
-                    inputKind,
-                    transition.NextNode ?? string.Empty,
-                    input.InputId ?? input.Visit?.Value.ToString("D") ?? expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var compositionFailure = FailureOfInput(error, input, transition.NextNode, expectedRevision);
                 var priorSides = transition.SideRecords;
                 transition = DurableCoordinator.ReviewEmbeddedKernelDecision(
                     expectedRevision,
@@ -470,7 +567,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
         else
         {
-            return new KernelInputOutcome(WorkflowKernel.WaitInputCode.Invalid, null, null, null, null);
+            return null;
         }
 
         if (!composes && transition.Failure is null && transition.SideRecords is { Count: > 0 } carried)
@@ -483,49 +580,117 @@ internal static partial class EmbeddedWorkflowKernelStore
             LoopsJson = transition.LoopsJson,
             SideRecords = sides,
         };
-        WorkflowKernel.WaitInputResult result;
-        bool granted = false;
+        return new KernelInputPlan(tenant, run, expectedRevision)
+        {
+            Input = input.WithProposal(proposal),
+            Transition = transition,
+            Pool = pool,
+            Children = children,
+            RelayWake = relayWake,
+            CarriedWakes = carriedWakes,
+            ReservedKernel = reservedKernel,
+            InvocationId = invocationId,
+            EffectId = effectId,
+            EffectScope = effectScope,
+        };
+    }
+
+    /// <summary>
+    /// Gives a plan that ends the run as failed the first step of a rollback, when applied steps of the run are open. A run
+    /// leaves a wait or a join in this way when the deadline of the next step passed.
+    /// </summary>
+    /// <remarks>
+    /// It runs before the transaction of the input, so no compensation function runs while a transaction is open (DR-8).
+    /// Only a run that waits is read, so no step can add a ledger entry before the input commits, and the input checks the
+    /// revision. A compensation function that throws moves the run to review.
+    /// </remarks>
+    /// <returns>The plan to send. A plan that ends no run as failed comes back as it is, with no read.</returns>
+    private static async Task<KernelInputPlan> PlanRollbackAfterInputAsync(
+        KernelWaitHost host,
+        KernelInputPlan plan,
+        string? runOriginJson,
+        CancellationToken cancellationToken)
+    {
+        var failed = plan.Transition;
+        if (plan.Children is not null || failed is not { Failure: null, NextNode: null, Status: "Failed" })
+        {
+            return plan;
+        }
+
+        var pending = await ReadFailureRollbackLedgerAsync(host.DataSource, failed.RunIdentity, failed.SideRecords, cancellationToken);
+        DateTimeOffset now = host.Service?.Clock.GetUtcNow() ?? TimeProvider.System.GetUtcNow();
+        KernelRollbackStep? step;
         try
         {
-            if (staged is not null)
-            {
-                await staged(sides.Count > 0);
-            }
+            step = PlanKernelFailureRollback(
+                host.Activations, host.Routes, host.Pool, failed.RunIdentity, plan.ExpectedRevision + 1, failed.StateElement, failed.LoopIterations,
+                pending, runOriginJson, failureReason: null, now);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var review = DurableCoordinator.ReviewEmbeddedKernelDecision(
+                plan.ExpectedRevision,
+                failed.RunIdentity,
+                runOriginJson,
+                failed.StateElement,
+                failed.LoopIterations,
+                FailureOfInput(error, plan.Input, node: null, plan.ExpectedRevision),
+                now);
+            return PlanKernelInput(host, plan.Tenant, plan.Run, plan.Input, plan.ExpectedRevision, runOriginJson, review)!;
+        }
 
-            if (children is not null)
-            {
-                return await ApplyInputThenStartChildrenAsync(
-                    host, tenant, run, input.WithProposal(proposal), expectedRevision, transition, children, waitForLock, cancellationToken);
-            }
+        if (step is not null)
+        {
+            plan.Rollback = WithRecordsOfFailure(step, failed.SideRecords);
+            plan.RelayWake = null;
+            plan.Input = plan.Input.WithProposal(
+                new WorkflowKernel.WaitProposal(
+                    WorkflowKernel.RunRevision.From(plan.ExpectedRevision), WorkflowKernel.WaitSuccessor.PassToComposition(), failed.StateJson)
+                {
+                    LoopsJson = failed.LoopsJson,
+                });
+        }
 
-            result = (await host.Kernel.ApplyWaitInputsAsync([input.WithProposal(proposal)], host.Options(pool, waitForLock), cancellationToken))[0];
-            if (result.Code != WorkflowKernel.WaitInputCode.Applied)
+        return plan;
+    }
+
+    /// <summary>Gives the evidence of a function of the program that threw while the host planned the successor of an input.</summary>
+    private static WorkflowKernel.DecisionFailure FailureOfInput(Exception error, WorkflowKernel.WaitInput input, string? node, int expectedRevision) =>
+        WorkflowKernel.DecisionFailure.Of(
+            error,
+            input.Kind switch
+            {
+                1 => WorkflowKernel.DecisionInputKind.Approval,
+                2 => WorkflowKernel.DecisionInputKind.Signal,
+                3 => WorkflowKernel.DecisionInputKind.Timer,
+                4 => WorkflowKernel.DecisionInputKind.Child,
+                5 => WorkflowKernel.DecisionInputKind.Arm,
+                _ => WorkflowKernel.DecisionInputKind.Position,
+            },
+            node ?? string.Empty,
+            input.InputId ?? input.Visit?.Value.ToString("D") ?? expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// Reads the result of one planned input. For a granted lease it starts the step on the reserved place, and in each
+    /// other case it gives the place back. A started step owns its place, so the plan forgets it. It awaits nothing, so the
+    /// steps of a page start before the work after the commit.
+    /// </summary>
+    private static KernelInputOutcome StartGrantedKernelStep(KernelInputPlan plan, WorkflowKernel.WaitInputResult result)
+    {
+        try
+        {
+            if (AppliedOf(result) is not { } applied)
             {
                 return new KernelInputOutcome(result.Code, result, null, null, null);
             }
 
-            var applied = result.Match(
-                applied: static value => value,
-                duplicate: static _ => Unreachable(),
-                decidedNotAdvanced: static _ => Unreachable(),
-                buffered: static _ => Unreachable(),
-                waitingForDecision: static _ => Unreachable(),
-                stale: static _ => Unreachable(),
-                busy: static _ => Unreachable(),
-                conflict: static _ => Unreachable(),
-                forbidden: static _ => Unreachable(),
-                notFound: static _ => Unreachable(),
-                superseded: static _ => Unreachable(),
-                terminal: static _ => Unreachable(),
-                expired: static _ => Unreachable(),
-                notDue: static _ => Unreachable(),
-                invalid: static _ => Unreachable());
-            if (applied.Lease is { } lease && reservedKernel is not null)
+            var transition = plan.Transition;
+            if (applied.Lease is { } lease && plan.ReservedKernel is { } reservedKernel)
             {
-                var payload = transition.CreatePayload(run, applied.Revision.Value, invocationId, effectId, effectScope!);
+                var payload = transition.CreatePayload(plan.Run, applied.Revision.Value, plan.InvocationId, plan.EffectId, plan.EffectScope!);
                 var grant = new AllocatedWorkGrant(
-                    tenant,
-                    invocationId,
+                    plan.Tenant,
+                    plan.InvocationId,
                     lease.Claim.Work.Value,
                     lease.TakenAt,
                     new AllocationLease(lease.Claim.Work.Value, lease.Claim.Lease.Value, lease.ExpiresAt, string.Empty))
@@ -533,49 +698,36 @@ internal static partial class EmbeddedWorkflowKernelStore
                     ResidentPayload = payload,
                     KernelLease = true,
                 };
-                granted = reservedKernel.DispatchWithAlreadyReservedSlot(grant);
+                if (reservedKernel.DispatchWithAlreadyReservedSlot(grant))
+                {
+                    plan.ReservedKernel = null;
+                }
             }
 
             bool queued = transition.HasDispatch && transition.NextNode is not null && applied.Lease is null;
             DateTimeOffset? wake = applied.BufferedSignal is not null ? applied.Now : applied.NextDeadline;
-            if (host.CallerTransaction is null)
-            {
-                await FlushRelayWakesAsync(carriedWakes, host.ReportWakeFailure);
-            }
-
-            var outcome = new KernelAppliedTransitionOutcome(true, transition.NextIntent, pool, queued ? null : wake, queued);
-            return new KernelInputOutcome(result.Code, result, transition, applied.Now, new KernelWaitCommit(outcome, relayWake));
+            var outcome = new KernelAppliedTransitionOutcome(true, transition.NextIntent, plan.Pool, queued ? null : wake, queued);
+            return new KernelInputOutcome(result.Code, result, transition, applied.Now, new KernelWaitCommit(outcome, plan.RelayWake));
         }
         finally
         {
-            if (reservedKernel is not null && !granted)
-            {
-                reservedKernel.SlotTracker.Release(1);
-            }
+            plan.ReleaseSlot();
         }
     }
 
-    private static WorkflowKernel.WaitApplied Unreachable() =>
-        throw new InvalidOperationException("The kernel result has no applied value.");
-
     /// <summary>
-    /// Applies an input whose successor starts children or a fork. The input and the start are one transaction: the
-    /// wait-input function consumes the input and takes the run out of its wait, and the composition command then
-    /// starts the children from that revision.
+    /// Applies an input whose successor starts children, a fork or a rollback. The input and the start are one transaction:
+    /// the wait-input function consumes the input and takes the run out of its wait, and the second command then starts the
+    /// children or commits the first rollback step from that revision.
     /// </summary>
     /// <remarks>
-    /// The children were planned before this transaction began, so no function of the program runs while it is open
+    /// The children and the rollback step were planned before this transaction began, so no function of the program runs while it is open
     /// (DR-8). Both calls lock the one run of the transition. The first call writes no queue row, so the wake of the
     /// parent, which a settled child writes, is never hidden behind a dispatch row.
     /// </remarks>
-    private static async Task<KernelInputOutcome> ApplyInputThenStartChildrenAsync(
+    private static async Task<KernelInputOutcome> ApplyInputThenFollowAsync(
         KernelWaitHost host,
-        string tenant,
-        WorkflowKernel.Run run,
-        WorkflowKernel.WaitInput proposed,
-        int expectedRevision,
-        DurableCoordinator.EmbeddedKernelTransition transition,
-        KernelCompositionPlan.Start children,
+        KernelInputPlan plan,
         bool waitForLock,
         CancellationToken cancellationToken)
     {
@@ -590,7 +742,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             CallerTransaction = tx,
             InternallyOwnedTransaction = ownedTransaction is not null,
         };
-        var result = (await host.Kernel.ApplyWaitInputsAsync([proposed], options, cancellationToken))[0];
+        var result = (await host.Kernel.ApplyWaitInputsAsync([plan.Input], options, cancellationToken))[0];
         if (result.Code != WorkflowKernel.WaitInputCode.Applied)
         {
             if (ownedTransaction is not null)
@@ -601,14 +753,18 @@ internal static partial class EmbeddedWorkflowKernelStore
             return new KernelInputOutcome(result.Code, result, null, null, null);
         }
 
-        var composed = await StartKernelChildrenAsync(
-            host.Kernel, null, host.ServiceSchema, host.Pool, tenant, run, expectedRevision + 1, claim: null, children, tx, cancellationToken,
-            carriers: host.Service);
-        if (!composed.Applied)
+        var followed = plan.Rollback is { } rollback
+            ? await CommitKernelTransitionAsync(
+                host.Kernel, host.Pool, plan.Tenant, plan.Run, plan.ExpectedRevision + 1, claim: null, rollback.Transition, rollback.Marks, tx, cancellationToken,
+                rollback: rollback.Row, retryDelay: rollback.RetryDelay, carriers: host.Service)
+            : await StartKernelChildrenAsync(
+                host.Kernel, null, host.ServiceSchema, host.Pool, plan.Tenant, plan.Run, plan.ExpectedRevision + 1, claim: null, plan.Children!, tx, cancellationToken,
+                carriers: host.Service);
+        if (!followed.Applied)
         {
             if (ownedTransaction is null)
             {
-                throw new InvalidOperationException("The children of the run could not start. Roll back the transaction.");
+                throw new InvalidOperationException("The children or the rollback of the run could not start. Roll back the transaction.");
             }
 
             await ownedTransaction.RollbackAsync(cancellationToken);
@@ -618,10 +774,10 @@ internal static partial class EmbeddedWorkflowKernelStore
         if (ownedTransaction is not null)
         {
             await ownedTransaction.CommitAsync(cancellationToken);
-            await FlushRelayWakesAsync(children.Wakes, host.ReportWakeFailure);
+            await FlushRelayWakesAsync(plan.Children?.Wakes ?? plan.CarriedWakes, host.ReportWakeFailure);
         }
 
-        return new KernelInputOutcome(result.Code, result, transition, result.Facts.Now, new KernelWaitCommit(composed, null));
+        return new KernelInputOutcome(result.Code, result, plan.Transition, result.Facts.Now, new KernelWaitCommit(followed, null));
     }
 
     /// <summary>Wakes the relay for terminal messages that a commit wrote. A failure is reported and the relay sends the message later.</summary>

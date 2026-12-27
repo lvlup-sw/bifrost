@@ -70,6 +70,8 @@ public sealed partial class ServerWorkflowRuntime
                     $"Cannot pause workflow run '{scope}' because it is already terminal ({locked.Status}).");
             }
 
+            await this.RefuseWhileChildrenRunAsync(tenant, workflowName, workflowVersion, scope, locked, cancellationToken);
+            await RefuseAfterRollbackAsync(tx, locked, scope, cancellationToken);
             priorGeneration = locked.Generation;
             long newGeneration = checked(priorGeneration + 1);
 
@@ -419,6 +421,12 @@ public sealed partial class ServerWorkflowRuntime
         RefuseOperatorMoveOfProgram(current.DeploymentId, targetDeploymentId, scope);
         bool crossDeployment = !string.Equals(targetDeploymentId, current.DeploymentId, StringComparison.Ordinal);
 
+        if (await this.CompositionNodeAsync(tenant, workflowName, workflowVersion, current.DeploymentId, current.GraphDigest, request.FromNode, cancellationToken))
+        {
+            throw new WorkflowOperatorConflictException(
+                $"Cannot restart workflow run '{scope}' from '{request.FromNode}': the node starts child runs. Restart it from a step before that node.");
+        }
+
         string targetGraphDigest = current.GraphDigest;
         StateEnvelopeV1 restoredState = checkpoint.State;
         IReadOnlyDictionary<string, int> restoredLoops = checkpoint.LoopIterations;
@@ -509,6 +517,13 @@ public sealed partial class ServerWorkflowRuntime
                     $"Concurrent operator generation change prevented restarting workflow '{scope}' from '{request.FromNode}'.");
             }
 
+            if (locked.Status is ServerWorkflowRunStatus.Waiting or ServerWorkflowRunStatus.Running)
+            {
+                await this.RefuseWhileChildrenRunAsync(tenant, workflowName, workflowVersion, scope, locked, cancellationToken);
+            }
+
+            await RefuseAfterRollbackAsync(tx, locked, scope, cancellationToken);
+            await RefuseEndedArmAsync(tx, locked.RunId, scope, cancellationToken);
             newRevision = locked.Revision + 1;
             await WorkflowKernel.AdvanceAllocatorGenerationAndSupersedeOpenWorkAsync(tx, tenant, workflowName, workflowVersion, scope, allocatorScope, priorGeneration, newGeneration, cancellationToken);
 
@@ -789,7 +804,7 @@ public sealed partial class ServerWorkflowRuntime
             return new DurableReviewResolution.Refused(refusal);
         }
 
-        var transition = this.ToServerTransition(target, plan.Transition!, envelope with { SchemaId = table.StateSchema }, row.Revision);
+        var transition = this.ToServerTransition(target, ServerProgramPlanner.DeploymentOf(target.Digest), plan.Transition!, envelope with { SchemaId = table.StateSchema }, row.Revision);
         var lane = transition.Pool is { } pool && this.lanesByPool.TryGetValue(pool, out var served) ? served : this.defaultLane;
         var result = await lane.Kernel.MigrateRunAsync(
             new WorkflowKernel.RunMigration

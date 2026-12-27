@@ -12,6 +12,7 @@ using System.Text.Json;
 using Bifrost.Contracts.Generated;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Registry;
 using Bifrost.Services;
 using Npgsql;
 
@@ -252,7 +253,7 @@ public sealed partial class ServerWorkflowRuntime
             lane.AllocationLimits,
             claimLimit,
             cancellationToken);
-        lane.Kernel.RecordQueuedStartsClaimed(claimed.Count);
+        lane.Kernel.RecordQueuedStartsClaimed(claimed.Count(static step => step.Attempt == 0));
         foreach (var step in claimed)
         {
             step.Grant.ResidentPayload = this.TryHydrateClaimedKernelStepPayload(step, hydratePriorMemos: false);
@@ -269,6 +270,11 @@ public sealed partial class ServerWorkflowRuntime
 
     private long lastWaitScanTicks;
 
+    /// <summary>Serves the due waits and the queued steps of each served pool. One sweep of the host runs at a time.</summary>
+    /// <param name="cancellationToken">A token that stops the sweep.</param>
+    /// <param name="refreshHorizon">True arms the wake timer for the next due wait.</param>
+    /// <returns>A task that completes when the sweep is done, or at once when another sweep of this host runs.</returns>
+    /// <exception cref="DueWaitNotServedException">The sweep is done and served each other wait, but not this one.</exception>
     internal async Task DrainDueTimedWaitsAsync(CancellationToken cancellationToken, bool refreshHorizon = true)
     {
         if (Volatile.Read(ref this.timersDisposed) || cancellationToken.IsCancellationRequested)
@@ -298,13 +304,15 @@ public sealed partial class ServerWorkflowRuntime
                     return;
                 }
 
+                Exception? unserved = null;
                 do
                 {
                     Interlocked.Exchange(ref this.pendingTimedResweep, 0);
                     foreach (var lane in this.lanes)
                     {
-                        await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
-                        if (lane.Kernel.HasPotentialQueuedWaiters)
+                        Exception? failure = await this.DrainDueSleepsCoreAsync(lane, cancellationToken);
+                        unserved ??= failure;
+                        if (lane.Kernel.HasPotentialQueuedWaiters || lane.RetryDue)
                         {
                             await this.DrainQueuedKernelRunsAsync(lane, cancellationToken);
                         }
@@ -318,6 +326,11 @@ public sealed partial class ServerWorkflowRuntime
                 while (Volatile.Read(ref this.pendingTimedResweep) != 0 &&
                        !Volatile.Read(ref this.timersDisposed) &&
                        !cancellationToken.IsCancellationRequested);
+
+                if (unserved is not null)
+                {
+                    throw new DueWaitNotServedException(unserved);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -341,12 +354,21 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     /// <summary>
-    /// Claims the due wakes of one served pool and serves each one. A claim is its own commit, so no lock is held
+    /// A sweep served its other due waits and could not serve one, for example because the worker of its deployment is
+    /// down. The wait keeps its row, and a sweep claims it again when this claim ends.
+    /// </summary>
+    internal sealed class DueWaitNotServedException(Exception cause)
+        : InvalidOperationException("The server could not serve a due wait. A sweep claims it again when its claim ends.", cause);
+
+    /// <summary>
+    /// Claims the due wakes of one served pool and serves each page. A claim is its own commit, so no lock is held
     /// while a worker evaluates, and each timer input commits with the successor of its run. Each pool claims only its
     /// own timed waits (DR-12).
     /// </summary>
-    private async Task DrainDueSleepsCoreAsync(ServerPoolLane lane, CancellationToken cancellationToken)
+    /// <returns>The first failure of an item that stays for a later sweep, or null. A failure never stops the other items.</returns>
+    private async Task<Exception?> DrainDueSleepsCoreAsync(ServerPoolLane lane, CancellationToken cancellationToken)
     {
+        Exception? unserved = null;
         while (!cancellationToken.IsCancellationRequested)
         {
             var dueWaits = await lane.Kernel.ClaimDueWaitsAsync(lane.Name, 64, cancellationToken);
@@ -355,31 +377,44 @@ public sealed partial class ServerWorkflowRuntime
                 break;
             }
 
-            for (int i = 0; i < dueWaits.Count; i++)
-            {
-                await this.ServeDueWaitAsync(dueWaits[i], cancellationToken);
-            }
-
+            await this.ServeDueWaitsAsync(dueWaits, error => unserved ??= error, cancellationToken);
             if (dueWaits.Count < 64)
             {
                 break;
             }
         }
+
+        return unserved;
     }
 
-    /// <summary>Arms the one wake timer of the host at the earliest due wake of the served pools.</summary>
+    /// <summary>
+    /// Arms the one wake timer of the host at the earliest due wake of the served pools. A wake that is due after the
+    /// sleeps of its pool were claimed is a delayed retry, so the sweep runs once more and claims from the queue of that
+    /// pool too. A retry that finds no free place stays due, and the host then looks again less often.
+    /// </summary>
     private async Task RefreshServerTimedWakeHorizonAsync(CancellationToken cancellationToken)
     {
+        DateTimeOffset now = this.clock.GetUtcNow();
+        bool retryWaits = false;
         DateTimeOffset? earliest = null;
         foreach (var lane in this.lanes)
         {
             if (await lane.Kernel.ReadEarliestDueWakeAsync(lane.Name, cancellationToken) is not { } laneDue)
             {
                 lane.Kernel.ClearPotentialTimedWaits();
+                lane.RetryDue = false;
                 continue;
             }
 
             lane.Kernel.RecordTimedWaitParked();
+            bool due = laneDue <= now;
+            retryWaits |= due && lane.RetryDue;
+            if (due && !lane.RetryDue)
+            {
+                Interlocked.Exchange(ref this.pendingTimedResweep, 1);
+            }
+
+            lane.RetryDue = due;
             earliest = earliest is { } known && known <= laneDue ? known : laneDue;
         }
 
@@ -388,8 +423,7 @@ public sealed partial class ServerWorkflowRuntime
             return;
         }
 
-        DateTimeOffset now = this.clock.GetUtcNow();
-        DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(15) : dueAt;
+        DateTimeOffset target = dueAt <= now ? now + TimeSpan.FromMilliseconds(retryWaits ? 50 : 15) : dueAt;
         this.ArmLocalWakeTimer(target, notifyPeers: false);
     }
 
@@ -432,7 +466,9 @@ public sealed partial class ServerWorkflowRuntime
         var staged = step.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
         if (currentNode is null || state is null || staged is null)
         {
-            return null;
+            return state is not null && ServerProgramPlanner.IsProgramDeployment(deploymentId)
+                ? RestingPayload(step.Run, currentNode, revision, state, loops)
+                : null;
         }
 
         return new DispatchedGrantPayload
@@ -451,6 +487,8 @@ public sealed partial class ServerWorkflowRuntime
             EffectScope = effectScope ?? invocationId.ToString("N"),
             HydratePriorMemos = hydratePriorMemos,
             Input = ToJsonElement(staged.Request),
+            AdmissionDeadlineUtc = AuthoredDeadlineOf(deploymentId, staged),
+            Rollback = RollbackStepOf(step.StagedJson),
             ContinuationContext = new StepContinuationContextV1
             {
                 WorkflowName = workflowName,
@@ -576,6 +614,7 @@ public sealed partial class ServerWorkflowRuntime
                         EffectScope = candidate.CheckpointEffectScope ?? invocationId.ToString("N"),
                         HydratePriorMemos = true,
                         Input = ToJsonElement(staged.Request),
+                        Rollback = RollbackStepOf(candidate.CheckpointStagedJson),
                         ContinuationContext = new StepContinuationContextV1
                         {
                             WorkflowName = candidate.WorkflowName,
@@ -624,6 +663,7 @@ public sealed partial class ServerWorkflowRuntime
                 intentScope: candidate.Scope) with
             {
                 WorkflowStart = parsed.WorkflowStart,
+                Rollback = parsed.Rollback,
             };
             updatedPayload = JsonSerializer.Serialize(compactRecovered, WireOptions);
         }
@@ -771,7 +811,8 @@ public sealed partial class ServerWorkflowRuntime
             loops,
             staged,
             cancellationToken,
-            hydratePriorMemos: true);
+            hydratePriorMemos: true,
+            rollback: RollbackStepOf(candidate.CheckpointStagedJson));
     }
 
     internal sealed record RecoverableWorkflowCandidate(

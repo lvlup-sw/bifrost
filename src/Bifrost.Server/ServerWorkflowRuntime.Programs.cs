@@ -12,7 +12,11 @@ using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Durable.Workflow.Registry;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Bifrost.Server;
 
@@ -24,11 +28,29 @@ namespace Bifrost.Server;
 /// </summary>
 public sealed partial class ServerWorkflowRuntime
 {
+    /// <summary>The number of times that a refused commit of a step goes again while its claim is current.</summary>
+    private const int StepCommitLimit = 4;
+
     /// <summary>Gets the planner of published programs, or null when the host serves none.</summary>
     internal ServerProgramPlanner? Programs { get; init; }
 
     /// <summary>Gets the number of <c>bindings:evaluate</c> batches that this host sent to workers.</summary>
     internal long RemoteBindingBatchCount => this.remoteBindings.SentBatchCount;
+
+    /// <summary>Gets or sets the log of the faults of this host.</summary>
+    internal ILogger Logger { get; set; } = NullLogger.Instance;
+
+    /// <summary>
+    /// Gets or sets a probe that runs when the result of an attempt is lost, after the host read that no effect permit is
+    /// open and before it ends the attempt. A test opens a permit there.
+    /// </summary>
+    internal Func<CancellationToken, ValueTask>? AfterAttemptLostProbe { get; set; }
+
+    /// <summary>
+    /// Gets or sets a probe that runs before the commit of a step of a published program, after the host read that no effect
+    /// permit is open. A test opens a permit there.
+    /// </summary>
+    internal Func<CancellationToken, ValueTask>? BeforeStepCommitProbe { get; set; }
 
     /// <summary>Finds the program of a run of a published program, or null for a run of a worker graph.</summary>
     private ValueTask<ServerProgram?> ResolveProgramAsync(string tenant, string? deploymentId, string graphDigest, CancellationToken cancellationToken)
@@ -91,6 +113,11 @@ public sealed partial class ServerWorkflowRuntime
                 nameof(request));
         }
 
+        if (EmbeddedWorkflowKernelStore.IsCascadingChildOrForkArmScope(request.Scope))
+        {
+            throw new ArgumentException("The scope is reserved for a child run or a fork arm. The end of such a run settles the wait of its parent.", nameof(request));
+        }
+
         var program = programs.Program(published);
         var table = program.Table(request.WorkflowName, request.WorkflowVersion)
             ?? throw new ArgumentException($"The active program of the workflow '{request.WorkflowName}' has no version {request.WorkflowVersion}.", nameof(request));
@@ -100,8 +127,10 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         var run = program.Run(request.Scope, 1, request.WorkflowName, request.WorkflowVersion);
-        var planned = this.ToServerTransition(program, program.PlanStart(run, validatedInitial.Payload, this.clock.GetUtcNow()), request.InitialState, expectedRevision: 0);
-        var binding = new RegisteredWorkflowBinding(ServerProgramPlanner.DeploymentOf(activationId), program.Digest, table);
+        string deploymentId = ServerProgramPlanner.DeploymentOf(activationId);
+        var planned = this.ToServerTransition(
+            program, deploymentId, program.PlanStart(run, validatedInitial.Payload, this.clock.GetUtcNow()), request.InitialState, expectedRevision: 0, composesFromRevision: 1);
+        var binding = new RegisteredWorkflowBinding(deploymentId, program.Digest, table);
         return await this.CommitNewWorkflowRunAsync(
             tenant,
             request.WorkflowName,
@@ -179,7 +208,105 @@ public sealed partial class ServerWorkflowRuntime
             outcome.Result,
             this.clock.GetUtcNow(),
             out effectiveOutcome);
-        return planned is null ? null : this.ToServerTransition(program, planned, envelope, context.ExpectedRunRevision);
+        if (planned is null)
+        {
+            return null;
+        }
+
+        if (LedgerEntryOf(program, run, context.CurrentNode, grant, EffectIdOf(payload, grant.InvocationId), effectiveOutcome) is { } entry)
+        {
+            planned.Carry([entry]);
+        }
+
+        return this.ToServerTransition(program, payload.DeploymentId!, planned, envelope, context.ExpectedRunRevision);
+    }
+
+    /// <summary>
+    /// Gets the retry policy that the program states for the current step, or null when it states none. The authored
+    /// attempts of a compensation job are steps of its rollback, so its lane makes one attempt.
+    /// </summary>
+    private static RetryPolicy? AuthoredRetryOf(ServerProgram program, DispatchedGrantPayload payload) =>
+        payload.ContinuationContext?.CurrentNode is { } node &&
+        program.Table(payload.WorkflowName!, payload.EffectiveWorkflowVersion) is { } table &&
+        table.Nodes.TryGetValue(node, out var definition)
+            ? payload.Rollback is null
+                ? definition.Retry
+                : definition.Compensation?.Dispatch?.Retry is null ? null : CountedByRollback
+            : null;
+
+    /// <summary>
+    /// Gets the longest time that the program gives one attempt of the current step, or null when it states none. A
+    /// compensation job has no timeout in a program.
+    /// </summary>
+    private static TimeSpan? AuthoredTimeoutOf(ServerProgram program, DispatchedGrantPayload payload) =>
+        payload is { Rollback: null, ContinuationContext.CurrentNode: { } node } &&
+        program.Table(payload.WorkflowName!, payload.EffectiveWorkflowVersion) is { } table &&
+        table.Nodes.TryGetValue(node, out var definition)
+            ? definition.Timeout
+            : null;
+
+    /// <summary>Tells if the program states a deadline for the compensation job of the current step.</summary>
+    private static bool StatesCompensationDeadline(ServerProgram program, DispatchedGrantPayload payload) =>
+        payload.ContinuationContext?.CurrentNode is { } node &&
+        program.Table(payload.WorkflowName!, payload.EffectiveWorkflowVersion) is { } table &&
+        table.Nodes.TryGetValue(node, out var definition) &&
+        definition.Compensation?.Dispatch?.Deadline is not null;
+
+    /// <summary>
+    /// Tells if the first attempt of a step of a published program was admitted at or after the deadline of its dispatch. The
+    /// deadline limits the wait for a place and not the work, so a later attempt does not look at it. A compensation whose
+    /// program states no deadline stores an instant that the host chose, and that instant does not stop it.
+    /// </summary>
+    private static bool IsAdmittedPastDeadline(ServerProgram program, DispatchedGrantPayload payload, AllocatedWorkGrant grant, int attemptNumber) =>
+        attemptNumber == 1 &&
+        grant.RecoveredAttempt is null &&
+        (payload.Rollback is null || StatesCompensationDeadline(program, payload)) &&
+        DateTimeOffset.TryParse(payload.AdmissionDeadlineUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var deadline) &&
+        deadline <= grant.AdmittedAt;
+
+    /// <summary>
+    /// Gives the place and the lease of a failed step back until its authored delay ends, so that a long delay holds
+    /// neither (U-10, U-14). The store adds the delay to its own clock sample. The retry waits in the queue of its pool,
+    /// which each host of the pool reads (U-12), for a kernel lease and for the carrier lease of a step with an effect
+    /// permit. A pool that admits work only through the allocator has no such queue: there the intent gives back its lease
+    /// and keeps its place, and the recovery sweep takes it back after the delay.
+    /// </summary>
+    /// <returns>False when the grant holds no live lease, and then nothing changed.</returns>
+    private async ValueTask<bool> TryParkRetryAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        DispatchedGrantPayload payload,
+        int attempts,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        var run = DescribeRun(payload);
+        int revision = payload.ContinuationContext!.ExpectedRunRevision;
+        if (grant.KernelLease &&
+            await lane.Kernel.TryParkRetryBackoffAsync(grant, lease, run, revision, lane.Name, delay, cancellationToken))
+        {
+            this.workReleasedByWaitRegistration[grant.WorkId] = 0;
+            return true;
+        }
+
+        if (!lane.Kernel.QueueDeniedStarts || this.AdmitThroughAllocatorOnly)
+        {
+            return await ServerWorkflowStore.TryParkIntentRetryAsync(
+                this.dataSource, grant.Tenant, grant.WorkId, lease.LeaseId, delay, cancellationToken);
+        }
+
+        if (await ServerWorkflowStore.TryParkCarrierRetryAsync(
+                this.dataSource, grant.Tenant, run, revision, lane.Name, grant.InvocationId, grant.WorkId, lease.LeaseId, attempts, delay,
+                cancellationToken) is { } due)
+        {
+            lane.Kernel.RecordTimedWaitParked();
+            this.ArmLocalWakeTimer(due, notifyPeers: true, lane.Name);
+            this.workReleasedByWaitRegistration[grant.WorkId] = 0;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -187,7 +314,8 @@ public sealed partial class ServerWorkflowRuntime
     /// (DR-12). A dispatch in the same pool hands the lease to the next step, a dispatch in another served pool hands
     /// the run to that pool, an end or a failed decision finishes the step with its status and evidence, and a wait
     /// registers with its visit in the pool of the step. A success with an open effect permit, and a review outcome of
-    /// the worker, keep the quarantine of the legacy path. The continuation of the worker is not read.
+    /// the worker, keep the quarantine of the legacy path. The continuation of the worker is not read. A failure with open
+    /// ledger entries begins the rollback of the run, and the outcome of a compensation job goes on with it.
     /// </summary>
     /// <returns>The outcome of the step, and the next step when the lease went to it in the same pool.</returns>
     private async ValueTask<(AllocationOutcome Outcome, ServerKernel.FusedNextStepGrant? Next)> CommitPortableStepAsync(
@@ -213,8 +341,20 @@ public sealed partial class ServerWorkflowRuntime
         if (stepOutcome.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
         {
             var quarantined = await this.ApplyWorkflowStepOutcomeAsync(currentGrant, currentLease, currentPayload, stepOutcome, null, cancellationToken);
-            await this.LeaveLanesAsync(lane, grant, currentGrant, currentLease, fromDispatcherWorker);
+            await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, quarantined.Outcome, fromDispatcherWorker);
             return (new AllocationOutcome(quarantined.Outcome.Kind, Reason: quarantined.Outcome.Reason), null);
+        }
+
+        if (currentPayload.Rollback is { } rollback)
+        {
+            var undone = await this.CompleteCompensationAsync(lane, program, currentGrant, currentLease, currentPayload, rollback, stepOutcome, cancellationToken);
+            await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, undone, fromDispatcherWorker);
+            return (undone, null);
+        }
+
+        if (this.BeforeStepCommitProbe is { } probe)
+        {
+            await probe(cancellationToken);
         }
 
         if (this.PlanPortableStep(program, currentGrant, currentPayload, stepOutcome, out var effectiveOutcome) is not { } planned)
@@ -226,50 +366,96 @@ public sealed partial class ServerWorkflowRuntime
             ? stepOutcome.Result?.Value.GetRawText()
             : null;
         var outcome = new AllocationOutcome(effectiveOutcome.Kind, ResultReference: resultText, Reason: effectiveOutcome.Reason);
-        var run = DescribeRun(currentPayload);
-        planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
-        if (planned.Continuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
-            string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
-            !IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow()))
+        if (await this.TryBeginRollbackAsync(lane, program, currentGrant, currentLease, currentPayload, planned, outcome, effectiveOutcome.Reason, cancellationToken) is { } begun)
         {
-            var target = this.LaneOf(planned.Pool);
-            if (ReferenceEquals(target, lane))
+            await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, begun, fromDispatcherWorker);
+            return (begun, null);
+        }
+
+        return await this.CommitPortableTransitionAsync(
+            lane, grant, currentGrant, currentLease, DescribeRun(currentPayload), planned, outcome, fromDispatcherWorker, cancellationToken);
+    }
+
+    /// <summary>
+    /// Commits a planned transition of a run of a published program under the lease that the run holds: the outcome of a
+    /// step, or the first position of a child or an arm that rested at a position with no dispatch.
+    /// </summary>
+    /// <remarks>
+    /// A lane refuses a claim that is not current and a step with an open effect permit, and
+    /// <see cref="ResolveRefusedCommitAsync"/> decides what follows. The continuation lane carries no side records, so an end
+    /// that has them always takes the terminal lane, also while the dispatcher stops: the settlement of a child or an arm,
+    /// or the evidence of a failed decision, would be lost. For the same reason a dispatch that has them, which is the ledger entry of the step, goes to the hand-off also when its deadline passed.
+    /// </remarks>
+    /// <returns>The outcome of the grant, and the next step when the lease went to it in the same pool.</returns>
+    private async ValueTask<(AllocationOutcome Outcome, ServerKernel.FusedNextStepGrant? Next)> CommitPortableTransitionAsync(
+        ServerPoolLane lane,
+        AllocatedWorkGrant grant,
+        AllocatedWorkGrant currentGrant,
+        AllocationLease currentLease,
+        WorkflowKernel.Run run,
+        ServerTransition planned,
+        AllocationOutcome outcome,
+        bool fromDispatcherWorker,
+        CancellationToken cancellationToken)
+    {
+        planned.WaitPool = ReferenceEquals(lane, this.defaultLane) ? null : lane.Name;
+        for (int round = 1; ; round++)
+        {
+            if (planned.Continuation is { NextNode: { Length: > 0 }, NextDispatch: { } nextDispatch } &&
+                string.IsNullOrEmpty(nextDispatch.FairnessKey) &&
+                (planned.SideRecords is { Count: > 0 } || !IsStagedDeadlinePassed(nextDispatch, this.clock.GetUtcNow())))
             {
-                if (await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
+                var target = this.LaneOf(planned.Pool);
+                if (ReferenceEquals(target, lane))
                 {
-                    return (outcome, next);
+                    if (await lane.Kernel.EnqueueFusedStepHandoffAsync(currentGrant, currentLease, run, planned, cancellationToken) is { } next)
+                    {
+                        return (outcome, next);
+                    }
+                }
+                else if (await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
+                {
+                    return (outcome, null);
                 }
             }
-            else if (await this.HandOffToPoolAsync(lane, target, grant, currentGrant, currentLease, run, planned, fromDispatcherWorker, cancellationToken))
+
+            if (planned.IsSettled &&
+                (planned.SideRecords is { Count: > 0 } || !fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || lane.Dispatcher.AvailableDirectSlots >= 0) &&
+                await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, outcome.ResultReference ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
             {
+                grant.CompletedInline = true;
                 return (outcome, null);
             }
-        }
 
-        if (planned.IsSettled &&
-            (!fromDispatcherWorker || grant.DirectSingleSlotRunToken is not null || lane.Dispatcher.AvailableDirectSlots >= 0) &&
-            await lane.Kernel.EnqueueFusedTerminalStepAsync(grant, currentGrant, currentLease, run, resultText ?? string.Empty, planned, fromDispatcherWorker, cancellationToken))
-        {
-            grant.CompletedInline = true;
-            return (outcome, null);
-        }
+            bool committed = planned is not { IsSettled: true, SideRecords.Count: > 0 } &&
+                await this.TryCommitContinuationCasAsync(
+                    currentGrant.Tenant,
+                    run.WorkflowName,
+                    run.WorkflowVersion,
+                    run.Scope,
+                    run.DeploymentId,
+                    run.GraphDigest,
+                    run.Generation,
+                    planned.ExpectedRunRevision,
+                    planned.Continuation,
+                    cancellationToken,
+                    requiredWorkId: currentGrant.WorkId,
+                    requiredLeaseId: currentLease.LeaseId,
+                    planned: planned);
+            var decided = committed
+                ? outcome
+                : await this.ResolveRefusedCommitAsync(currentGrant, currentLease, run, planned.ExpectedRunRevision, outcome, cancellationToken);
+            if (decided is null && round == StepCommitLimit)
+            {
+                decided = new AllocationOutcome(AllocationOutcomeKind.None, Reason: "StepCommitRefused");
+            }
 
-        _ = await this.TryCommitContinuationCasAsync(
-            currentGrant.Tenant,
-            run.WorkflowName,
-            run.WorkflowVersion,
-            run.Scope,
-            run.DeploymentId,
-            run.GraphDigest,
-            run.Generation,
-            planned.ExpectedRunRevision,
-            planned.Continuation,
-            cancellationToken,
-            requiredWorkId: currentGrant.WorkId,
-            requiredLeaseId: currentLease.LeaseId,
-            planned: planned);
-        await this.LeaveLanesAsync(lane, grant, currentGrant, currentLease, fromDispatcherWorker);
-        return (outcome, null);
+            if (decided is { } settled)
+            {
+                await this.LeaveSettledStepAsync(lane, grant, currentGrant, currentLease, settled, fromDispatcherWorker);
+                return (settled, null);
+            }
+        }
     }
 
     /// <summary>
@@ -410,16 +596,41 @@ public sealed partial class ServerWorkflowRuntime
                 return (null, false);
         }
 
-        return planned is null ? (null, false) : (this.ToServerTransition(program, planned, envelope, revision), false);
+        if (planned is null)
+        {
+            return (null, false);
+        }
+
+        var transition = this.ToServerTransition(program, run.DeploymentId, planned, envelope, revision, composesFromRevision: revision + 1);
+        await this.PlanRollbackAfterInputAsync(program, identity, transition, revision, nodeKey, inputIdentity, cancellationToken);
+        return (transition, false);
     }
 
     /// <summary>
     /// Turns a plan of the shared planner into the proposal of the server: the continuation with the new state in the
-    /// envelope of the run, the next dispatch or wait, the status of the run and the evidence of a failed decision.
+    /// envelope of the run, the next dispatch or wait, the status of the run and the evidence of a failed decision. A plan
+    /// that enters a fork or a subworkflow gets its arms or children here, so each path that commits a plan starts them.
     /// </summary>
+    /// <param name="program">The program of the run.</param>
+    /// <param name="deploymentId">The deployment id of the run, which its children and arms take.</param>
+    /// <param name="planned">The plan.</param>
+    /// <param name="envelope">The state envelope of the run.</param>
+    /// <param name="expectedRevision">The revision that the plan was made from. Zero is a start.</param>
+    /// <param name="composesFromRevision">The revision from which a composition starts its children, when another write moves the run first, or null.</param>
     private ServerTransition ToServerTransition(
-        ServerProgram program, Durable.Workflow.DurableCoordinator.EmbeddedKernelTransition planned, StateEnvelopeV1 envelope, int expectedRevision)
+        ServerProgram program,
+        string deploymentId,
+        Durable.Workflow.DurableCoordinator.EmbeddedKernelTransition planned,
+        StateEnvelopeV1 envelope,
+        int expectedRevision,
+        int? composesFromRevision = null)
     {
+        (planned, var children) = this.PlanComposition(program, deploymentId, planned, envelope, expectedRevision, composesFromRevision);
+        if (children is not null)
+        {
+            return this.ToWaitForChildren(children, expectedRevision);
+        }
+
         var state = planned.StateElement;
         var next = envelope with { Payload = state, Digest = ComputeFastPrefixedSha256(state) };
         var status = planned.Status switch
@@ -432,21 +643,6 @@ public sealed partial class ServerWorkflowRuntime
             "Cancelled" => ServerWorkflowRunStatus.Cancelled,
             _ => throw new InvalidOperationException($"Unrecognized planned workflow status '{planned.Status}'."),
         };
-        StagedDispatchIntentV1? dispatch = null;
-        if (planned.NextIntent is { } intent)
-        {
-            using var request = JsonDocument.Parse(intent.InputBytes.AsMemory());
-            dispatch = new StagedDispatchIntentV1
-            {
-                JobName = intent.Job.Name,
-                JobVersion = intent.Job.Version,
-                Request = request.RootElement.Clone(),
-                RequestSchemaId = intent.InputSchema,
-                OperationKey = intent.OperationKey,
-                DeadlineUtc = intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
-            };
-        }
-
         TimeSpan? sleepDelay = planned.WaitKind == KernelWaitKind.Sleep ? planned.WaitDelay : null;
         int? sleepMs = sleepDelay is { } delay && delay >= TimeSpan.Zero && delay <= TimeSpan.FromMilliseconds(int.MaxValue)
             ? checked((int)((delay.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond))
@@ -457,7 +653,7 @@ public sealed partial class ServerWorkflowRuntime
             NextState = next,
             NextNode = status is ServerWorkflowRunStatus.Running or ServerWorkflowRunStatus.Waiting ? planned.NextNode : null,
             LoopIterations = new Dictionary<string, int>(planned.LoopIterations, StringComparer.Ordinal),
-            NextDispatch = dispatch,
+            NextDispatch = planned.NextIntent is { } staged ? ToStagedDispatch(staged) : null,
             SleepDurationMs = sleepMs,
         };
         return new ServerTransition(
@@ -469,7 +665,24 @@ public sealed partial class ServerWorkflowRuntime
             planned.SideRecords,
             planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
             sleepDelay,
-            admissionDeadline: null);
+            admissionDeadline: null,
+            children: null,
+            endsFailed: planned.Status == "Failed");
+    }
+
+    /// <summary>Turns a planned dispatch into the staged dispatch that the server stores and sends.</summary>
+    private static StagedDispatchIntentV1 ToStagedDispatch(DispatchIntent intent)
+    {
+        using var request = JsonDocument.Parse(intent.InputBytes.AsMemory());
+        return new StagedDispatchIntentV1
+        {
+            JobName = intent.Job.Name,
+            JobVersion = intent.Job.Version,
+            Request = request.RootElement.Clone(),
+            RequestSchemaId = intent.InputSchema,
+            OperationKey = intent.OperationKey,
+            DeadlineUtc = intent.AdmissionDeadline.UtcDateTime.ToString("O", CultureInfo.InvariantCulture),
+        };
     }
 
     /// <summary>
@@ -494,6 +707,31 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Finds the pools of a program whose <c>perTenantConcurrency</c> this server does not apply: the pools where one
+    /// tenant can run more steps than the program states.
+    /// </summary>
+    /// <remarks>
+    /// The server cannot apply the value. One claim of a pool gives places to steps of all tenants with one tenant limit,
+    /// but each tenant publishes its own programs, and runs of an older program continue after an activation. The smallest
+    /// value would limit the other tenants, and the largest value would not hold the smaller ones. The server also cannot
+    /// refuse the program: the field is required, and a catalog that does not set it gets the value 1.
+    /// </remarks>
+    /// <param name="program">The compiled program.</param>
+    /// <returns>Each such pool, its stated value, and the served pool with its tenant limit.</returns>
+    internal IEnumerable<(string Pool, int Stated, string ServedPool, int TenantLimit)> UnappliedTenantLimits(CompiledService program)
+    {
+        foreach (var definition in program.Graph.Pools)
+        {
+            var lane = this.LaneOf(definition.Key);
+            int limit = Math.Min(lane.AllocationLimits.Pool, lane.AllocationLimits.PerTenant);
+            if (definition.PerTenantConcurrency < limit)
+            {
+                yield return (definition.Key, definition.PerTenantConcurrency, lane.Name, limit);
+            }
+        }
     }
 
     private static ImmutableDictionary<string, int> LoopsOf(IReadOnlyDictionary<string, int>? loops) =>

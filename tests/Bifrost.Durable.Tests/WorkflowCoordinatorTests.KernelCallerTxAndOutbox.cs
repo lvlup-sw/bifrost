@@ -456,6 +456,9 @@ public sealed partial class WorkflowCoordinatorTests
     {
         internal NpgsqlTransaction? Seen { get; private set; }
 
+        /// <summary>Gets or sets the scope and the generation of the next runs, or null for one scope for each delivery.</summary>
+        internal (string Scope, long Generation)? Run { get; set; }
+
         public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(
             RemoteJobPrincipal principal,
             string service,
@@ -467,8 +470,8 @@ public sealed partial class WorkflowCoordinatorTests
             ValueTask.FromResult(new DurableWorkflowStartGrant(
                 JobStartAccess.Allowed,
                 JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddHours(1)),
-                "scope-" + deliveryKey,
-                1));
+                this.Run?.Scope ?? "scope-" + deliveryKey,
+                this.Run?.Generation ?? 1));
 
         public async ValueTask<DurableWorkflowStartGrant> AuthorizeInTransactionAsync(
             NpgsqlTransaction transaction,
