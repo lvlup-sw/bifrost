@@ -17,8 +17,6 @@ internal sealed class DurableCompletionBatch
     private readonly int maxBatchSize;
     private List<Entry>? collecting;
 
-    private int activeSubmissions;
-
     public DurableCompletionBatch(DurableCompletionBatchOptions? options = null)
     {
         int configured = options?.MaxBatchSize ?? DurableCompletionBatchOptions.DefaultMaxBatchSize;
@@ -40,13 +38,7 @@ internal sealed class DurableCompletionBatch
             return Task.FromCanceled<OutcomeResult>(cancellationToken);
         }
 
-        Interlocked.Increment(ref this.activeSubmissions);
         var reply = new TaskCompletionSource<OutcomeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = reply.Task.ContinueWith(
-            _ => Interlocked.Decrement(ref this.activeSubmissions),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
         var entry = new Entry(transactions, address, stage, cancellationToken, reply, fastCompletion);
 #if NET11_0_OR_GREATER
         SubmitDisposition disposition;

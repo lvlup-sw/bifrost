@@ -80,7 +80,7 @@ public static partial class JobHttpEndpoints
     {
         for (int i = 0; i < items.Count; i++)
         {
-            _ = Bifrost.Contracts.WireJson.Serialize(items[i]);
+            Bifrost.Contracts.WireJson.Validate(items[i]);
         }
 
         response.StatusCode = StatusCodes.Status200OK;
@@ -104,18 +104,27 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        using var buffer = new NdjsonArrayPoolBufferWriter(1024);
+        int initialCapacity = Math.Clamp(items.Count * 256, 1024, 16_384);
+        using var buffer = new NdjsonArrayPoolBufferWriter(initialCapacity);
         using var writer = new Utf8JsonWriter(buffer);
         for (int i = 0; i < items.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            buffer.Reset();
             writer.Reset();
             JsonSerializer.Serialize(writer, items[i], jsonTypeInfo);
             writer.Flush();
             var newline = buffer.GetSpan(1);
             newline[0] = (byte)'\n';
             buffer.Advance(1);
+            if (buffer.WrittenCount >= 16_384)
+            {
+                await response.Body.WriteAsync(buffer.WrittenMemory, cancellationToken);
+                buffer.Reset();
+            }
+        }
+
+        if (buffer.WrittenCount > 0)
+        {
             await response.Body.WriteAsync(buffer.WrittenMemory, cancellationToken);
         }
 #endif
@@ -170,6 +179,8 @@ public static partial class JobHttpEndpoints
         {
             this.buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
         }
+
+        public int WrittenCount => this.index;
 
         public ReadOnlyMemory<byte> WrittenMemory => this.buffer.AsMemory(0, this.index);
 

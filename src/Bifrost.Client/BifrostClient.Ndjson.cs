@@ -120,13 +120,7 @@ public sealed partial class BifrostClient
         ArgumentNullException.ThrowIfNull(requestTypeInfo);
         ArgumentNullException.ThrowIfNull(itemTypeInfo);
 
-        using var buffer = new PooledByteBufferWriter(256);
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            JsonSerializer.Serialize(writer, body, requestTypeInfo);
-        }
-
-        return this.PostNdjsonAsync(requestUri, buffer.WrittenMemory.ToArray(), itemTypeInfo, cancellationToken);
+        return this.PostNdjsonTypedAsync(requestUri, body, requestTypeInfo, itemTypeInfo, cancellationToken);
     }
 
     /// <summary>Streams and deserializes <c>application/x-ndjson</c> items from an HTTP response.</summary>
@@ -163,14 +157,13 @@ public sealed partial class BifrostClient
         JobScopeSearchV1 query,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        byte[] payload = WireJson.Serialize(query);
         ReceiptV1? previous = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         long count = 0;
 
-        await foreach (var item in this.PostNdjsonAsync(
+        await foreach (var item in this.PostNdjsonWireAsync(
             RelativeUri(JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ScopeSearch),
-            payload,
+            query,
             WireJsonContext.Default.JobStatusV1,
             cancellationToken))
         {
@@ -189,14 +182,13 @@ public sealed partial class BifrostClient
         string path,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        byte[] payload = WireJson.Serialize(query);
         ReceiptV1? previous = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         long count = 0;
 
-        await foreach (var item in this.PostNdjsonAsync(
+        await foreach (var item in this.PostNdjsonWireAsync(
             RelativeUri(JobHttpProtocol.Prefix.TrimStart('/') + path),
-            payload,
+            query,
             WireJsonContext.Default.JobStatusV1,
             cancellationToken))
         {
@@ -214,14 +206,13 @@ public sealed partial class BifrostClient
         ArchivedWorkSearchV1 query,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        byte[] payload = WireJson.Serialize(query);
         ArchivedWorkSummaryV1? previous = null;
         var seen = new HashSet<Guid>();
         long count = 0;
 
-        await foreach (var item in this.PostNdjsonAsync(
+        await foreach (var item in this.PostNdjsonWireAsync(
             RelativeUri(JobHttpProtocol.Prefix.TrimStart('/') + "/archive/search"),
-            payload,
+            query,
             WireJsonContext.Default.ArchivedWorkSummaryV1,
             cancellationToken))
         {
@@ -243,7 +234,7 @@ public sealed partial class BifrostClient
     {
         try
         {
-            _ = WireJson.Serialize(item);
+            WireJson.Validate(item);
             return true;
         }
         catch (JsonException)
@@ -252,20 +243,69 @@ public sealed partial class BifrostClient
         }
     }
 
-    private async IAsyncEnumerable<TItem> PostNdjsonAsync<TItem>(
+    private async IAsyncEnumerable<TItem> PostNdjsonTypedAsync<TRequest, TItem>(
         Uri requestUri,
-        byte[] body,
+        TRequest body,
+        JsonTypeInfo<TRequest> requestTypeInfo,
+        JsonTypeInfo<TItem> itemTypeInfo,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var buffer = new PooledByteBufferWriter(256);
+        try
+        {
+            using var writer = new Utf8JsonWriter(buffer);
+            JsonSerializer.Serialize(writer, body, requestTypeInfo);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+
+        await foreach (var item in this.PostNdjsonBufferAsync(requestUri, buffer, itemTypeInfo, cancellationToken))
+        {
+            yield return item;
+        }
+    }
+
+    private async IAsyncEnumerable<TItem> PostNdjsonWireAsync<TRequest, TItem>(
+        Uri requestUri,
+        TRequest body,
+        JsonTypeInfo<TItem> itemTypeInfo,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var buffer = new PooledByteBufferWriter(256);
+        try
+        {
+            WireJson.SerializeTo(buffer, body);
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+
+        await foreach (var item in this.PostNdjsonBufferAsync(requestUri, buffer, itemTypeInfo, cancellationToken))
+        {
+            yield return item;
+        }
+    }
+
+    private async IAsyncEnumerable<TItem> PostNdjsonBufferAsync<TItem>(
+        Uri requestUri,
+        PooledByteBufferWriter buffer,
         JsonTypeInfo<TItem> itemTypeInfo,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUri)
         {
-            Content = new ByteArrayContent(body),
+            Content = new ReadOnlyMemoryContent(buffer.WrittenMemory),
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Accept.Add(NdjsonAcceptHeader);
 
         using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        buffer.Dispose();
         await foreach (var item in ReadNdjsonCoreAsync(response, itemTypeInfo, cancellationToken))
         {
             yield return item;

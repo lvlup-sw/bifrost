@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 using Bifrost.Abstractions;
@@ -31,6 +33,53 @@ namespace Bifrost.Infrastructure.Ledgers;
 /// </remarks>
 public sealed record ProgressLedger : IProgressLedger
 {
+    private static readonly ImmutableHashSet<string> s_emptyArtifacts =
+        ImmutableHashSet<string>.Empty.WithComparer(StringComparer.Ordinal);
+
+    private readonly IReadOnlyList<ProgressEntry>? _trackedEntries;
+    private readonly int _totalTokens;
+    private readonly long _totalDurationTicks;
+    private readonly int _successCount;
+    private readonly int _failureCount;
+    private readonly ImmutableHashSet<string>? _uniqueArtifacts;
+    private ProgressLedgerMetrics? _cachedMetrics;
+    private CachedUntrackedMetrics? _cachedUntracked;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ProgressLedger"/> class.
+    /// </summary>
+    public ProgressLedger()
+    {
+    }
+
+    [SetsRequiredMembers]
+    private ProgressLedger(
+        string ledgerId,
+        string taskLedgerId,
+        IReadOnlyList<ProgressEntry> entries,
+        DateTimeOffset createdAt,
+        DateTimeOffset updatedAt,
+        int totalTokens,
+        long totalDurationTicks,
+        int successCount,
+        int failureCount,
+        ImmutableHashSet<string>? uniqueArtifacts,
+        ProgressLedgerMetrics? cachedMetrics)
+    {
+        LedgerId = ledgerId;
+        TaskLedgerId = taskLedgerId;
+        Entries = entries;
+        CreatedAt = createdAt;
+        UpdatedAt = updatedAt;
+        _trackedEntries = entries;
+        _totalTokens = totalTokens;
+        _totalDurationTicks = totalDurationTicks;
+        _successCount = successCount;
+        _failureCount = failureCount;
+        _uniqueArtifacts = uniqueArtifacts;
+        _cachedMetrics = cachedMetrics;
+    }
+
     /// <inheritdoc />
     public required string LedgerId { get; init; }
 
@@ -60,12 +109,19 @@ public sealed record ProgressLedger : IProgressLedger
     {
         ArgumentNullException.ThrowIfNull(taskLedgerId, nameof(taskLedgerId));
 
-        return new ProgressLedger
-        {
-            LedgerId = $"progress-ledger-{Guid.NewGuid():N}",
-            TaskLedgerId = taskLedgerId,
-            Entries = ChunkedAppendList<ProgressEntry>.Empty,
-        };
+        var now = DateTimeOffset.UtcNow;
+        return new ProgressLedger(
+            $"progress-ledger-{Guid.NewGuid():N}",
+            taskLedgerId,
+            ChunkedAppendList<ProgressEntry>.Empty,
+            now,
+            now,
+            totalTokens: 0,
+            totalDurationTicks: 0L,
+            successCount: 0,
+            failureCount: 0,
+            uniqueArtifacts: null,
+            cachedMetrics: ProgressLedgerMetrics.Empty);
     }
 
     /// <inheritdoc />
@@ -73,14 +129,56 @@ public sealed record ProgressLedger : IProgressLedger
     {
         ArgumentNullException.ThrowIfNull(entry, nameof(entry));
 
-        var baseEntries = Entries as ChunkedAppendList<ProgressEntry>
-            ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(Entries);
+        var currentEntries = Entries;
+        var baseEntries = currentEntries as ChunkedAppendList<ProgressEntry>
+            ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(currentEntries);
+        var newEntries = baseEntries.AppendOne(entry);
 
-        return this with
+        int totalTokens;
+        long totalDurationTicks;
+        int successCount;
+        int failureCount;
+        ImmutableHashSet<string>? uniqueArtifacts;
+
+        if (ReferenceEquals(_trackedEntries, currentEntries))
         {
-            Entries = baseEntries.AppendOne(entry),
-            UpdatedAt = DateTimeOffset.UtcNow,
-        };
+            totalTokens = _totalTokens;
+            totalDurationTicks = _totalDurationTicks;
+            successCount = _successCount;
+            failureCount = _failureCount;
+            uniqueArtifacts = _uniqueArtifacts;
+        }
+        else
+        {
+            ComputeImmutableAccumulators(
+                baseEntries,
+                out totalTokens,
+                out totalDurationTicks,
+                out successCount,
+                out failureCount,
+                out uniqueArtifacts);
+        }
+
+        AccumulateImmutableEntry(
+            entry,
+            ref totalTokens,
+            ref totalDurationTicks,
+            ref successCount,
+            ref failureCount,
+            ref uniqueArtifacts);
+
+        return new ProgressLedger(
+            LedgerId,
+            TaskLedgerId,
+            newEntries,
+            CreatedAt,
+            DateTimeOffset.UtcNow,
+            totalTokens,
+            totalDurationTicks,
+            successCount,
+            failureCount,
+            uniqueArtifacts,
+            cachedMetrics: null);
     }
 
     /// <inheritdoc />
@@ -88,14 +186,61 @@ public sealed record ProgressLedger : IProgressLedger
     {
         ArgumentNullException.ThrowIfNull(entries, nameof(entries));
 
-        var baseEntries = Entries as ChunkedAppendList<ProgressEntry>
-            ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(Entries);
+        var currentEntries = Entries;
+        var baseEntries = currentEntries as ChunkedAppendList<ProgressEntry>
+            ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(currentEntries);
+        var baseCount = baseEntries.Count;
+        var newEntries = baseEntries.AppendRange(entries);
+        var newCount = newEntries.Count;
 
-        return this with
+        int totalTokens;
+        long totalDurationTicks;
+        int successCount;
+        int failureCount;
+        ImmutableHashSet<string>? uniqueArtifacts;
+
+        if (ReferenceEquals(_trackedEntries, currentEntries))
         {
-            Entries = baseEntries.AppendRange(entries),
-            UpdatedAt = DateTimeOffset.UtcNow,
-        };
+            totalTokens = _totalTokens;
+            totalDurationTicks = _totalDurationTicks;
+            successCount = _successCount;
+            failureCount = _failureCount;
+            uniqueArtifacts = _uniqueArtifacts;
+        }
+        else
+        {
+            ComputeImmutableAccumulators(
+                baseEntries,
+                out totalTokens,
+                out totalDurationTicks,
+                out successCount,
+                out failureCount,
+                out uniqueArtifacts);
+        }
+
+        for (var i = baseCount; i < newCount; i++)
+        {
+            AccumulateImmutableEntry(
+                newEntries[i],
+                ref totalTokens,
+                ref totalDurationTicks,
+                ref successCount,
+                ref failureCount,
+                ref uniqueArtifacts);
+        }
+
+        return new ProgressLedger(
+            LedgerId,
+            TaskLedgerId,
+            newEntries,
+            CreatedAt,
+            DateTimeOffset.UtcNow,
+            totalTokens,
+            totalDurationTicks,
+            successCount,
+            failureCount,
+            uniqueArtifacts,
+            cachedMetrics: newCount == 0 ? ProgressLedgerMetrics.Empty : null);
     }
 
     /// <inheritdoc />
@@ -157,6 +302,58 @@ public sealed record ProgressLedger : IProgressLedger
             return ProgressLedgerMetrics.Empty;
         }
 
+        if (ReferenceEquals(_trackedEntries, entries))
+        {
+            return _cachedMetrics ??= new ProgressLedgerMetrics
+            {
+                TotalEntries = count,
+                TotalTokensConsumed = _totalTokens,
+                TotalDuration = TimeSpan.FromTicks(_totalDurationTicks),
+                UniqueArtifactCount = _uniqueArtifacts?.Count ?? 0,
+                SuccessfulSignalCount = _successCount,
+                FailedSignalCount = _failureCount,
+            };
+        }
+
+        var untracked = Volatile.Read(ref _cachedUntracked);
+        if (untracked is not null && ReferenceEquals(untracked.Entries, entries))
+        {
+            return untracked.Metrics;
+        }
+
+        var computed = ComputeFullMetrics(entries, count);
+        Volatile.Write(ref _cachedUntracked, new CachedUntrackedMetrics(entries, computed));
+        return computed;
+    }
+
+    /// <inheritdoc />
+    public bool Equals(ProgressLedger? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return string.Equals(LedgerId, other.LedgerId, StringComparison.Ordinal)
+            && string.Equals(TaskLedgerId, other.TaskLedgerId, StringComparison.Ordinal)
+            && EqualityComparer<IReadOnlyList<ProgressEntry>>.Default.Equals(Entries, other.Entries)
+            && CreatedAt.Equals(other.CreatedAt)
+            && UpdatedAt.Equals(other.UpdatedAt);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        return HashCode.Combine(LedgerId, TaskLedgerId, Entries, CreatedAt, UpdatedAt);
+    }
+
+    private static ProgressLedgerMetrics ComputeFullMetrics(IReadOnlyList<ProgressEntry> entries, int count)
+    {
         var totalTokens = 0;
         var totalDurationTicks = 0L;
         var successCount = 0;
@@ -224,6 +421,120 @@ public sealed record ProgressLedger : IProgressLedger
             FailedSignalCount = failureCount,
         };
     }
+
+    private static void ComputeImmutableAccumulators(
+        ChunkedAppendList<ProgressEntry> chunked,
+        out int totalTokens,
+        out long totalDurationTicks,
+        out int successCount,
+        out int failureCount,
+        out ImmutableHashSet<string>? uniqueArtifacts)
+    {
+        totalTokens = 0;
+        totalDurationTicks = 0L;
+        successCount = 0;
+        failureCount = 0;
+        HashSet<string>? mutableArtifacts = null;
+
+        var chunks = chunked.FullChunks;
+        for (var c = 0; c < chunks.Length; c++)
+        {
+            AccumulateSpanMetrics(
+                chunks[c],
+                ref totalTokens,
+                ref totalDurationTicks,
+                ref successCount,
+                ref failureCount,
+                ref mutableArtifacts);
+        }
+
+        var tailSpan = chunked.TailSpan;
+        if (!tailSpan.IsEmpty)
+        {
+            AccumulateSpanMetrics(
+                tailSpan,
+                ref totalTokens,
+                ref totalDurationTicks,
+                ref successCount,
+                ref failureCount,
+                ref mutableArtifacts);
+        }
+
+        if (chunked.OverflowItem is { } overflow)
+        {
+            AccumulateEntryMetrics(
+                overflow,
+                ref totalTokens,
+                ref totalDurationTicks,
+                ref successCount,
+                ref failureCount,
+                ref mutableArtifacts);
+        }
+
+        if (mutableArtifacts is { Count: > 0 })
+        {
+            var builder = s_emptyArtifacts.ToBuilder();
+            foreach (var artifact in mutableArtifacts)
+            {
+                builder.Add(artifact);
+            }
+
+            uniqueArtifacts = builder.ToImmutable();
+        }
+        else
+        {
+            uniqueArtifacts = null;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AccumulateImmutableEntry(
+        ProgressEntry entry,
+        ref int totalTokens,
+        ref long totalDurationTicks,
+        ref int successCount,
+        ref int failureCount,
+        ref ImmutableHashSet<string>? uniqueArtifacts)
+    {
+        totalTokens = checked(totalTokens + entry.TokensConsumed);
+
+        var duration = entry.Duration;
+        if (duration.HasValue)
+        {
+            totalDurationTicks += duration.GetValueOrDefault().Ticks;
+        }
+
+        var signal = entry.Signal;
+        if (signal is not null)
+        {
+            var type = signal.Type;
+            if (type == SignalType.Success)
+            {
+                successCount++;
+            }
+            else if (type == SignalType.Failure)
+            {
+                failureCount++;
+            }
+        }
+
+        var artifacts = entry.Artifacts;
+        var artifactCount = artifacts.Count;
+        if (artifactCount > 0)
+        {
+            var currentSet = uniqueArtifacts ?? s_emptyArtifacts;
+            for (var a = 0; a < artifactCount; a++)
+            {
+                currentSet = currentSet.Add(artifacts[a]);
+            }
+
+            uniqueArtifacts = currentSet;
+        }
+    }
+
+    private sealed record CachedUntrackedMetrics(
+        IReadOnlyList<ProgressEntry> Entries,
+        ProgressLedgerMetrics Metrics);
 
     private static IEnumerable<ProgressEntry> FilterEntriesForTask(
         IReadOnlyList<ProgressEntry> entries,

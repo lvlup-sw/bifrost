@@ -15,6 +15,7 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
     // True from arming a wait until its GetResult has run and its cancellation registration is
     // disposed: the core is not reset for a new wait while a completed one is still unconsumed.
     private bool armed;
+    private short armedVersion;
 
     public long PrepareWait()
     {
@@ -130,6 +131,7 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
 
             this.core.Reset();
             version = this.core.Version;
+            this.armedVersion = version;
             this.waiting = true;
             this.armed = true;
         }
@@ -139,10 +141,12 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
             var registration = cancellationToken.UnsafeRegister(
                 static (state, ct) =>
                 {
-                    var (signal, armedVersion) = ((ResettableWakeSignal, short))state!;
-                    signal.TryCancel(armedVersion, ct);
+                    if (state is ResettableWakeSignal signal)
+                    {
+                        signal.TryCancelArmed(ct);
+                    }
                 },
-                (this, version));
+                this);
             bool disposeNow;
             lock (this.gate)
             {
@@ -169,11 +173,11 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
     private static void DisposeRegistration(CancellationTokenRegistration registration) =>
         registration.Dispose();
 
-    private void TryCancel(short armedVersion, CancellationToken cancellationToken)
+    private void TryCancelArmed(CancellationToken cancellationToken)
     {
         lock (this.gate)
         {
-            if (!this.waiting || this.core.Version != armedVersion)
+            if (!this.waiting || this.core.Version != this.armedVersion)
             {
                 return;
             }

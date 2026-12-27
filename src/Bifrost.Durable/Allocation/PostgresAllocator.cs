@@ -137,36 +137,32 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                clock_timestamp() > $10,
                $11 IS NOT NULL AND ($9 - clock_timestamp()) > $11,
                NOT $12 OR (
-                   SELECT count(*) FILTER (WHERE i.counts_pool) >= $13
-                       OR count(*) FILTER (WHERE i.tenant = $14 AND {HoldsTenantPlaceOfI}) >= $15
-                       OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16 AND {HoldsTenantPlaceOfI}) >= $8)
+                   SELECT COALESCE(sum(i.weight) FILTER (WHERE i.counts_pool), 0) >= $13
+                       OR COALESCE(sum(i.weight) FILTER (WHERE i.tenant = $14 AND {HoldsTenantPlaceOfI}), 0) >= $15
+                       OR ($16 IS NOT NULL AND COALESCE(sum(i.weight) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16 AND {HoldsTenantPlaceOfI}), 0) >= $8)
                    FROM (
-                       SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
+                       SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool, 1::bigint AS weight FROM bifrost_allocation.open_work WHERE pool = $1
                        UNION ALL
-                       SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                       SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, pta.active_count::bigint AS weight
                        FROM bifrost_allocation.pool_tenant_active AS pta
-                       CROSS JOIN LATERAL generate_series(1, pta.active_count)
-                       WHERE pta.pool = $1 AND pta.active_count > 0
+                       WHERE pta.pool = $1 AND pta.tenant = $14 AND pta.active_count > 0
                        UNION ALL
-                       SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                       SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool, pl.active_count::bigint AS weight
                        FROM bifrost_allocation.pool AS pl
-                       CROSS JOIN LATERAL generate_series(1, pl.active_count)
                        WHERE pl.pool = $1 AND pl.active_count > 0
                        UNION ALL
-                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                       SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, psk.active_count::bigint AS weight
                        FROM bifrost_allocation.pool_shard_key AS psk
-                       CROSS JOIN LATERAL generate_series(1, psk.active_count)
-                       WHERE psk.pool = $1 AND psk.active_count > 0
+                       WHERE psk.pool = $1 AND psk.tenant = $14 AND psk.active_count > 0
                        UNION ALL
-                       SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                       SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, 1::bigint AS weight
                        FROM bifrost_allocation.shard_held_work AS sw
                        JOIN bifrost_allocation.intent AS i ON i.tenant = sw.tenant AND i.invocation_id = sw.invocation_id
-                       WHERE sw.pool = $1 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
+                       WHERE sw.pool = $1 AND sw.tenant = $14 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
                            AND i.supervisor_retry_at IS NOT NULL AND i.supervisor_retry_at <= clock_timestamp()
                        UNION ALL
-                       SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                       SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool, ps.active_count::bigint AS weight
                        FROM bifrost_allocation.pool_shard AS ps
-                       CROSS JOIN LATERAL generate_series(1, ps.active_count)
                        WHERE ps.pool = $1 AND ps.active_count > 0
                    ) AS i)
         FROM bifrost_allocation.pool AS p
@@ -176,37 +172,33 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         """;
 
     private const string CheckCapacitySql = $"""
-        SELECT count(*) FILTER (WHERE counts_pool) < $3 AND count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) < $4 AND
-                   ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}) < $7),
+        SELECT COALESCE(sum(weight) FILTER (WHERE counts_pool), 0) < $3 AND COALESCE(sum(weight) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}), 0) < $4 AND
+                   ($6 IS NULL OR COALESCE(sum(weight) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}), 0) < $7),
                clock_timestamp() >= $5, clock_timestamp() > $8,
                $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
         FROM (
-            SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
+            SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool, 1::bigint AS weight FROM bifrost_allocation.open_work WHERE pool = $1
             UNION ALL
-            SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+            SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, pta.active_count::bigint AS weight
             FROM bifrost_allocation.pool_tenant_active AS pta
-            CROSS JOIN LATERAL generate_series(1, pta.active_count)
-            WHERE pta.pool = $1 AND pta.active_count > 0
+            WHERE pta.pool = $1 AND pta.tenant = $2 AND pta.active_count > 0
             UNION ALL
-            SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+            SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool, pl.active_count::bigint AS weight
             FROM bifrost_allocation.pool AS pl
-            CROSS JOIN LATERAL generate_series(1, pl.active_count)
             WHERE pl.pool = $1 AND pl.active_count > 0
             UNION ALL
-            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+            SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, psk.active_count::bigint AS weight
             FROM bifrost_allocation.pool_shard_key AS psk
-            CROSS JOIN LATERAL generate_series(1, psk.active_count)
-            WHERE psk.pool = $1 AND psk.active_count > 0
+            WHERE psk.pool = $1 AND psk.tenant = $2 AND psk.active_count > 0
             UNION ALL
-            SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+            SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, 1::bigint AS weight
             FROM bifrost_allocation.shard_held_work AS sw
             JOIN bifrost_allocation.intent AS i ON i.tenant = sw.tenant AND i.invocation_id = sw.invocation_id
-            WHERE sw.pool = $1 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
+            WHERE sw.pool = $1 AND sw.tenant = $2 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
                 AND i.supervisor_retry_at IS NOT NULL AND i.supervisor_retry_at <= clock_timestamp()
             UNION ALL
-            SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+            SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool, ps.active_count::bigint AS weight
             FROM bifrost_allocation.pool_shard AS ps
-            CROSS JOIN LATERAL generate_series(1, ps.active_count)
             WHERE ps.pool = $1 AND ps.active_count > 0
         ) AS combined_open
         """;
@@ -255,36 +247,32 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    timing.now
             FROM timing,
             LATERAL (
-                SELECT count(*) FILTER (WHERE counts_pool) AS total_open,
-                       count(*) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}) AS tenant_open,
-                       count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}) AS key_open
+                SELECT COALESCE(sum(weight) FILTER (WHERE counts_pool), 0) AS total_open,
+                       COALESCE(sum(weight) FILTER (WHERE tenant = $2 AND {HoldsTenantPlace}), 0) AS tenant_open,
+                       COALESCE(sum(weight) FILTER (WHERE tenant = $2 AND fairness_key = $6 AND {HoldsTenantPlace}), 0) AS key_open
                 FROM (
-                    SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool FROM bifrost_allocation.open_work WHERE pool = $1
+                    SELECT tenant, fairness_key, supervisor_retry_at, true AS counts_pool, 1::bigint AS weight FROM bifrost_allocation.open_work WHERE pool = $1
                     UNION ALL
-                    SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    SELECT pta.tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, pta.active_count::bigint AS weight
                     FROM bifrost_allocation.pool_tenant_active AS pta
-                    CROSS JOIN LATERAL generate_series(1, pta.active_count)
-                    WHERE pta.pool = $1 AND pta.active_count > 0
+                    WHERE pta.pool = $1 AND pta.tenant = $2 AND pta.active_count > 0
                     UNION ALL
-                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool, pl.active_count::bigint AS weight
                     FROM bifrost_allocation.pool AS pl
-                    CROSS JOIN LATERAL generate_series(1, pl.active_count)
                     WHERE pl.pool = $1 AND pl.active_count > 0
                     UNION ALL
-                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    SELECT psk.tenant, NULLIF(psk.key, '') AS fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, psk.active_count::bigint AS weight
                     FROM bifrost_allocation.pool_shard_key AS psk
-                    CROSS JOIN LATERAL generate_series(1, psk.active_count)
-                    WHERE psk.pool = $1 AND psk.active_count > 0
+                    WHERE psk.pool = $1 AND psk.tenant = $2 AND psk.active_count > 0
                     UNION ALL
-                    SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool
+                    SELECT i.tenant, i.fairness_key, NULL::timestamptz AS supervisor_retry_at, false AS counts_pool, 1::bigint AS weight
                     FROM bifrost_allocation.shard_held_work AS sw
                     JOIN bifrost_allocation.intent AS i ON i.tenant = sw.tenant AND i.invocation_id = sw.invocation_id
-                    WHERE sw.pool = $1 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
+                    WHERE sw.pool = $1 AND sw.tenant = $2 AND i.outcome_kind IS NULL AND i.dispatch_shard IS NOT NULL
                         AND i.supervisor_retry_at IS NOT NULL AND i.supervisor_retry_at <= clock_timestamp()
                     UNION ALL
-                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool
+                    SELECT NULL::text AS tenant, NULL::text AS fairness_key, NULL::timestamptz AS supervisor_retry_at, true AS counts_pool, ps.active_count::bigint AS weight
                     FROM bifrost_allocation.pool_shard AS ps
-                    CROSS JOIN LATERAL generate_series(1, ps.active_count)
                     WHERE ps.pool = $1 AND ps.active_count > 0
                 ) AS combined_open
             ) AS open_counts

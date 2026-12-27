@@ -127,7 +127,9 @@ internal static class CanonicalJsonDigest
             case JsonValueKind.Object:
                 foreach (var prop in element.EnumerateObject())
                 {
-                    if (prop.Name.Contains('\0', StringComparison.Ordinal) || !JsonbPreservesValue(prop.Value))
+                    ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
+                    if ((rawName.IndexOf((byte)'\\') >= 0 && prop.Name.Contains('\0', StringComparison.Ordinal))
+                        || !JsonbPreservesValue(prop.Value))
                     {
                         return false;
                     }
@@ -145,7 +147,13 @@ internal static class CanonicalJsonDigest
 
                 return true;
             case JsonValueKind.String:
-                return !element.GetString()!.Contains('\0', StringComparison.Ordinal);
+                ReadOnlySpan<byte> rawString = JsonMarshal.GetRawUtf8Value(element);
+                if (rawString.IndexOf((byte)'\\') < 0)
+                {
+                    return true;
+                }
+
+                return !(element.GetString() ?? string.Empty).Contains('\0', StringComparison.Ordinal);
             case JsonValueKind.Number:
                 ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(element);
                 return raw.IndexOfAny((byte)'e', (byte)'E') < 0 && !(raw.Length > 1 && raw[0] == (byte)'-' && raw[1..].IndexOfAnyExcept((byte)'0', (byte)'.') < 0);
@@ -300,7 +308,16 @@ internal static class CanonicalJsonDigest
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
-                writer.WriteStringValue(element.GetString());
+                ReadOnlySpan<byte> rawString = JsonMarshal.GetRawUtf8Value(element);
+                if (rawString.Length >= 2 && rawString.IndexOf((byte)'\\') < 0)
+                {
+                    writer.WriteStringValue(rawString[1..^1]);
+                }
+                else
+                {
+                    writer.WriteStringValue(element.GetString());
+                }
+
                 break;
             case JsonValueKind.Number:
                 writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(element), skipInputValidation: true);
@@ -330,26 +347,134 @@ internal static class CanonicalJsonDigest
         JsonProperty first = enumerator.Current;
         if (!enumerator.MoveNext())
         {
-            writer.WritePropertyName(first.Name);
-            WriteCanonical(writer, first.Value);
+            WriteCanonicalProperty(writer, first);
             writer.WriteEndObject();
             return;
         }
 
-        var props = new List<JsonProperty>(4) { first, enumerator.Current };
-        while (enumerator.MoveNext())
+        JsonProperty second = enumerator.Current;
+        if (!enumerator.MoveNext())
         {
-            props.Add(enumerator.Current);
+            if (CompareCanonicalPropertyNames(first, second) <= 0)
+            {
+                WriteCanonicalProperty(writer, first);
+                WriteCanonicalProperty(writer, second);
+            }
+            else
+            {
+                WriteCanonicalProperty(writer, second);
+                WriteCanonicalProperty(writer, first);
+            }
+
+            writer.WriteEndObject();
+            return;
         }
 
-        props.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Name, right.Name));
-        for (int i = 0; i < props.Count; i++)
+        JsonProperty[] rented = ArrayPool<JsonProperty>.Shared.Rent(8);
+        int count = 0;
+        try
         {
-            var prop = props[i];
-            writer.WritePropertyName(prop.Name);
-            WriteCanonical(writer, prop.Value);
+            rented[count++] = first;
+            rented[count++] = second;
+            rented[count++] = enumerator.Current;
+            while (enumerator.MoveNext())
+            {
+                if (count == rented.Length)
+                {
+                    JsonProperty[] grown = ArrayPool<JsonProperty>.Shared.Rent(rented.Length * 2);
+                    rented.AsSpan(0, count).CopyTo(grown);
+                    ArrayPool<JsonProperty>.Shared.Return(rented, clearArray: true);
+                    rented = grown;
+                }
+
+                rented[count++] = enumerator.Current;
+            }
+
+            if (count <= 16)
+            {
+                for (int i = 1; i < count; i++)
+                {
+                    JsonProperty current = rented[i];
+                    int j = i - 1;
+                    while (j >= 0 && CompareCanonicalPropertyNames(rented[j], current) > 0)
+                    {
+                        rented[j + 1] = rented[j];
+                        j--;
+                    }
+
+                    rented[j + 1] = current;
+                }
+            }
+            else
+            {
+                Array.Sort(rented, 0, count, CanonicalPropertyNameComparer.Instance);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                WriteCanonicalProperty(writer, rented[i]);
+            }
+        }
+        finally
+        {
+            ArrayPool<JsonProperty>.Shared.Return(rented, clearArray: true);
         }
 
         writer.WriteEndObject();
+    }
+
+    private static void WriteCanonicalProperty(Utf8JsonWriter writer, JsonProperty prop)
+    {
+        ReadOnlySpan<byte> rawName = JsonMarshal.GetRawUtf8PropertyName(prop);
+        if (rawName.IndexOf((byte)'\\') < 0)
+        {
+            writer.WritePropertyName(rawName);
+        }
+        else
+        {
+            writer.WritePropertyName(prop.Name);
+        }
+
+        WriteCanonical(writer, prop.Value);
+    }
+
+    private static int CompareCanonicalPropertyNames(JsonProperty left, JsonProperty right)
+    {
+        ReadOnlySpan<byte> leftRaw = JsonMarshal.GetRawUtf8PropertyName(left);
+        ReadOnlySpan<byte> rightRaw = JsonMarshal.GetRawUtf8PropertyName(right);
+        if (leftRaw.IndexOf((byte)'\\') < 0
+            && rightRaw.IndexOf((byte)'\\') < 0
+            && !ContainsFourByteUtf8(leftRaw)
+            && !ContainsFourByteUtf8(rightRaw))
+        {
+            return leftRaw.SequenceCompareTo(rightRaw);
+        }
+
+        return StringComparer.Ordinal.Compare(left.Name, right.Name);
+    }
+
+    private static bool ContainsFourByteUtf8(ReadOnlySpan<byte> utf8)
+    {
+        if (Ascii.IsValid(utf8))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < utf8.Length; i++)
+        {
+            if (utf8[i] >= 0xF0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private sealed class CanonicalPropertyNameComparer : IComparer<JsonProperty>
+    {
+        public static readonly CanonicalPropertyNameComparer Instance = new();
+
+        public int Compare(JsonProperty x, JsonProperty y) => CompareCanonicalPropertyNames(x, y);
     }
 }

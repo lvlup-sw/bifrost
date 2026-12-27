@@ -63,7 +63,8 @@ public sealed record TaskLedger : ITaskLedger
         string originalRequest,
         IReadOnlyList<TaskEntry> tasks,
         DateTimeOffset createdAt,
-        in ContentDigest digest)
+        in ContentDigest digest,
+        string? existingContentHash = null)
     {
         LedgerId = ledgerId;
         OriginalRequest = originalRequest;
@@ -74,6 +75,7 @@ public sealed record TaskLedger : ITaskLedger
         _verifiedTasks = tasks;
         _verifiedDigest = digest;
         _hasVerifiedDigest = true;
+        _contentHash = existingContentHash;
     }
 
     /// <inheritdoc />
@@ -158,11 +160,34 @@ public sealed record TaskLedger : ITaskLedger
             taskId,
             static (entry, targetId) => string.Equals(entry.TaskId, targetId, StringComparison.Ordinal),
             updatedTask,
-            out var found);
+            static (existing, replacement) =>
+                string.Equals(existing.TaskId, replacement.TaskId, StringComparison.Ordinal)
+                && string.Equals(existing.Description, replacement.Description, StringComparison.Ordinal),
+            out var found,
+            out var allPreservedDigest);
 
         if (!found)
         {
             throw new KeyNotFoundException($"Task with ID '{taskId}' not found in ledger.");
+        }
+
+        if (allPreservedDigest
+            && _hasVerifiedDigest
+            && ReferenceEquals(_verifiedRequest, OriginalRequest)
+            && ReferenceEquals(_verifiedTasks, Tasks))
+        {
+            var reusedHash = _contentHash is { Length: SHA256.HashSizeInBytes * 2 } cached
+                && MatchesDigest(cached, _verifiedDigest)
+                ? cached
+                : null;
+
+            return new TaskLedger(
+                LedgerId,
+                OriginalRequest,
+                newTasks,
+                CreatedAt,
+                _verifiedDigest,
+                reusedHash);
         }
 
         var digest = default(ContentDigest);
@@ -206,7 +231,60 @@ public sealed record TaskLedger : ITaskLedger
             }
         }
 
-        return ready.OrderByDescending(static t => t.Priority).ToList();
+        var readyCount = ready.Count;
+        if (readyCount <= 1)
+        {
+            return ready;
+        }
+
+        if (readyCount <= 32)
+        {
+            for (var i = 1; i < readyCount; i++)
+            {
+                var current = ready[i];
+                var currentPriority = current.Priority;
+                var j = i - 1;
+                while (j >= 0 && ready[j].Priority < currentPriority)
+                {
+                    ready[j + 1] = ready[j];
+                    j--;
+                }
+
+                ready[j + 1] = current;
+            }
+
+            return ready;
+        }
+
+        var rented = ArrayPool<(TaskEntry Entry, int Order)>.Shared.Rent(readyCount);
+        try
+        {
+            for (var i = 0; i < readyCount; i++)
+            {
+                rented[i] = (ready[i], i);
+            }
+
+            Array.Sort(
+                rented,
+                0,
+                readyCount,
+                Comparer<(TaskEntry Entry, int Order)>.Create(static (left, right) =>
+                {
+                    var priorityComparison = right.Entry.Priority.CompareTo(left.Entry.Priority);
+                    return priorityComparison != 0 ? priorityComparison : left.Order.CompareTo(right.Order);
+                }));
+
+            for (var i = 0; i < readyCount; i++)
+            {
+                ready[i] = rented[i].Entry;
+            }
+        }
+        finally
+        {
+            ArrayPool<(TaskEntry Entry, int Order)>.Shared.Return(rented, clearArray: true);
+        }
+
+        return ready;
     }
 
     /// <inheritdoc />

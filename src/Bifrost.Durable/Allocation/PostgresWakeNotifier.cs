@@ -245,13 +245,13 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         }
 
         this.EnsureListenerRunning();
-        Task<bool> signalTask = Volatile.Read(ref state.WakeSignal).Task;
+        TaskCompletionSource<bool> signalSource = EnsureWakeSignal(state);
         if (Volatile.Read(ref state.Epoch) != observedEpoch)
         {
             return ValueTask.FromResult(true);
         }
 
-        return new ValueTask<bool>(AwaitSignalOrFallbackAsync(signalTask, fallbackDelay, cancellationToken));
+        return new ValueTask<bool>(AwaitSignalOrFallbackAsync(signalSource, fallbackDelay, cancellationToken));
     }
 
     internal Task<bool> GetWakeSignal(string pool, long observedEpoch)
@@ -264,8 +264,8 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         }
 
         this.EnsureListenerRunning();
-        Task<bool> signalTask = Volatile.Read(ref state.WakeSignal).Task;
-        return Volatile.Read(ref state.Epoch) != observedEpoch ? Task.FromResult(true) : signalTask;
+        TaskCompletionSource<bool> signalSource = EnsureWakeSignal(state);
+        return Volatile.Read(ref state.Epoch) != observedEpoch ? Task.FromResult(true) : signalSource.Task;
     }
 
     /// <inheritdoc />
@@ -375,22 +375,44 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
             return;
         }
 
-        await AwaitSignalOrFallbackAsync(Volatile.Read(ref this.readySignal).Task, timeout, cancellationToken);
+        await AwaitSignalOrFallbackAsync(Volatile.Read(ref this.readySignal), timeout, cancellationToken);
     }
 
     private static async Task<bool> AwaitSignalOrFallbackAsync(
-        Task<bool> signalTask,
+        TaskCompletionSource<bool> signalSource,
         TimeSpan fallbackDelay,
         CancellationToken cancellationToken)
     {
-        try
+        Task<bool> observedSignal = signalSource.Task.WaitAsync(CancellationToken.None);
+        if (observedSignal.IsCompleted)
         {
-            return await signalTask.WaitAsync(fallbackDelay, cancellationToken);
+            return await observedSignal;
         }
-        catch (TimeoutException)
+
+        using CancellationTokenSource delayCts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : new CancellationTokenSource();
+        Task delayTask = Task.Delay(fallbackDelay, delayCts.Token);
+        Task completed = await Task.WhenAny(observedSignal, delayTask);
+        if (ReferenceEquals(completed, observedSignal))
         {
-            return false;
+            await delayCts.CancelAsync();
+            return await observedSignal;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return false;
+    }
+
+    private static TaskCompletionSource<bool> EnsureWakeSignal(PoolChannelState state)
+    {
+        if (Volatile.Read(ref state.WakeSignal) is { } existing)
+        {
+            return existing;
+        }
+
+        var created = CreateSignal();
+        return Interlocked.CompareExchange(ref state.WakeSignal, created, null) ?? created;
     }
 
     private static TaskCompletionSource<bool> CreateSignal() =>
@@ -727,9 +749,10 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     private void PulsePool(PoolChannelState state)
     {
         Interlocked.Increment(ref state.Epoch);
-        var next = CreateSignal();
-        var previous = Interlocked.Exchange(ref state.WakeSignal, next);
-        previous.TrySetResult(true);
+        if (Interlocked.Exchange(ref state.WakeSignal, null) is { } pending)
+        {
+            pending.TrySetResult(true);
+        }
     }
 
     internal readonly struct ListenerScope(PostgresWakeNotifier? owner) : IAsyncDisposable
@@ -741,7 +764,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     {
         public readonly Lock Sync = new();
         public long Epoch;
-        public TaskCompletionSource<bool> WakeSignal = CreateSignal();
+        public TaskCompletionSource<bool>? WakeSignal;
         public bool Disposed;
         public bool FlushRunning;
         public Task? FlushTask;

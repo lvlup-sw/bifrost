@@ -53,8 +53,49 @@ public sealed class AuthorityLattice
     /// Returns whether <paramref name="grantedAuthority"/> is at least as strong
     /// as <paramref name="requiredAuthority"/> on every axis.
     /// </summary>
-    public bool Satisfies(string grantedAuthority, string requiredAuthority) =>
-        Satisfies(grantedAuthority, Join(requiredAuthority));
+    public bool Satisfies(string grantedAuthority, string requiredAuthority)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(grantedAuthority);
+        var granted = Resolve(grantedAuthority);
+        if (string.IsNullOrWhiteSpace(requiredAuthority))
+        {
+            return true;
+        }
+
+        var required = Resolve(requiredAuthority);
+        return SatisfiesResolved(granted, required);
+    }
+
+    internal bool TrySatisfies(string grantedAuthority, string requiredAuthority)
+    {
+        if (string.IsNullOrWhiteSpace(grantedAuthority)
+            || !_authorities.TryGetValue(grantedAuthority, out var granted))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(requiredAuthority))
+        {
+            return true;
+        }
+
+        return _authorities.TryGetValue(requiredAuthority, out var required)
+            && SatisfiesResolved(granted, required);
+    }
+
+    private bool SatisfiesResolved(AuthorityDescriptor granted, AuthorityDescriptor required)
+    {
+        foreach (var axis in Axes)
+        {
+            var levels = _ranks[axis.Name];
+            if (levels[granted.Coordinates[axis.Name]] < levels[required.Coordinates[axis.Name]])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Returns whether a named grant satisfies a (possibly composite) requirement.

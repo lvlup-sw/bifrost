@@ -59,6 +59,15 @@ internal sealed class ActionPredicateEvaluator
         object? request,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(facts);
+        ArgumentNullException.ThrowIfNull(context);
+        if (!predicate.ContainsCustom && !predicate.ContainsRelation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ValueTask<PredicateTruthValue>(EvaluateLocal(predicate, facts));
+        }
+
         return BeginEvaluation(facts, context, request).EvaluateAsync(predicate, cancellationToken);
     }
 
@@ -545,7 +554,7 @@ internal sealed class ActionPredicateEvaluator
         private readonly ActionFacts facts;
         private readonly ActionContext context;
         private readonly object? request;
-        private readonly Dictionary<string, PredicateTruthValue> atomValues = new(StringComparer.Ordinal);
+        private Dictionary<string, PredicateTruthValue>? atomValues;
 
         internal EvaluationSession(
             ActionPredicateEvaluator evaluator,
@@ -564,6 +573,13 @@ internal sealed class ActionPredicateEvaluator
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(predicate);
+            if (!predicate.ContainsCustom && !predicate.ContainsRelation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return new ValueTask<PredicateTruthValue>(EvaluateLocal(predicate, facts));
+            }
+
+            atomValues ??= new Dictionary<string, PredicateTruthValue>(StringComparer.Ordinal);
             return evaluator.EvaluateCoreAsync(predicate, facts, context, request, atomValues, cancellationToken);
         }
     }

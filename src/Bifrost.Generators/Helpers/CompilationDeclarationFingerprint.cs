@@ -420,11 +420,6 @@ internal static class CompilationDeclarationFingerprint
     {
         foreach (var token in bodyNode.DescendantTokens())
         {
-            if (token.RawKind == (int)SyntaxKind.WithKeyword)
-            {
-                return true;
-            }
-
             if (token.RawKind == (int)SyntaxKind.IdentifierToken
                 && token.ValueText is "BoundToWorkflow" or "BindingType" or "BoundWorkflow")
             {
@@ -437,8 +432,16 @@ internal static class CompilationDeclarationFingerprint
 
     private static void AppendToken(SyntaxToken token, ref ulong h1, ref ulong h2)
     {
-        MixInt(token.RawKind, ref h1, ref h2);
-        MixString(token.Text, ref h1, ref h2);
+        var rawKind = token.RawKind;
+        MixInt(rawKind, ref h1, ref h2);
+        if (rawKind == (int)SyntaxKind.IdentifierToken)
+        {
+            MixString(token.ValueText, ref h1, ref h2);
+            return;
+        }
+
+        var fixedText = SyntaxFacts.GetText((SyntaxKind)rawKind);
+        MixString(fixedText.Length > 0 ? fixedText : token.Text, ref h1, ref h2);
     }
 
     private static void MixInt(int value, ref ulong h1, ref ulong h2) =>

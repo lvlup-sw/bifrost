@@ -21,34 +21,65 @@ internal sealed class PlannerPinnedCommand : IAsyncDisposable
 
     private const string PinColumn = "bifrost_planner_pin";
 
-    private readonly NpgsqlBatch batch;
-    private readonly NpgsqlBatchCommand command;
+    private readonly NpgsqlBatch? batch;
+    private readonly NpgsqlBatchCommand? command;
+    private readonly NpgsqlCommand? directCommand;
 
     /// <summary>Initializes a new instance of the <see cref="PlannerPinnedCommand"/> class.</summary>
     /// <param name="sql">The statement to run behind the pin.</param>
     /// <param name="connection">The open connection.</param>
     /// <param name="transaction">The explicit transaction, if any.</param>
-    public PlannerPinnedCommand(string sql, NpgsqlConnection connection, NpgsqlTransaction? transaction = null)
+    /// <param name="alreadyPinnedInFunction">
+    /// <see langword="true"/> when <paramref name="sql"/> invokes a PostgreSQL function whose <c>proconfig</c>
+    /// already pins <c>enable_seqscan = off</c> and <c>jit = off</c>, allowing single-portal execution without
+    /// mutating session state on <c>NoResetOnClose</c> connections.
+    /// </param>
+    public PlannerPinnedCommand(
+        string sql,
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction = null,
+        bool alreadyPinnedInFunction = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(sql);
         ArgumentNullException.ThrowIfNull(connection);
-        this.batch = new NpgsqlBatch(connection, transaction);
-        AddPin(this.batch);
-        this.command = new NpgsqlBatchCommand(sql);
-        this.batch.BatchCommands.Add(this.command);
+        if (alreadyPinnedInFunction)
+        {
+            this.directCommand = new NpgsqlCommand(sql, connection, transaction);
+        }
+        else
+        {
+            this.batch = new NpgsqlBatch(connection, transaction);
+            AddPin(this.batch);
+            this.command = new NpgsqlBatchCommand(sql);
+            this.batch.BatchCommands.Add(this.command);
+        }
     }
 
     /// <summary>Gets the parameters of the pinned statement.</summary>
-    public NpgsqlParameterCollection Parameters => this.command.Parameters;
+    public NpgsqlParameterCollection Parameters => this.directCommand is { } direct
+        ? direct.Parameters
+        : (this.command ?? throw new InvalidOperationException("Expected batch command.")).Parameters;
 
     /// <summary>Gets the connection the command runs on.</summary>
-    public NpgsqlConnection? Connection => this.batch.Connection;
+    public NpgsqlConnection? Connection => this.directCommand is { } direct
+        ? direct.Connection
+        : this.batch?.Connection;
 
     /// <summary>Gets or sets the explicit transaction the command runs in.</summary>
     public NpgsqlTransaction? Transaction
     {
-        get => this.batch.Transaction;
-        set => this.batch.Transaction = value;
+        get => this.directCommand is { } direct ? direct.Transaction : this.batch?.Transaction;
+        set
+        {
+            if (this.directCommand is { } direct)
+            {
+                direct.Transaction = value;
+            }
+            else if (this.batch is { } pinnedBatch)
+            {
+                pinnedBatch.Transaction = value;
+            }
+        }
     }
 
     /// <summary>Adds the planner pin as the next command of <paramref name="batch"/>.</summary>
@@ -75,17 +106,24 @@ internal sealed class PlannerPinnedCommand : IAsyncDisposable
         }
     }
 
-    /// <summary>Prepares both statements on the connection.</summary>
+    /// <summary>Prepares the statement on the connection.</summary>
     /// <param name="cancellationToken">Cancels the prepare.</param>
-    /// <returns>A task that completes when the statements are prepared.</returns>
-    public Task PrepareAsync(CancellationToken cancellationToken) => this.batch.PrepareAsync(cancellationToken);
+    /// <returns>A task that completes when the statement is prepared.</returns>
+    public Task PrepareAsync(CancellationToken cancellationToken) => this.directCommand is { } direct
+        ? direct.PrepareAsync(cancellationToken)
+        : (this.batch ?? throw new InvalidOperationException("Expected batch.")).PrepareAsync(cancellationToken);
 
-    /// <summary>Runs the batch and returns a reader positioned on the pinned statement's result.</summary>
+    /// <summary>Runs the statement and returns a reader positioned on its result.</summary>
     /// <param name="cancellationToken">Cancels the execution.</param>
     /// <returns>The reader.</returns>
     public async Task<NpgsqlDataReader> ExecuteReaderAsync(CancellationToken cancellationToken)
     {
-        var reader = await this.batch.ExecuteReaderAsync(cancellationToken);
+        if (this.directCommand is { } direct)
+        {
+            return await direct.ExecuteReaderAsync(cancellationToken);
+        }
+
+        var reader = await (this.batch ?? throw new InvalidOperationException("Expected batch.")).ExecuteReaderAsync(cancellationToken);
         try
         {
             await SkipPinAsync(reader, cancellationToken);
@@ -98,20 +136,29 @@ internal sealed class PlannerPinnedCommand : IAsyncDisposable
         }
     }
 
-    /// <summary>Runs the batch and returns the first column of the pinned statement's first row.</summary>
+    /// <summary>Runs the statement and returns the first column of its first row.</summary>
     /// <param name="cancellationToken">Cancels the execution.</param>
     /// <returns>The value, or <see langword="null"/> when there is no row.</returns>
     public async Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
     {
+        if (this.directCommand is { } direct)
+        {
+            return await direct.ExecuteScalarAsync(cancellationToken);
+        }
+
         await using var reader = await this.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? reader.GetValue(0) : null;
     }
 
-    /// <summary>Runs the batch and discards any rows.</summary>
+    /// <summary>Runs the statement and discards any rows.</summary>
     /// <param name="cancellationToken">Cancels the execution.</param>
-    /// <returns>A task that completes when the batch has run.</returns>
-    public Task ExecuteNonQueryAsync(CancellationToken cancellationToken) => this.batch.ExecuteNonQueryAsync(cancellationToken);
+    /// <returns>A task that completes when the statement has run.</returns>
+    public Task ExecuteNonQueryAsync(CancellationToken cancellationToken) => this.directCommand is { } direct
+        ? direct.ExecuteNonQueryAsync(cancellationToken)
+        : (this.batch ?? throw new InvalidOperationException("Expected batch.")).ExecuteNonQueryAsync(cancellationToken);
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync() => this.batch.DisposeAsync();
+    public ValueTask DisposeAsync() => this.directCommand is { } direct
+        ? direct.DisposeAsync()
+        : (this.batch ?? throw new InvalidOperationException("Expected batch.")).DisposeAsync();
 }

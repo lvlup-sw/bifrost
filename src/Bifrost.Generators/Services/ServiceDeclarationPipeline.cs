@@ -22,8 +22,9 @@ namespace Bifrost.Generators.Services;
 /// <summary>Compiles marked service declarations during build and emits only the requested role contract.</summary>
 internal static partial class ServiceDeclarationPipeline
 {
+    private const int MaxAssemblyMemoEntries = 32;
     private static readonly object OutputMemoSync = new();
-    private static ServiceOutputMemoEntry? s_lastOutputMemo;
+    private static readonly Dictionary<string, ServiceOutputMemoEntry> s_outputMemoByAssembly = new(StringComparer.Ordinal);
 
     internal static IncrementalValueProvider<EquatableArray<WorkflowProofModel>> Register(IncrementalGeneratorInitializationContext context)
     {
@@ -130,9 +131,10 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         var stamp = CompilationDeclarationFingerprint.GetStamp(compilation);
+        var assemblyKey = stamp.AssemblyName;
         lock (OutputMemoSync)
         {
-            if (s_lastOutputMemo is { } memo
+            if (s_outputMemoByAssembly.TryGetValue(assemblyKey, out var memo)
                 && memo.Stamp.Equals(stamp)
                 && memo.Options.Equals(options)
                 && CandidatesEqual(memo.Declarations, declarations)
@@ -308,7 +310,13 @@ internal static partial class ServiceDeclarationPipeline
                 : declaringTreeList.ToImmutableArray();
             lock (OutputMemoSync)
             {
-                s_lastOutputMemo = new ServiceOutputMemoEntry(
+                if (s_outputMemoByAssembly.Count >= MaxAssemblyMemoEntries
+                    && !s_outputMemoByAssembly.ContainsKey(assemblyKey))
+                {
+                    s_outputMemoByAssembly.Clear();
+                }
+
+                s_outputMemoByAssembly[assemblyKey] = new ServiceOutputMemoEntry(
                     stamp,
                     declarations,
                     additionalFiles,

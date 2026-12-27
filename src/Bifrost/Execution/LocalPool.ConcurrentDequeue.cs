@@ -2249,7 +2249,8 @@ internal sealed partial class LocalPool
                 int slotCursor = shard.SlotCursor;
                 int totalOwnedSlots = ownedCount << PageShift;
                 int pageIdx = shard.OwnedPages[pageCursor];
-                var page = table[pageIdx]!;
+                var page = table[pageIdx]
+                    ?? throw new InvalidOperationException("Owned attempt page was null.");
                 for (int probed = 0; probed < totalOwnedSlots; probed++)
                 {
                     if (Volatile.Read(ref page[slotCursor]) is null)
@@ -2277,7 +2278,8 @@ internal sealed partial class LocalPool
                         slotCursor = 0;
                         pageCursor = pageCursor + 1 == ownedCount ? 0 : pageCursor + 1;
                         pageIdx = shard.OwnedPages[pageCursor];
-                        page = table[pageIdx]!;
+                        page = table[pageIdx]
+                            ?? throw new InvalidOperationException("Owned attempt page was null.");
                     }
                 }
 
@@ -2339,7 +2341,8 @@ internal sealed partial class LocalPool
             int activePages = this.pageCount;
             for (int p = 0; p < activePages; p++)
             {
-                var page = table[p]!;
+                var page = table[p]
+                    ?? throw new InvalidOperationException("Active attempt page was null during quiesced cancellation.");
                 for (int offset = 0; offset < PageSize; offset++)
                 {
                     if (Volatile.Read(ref page[offset]) is { } attempt && (relay is null || attempt.CallerRelay == relay))
@@ -2371,7 +2374,8 @@ internal sealed partial class LocalPool
                 int batchCount = 0;
                 for (int p = 0; p < activePages; p++)
                 {
-                    var page = table[p]!;
+                    var page = table[p]
+                        ?? throw new InvalidOperationException("Active attempt page was null during queue rebuild.");
                     int baseSlot = p << PageShift;
                     for (int offset = 0; offset < PageSize; offset++)
                     {
@@ -2675,9 +2679,12 @@ internal sealed partial class LocalPool
         private int acceptingFast = 1;
         private int gateDepth;
         private int needsDrainCheck;
+        private int tenantRetirementEpoch;
         private PaddedCounter activeCounter;
         private PaddedCounter reservedPendingCounter;
         private PaddedCounter publishedPendingCounter;
+
+        internal int TenantRetirementEpoch => Volatile.Read(ref this.tenantRetirementEpoch);
 
         internal FastPoolEngine(LocalPool pool, int perTenantConcurrency, LocalPoolLimits limits, PoolOrdering ordering, RelaxedDispatchTopology? topology)
         {
@@ -3615,9 +3622,32 @@ internal sealed partial class LocalPool
             {
                 Volatile.Write(ref this.tenantList, updated);
                 Volatile.Write(ref this.primaryTenant, updated.IsEmpty ? null : updated[0]);
+                int nextEpoch = Interlocked.Increment(ref this.tenantRetirementEpoch);
+                this.PurgePooledWorkerSessions(nextEpoch);
             }
 
             return updated;
+        }
+
+        private void PurgePooledWorkerSessions(int epoch)
+        {
+            for (int i = 0; i < WorkerPoolShards; i++)
+            {
+                ref var slot = ref this.workerPool[i];
+                if (Volatile.Read(ref slot.Count) == 0)
+                {
+                    continue;
+                }
+
+                using (slot.Gate.EnterScope())
+                {
+                    int c = slot.Count;
+                    for (int j = 0; j < c; j++)
+                    {
+                        slot.Items[j]?.PurgeForEpoch(epoch);
+                    }
+                }
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -4027,11 +4057,12 @@ internal sealed partial class LocalPool
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void ReturnWorker(FastWorker worker)
         {
-            worker.ClearSession();
+            worker.OnReturnToPool(this.TenantRetirementEpoch);
             int shard = (int)((uint)(Environment.CurrentManagedThreadId * -1640531527) >> 28);
             ref var slot = ref this.workerPool[shard];
             if (Volatile.Read(ref slot.Count) >= WorkerPoolCapPerShard)
             {
+                worker.ClearSession();
                 return;
             }
 
@@ -4042,8 +4073,11 @@ internal sealed partial class LocalPool
                 {
                     slot.Items[c] = worker;
                     slot.Count = c + 1;
+                    return;
                 }
             }
+
+            worker.ClearSession();
         }
 
 #if NET11_0_OR_GREATER
@@ -4788,10 +4822,19 @@ internal sealed partial class LocalPool
 
         internal sealed class FastWorker(FastPoolEngine engine) : IThreadPoolWorkItem
         {
+            private const int SessionCacheSize = 16;
+            private const int SessionCacheMask = SessionCacheSize - 1;
+
             private FastTenantQueue? currentTenant;
             private QueuedAttempt? nextAttempt;
-            private ConcurrentPriorityQueue<int, DispatchRank>? sessionQueue;
-            private ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession session;
+            private ConcurrentPriorityQueue<int, DispatchRank>? activeQueue;
+            private ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession inlineSession;
+            private int activeSlot = -1;
+            private int evictToggle;
+            private int observedRetirementEpoch = engine.TenantRetirementEpoch;
+            private bool hasSessionTable;
+            private ConcurrentPriorityQueue<int, DispatchRank>?[]? sessionQueues;
+            private ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession[]? sessions;
 
             internal void Prepare(FastTenantQueue? tenant, QueuedAttempt? attempt)
             {
@@ -4802,20 +4845,107 @@ internal sealed partial class LocalPool
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal bool TryDequeueFrom(ConcurrentPriorityQueue<int, DispatchRank> queue, out int slot, out DispatchRank rank)
             {
-                if (!ReferenceEquals(this.sessionQueue, queue))
+                if (ReferenceEquals(this.activeQueue, queue))
                 {
-                    this.sessionQueue = queue;
-                    this.session = queue.CreateSession();
+                    if (this.activeSlot < 0)
+                    {
+                        return this.inlineSession.TryDequeue(out slot, out rank);
+                    }
+
+                    var cachedSlots = this.sessions
+                        ?? throw new InvalidOperationException("FastWorker session cache was uninitialized for active slot.");
+                    return cachedSlots[this.activeSlot].TryDequeue(out slot, out rank);
                 }
 
-                return this.session.TryDequeue(out slot, out rank);
+                return this.TryDequeueAfterSwitch(queue, out slot, out rank);
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            private bool TryDequeueAfterSwitch(ConcurrentPriorityQueue<int, DispatchRank> queue, out int slot, out DispatchRank rank)
+            {
+                if (this.activeQueue is null && !this.hasSessionTable)
+                {
+                    this.activeQueue = queue;
+                    this.inlineSession = queue.CreateSession();
+                    this.activeSlot = -1;
+                    return this.inlineSession.TryDequeue(out slot, out rank);
+                }
+
+                var queues = this.sessionQueues ??= new ConcurrentPriorityQueue<int, DispatchRank>?[SessionCacheSize];
+                var slots = this.sessions ??= new ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession[SessionCacheSize];
+                if (this.activeSlot < 0 && this.activeQueue is { } firstQueue)
+                {
+                    int firstIdx = (int)((uint)(RuntimeHelpers.GetHashCode(firstQueue) * -1640531527) >> 28) & SessionCacheMask;
+                    queues[firstIdx] = firstQueue;
+                    slots[firstIdx] = this.inlineSession;
+                    this.inlineSession = default;
+                }
+
+                this.hasSessionTable = true;
+                int idx0 = (int)((uint)(RuntimeHelpers.GetHashCode(queue) * -1640531527) >> 28) & SessionCacheMask;
+                if (ReferenceEquals(queues[idx0], queue))
+                {
+                    this.activeQueue = queue;
+                    this.activeSlot = idx0;
+                    return slots[idx0].TryDequeue(out slot, out rank);
+                }
+
+                int idx1 = (idx0 + 1) & SessionCacheMask;
+                if (ReferenceEquals(queues[idx1], queue))
+                {
+                    this.activeQueue = queue;
+                    this.activeSlot = idx1;
+                    return slots[idx1].TryDequeue(out slot, out rank);
+                }
+
+                int target = queues[idx0] is null
+                    ? idx0
+                    : queues[idx1] is null
+                        ? idx1
+                        : (idx0 + (this.evictToggle ^= 1)) & SessionCacheMask;
+                queues[target] = queue;
+                slots[target] = queue.CreateSession();
+                this.activeQueue = queue;
+                this.activeSlot = target;
+                return slots[target].TryDequeue(out slot, out rank);
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            internal void OnReturnToPool(int currentEpoch)
+            {
+                if (this.observedRetirementEpoch != currentEpoch)
+                {
+                    this.observedRetirementEpoch = currentEpoch;
+                    this.ClearSession();
+                }
+            }
+
+            internal void PurgeForEpoch(int epoch)
+            {
+                this.observedRetirementEpoch = epoch;
+                this.ClearSession();
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal void ClearSession()
             {
-                this.sessionQueue = null;
-                this.session = default;
+                this.activeQueue = null;
+                this.inlineSession = default;
+                this.activeSlot = -1;
+                if (this.hasSessionTable)
+                {
+                    if (this.sessionQueues is { } queues)
+                    {
+                        Array.Clear(queues);
+                    }
+
+                    if (this.sessions is { } slots)
+                    {
+                        Array.Clear(slots);
+                    }
+
+                    this.hasSessionTable = false;
+                }
             }
 
             public void Execute()
