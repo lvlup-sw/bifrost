@@ -115,7 +115,11 @@ public sealed partial class WorkflowCoordinatorTests
                 await using var connection = await fixture.Database.OpenConnectionAsync();
                 await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
                 var staged = await client.StageStartAsync(handle, index + 2, $"caller-{index}", transaction);
-                await Task.Delay(20);
+                await using (var work = new NpgsqlCommand("SELECT pg_sleep(0.02)", connection, transaction))
+                {
+                    await work.ExecuteNonQueryAsync();
+                }
+
                 await transaction.CommitAsync();
                 if (staged is StagedWorkflowStart<int>.Accepted callerAccepted)
                 {

@@ -437,7 +437,7 @@ public sealed partial class WorkflowCoordinatorTests
                     tracker.InFlight > 0 && (bool)(await page.Host.ExecuteEffectFixtureSqlAsync(
                         "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))", pid))! ? Guid.NewGuid() : null);
                 await stop.CancelAsync();
-                await Task.WhenAny(applying, Task.Delay(TestTiming.Deadline(TimeSpan.FromSeconds(10))));
+                await applying.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(10))).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 await Assert.That(applying.IsCanceled).IsTrue();
             }
 

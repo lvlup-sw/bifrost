@@ -178,7 +178,7 @@ public sealed class KernelRunLookupTests
             await using (var admin = new NpgsqlConnection(adminConnectionString))
             {
                 await admin.OpenAsync();
-                await ExecuteAsync(admin, $"CREATE DATABASE \"{name}\"");
+                await ExecuteAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name));
             }
 
             var database = new LookupDatabase(adminConnectionString, name);

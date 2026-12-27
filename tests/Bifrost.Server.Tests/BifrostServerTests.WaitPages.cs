@@ -392,11 +392,14 @@ internal static class ServerSweepLoop
     {
         try
         {
-            while (true)
-            {
-                await runtime.RecoverInFlightWorkflowsAsync(stop);
-                await Task.Delay(TimeSpan.FromMilliseconds(100), stop);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token =>
+                {
+                    await runtime.RecoverInFlightWorkflowsAsync(token);
+                    return false;
+                },
+                TimeSpan.FromHours(1),
+                stop);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
