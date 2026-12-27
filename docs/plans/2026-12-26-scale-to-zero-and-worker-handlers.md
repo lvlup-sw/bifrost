@@ -274,13 +274,13 @@ Source sections 4 and 5. Conform to one signed handler contract and one platform
         "src/Bifrost.Server/PublicAPI/net11.0/PublicAPI.Unshipped.txt",
         "src/Bifrost.Server/README.md",
         "src/Bifrost.Server/ServerDeploymentRegistry.cs",
+        "src/Bifrost.Server/ServerStepStore.Operations.cs",
         "src/Bifrost.Server/ServerStepStore.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Recovery.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs",
         "src/Bifrost.Server/ServerWorkflowRuntime.cs",
         "src/Bifrost/Execution/Scheduling/WorkflowScheduleRunner.cs",
-        "src/Bifrost/Execution/WorkerBindings.cs",
-        "verification/distributed-workflows/README.md"
+        "src/Bifrost/Execution/WorkerBindings.cs"
       ],
       "testFiles": [
         "contracts/sdk/test/controller.test.mjs",
@@ -332,6 +332,7 @@ Source sections 4 and 5. Conform to one signed handler contract and one platform
         "verification/benchmarks/postgres-dispatch/test_placement_report.py",
         "verification/benchmarks/postgres-dispatch/wake-workload.mjs",
         "verification/distributed-workflows/ProofAudit.lean",
+        "verification/distributed-workflows/README.md",
         "verification/distributed-workflows/Runtime.lean",
         "verification/distributed-workflows/Runtime.tla",
         "verification/distributed-workflows/Suspension.cfg",

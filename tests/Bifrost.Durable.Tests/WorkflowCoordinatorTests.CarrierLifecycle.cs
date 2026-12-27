@@ -136,6 +136,8 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    // This is the single sweep delivered by a fired wake timer. A paused
+    // kernel must retain it even when no later transport message arrives.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -156,8 +158,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await drain.TryPauseAsync(version, ct)).IsTrue();
         try
         {
-            // This is the single sweep delivered by a fired wake timer. A paused
-            // kernel must retain it even when no later transport message arrives.
             Task wake = kernel.SweepPoolAsync(host.PhysicalPool, reclaimExpired: true, ct, checkTimedHorizon: true);
             var quiet = kernel.Quiescent();
             await Assert.That(quiet).IsFalse();

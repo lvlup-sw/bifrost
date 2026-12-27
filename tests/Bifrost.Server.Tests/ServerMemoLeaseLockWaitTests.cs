@@ -411,6 +411,8 @@ public sealed class ServerMemoLeaseLockWaitTests
         await Assert.That(outcome.Outcome.Reason).IsEqualTo(stalledEof ? "UnconfirmedExternalEffectPermit" : "FetchDeadlineExceeded");
     }
 
+    // A separate transaction holds the lease row. The callback has entered
+    // the store, but its permit cannot commit before the response ends.
     [Test]
     [Arguments("completed")]
     [Arguments("yield")]
@@ -442,8 +444,6 @@ public sealed class ServerMemoLeaseLockWaitTests
             OperationKey = "wake", InputSchema = "in", InputUtf8 = "{}"u8.ToArray(), ResultSchema = "out",
             ExecutionDeadline = DateTimeOffset.UtcNow.AddMinutes(1),
         };
-        // A separate transaction holds the lease row. The callback has entered
-        // the store, but its permit cannot commit before the response ends.
         await using var holder = bench.OpenLeaseHolder();
         await holder.OpenAsync(ct);
         await using var tx = await holder.BeginTransactionAsync(ct);
@@ -590,7 +590,7 @@ public sealed class ServerMemoLeaseLockWaitTests
         var held = await bench.ReadEffectsAsync();
         await Assert.That(held.Cases).IsEqualTo(2L);
         await Assert.That(held.Events).IsEqualTo(5L);
-        live.Dispose();
+        await live.CloseAsync();
         using var afterStop = await SendAsync("effects:observe", observed);
         await Assert.That(afterStop.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(held);

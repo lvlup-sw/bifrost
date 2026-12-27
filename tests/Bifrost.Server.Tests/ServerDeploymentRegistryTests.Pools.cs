@@ -142,7 +142,8 @@ public sealed partial class ServerDeploymentRegistryTests
     /// A C# step in the default pool hands its run to a TypeScript step in another pool. The hand-off is one call of
     /// <c>hand_off_cross_pool_v1</c>, and with room in the target pool the next step gets its lease in that commit,
     /// so no queued claim runs (DR-15: a cross-pool step is 1 exchange with room). The TypeScript worker runs on Node
-    /// against this server: without Node the test fails.
+    /// against this server: without Node the test fails. The test drives the two background recovery probes
+    /// separately and counts both outside the handoff window.
     /// </summary>
     /// <remarks>
     /// Broken control, run by hand: when the server ignores the program pool of a job, the run takes a same-pool
@@ -160,8 +161,6 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts =>
         {
             opts.AddPool("ts", 2);
-            // The periodic recovery sweep probes both queues on the same data source.
-            // Drive it explicitly outside the handoff window and check its count below.
             opts.EnableBackgroundRecovery = false;
         });
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();

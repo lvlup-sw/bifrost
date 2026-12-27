@@ -1204,6 +1204,8 @@ public sealed class ServerDeploymentRegistry : IDisposable
         return waiterTcs.Task.WaitAsync(cancellationToken);
     }
 
+    // Publish the refresh state before waking a resolver. Otherwise its
+    // next cache hit can join a refresh that has already completed.
     private async Task RunTenantRefreshLoopAsync(
         string tenant,
         TenantRefreshState state)
@@ -1229,8 +1231,6 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 failure = error;
             }
 
-            // Publish the refresh state before waking a resolver. Otherwise its
-            // next cache hit can join a refresh that has already completed.
             bool repeat;
             lock (this.refreshGate)
             {

@@ -21,6 +21,7 @@ public sealed partial class BifrostServerTests
     private const string SuspensionChild = "BIFROST_TEST_SUSPENSION_CHILD";
     private const string SuspensionRecovery = "BIFROST_TEST_SUSPENSION_RECOVERY";
 
+    // Move the database row across the grace boundary without relying on wall-clock sleeps.
     [Test]
     [Arguments(true)]
     [Arguments(false)]
@@ -50,7 +51,6 @@ public sealed partial class BifrostServerTests
             await tx.CommitAsync(token);
         }
 
-        // Move the database row across the grace boundary without relying on wall-clock sleeps.
         await using var seed = source.CreateCommand("""
             WITH run AS (
                 INSERT INTO bifrost_server.workflow_run

@@ -28,7 +28,8 @@ public sealed partial class ServerStepStore
             string.IsNullOrWhiteSpace(message.StepKey) || string.IsNullOrWhiteSpace(message.SchemaId))
             return Results.BadRequest();
 
-        var status = this.VerifyTokenClaims(message.LeaseToken, message.Tenant, message.EffectScope, invocation, work, out var claims);
+        var status = this.VerifyTokenClaims(message.LeaseToken, message.Tenant, message.EffectScope, invocation, work, out var claims, out var callback);
+        using var writer = callback;
         if (status == LeaseFenceStatus.Unauthorized) return Results.Unauthorized();
         if (status == LeaseFenceStatus.StaleLease) return Results.Conflict();
         if (status != LeaseFenceStatus.Applied || claims?.MeteredLaunch is not { } id)

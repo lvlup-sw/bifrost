@@ -493,6 +493,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                 executeUri, fetch, jobKey);
     }
 
+    // Reissuing the same execution request must never reopen its old callback token.
     private async ValueTask<StepExecutionOutcome> ExecuteAtEndpointAsync(
         StepExecutionRequest request,
         int attemptNumber,
@@ -529,7 +530,6 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             request.LeaseId,
             request.Address.Generation,
             request.ExecutionDeadline, operationPolicy is null ? null : request.AttemptId,
-            // Reissuing the same execution request must never reopen its old callback token.
             fetch is null ? null : string.Concat(fetch.Digest, ".", Guid.NewGuid().ToString("N")));
 
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.step.execute");
@@ -813,8 +813,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
                             if (fenceStatus != LeaseFenceStatus.Applied)
                             {
                                 if (fetch is not null)
+                                {
                                     return await this.QuarantineOrFailAsync(request, "LeaseLostDuringMemo", cancellationToken,
                                         attempt, retryableTransportLoss: false, callbacks: callbackScope);
+                                }
+
                                 return new StepExecutionOutcome
                                 {
                                     Outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "LeaseLostDuringMemo"),

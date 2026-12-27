@@ -339,6 +339,51 @@ def verify_slot_limits(sql, install):
     return {"invalid": rejected, "observations": results}
 
 
+def checkpoint_screen(sql, blocks, calls):
+    """Measure the cold server probe when only a committed checkpoint can wake it."""
+    reports = []
+    for unrelated in (0, 10000):
+        setup = f"""
+            BEGIN;
+            INSERT INTO bifrost_server.workflow_run
+                (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest,
+                 generation, revision, status, updated_at)
+            SELECT 'tenant', 'job', 1, n::text, gen_random_uuid(), 'deployment', 'graph', 1, 1,
+                   CASE WHEN n=0 THEN 'Running' ELSE 'Succeeded' END,
+                   statement_timestamp() - interval '5 seconds'
+            FROM generate_series(0, {unrelated}) n;
+            INSERT INTO bifrost_server.workflow_checkpoint
+                (revision, run_id, loop_iterations, state_envelope, generation, staged_dispatch)
+            SELECT 1, run_id, '{{}}', '{{}}', 1, '{{}}' FROM bifrost_server.workflow_run;
+            ANALYZE bifrost_server.workflow_run;
+            ANALYZE bifrost_server.workflow_checkpoint;
+            SET LOCAL plan_cache_mode = force_generic_plan;
+            PREPARE cold AS
+                SELECT CASE WHEN wake_at IS NULL THEN 'idle' WHEN wake_at <= observed_at THEN 'ready' ELSE 'later' END
+                FROM bifrost_server.read_wake_plan_v1('', ARRAY['target'], ARRAY[1], ARRAY[1], ARRAY[]::text[]);
+        """
+        # Every completed history also has a staged payload. It cannot force a wake.
+        settle = "UPDATE bifrost_server.workflow_run SET status='Succeeded' WHERE scope='0';"
+        if sql(setup + "EXECUTE cold;" + settle + "EXECUTE cold; ROLLBACK;").splitlines() != ["ready", "idle"]:
+            raise ValueError("Server probe missed a checkpoint or revived a completed run")
+        for name in ("staged", "settled"):
+            prefix = setup + (settle if name == "settled" else "")
+            explain = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE cold;"
+            plan = json.loads(sql(prefix + explain + "ROLLBACK;"))[0]
+            hot = prefix + "\n\\o /dev/null\n" + "EXECUTE cold;\n" * 8
+            warm = json.loads(sql(hot + "\\o\n" + explain + "ROLLBACK;"))[0]
+            program = hot + "\\timing on\n"
+            program += "EXECUTE cold;\n" * (blocks * calls) + "\\timing off\nROLLBACK;"
+            data = [float(x) * 1000 for x in re.findall(r"Time: ([0-9.]+) ms", sql(program))]
+            if len(data) != blocks * calls:
+                raise ValueError("Incomplete server probe timings")
+            reports.append(dict(case=name, unrelated=unrelated, plan=plan, warm=warm, raw_us=data,
+                                median_us=statistics.median(data),
+                                p95_us=statistics.quantiles(data, n=100, method="inclusive")[94],
+                                p99_us=statistics.quantiles(data, n=100, method="inclusive")[98]))
+    return reports
+
+
 def verify_staged_dispatch(sql, install):
     """Only the owner reads the latest checkpoint. A caller sees just its recovery delay."""
     server = install.replace(r"\set service target", r"\set service ''")
@@ -517,6 +562,7 @@ def main():
                       "source": hashlib.sha256(HORIZON.read_bytes()).hexdigest(),
                       "schema": hashlib.sha256(schema.encode()).hexdigest(),
                       "blocks": args.blocks, "calls": args.calls, "results": []}
+            report["checkpoints"] = checkpoint_screen(sql, args.blocks, args.calls)
             for unrelated in (0, 10000):
                 for name in CASES:
                     row = sample(sql, name, unrelated, args.blocks, args.calls)

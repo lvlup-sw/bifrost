@@ -6,9 +6,11 @@ VARIABLE s
 
 \* A staged dispatch can commit one transaction before admission. At
 \* each chosen clock sample compare the probe against the recovery scan.
-Checkpoint ==
-    /\ s \in [kind: {"checkpoint"}, at: 0..Last, grace: 1..Last, now: 0..(2*Last),
-             source: {"run","latest","old","none"}, owner: {"none","slot","queue","intent"}]
+Checkpoint == s \in [kind: {"committed"}, at: 0..Last, grace: 1..Last,
+                    source: {"run","latest","old","none"}, owner: {"none","slot","queue","intent"}]
+Sample == \E now \in 0..(2*Last) :
+              s'=[kind |-> "checkpoint", at |-> s.at, grace |-> s.grace, now |-> now,
+                  source |-> s.source, owner |-> s.owner]
 Recoverable == s.owner="none" /\ s.source \in {"run","latest"} /\ s.at+s.grace<=s.now
 Due == /\ s.owner="none"
        /\ (s.source="run" \/ (s.source="latest" /\ Fault#"ForgetLatest")
@@ -55,6 +57,7 @@ NoResume == IF s.kind="sweep" THEN s.wake#"ran" ELSE TRUE
 Init == Checkpoint \/ Sweep \/ Attempt
 Next == CASE s.kind="attempt" -> Enter \/ Finish \/ Close \/ Read \/ UNCHANGED s
           [] s.kind="sweep" -> Fire \/ Decide \/ UNCHANGED s
+          [] s.kind="committed" -> Sample
           [] OTHER -> UNCHANGED s
 Spec == Init /\ [][Next]_s
 =============================================================================
