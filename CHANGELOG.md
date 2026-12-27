@@ -77,6 +77,7 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - When the shared commit of a page of due waits fails and its items commit one at a time, or when a page takes more than one commit, each granted step starts directly after its own commit, on both hosts. Before, it started after the last commit of the page, when its lease could be over. (#657)
 - Seven alert rules for portable workflows are in `docs/operations/portable-alerts.json`: queue age, overdue timers, missing programs, open reviews, relay lag, stale results and cache evictions.
 - The original portable benchmark controls are `portable`, `approval`, `signal`, `crosspool`, `tsworker` and `mtls`.
+- **The figures of the benchmark suites A to D of 2026-12-24 are withdrawn (#657).** The engines did not do equal work, and each cell ran once. The four reports in `docs/architecture/benchmarks/` list each withdrawn claim with the reason. The suites now follow one contract (`verification/benchmarks/postgres-dispatch/CONTRACT.md`). The benchmark site shows a suite result only from a session that passes `qualify.py --suites`. There is no such session yet.
 
 ### On-demand hosts and typed handlers
 

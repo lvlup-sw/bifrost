@@ -1,0 +1,853 @@
+{
+  "schema": 1,
+  "engines": [
+    "bifrost",
+    "bifrost-server",
+    "dbos",
+    "restate",
+    "inngest"
+  ],
+  "drivers": {
+    "defaults": {
+      "bifrost": "workflow",
+      "bifrost-server": "server",
+      "dbos": "dbos",
+      "restate": "external",
+      "inngest": "inngest"
+    },
+    "arms": {
+      "bifrost-wolverine-tx-admit-emit": "wolverine",
+      "bifrost-rabbitmq-tx-admit-emit": "wolverine",
+      "bifrost-d1-agent-stream": "subsystems",
+      "bifrost-d2-vector-search": "subsystems",
+      "bifrost-d2-filtered-vector-search": "subsystems",
+      "npgsql-d2-vector-search": "subsystems",
+      "npgsql-d2-filtered-vector-search": "subsystems"
+    }
+  },
+  "entries": {
+    "fork4": {
+      "suite": "suite-a",
+      "code": "A1",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-fork4": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-fork4": "ranked",
+          "bifrost-server-wf-fork4-unsigned": "diagnostic"
+        },
+        "dbos": {
+          "dbos-wf-fork4": "ranked",
+          "dbos-wf-fork4-steps": "diagnostic",
+          "dbos-wf-fork4-queued": "diagnostic"
+        },
+        "restate": {
+          "restate-go-wf-fork4": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-fork4": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued diagnostic arm starts its runs and its arms through queues without a cap, which is the vendor default, and with a 10 ms poll, so another worker can claim an arm.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. With a signing key the product also turns off its duplex and fused step sessions. The unsigned diagnostic arm runs in development mode and shows the cost of both. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "fork8": {
+      "suite": "suite-a",
+      "code": "A1",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-fork8": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-fork8": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-fork8": "ranked",
+          "dbos-wf-fork8-steps": "diagnostic"
+        },
+        "restate": {
+          "restate-go-wf-fork8": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-fork8": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued form, in which another worker can claim an arm, is a diagnostic arm of fork4 and fork4-paced.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "branch-loop": {
+      "suite": "suite-a",
+      "code": "A2",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-branch-loop": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-branch-loop": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-branch-loop": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-branch-loop": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-branch-loop": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "saga-0": {
+      "suite": "suite-a",
+      "code": "A3",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-saga-0": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-saga-0": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-saga-0": "ranked",
+          "dbos-stock-wf-saga-0": "diagnostic"
+        },
+        "restate": {
+          "restate-go-wf-saga-0": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-saga-0": "ranked",
+          "inngest-stock-wf-saga-0": "diagnostic"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The stock diagnostic arm starts its runs through a queue with the defaults of the SDK, which are no cap and a poll of 1 s. Its pool and its gate are those of the other arms.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "inngest": "The stock diagnostic arm runs a server without the tuned options for the queue workers, the tick and the PostgreSQL pool."
+      }
+    },
+    "saga-retry": {
+      "suite": "suite-a",
+      "code": "A3",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-saga-retry": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-saga-retry": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-saga-retry": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-saga-retry": "ranked"
+        },
+        "inngest": {
+          "excluded": "The server waits at least 1 s before a retry. The profile asks for no wait."
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "saga-compensate": {
+      "suite": "suite-a",
+      "code": "A3",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-saga-compensate": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-saga-compensate": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-saga-compensate": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-saga-compensate": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-saga-compensate": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "fork4-paced": {
+      "suite": "suite-a",
+      "code": "A1",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-fork4-paced": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-fork4-paced": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-fork4-paced": "ranked",
+          "dbos-wf-fork4-paced-queued": "diagnostic"
+        },
+        "restate": {
+          "restate-go-wf-fork4-paced": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-fork4-paced": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued diagnostic arm starts its runs and its arms through queues without a cap, which is the vendor default, and with a 10 ms poll, so another worker can claim an arm.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "branch-loop-paced": {
+      "suite": "suite-a",
+      "code": "A2",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-branch-loop-paced": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-branch-loop-paced": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-branch-loop-paced": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-branch-loop-paced": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-branch-loop-paced": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "saga-0-paced": {
+      "suite": "suite-a",
+      "code": "A3",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-saga-0-paced": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-saga-0-paced": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-saga-0-paced": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-saga-0-paced": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-saga-0-paced": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "sleep-timers": {
+      "suite": "suite-b",
+      "code": "B1",
+      "metric": "wake_lag_p99_ms",
+      "better": "lower",
+      "notes": {
+        "inngest": "The server rounds each delay to the nearest second. The driver asks for a time 0.5 s after the due time, so that no run wakes early. The lags contain 0 to 1 s of this.",
+        "dbos": "The timer runs in worker memory after one durable checkpoint. The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "bifrost-server": "A program expression has no clock. The step before the sleep returns the time that is left to the due time, so the commit of that step adds to the lag. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache."
+      },
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-sleep-timers": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-sleep-timers": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-sleep-timers": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-sleep-timers": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-sleep-timers": "ranked"
+        }
+      },
+      "axes": [
+        "release_per_s"
+      ]
+    },
+    "signal-late": {
+      "suite": "suite-b",
+      "code": "B2",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-signal-late": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-signal-late": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-signal-late": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-signal-late": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-signal-late": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The client resolves an awakeable of the run with one call. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "approval": {
+      "suite": "suite-b",
+      "code": "B2",
+      "metric": "p99_ms",
+      "better": "lower",
+      "notes": {
+        "dbos": "The SDK has no approval primitive. The arm sends a decision message with no authorization check. The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "bifrost": "The engine gives the decision to no handler. The census checks the stored actor, decision identity and status of each run.",
+        "bifrost-server": "The engine gives the decision to no handler. The census checks the stored actor, decision identity and status of each run. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "restate": "The client resolves an awakeable of the run with one call. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache."
+      },
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-approval": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-approval": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-approval": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-approval": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-approval": "ranked"
+        }
+      }
+    },
+    "signal-early": {
+      "suite": "suite-b",
+      "code": "B2",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-signal-early": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-signal-early": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-signal-early": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-signal-early": "ranked"
+        },
+        "inngest": {
+          "excluded": "The server does not keep a signal that arrives before the wait."
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "An awakeable does not exist before the run creates it, so the signal is a durable promise that a second invocation completes. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "tx-admit-emit": {
+      "suite": "suite-b",
+      "code": "B3",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "notes": {
+        "dbos": "The outbox row commits with the step checkpoint. The terminal state is a separate commit. A start in a transaction of the caller needs the queue of the engine. It has no cap, which is the vendor default, and a 10 ms poll. A run takes its place at the in-process gate before the transaction of its step begins, so no run waits there with an open transaction.",
+        "bifrost": "The message commits with the terminal state. The engine then relays it, and the outbox row of the application is a later commit. A run ends when its outbox row is stored. The RabbitMQ arm uses an emitter of the benchmark, because the product has none for its producer outbox. The local queue of the Wolverine arm polls each 10 ms when it is idle, because its default of 5 s is longer than a smoke window.",
+        "bifrost-server": "The server refuses a program that emits at its end. The process handler stores the outbox row in its own transaction, before the step commits. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. A start in a transaction of the caller holds a lock on the row of its pool until that transaction commits. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache."
+      },
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-tx-admit-emit": "ranked",
+          "bifrost-wolverine-tx-admit-emit": "diagnostic",
+          "bifrost-rabbitmq-tx-admit-emit": "diagnostic"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-tx-admit-emit": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-tx-admit-emit": "ranked"
+        },
+        "restate": {
+          "excluded": "The engine cannot join a caller's PostgreSQL transaction. The order and the start are two commits."
+        },
+        "inngest": {
+          "excluded": "The engine cannot join a caller's PostgreSQL transaction. The order and the start are two commits."
+        }
+      }
+    },
+    "tx-admit-emit-paced": {
+      "suite": "suite-b",
+      "code": "B3",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-tx-admit-emit-paced": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-tx-admit-emit-paced": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-tx-admit-emit-paced": "ranked"
+        },
+        "restate": {
+          "excluded": "The engine cannot join a caller's PostgreSQL transaction. The order and the start are two commits."
+        },
+        "inngest": {
+          "excluded": "The engine cannot join a caller's PostgreSQL transaction. The order and the start are two commits."
+        }
+      },
+      "notes": {
+        "bifrost": "The message commits with the terminal state. The engine then relays it, and the outbox row of the application is a later commit. A run ends when its outbox row is stored.",
+        "bifrost-server": "The server refuses a program that emits at its end. The process handler stores the outbox row in its own transaction, before the step commits. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. A start in a transaction of the caller holds a lock on the row of its pool until that transaction commits. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "dbos": "The outbox row commits with the step checkpoint. The terminal state is a separate commit. A start in a transaction of the caller needs the queue of the engine. It has no cap, which is the vendor default, and a 10 ms poll. A run takes its place at the in-process gate before the transaction of its step begins, so no run waits there with an open transaction.",
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache."
+      }
+    },
+    "noisy-neighbor": {
+      "suite": "suite-c",
+      "code": "C1",
+      "metric": "quiet_p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-c1-tenant-cap-noisy-neighbor": "ranked",
+          "bifrost-c1-fifo-noisy-neighbor": "control",
+          "bifrost-c1-relaxed-noisy-neighbor": "diagnostic",
+          "bifrost-c1-keyed-relaxed-noisy-neighbor": "diagnostic"
+        },
+        "bifrost-server": {
+          "bifrost-server-c1-tenant-cap-noisy-neighbor": "diagnostic"
+        },
+        "dbos": {
+          "dbos-c1-global-partition-noisy-neighbor": "ranked",
+          "dbos-c1-worker-partition-noisy-neighbor": "diagnostic"
+        },
+        "restate": {
+          "restate-go-c1-tenant-scope-noisy-neighbor": "ranked"
+        },
+        "inngest": {
+          "inngest-c1-tenant-key-noisy-neighbor": "ranked"
+        }
+      },
+      "notes": {
+        "inngest": "The self-hosted server has one queue for each function. The tenant cap separates tenants only when a tenant reaches it. The queues for each key are experimental and off.",
+        "bifrost-server": "The product has no public option for a tenant cap on a server pool. The driver sets the cap through internals, so this arm is not ranked. A server with more than one tenant needs mutual TLS in production mode, so this arm pays for TLS and for signatures. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "bifrost": "The arm with the tenant cap also rotates between the tenants of the pool.",
+        "dbos": "A tenant cap needs a partitioned queue, so the runs start through the queue with a 10 ms poll. This queue also has the cap of the handlers, because its caps are the workload.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. A rule of the server caps each tenant. One memory limit of 8 GB covers its server, its store and their page cache."
+      }
+    },
+    "payload-io-matrix": {
+      "suite": "suite-c",
+      "code": "C2",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "axes": [
+        "payload_kind",
+        "payload_bytes",
+        "handler_delay_ms"
+      ],
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-payload-io-matrix": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-payload-io-matrix": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-payload-io-matrix": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-payload-io-matrix": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-payload-io-matrix": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "run-search": {
+      "suite": "suite-c",
+      "code": "C3",
+      "metric": "p95_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-c3-run-search": "diagnostic"
+        },
+        "bifrost-server": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "schedules": {
+      "suite": "suite-c",
+      "code": "C3",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "bifrost-c3-schedules": "diagnostic"
+        },
+        "bifrost-server": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "bifrost": "The host uses the Quartz wake and the schedule delivery with their default interval of 1 s, and replays missed occurrences.",
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "crash-takeover": {
+      "suite": "suite-c",
+      "code": "C3",
+      "metric": "takeover_ms",
+      "better": "lower",
+      "notes": {
+        "all": "The engines detect a lost worker in different ways: lease expiry, connection loss or a supervised restart. The results are not ranked.",
+        "inngest": "The server runs with a retry interval of 1 s, which is not its default.",
+        "bifrost": "The engine is embedded, so each worker is a process with the whole engine. All workers run the warm-up before the clock starts.",
+        "bifrost-server": "The driver kills the worker process, and the server stays alive. The server sees the closed connection and does not wait for the lease. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache."
+      },
+      "arms": {
+        "bifrost": {
+          "bifrost-c3-crash-takeover": "diagnostic"
+        },
+        "bifrost-server": {
+          "bifrost-server-c3-crash-takeover": "diagnostic"
+        },
+        "dbos": {
+          "dbos-c3-supervised-restart-crash-takeover": "diagnostic"
+        },
+        "restate": {
+          "restate-go-c3-crash-takeover": "diagnostic"
+        },
+        "inngest": {
+          "inngest-c3-crash-takeover": "diagnostic"
+        }
+      }
+    },
+    "memo-write": {
+      "suite": "suite-d",
+      "code": "D1",
+      "metric": "overhead_ms",
+      "better": "lower",
+      "axes": [
+        "turns"
+      ],
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-memo-write": "ranked"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-memo-write": "ranked"
+        },
+        "dbos": {
+          "dbos-wf-memo-write": "ranked"
+        },
+        "restate": {
+          "restate-go-wf-memo-write": "ranked"
+        },
+        "inngest": {
+          "inngest-wf-memo-write": "ranked"
+        }
+      },
+      "notes": {
+        "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the workflow code that contains the turns.",
+        "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the workflow code that contains the turns. One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "memo-replay": {
+      "suite": "suite-d",
+      "code": "D1",
+      "metric": "overhead_ms",
+      "better": "lower",
+      "axes": [
+        "turns"
+      ],
+      "notes": {
+        "all": "The engines restore results in different ways. The results are not ranked.",
+        "inngest": "The server runs with a retry interval of 1 s, which is not its default. The server sends the stored results with the request, so the overhead does not contain their transfer.",
+        "bifrost": "The engine is embedded, so each worker is a process with the whole engine. All workers run the warm-up before the clock starts. Each stored result is read from PostgreSQL in the measured time.",
+        "bifrost-server": "The driver kills the worker process, and the server stays alive. The server sends the stored memos with the invocation, so the overhead does not contain their transfer. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "dbos": "Only a restarted process recovers the runs, so its workflow code is cold. Each stored result is read from PostgreSQL in the measured time.",
+        "restate": "The server sends the stored results with the invocation, so the overhead does not contain their transfer. One memory limit of 8 GB covers its server, its store and their page cache."
+      },
+      "arms": {
+        "bifrost": {
+          "bifrost-wf-memo-replay": "diagnostic"
+        },
+        "bifrost-server": {
+          "bifrost-server-wf-memo-replay": "diagnostic"
+        },
+        "dbos": {
+          "dbos-wf-memo-replay": "diagnostic"
+        },
+        "restate": {
+          "restate-go-wf-memo-replay": "diagnostic"
+        },
+        "inngest": {
+          "inngest-wf-memo-replay": "diagnostic"
+        }
+      }
+    },
+    "agent-stream": {
+      "suite": "suite-d",
+      "code": "D1",
+      "metric": "runs_per_s",
+      "better": "higher",
+      "arms": {
+        "bifrost": {
+          "bifrost-d1-agent-stream": "diagnostic"
+        },
+        "bifrost-server": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "vector-search": {
+      "suite": "suite-d",
+      "code": "D2",
+      "metric": "p95_ms",
+      "better": "lower",
+      "axes": [
+        "ef_search"
+      ],
+      "vector_store": true,
+      "arms": {
+        "bifrost": {
+          "bifrost-d2-vector-search": "diagnostic",
+          "bifrost-d2-filtered-vector-search": "diagnostic",
+          "npgsql-d2-vector-search": "control",
+          "npgsql-d2-filtered-vector-search": "control"
+        },
+        "bifrost-server": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface. The control is the same SQL through Npgsql."
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface. The control is the same SQL through Npgsql."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface. The control is the same SQL through Npgsql."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface. The control is the same SQL through Npgsql."
+        }
+      },
+      "notes": {
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "forward-reply": {
+      "suite": "suite-d",
+      "code": "D3",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "bifrost-server": {
+          "bifrost-multicell-forward-reply": "diagnostic"
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "escrow-transfer": {
+      "suite": "suite-d",
+      "code": "D3",
+      "metric": "p99_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "bifrost-server": {
+          "bifrost-multicell-escrow-transfer": "diagnostic"
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache.",
+        "bifrost-server": "The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+      }
+    },
+    "drained-cutover": {
+      "suite": "suite-d",
+      "code": "D3",
+      "metric": "max_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "bifrost-server": {
+          "bifrost-multicell-drained-cutover": "diagnostic"
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "bifrost-server": "A server with more than one tenant needs mutual TLS in production mode, so this arm pays for TLS and for signatures. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache."
+      }
+    },
+    "cell-crash": {
+      "suite": "suite-d",
+      "code": "D3",
+      "metric": "takeover_ms",
+      "better": "lower",
+      "arms": {
+        "bifrost": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "bifrost-server": {
+          "bifrost-multicell-cell-crash": "diagnostic"
+        },
+        "dbos": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "restate": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        },
+        "inngest": {
+          "excluded": "No comparison. The arm measures a Bifrost product surface."
+        }
+      },
+      "notes": {
+        "bifrost-server": "The time includes the starts on cell A while cell B is down and the cold start of the whole cell. It cannot be compared with crash-takeover. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
+        "restate": "One memory limit of 8 GB covers its server, its store and their page cache."
+      }
+    }
+  }
+}

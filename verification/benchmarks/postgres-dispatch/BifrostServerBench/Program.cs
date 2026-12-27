@@ -39,9 +39,9 @@ internal static partial class Program
 {
     private const string HarnessTag = "comparison-harness";
     private const string CommentPrefix = "/* " + HarnessTag + " */ ";
-    internal const string BenchTenant = "bench-tenant";
-    internal const string DeploymentId = "bench-v1";
-    internal const int PoolWindow = 128;
+    private const string BenchTenant = "bench-tenant";
+    private const string DeploymentId = "bench-v1";
+    private const int PoolWindow = 128;
     private const int KeyConcurrency = 32;
     private const int KeyCount = 8;
     private const int PendingCapacity = 131_072;
@@ -63,10 +63,24 @@ internal static partial class Program
 
     private static int databaseSequence;
 
-    public static async Task Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (SuiteCommand.Matches(args))
+        {
+            return await SuiteCommand.RunAsync(args, SuiteArms.All, SuiteArms.Effective);
+        }
+
+        if (SuiteWorkerProcess.Matches(args))
+        {
+            return await SuiteWorkerProcess.RunAsync();
+        }
+
+        if (SuiteServerProcess.Matches(args))
+        {
+            return await SuiteServerProcess.RunAsync();
+        }
 
         if (int.TryParse(Environment.GetEnvironmentVariable("BIFROST_BENCH_PACE_QUIET_US"), CultureInfo.InvariantCulture, out int paceQuiet))
         {
@@ -94,25 +108,7 @@ internal static partial class Program
         if (string.Equals(mode, "barrier-probe", StringComparison.OrdinalIgnoreCase))
         {
             await RunWorkflowBarrierProbeAsync(host, monitorConn);
-            return;
-        }
-
-        if (string.Equals(mode, "suite-a-barrier-probe", StringComparison.OrdinalIgnoreCase))
-        {
-            await SuiteAServer.RunBarrierProbeAsync(host, monitorConn);
-            return;
-        }
-
-        if (string.Equals(mode, "suite-b-barrier-probe", StringComparison.OrdinalIgnoreCase))
-        {
-            await SuiteBServer.RunBarrierProbeAsync(host, monitorConn);
-            return;
-        }
-
-        if (string.Equals(mode, "suite-c-barrier-probe", StringComparison.OrdinalIgnoreCase))
-        {
-            await SuiteCServer.RunBarrierProbeAsync(host, monitorConn);
-            return;
+            return 0;
         }
 
         if (string.Equals(mode, "latency", StringComparison.OrdinalIgnoreCase))
@@ -122,7 +118,7 @@ internal static partial class Program
                 await RunLatencyCellAsync(host, monitorConn, rate);
             }
 
-            return;
+            return 0;
         }
 
         await using StreamWriter? writer = outputPath is not null ? new StreamWriter(outputPath) : null;
@@ -134,61 +130,15 @@ internal static partial class Program
                 await EmitLineAsync(writer, await RunPortableCellAsync(host, monitorConn, mode.ToLowerInvariant(), runs));
             }
 
-            return;
+            return 0;
         }
 
-        if (SuiteCServer.IsSuiteCMode(mode))
-        {
-            await EmitLineAsync(writer, SuiteCServer.CsvHeader);
-            foreach (string subMode in SuiteCServer.ExpandModes(mode))
-            {
-                foreach (int runs in depths)
-                {
-                    foreach (string row in await SuiteCServer.RunModeRowsAsync(host, monitorConn, subMode, runs))
-                    {
-                        await EmitLineAsync(writer, row);
-                    }
-                }
-            }
-
-            return;
-        }
-
-        bool suiteA = SuiteAServer.IsSuiteAMode(mode);
-        bool suiteB = SuiteBServer.IsSuiteBMode(mode);
-        bool workflow = suiteA || suiteB || string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
+        bool workflow = string.Equals(mode, "workflow", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(mode, "workflow-inproc", StringComparison.OrdinalIgnoreCase);
         await EmitLineAsync(
             writer,
             "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job" +
-            (workflow ? ",completed_workflows" : string.Empty) +
-            (suiteB ? ",p50_ms,p95_ms,p99_ms,wake_lag_p99_ms" : string.Empty));
-
-        if (suiteA)
-        {
-            foreach (string subMode in SuiteAServer.ExpandModes(mode))
-            {
-                foreach (int runs in depths)
-                {
-                    await EmitLineAsync(writer, await SuiteAServer.RunCellAsync(host, monitorConn, subMode, runs));
-                }
-            }
-
-            return;
-        }
-
-        if (suiteB)
-        {
-            foreach (string subMode in SuiteBServer.ExpandModes(mode))
-            {
-                foreach (int runs in depths)
-                {
-                    await EmitLineAsync(writer, await SuiteBServer.RunCellAsync(host, monitorConn, subMode, runs));
-                }
-            }
-
-            return;
-        }
+            (workflow ? ",completed_workflows" : string.Empty));
 
         if (workflow)
         {
@@ -198,7 +148,7 @@ internal static partial class Program
                 await EmitLineAsync(writer, await RunWorkflowCellAsync(host, monitorConn, runs, inProcess));
             }
 
-            return;
+            return 0;
         }
 
         bool keyed = string.Equals(mode, "keyed", StringComparison.OrdinalIgnoreCase);
@@ -211,6 +161,8 @@ internal static partial class Program
         {
             await EmitLineAsync(writer, await RunDrainCellAsync(host, monitorConn, jobs, keyed));
         }
+
+        return 0;
     }
 
     private static async Task EmitLineAsync(StreamWriter? writer, string line)
@@ -697,7 +649,7 @@ internal static partial class Program
         DeadlineUtc = InProcessDeadlineUtc,
     };
 
-    internal static async Task RegisterDeploymentAsync(HttpClient http, Uri workerBaseUri)
+    private static async Task RegisterDeploymentAsync(HttpClient http, Uri workerBaseUri)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "/bifrost/v1/deployments")
         {
@@ -714,7 +666,7 @@ internal static partial class Program
     }
 
     /// <remarks>Set BIFROST_BENCH_SERVER_LOG to 1 to report server warnings during diagnostics.</remarks>
-    internal static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity, bool keyed = false)
+    private static async Task<RunningApp> StartServerAsync(string connectionString, int pendingCapacity, bool keyed = false)
     {
         _ = pendingCapacity;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
@@ -1191,7 +1143,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally.")]
-    internal static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
+    private static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
     {
         await DropDatabaseAsync(monitorConn, dbName);
         await using var conn = new NpgsqlConnection(monitorConn);
@@ -1213,7 +1165,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "dbName is generated internally.")]
-    internal static async Task DropDatabaseAsync(string monitorConn, string dbName)
+    private static async Task DropDatabaseAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -1318,7 +1270,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "CommentPrefix is a compile-time constant.")]
-    internal static async Task VacuumAnalyzeAsync(string harnessConn)
+    private static async Task VacuumAnalyzeAsync(string harnessConn)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
         await conn.OpenAsync();
@@ -1326,7 +1278,7 @@ internal static partial class Program
         await cmd.ExecuteNonQueryAsync();
     }
 
-    internal static async Task CheckpointAndResetCountersAsync(string monitorConn)
+    private static async Task CheckpointAndResetCountersAsync(string monitorConn)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -1340,7 +1292,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "HarnessTag is a compile-time constant.")]
-    internal static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
+    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
         {
@@ -1368,7 +1320,7 @@ internal static partial class Program
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "HarnessTag is a compile-time constant.")]
-    internal static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
+    private static async Task<Counters> ReadCountersAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();

@@ -4,6 +4,10 @@ Reproducible durable-dispatch benchmark that drains the same backlog through Bif
 
 The optional [Inngest comparison](#inngest) measures live submissions for single handlers and three-step workflows.
 
+[Suites A to D](#suites-a-to-d) compare whole workflows, waits, stress and subsystems. They follow [CONTRACT.md](CONTRACT.md) and not the rules on this page. No suite session has qualified yet, and the suite figures of 2026-12-24 are [withdrawn](../../../docs/architecture/benchmarks/2026-12-24-suite-a-nonlinear-baseline.md).
+
+Sections: [baseline contract](#the-shared-contract), [layout](#layout), [suites](#suites-a-to-d), [suite session on a dedicated host](#suite-session-on-a-dedicated-host), [limits of the suites](#limits-of-the-suites), [Azure VM](#run-on-an-azure-vm).
+
 ## The shared contract
 
 The backlog arms follow these rules. The live arms include submission time.
@@ -19,8 +23,8 @@ The backlog arms follow these rules. The live arms include submission time.
 - **One store setup.** PostgreSQL 16 runs with `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers=1GB`, `max_wal_size=4GB`, `checkpoint_timeout=30min` and `pg_stat_statements` (`track=top`). The harness checks durability and records the WAL segment size for each new PostgreSQL store. The default is 16 MiB. Use `--wal-segment-mb 256` in a separate output directory to isolate the cost of creating segments. This passes `--wal-segsize` to the disposable cluster's `initdb`. Use `--warm-wal` separately to measure a store with 16 MiB segments available for reuse. It sets `min_wal_size=512MB`, forces 24 segment switches before the workload and checkpoints the disposable store. The startup cost is outside the measured window. A resumed run must use the original storage settings. A `CHECKPOINT` runs before every cell so no cell pays for another cell's dirty pages. Restate runs with the replicated loglet and log-server WAL fsync on; compare.py checks this against `restate-server --dump-config` run with the exact environment of the measured containers.
 - **CPU on both sides of the store.** `store_cpu_ms_per_job` is the store container's CPU over the timed window: the PostgreSQL container's own cgroup counter (read through `pg_read_file`, so every engine is measured by the same query) or the `restate-server` process. `worker_cpu_ms_per_job` is the worker or driver process's CPU over the same window (for Restate's Go arms, the driver plus the SDK endpoint). `db_ms_per_job` (statement time from `pg_stat_statements`) stays as a diagnostic; it counts lock waits as time and is not CPU. Warp runs upstream code, so its store CPU is read around the whole process (an upper bound that includes its seeding) and its worker CPU is left blank.
 - **One fsync metric.** `wal_syncs_per_job` is `pg_stat_wal.wal_sync` per job for every PostgreSQL engine and `restate_rocksdb_wal_synced_total` per job for Restate. `commits_per_job` (`xact_commit`) stays for the PostgreSQL engines and is blank for Restate.
-- **Pinned, matched CPUs.** The store container runs on `--store-cpus` (default `0,1`, `--memory=4g`); on rootless Podman without `cpuset` delegation, `compare.py` applies `--cpus=N` plus host `taskset -apc`. Every worker, driver and SDK endpoint runs under `taskset` on `--worker-cpus` (default `2-5`), with `DOTNET_PROCESSOR_COUNT` and `GOMAXPROCS` set to that CPU count. Record the host with each session: compare.py writes `host.json` (40-char `bifrost_commit` SHA, `git describe`, `pg_test_fsync` single-8 KiB write calibration on the PostgreSQL data volume, lscpu, kernel, disk, runtimes, load average, CPU sets, seed, rounds).
-- **Repeats.** `--repeats N` runs N interleaved rounds. Each round shuffles the engine order (seeded, recorded in `host.json`) and gives every PostgreSQL engine block a fresh PostgreSQL container. `summary.csv` reports the median of each cell with its minimum, maximum and spread, and flags a cell whose runs split into two clusters. Use an odd number of rounds.
+- **Pinned, matched CPUs.** The store container runs on `--store-cpus` (default `0,1`, `--memory=4g`, and 8 GB in the suites); on rootless Podman without `cpuset` delegation, `compare.py` applies `--cpus=N` plus host `taskset -apc`. PostgreSQL uses the network of the host and listens on a free port of 127.0.0.1. Every worker, driver and SDK endpoint runs under `taskset` on `--worker-cpus` (default `2-5`), with `DOTNET_PROCESSOR_COUNT` and `GOMAXPROCS` set to that CPU count. Record the host with each session: compare.py writes `host.json` (40-char `bifrost_commit` SHA, `git describe`, `pg_test_fsync` single-8 KiB write calibration on the PostgreSQL data volume, lscpu, kernel, disk, runtimes, CPU sets, seed, rounds, and for each round the CPU topology, the load and a short fsync probe).
+- **Repeats.** `--repeats N` runs N interleaved rounds. Rounds come in pairs: a random order of the engines and then its reverse (seeded, recorded in `host.json`). Each round gives every PostgreSQL engine block a fresh PostgreSQL container. `summary.csv` reports the median of each cell with its minimum, maximum and spread, and flags a cell whose runs split into two clusters. Use an odd number of rounds.
 
 ## Workloads
 
@@ -56,23 +60,230 @@ Before Round 1 starts, `compare.py` runs fail-closed parity checks and records t
 
 ### What the numbers do not cover
 
-- **Crash windows differ.** A PostgreSQL engine's completion is durable when its transaction commits. Restate redelivers an invocation whose completion the server has not acknowledged, so a crash can re-run a handler; the PostgreSQL engines can too, within their lease. No arm measures recovery.
+- **Crash windows differ.** A PostgreSQL engine's completion is durable when its transaction commits. Restate redelivers an invocation whose completion the server has not acknowledged, so a crash can re-run a handler; the PostgreSQL engines can too, within their lease. The baseline arms do not measure recovery. `crash-takeover`, `memo-replay` and `cell-crash` of [Suites A to D](#suites-a-to-d) kill a worker or a cell.
 - **`DrainAsync` is a bounded drain.** Bifrost's `default` arms call `DrainAsync`, which runs until the pool is empty and returns. `hosted` measures the continuous `RunUntilCompletedAsync` loop that a service would run.
 
 ## Layout
 
 - `BifrostBench/`: the Bifrost arms. Set `BIFROST_BENCH_TRACE=1` to print the statements each timed drain ran, `BIFROST_BENCH_TRACE_INNER=1` to include statements inside PL/pgSQL functions, and `BIFROST_BENCH_WAL=1` to print the physical WAL of the drain by record type (`pg_walinspect`).
-- `BifrostServerBench/`: the HTTP/2 server arms. `PortableArms.cs` holds the portable arms, and `portable-arms.mjs` is the TypeScript worker of the `tsworker` arm. Run one arm alone with `dotnet BifrostServerBench.dll '<connection>' approval 64`. The store needs `pg_stat_statements` in `shared_preload_libraries`.
-- `BifrostWorkflowBench/`: the Bifrost arm of the workflow workload (a generated three-step durable workflow under supervisor polling).
-- `ExternalSchedulersBench/`: TickerQ and Hangfire (one child process per cell: warm, park, gate and count in one process) and the Restate driver. `--restate-env <mode>` prints the server environment for a Restate mode.
-- `RestateGoBench/`: the official-Go-SDK Restate endpoint, driven by `ExternalSchedulersBench` through its control port.
-- `DbosBench/`: the DBOS arms (Go 1.26+).
-- `Shared/`: the CPU reader and the open-loop latency producer the .NET benches compile in (`DbosBench/cpu.go` and `DbosBench/latency.go` are the Go equivalents).
+- `BifrostServerBench/`: the HTTP/2 server arms.
+  - Baseline: `Program.cs`, and `PortableArms.cs` for the portable arms. `portable-arms.mjs` is the TypeScript worker of the `tsworker` arm. Run one arm alone with `dotnet BifrostServerBench.dll '<connection>' approval 64`. The store needs `pg_stat_statements` in `shared_preload_libraries`.
+  - Suites: `SuiteProgram.cs` writes one portable format 4 program for each workload. The server decides on the forks, waits, retries and compensations, and the worker only runs the steps. `SuiteCrash.cs` runs the worker as a process that the driver kills. `SuiteDMultiCell.cs` starts each of the two cells as a process.
+- `BifrostWorkflowBench/`: the embedded engine. Baseline: the generated three-step workflow under supervisor polling. Suites: the embedded arms of A, B, C and of the memos (`Suite*Flows.cs` holds the graphs, `Suite*Arms.cs` the cells and `SuiteCrash.cs` the cells that kill a worker).
+- `BifrostWolverineBench/`: the two transport arms of `tx-admit-emit`, Wolverine and RabbitMQ. They are separate because the embedded driver must not load Wolverine. The RabbitMQ arm starts its own broker.
+- `BifrostSubsystemsBench/`: `agent-stream` and `vector-search`, with the Npgsql control arms.
+- `ExternalSchedulersBench/`: TickerQ and Hangfire (one child process per cell: warm, park, gate and count in one process) and the Restate driver of the baseline and of the suites (`RestateSuite.cs`, `RestateCell.cs`, `RestateWorkload.cs`). `--restate-env <mode>` prints the server environment for a Restate mode.
+- `RestateGoBench/`: the official-Go-SDK Restate endpoint, driven by `ExternalSchedulersBench` through its control port. `suite_flows.go` holds the handlers of the suites.
+- `DbosBench/`: the DBOS arms (Go 1.26+). `suite_flows.go` holds the workflows of the suites, and `suite_crash.go` the cells that kill a worker.
+- `InngestBench/`: `bench.mjs` for the baseline modes, `suite.mjs` for the suites. `suite-worker.mjs` is one process of a worker, which has one for each worker CPU, and `workloads.mjs` holds the functions.
+- [`Shared/`](Shared/README.md): the .NET library of the suite drivers, and the CPU reader and open-loop producer of the baseline (`DbosBench/cpu.go` and `DbosBench/latency.go` are the Go equivalents).
+- `CONTRACT.md`, `profile.json`, `matrix.json` and `suite_schema.py`: the rules, the settings, the arms and the checks of Suites A to D.
+- `qualify.py`: checks a finished session. `ab.py`: compares two builds of Bifrost.
+- `test_*.py`: the harness tests. They need no container and no engine. `test_stub_driver.py` stands in for the drivers.
 - `compare.py`: runs the session and writes `<engine>.r<round>.csv`, the merged `<engine>.csv`, `warp/*.json`, `unified.csv`, `summary.csv`, `latency/`, `latency.csv`, `latency-summary.csv` and `host.json`.
+
+## Suites A to D
+
+| Suite | Workloads |
+| --- | --- |
+| A | Fork and join, branch and loop, saga, retry, compensation |
+| B | Durable sleep, signals, approval, transactional start and outbox |
+| C | Noisy neighbour, payload size, run search, schedules, worker crash |
+| D | Memoized steps, agent stream, vector search, two-cell routes |
+
+`profile.json` has the settings and depths, and `matrix.json` has the arms of each engine or the reason why an engine has none. No command-line option changes a value of a cell.
+
+Both CPU columns follow the CPU sets and not the products:
+
+- `store_cpu_ms_per_unit` covers all processes on the store CPUs: the store, and the engine server if the engine has one (`bifrost-server`, Restate, Inngest).
+- `worker_cpu_ms_per_unit` covers all worker processes. It contains the load generator where the driver shares a process with the worker. These are the arms of the engines `bifrost`, `bifrost-server` and `dbos` in `matrix.json`. The exceptions are `crash-takeover`, `memo-replay` and the two-cell entries, whose workers are separate processes. The workers of the Restate and Inngest arms are always separate processes. Do not compare worker CPU between these two groups.
+
+### Run a session
+
+Use a clean checkout and a directory on the disk under test:
+
+```bash
+bench=verification/benchmarks/postgres-dispatch
+python3 "$bench/compare.py" /tmp/suites --suites suite-a,suite-b,suite-c,suite-d --repeats 5 \
+  --engine docker --store-cpus 0,2 --worker-cpus 4,6 --store-data-dir /mnt/bench --block-cooldown-seconds 10
+```
+
+The CPU sets of this page fit a host on which CPU 0 and 1 are the two threads of one core. Look at `lscpu -e=CPU,CORE` first.
+
+For a session that you want to publish, follow [Suite session on a dedicated host](#suite-session-on-a-dedicated-host).
+
+- `--suites` takes `baseline`, `suite-a` to `suite-d` and `all`. The default is `baseline`.
+- `--block-cooldown-seconds 10` lets the disk and the CPU recover equally before each block. The last 2 s of the pause are the load sample of the block, so the pause is never shorter than that. Use the same value for all sessions that you publish.
+- `--store-data-dir` is required. All stores of all engines are bind-mounted below it, Restate and the Redis of Inngest included.
+- `--profile smoke` uses small depths and short windows. It is a functional check. Its numbers mean nothing.
+- `--workloads fork4,approval` and `--suite-engines bifrost,restate` select a part of the matrix. A workload always runs all its cells, and no option selects one depth. Such a session cannot qualify.
+- `--vector-image` names the PostgreSQL image for the vector workloads. It must have the major version of `--pg-image`.
+- Inngest needs a source checkout, so `--prebuilt` works only with `--suite-engines` values that leave it out.
+
+Before round 1 each driver runs `suite-probe`. The session stops if an arm does not prove its step durability barrier or if a driver applies a value that differs from the profile. `--allow-unverified-barrier` continues and marks the session as diagnostic.
+
+A block is one workload on one engine and driver. Rounds come in pairs: a random order of the workloads, of the engines in a workload and of the cells in a block, and then the reverse of that order. So a drift of the host in a pair hits each arm from both sides. A block fails if the driver exits with an error, passes `cell_timeout_s` for its cells, or writes rows that break a rule of the contract. A row also fails if its throughput is higher than its own step delays permit. The harness then stops all processes and containers of the block, moves its files to `failed/`, records the reason in `host.json` and continues. The session ends with exit code 3 if a block failed.
+
+The harness gives each cell the same conditions:
+
+- **New process and new store.** Each cell runs in a new driver process with a new PostgreSQL container and an empty data directory. A plain start with `initdb` takes about one second, so the harness keeps no template. `suites/<block>/<cell>.postgres.txt` records the settings, and the WAL segments and the WAL position at the start of the cell. All probes of a driver share one container.
+- **No proxy.** All servers use the network of the host and a free port of 127.0.0.1.
+- **Fixed drivers.** After the builds the harness copies each driver to `drivers/` in the output directory (about 300 MB for all engines) and runs it from there. It compares the SHA-256 hashes after each round and stops if a file changed.
+- **Clean environment.** A driver gets the search path, the home directory, the proxy and certificate settings, the paths of Go, .NET and Node, and the `BENCH_` variables. It does not get `NODE_OPTIONS`, `PG*`, `ASPNETCORE_*`, `Logging__*`, `OTEL_*`, `LD_*` or `MALLOC_*`. The Go drivers are built with `GOENV=off`, so a flag from `go env -w` has no effect, and `go_builds` in `host.json` records the build settings that the linker wrote into them. Each process of a driver carries a mark in its environment, and the harness stops each marked process after the call. A child that a driver starts on the store CPUs is found in the same way.
+
+### Resume a session
+
+Run the same command with `--resume-from-round N`, where `N` is the first round to repeat. The harness keeps each round that finished with no failed block and refuses an `N` that names such a round. It repeats the others in their original order. The files of a repeated round move to `superseded/`, so a round that failed cannot disappear: `host.json`, `qualify.py` and the published provenance list each resume and each replaced round.
+
+A resume uses the copy of the drivers and the image digests of the first run. The copy still runs on the .NET and the Node.js of the host. So a resume is refused if one of these values changed, and the message names it:
+
+- an option, the commit, a driver, the profile, the matrix or a recorded environment variable
+- the .NET runtimes (`dotnet --list-runtimes`), the version of Node.js, the kernel or the version of the container runtime
+- the CPU model, the number of CPUs, the memory in whole GiB or the disk
+
+Do not upgrade packages on the host between the first and the last round.
+
+A resume first removes the containers and the `store-<session>-*` and `driver-<session>-*` directories that a killed run of the same session left. It does not touch those of another session. Do not start it while the first run still works.
+
+### Read a session
+
+| File | Content |
+| --- | --- |
+| `suite-cells.csv` | Each row of each round, with `barrier_verified` |
+| `suite-summary.csv` | The median, minimum and maximum of each cell |
+| `suite-comparisons.csv` | Bifrost against each other engine in the same topology bucket |
+| `suite-verdicts.csv` | The number of verdicts, and how many would be wrong by chance if no real difference existed |
+| `suite-exclusions.csv` | Each engine without an arm, and the reason |
+| `suites/` | The raw rows, logs, cells and PostgreSQL settings of each block |
+| `drivers/` | The copy of the drivers that ran |
+| `failed/`, `superseded/` | The files of failed blocks, and of rounds that a resume repeated |
+| `host.json` | The revision, host, disk, images, driver hashes, order, resumes, failures, the fit of the host at each round, the load before each block, the SHA-256 of each file in `suites/`, preflight verdicts and the settings that a resume must repeat |
+
+In `suite-comparisons.csv` a ratio above 1 means that `arm` is better than `against`, also where a lower value is better. `low` and `high` are the interval of the paired ratios. The verdict is `better` or `worse` only if the interval excludes 1 and the median effect is at least `min_effect`. Five rounds are the minimum, and with five or seven rounds all of them must agree. `no comparison in this bucket` marks an engine that has no rival with the same topology. Inngest is alone in its bucket in each entry, so it has no verdict. `no ratio` marks a pair of an open load in which an arm was saturated, and the verdict names that arm.
+
+Each verdict stands alone. The interval covers 93.75%, so about one verdict in 16 is wrong by chance if no real difference exists. `suite-verdicts.csv` states the number for the session, and so does the site. The real number is lower, because a verdict also needs the median effect.
+
+### Qualify a session
+
+```bash
+python3 "$bench/qualify.py" --suites /tmp/suites "$(git rev-parse HEAD)"
+```
+
+The gate prints each error and exits with code 1 if there is one. It accepts only a finished session at that clean commit with the `standard` profile, all workloads and engines of its suites, an odd number of at least `min_rounds` rounds and no failed block. It prints each resume and each replaced round. A profile can ask for more than the floors `FLOORS` and `SAMPLE_FLOORS` in `suite_schema.py`, and not for less: a commit that lowers `min_rounds` to 1 has no session that qualifies. The site build applies the same floors. The switches `--wal-compression`, `--wal-segment-mb` and `--warm-wal` need their defaults. It reads `profile.json` and `matrix.json` from the commit, checks each raw row again and rebuilds the reports, which must have the same bytes. Each `suites/<block>.r<round>.csv` must have the SHA-256 in `host.json` and hold exactly the rows of the `*.rows.csv` files in its block directory, for the cells in the `*.cells.json` files beside them. These cells must be those of the matrix and the profile. This finds accidents and simple edits, and not a person who changes all files together. The two Go drivers must have the settings of a plain `go build -trimpath`.
+
+The gate also checks the host at the start of each round, and its load before each block:
+
+| Check | Limit |
+| --- | --- |
+| CPU sets | All CPUs exist. The stores and the workers have two physical cores each and share no core. |
+| Pinning | Cgroup `cpuset` for each container. The fallback of rootless Podman does not qualify. |
+| Load | At most 0.5 busy CPUs in the 2 s before the round and in the 2 s before each block. The load average is recorded and not checked, because it still contains the round before. |
+| Disk | The median fsync time of the slowest round is at most 1.5 times that of the fastest round. |
+
+In a `standard` session `compare.py` waits up to 60 s longer before a block until the host is quiet. It prints a warning if a round cannot qualify. Then stop the session, remove the cause and resume from that round: a round that is not finished can run again. The gate does not see a program that starts in the middle of a block. The disk is not measured before each block, because the sample writes to the disk that has to recover. A smoke session runs on any host.
+
+### Compare two builds
+
+`ab.py --cells emb-fork4,srv-fork8:1024 --store-data-dir /mnt/bench` runs the same cells for two published builds. `emb-`, `srv-`, `sub-` and `wlv-` name the embedded, server, subsystems and Wolverine bench. `suite-a` to `suite-d` select every Bifrost cell of a suite. Each cell of the profile runs in its own driver call with a new store, in the balanced order from above, and gets its own result with the paired verdict. Suite cells use `wal_compression=off`, as a session does. Baseline cells use `lz4`.
+
+### Suite session on a dedicated host
+
+Use a host that runs nothing else, with at least four physical cores, 32 GB of memory and 60 GB free on a local SSD or NVMe disk. One round of the risky cells ran on 2026-12-27 on a machine with 4 cores and 16 GB, and no cell failed for lack of cores or memory. The largest store container used 4.2 GB without page cache, with a limit of 8 GB, and the processes of the largest driver used 1.5 GB. The other 16 GB are a reserve, so that the page cache of a store never competes with the driver. The largest store on disk was the history of `run-search` with 7.6 GB. Each cell deletes its store, so the disk needs the size of one store and the results. The host needs Linux with cgroup `cpuset` support (the RabbitMQ arm has no other way to pin its broker), Docker or Podman, .NET 10, Go 1.26+, Node.js 20+, Python 3.11+ and Git. Do not use the figures of a shared machine or of the `smoke` profile.
+
+1. **Prepare.** Check out the revision to measure and keep the tree clean until the last session is finished. `lscpu -e=CPU,SOCKET,CORE` shows the topology. Choose two CPU sets that share no core. Create an empty directory on the local disk for `--store-data-dir`, and one outside the checkout for the results. Results inside the checkout make the tree dirty, and then the session cannot qualify. Git ignores only `results/` and `bench-results/` at the root, where `azure-gate.sh collect` writes.
+
+   ```bash
+   bench=verification/benchmarks/postgres-dispatch
+   revision=$(git rev-parse HEAD)
+   host=(--engine docker --store-cpus 0,2 --worker-cpus 4,6 --store-data-dir /mnt/bench --block-cooldown-seconds 10)
+   sessions=$HOME/bifrost-sessions
+   ```
+
+2. **Probe.** Each session starts with `suite-probe` for each driver, and there is no option to run only the probe. A smoke round of all suites gives the probe and one short run of each arm.
+
+   ```bash
+   python3 "$bench/compare.py" /tmp/suite-smoke --suites suite-a,suite-b,suite-c,suite-d --profile smoke --repeats 1 "${host[@]}"
+   ```
+
+   Continue only if the exit code is 0. `suite_preflight.failures` in `host.json` names each arm without a proven barrier and each driver that applied another limit.
+
+3. **Run the cells that can fail at full size.** The smoke profile does not reach these sizes. Run one round of them with the `standard` profile before you spend hours on a session. The command also runs the smaller cells of the same workloads.
+
+   ```bash
+   python3 "$bench/compare.py" /tmp/suite-risk --suites suite-a,suite-b,suite-c --repeats 1 \
+     --workloads sleep-timers,noisy-neighbor,fork8,tx-admit-emit,payload-io-matrix,crash-takeover,run-search "${host[@]}"
+   ```
+
+   | Workload | What can fail | Longest cell of 2026-12-27, limit 930 s |
+   | --- | --- | --- |
+   | `noisy-neighbor` | The FIFO, relaxed and keyed-relaxed pools of embedded Bifrost claim one run in each transaction. A start waits for the same row of the pool, so start calls are late, `work_verified` is false and the block fails. The arms also need about two thirds of the time limit. The tenant-cap arm passes on a quiet host, but it failed once while other programs used the CPUs. | 626 s |
+   | `sleep-timers` at 10,000 | All runs must be parked inside `lead_s`, or the cell fails. | 230 s |
+   | `crash-takeover` | All worker processes and the checks share 300 connections of PostgreSQL. | 193 s |
+   | `run-search` at 1,000,000 | The search must give `min_samples` pages in the window. The history needs 7.6 GB of disk. | 156 s |
+   | `fork8` and `tx-admit-emit` at 1,024 | At least 90% of the depth must stay in flight. Slow start calls make `work_verified` false, and the block fails. | 96 s |
+   | `payload-io-matrix` with 32 KB | The connections of embedded Bifrost need more than 4 GB of memory in the store. Random payloads need up to 6 GB of disk. | 46 s |
+
+   With this matrix the block `noisy-neighbor.bifrost.workflow` fails, and Suite C cannot qualify before its cause is fixed. The log of the driver in `failed/` has a line with the rule that failed.
+
+   A failure here is a finding about the engine or the driver. Do not lower a value of the profile to pass. Fix the cause, or record an exclusion with its reason in `matrix.json`, and start again from a new commit.
+
+4. **Run the session.** Five rounds are the minimum, and the number must be odd. With the profile of 2026-12-27 the load windows alone take about 90 minutes for each round of the four suites. Warm-ups, drains, seeding, index builds, the cooldown and the start of each new store come on top, and a closed cell with a window of 12 s takes 40 to 70 seconds in total. Plan about 7 hours for five rounds of Suite A, 6 for B, 9 for C and 4 for D, and up to 20 minutes for the probes at the start of each session. These are estimates: one round of the risky cells, `memo-write` and `memo-replay`, and one arm of `vector-search` ran on a small shared machine, and the other cells got the time of a similar one. No complete session of this profile has run yet. You can run one suite for each session, because no verdict compares two suites.
+
+   Run it under `tmux` or `nohup`, because it takes hours. If the terminal or the SSH connection of a session in the foreground closes, `compare.py` stops, removes its processes, containers and stores, and you must resume. `nohup` makes it ignore the closed terminal.
+
+   ```bash
+   mkdir -p "$sessions"
+   nohup python3 "$bench/compare.py" "$sessions/suite-a" --suites suite-a --repeats 5 "${host[@]}" > "$sessions/suite-a.log" 2>&1 &
+   tail -f "$sessions/suite-a.log"     # Ctrl-C ends only the tail
+   ```
+
+   To stop the session, send SIGTERM to `compare.py`. After SIGKILL its driver and containers can continue. A resume removes the containers and directories.
+
+   Keep the output directory, also if a block fails. See [Resume a session](#resume-a-session).
+
+5. **Qualify.** Exit code 0 is necessary for all further steps.
+
+   ```bash
+   python3 "$bench/qualify.py" --suites "$sessions/suite-a" "$revision"
+   ```
+
+6. **Publish the site data.** Do this after the last session, because the script changes a tracked file. It runs the same qualification and refuses a session that fails it. It replaces the published results of the suites in the session and keeps the others.
+
+   ```bash
+   python3 scripts/benchmarks/suite-site-data.py "$sessions/suite-a" "$revision"
+   ```
+
+   Commit `benchmarks/src/data/suites.json` with a dated report in `docs/architecture/benchmarks/`. Take each statement about a difference from `suite-comparisons.csv`, name the revision and the host, and repeat the notes and exclusions of the workload. State the number of verdicts and how many would be wrong by chance.
+
+After a change of `profile.json` or `matrix.json`, run `python3 scripts/benchmarks/suite-site-data.py --plan`. The site then shows the new list of planned workloads. A test fails if the list is old.
+
+### Limits of the suites
+
+- **One host.** All processes and stores share one host and one loopback network. The two cells of Suite D are two processes and two databases on one PostgreSQL server. The entries do not show scaling over hosts.
+- **Worker CPU is not equal between topologies.** `worker_cpu_ms_per_unit` contains the CPU of the driver where the driver shares a process with the worker. These are the embedded Bifrost arms (`bifrost-wf-*`, `bifrost-c1-*`, `bifrost-c3-*`, `bifrost-d1-*`, `bifrost-d2-*`, `npgsql-*`, `bifrost-wolverine-*`, `bifrost-rabbitmq-*`), the `dbos-*` arms and the `bifrost-server-*` arms. The Restate, Inngest and multi-cell arms have worker processes without the driver. The Inngest driver accepts each connection of the server and hands it to a worker process, so this part of the work is not in the column. In `crash-takeover` and `memo-replay` every arm has separate worker processes, and the column then has no driver CPU.
+- **Placement of a server.** The server of `bifrost-server`, Restate and Inngest shares the store CPUs with its store, so these arms have fewer CPUs for the store and more for the handlers than an embedded engine. The topology buckets keep them apart. Compare the sum of both CPU columns before you explain a difference.
+- **Gates in the workers.** The limits of Restate and DBOS also count runs that wait. Their arms keep the vendor default, which is no cap for a queue of DBOS, and a gate of the harness in the worker holds the step bodies at `max_executing_handlers`. A DBOS run of `tx-admit-emit` takes its place at the gate before its transaction begins. Only the queue of `noisy-neighbor` has caps, because they are the workload. In `memo-write` and `memo-replay` the gate holds the workflow code that contains the turns, because this code is the handler. The engines that count only bodies use their own limit.
+- **Signatures.** `bifrost-server` signs each dispatch and callback, because its production mode requires it. Restate does not require it and does not do it. With a signing key the product also turns off its duplex and fused step sessions. `bifrost-server-wf-fork4-unsigned` runs in development mode and shows the cost of both. `noisy-neighbor` and `drained-cutover` have more than one tenant, so their server also uses mutual TLS. Both are diagnostic.
+- **End of a run.** No engine includes the commit that makes its own end timestamp durable, because each one takes the timestamp before that commit. The end of a DBOS run is the begin of its last transaction in whole milliseconds, so its latency can be about 1 ms too low. A difference of 1 ms between engines means nothing.
+- **Costs of stores.** WAL bytes are never ranked between stores. For Restate they cover the WAL of the log server only.
+- **Forks.** An arm of a Restate fork is a child invocation with one durable result. An arm of a DBOS fork is a child workflow that starts directly in the process of its parent. It needs no queue and no poll, so a second worker cannot share the arms of one run. The diagnostic arms `dbos-wf-fork4-queued` and `dbos-wf-fork4-paced-queued` show the form with a queue.
+- **Transports.** The Wolverine and RabbitMQ arms are diagnostic and have no verdict. The local queue of Wolverine polls each `client_poll_ms` and not at its default of 5 s. The product has no emitter for its producer outbox, so the RabbitMQ arm uses one of the benchmark.
+- **Tenant cap of the server.** The cap for each tenant of `bifrost-server` comes from an internal setting. The product has no public option for it.
+- **Takeover and replay are not ranked.** The engines detect a lost worker in different ways. The embedded arms start one process more than there are trials, each with the whole engine.
+- **Start in a transaction.** Each start of `bifrost-server` holds a lock on the row of its pool until the transaction of the caller commits, so these transactions run one at a time. An arm of `tx-admit-emit` for DBOS uses the queue of the engine with a 10 ms poll, because a start in a transaction of the caller has no other form. The queue has no cap.
+- **Two cells.** The dispatch path does not use the units of `escrow-transfer`, and an internal product call creates its pools. `drained-cutover` moves a drained bucket through an internal product call, so it is not a live migration. `cell-crash` contains the cold start of the new process.
+- **Connections.** Each driver opens all connections of a PostgreSQL pool in its own processes before the clock starts: the embedded Bifrost arms with Wolverine, RabbitMQ and the agent, DBOS, and `Bifrost.Server` with the clients of its orders. Npgsql uses its idle connections in turn, and the pool of DBOS uses the last one first. The arms of Bifrost thus use more different connections at a low load, and each one has its own prepared statements. These pools stay unfilled:
+  - The crash and replay arms of embedded Bifrost, because their processes run at the same time and share 300 connections. In `crash-takeover`, a DBOS process that starts after a kill does not fill its pool, and in `cell-crash` the new server does not, because the clock runs.
+  - `vector-search`, because its one client uses one connection at a time, which the warm-up opens.
+  - The pool inside the Inngest server. Its options set the sizes, and the server opens each connection on demand, first in the warm-up. The workers of Restate and Inngest have no PostgreSQL pool.
+- **Memory.** Each store container of the suites has a limit of 8 GB (`store_memory_gb`), and each one of the baseline modes has 4 GB. In the suites, Restate has 8 GB for its server, its store and the page cache together. PostgreSQL also has 8 GB, but for `bifrost-server` this covers only the store: the server is a process outside the container and has no limit. The driver writes the peak resident memory of each `Bifrost.Server` process and the peak memory of the Restate container to its log after the drain, and the evidence of a probe has the same values. The two values are not the same measure, because the one of the container includes page cache. The limit is not 4 GB, because the 192 connections of embedded Bifrost need up to 3.8 GB of private memory in PostgreSQL beside up to 1 GB of shared buffers: each connection keeps the plans of the database functions that it called. With 4 GB, Linux killed a PostgreSQL process in `payload-io-matrix` with payloads of 32 KB. The harness names such a kill in the text of the failed block.
+- **Garbage collector.** Each .NET process of the drivers uses the server garbage collector, and each project file says so. The web SDK gives this mode to an ASP.NET application by default, and the templates `bifrost-aspire` and `bifrost-aspire-server` use this SDK, as the Restate endpoint in .NET of the baseline modes does. It is thus the mode of a normal host for embedded Bifrost and for `Bifrost.Server`, and no .NET engine gets another one. The server process and the driver report the mode, and another one fails the cell. The baseline drivers `BifrostBench` and `CombinerBench` used the workstation mode before, so do not compare a new baseline session with an older one.
+- **Resources.** The two-cell arms need up to 292 of the 300 PostgreSQL connections, and `crash-takeover` runs one worker process more than it has trials. So a worker that is killed writes its handler entries through 16 connections, and the durability checks of a probe use at most 8 in each process. Each `vector-search` cell builds its index again, which can take minutes.
+- **Exclusions.** `matrix.json` gives the reason for each engine without an arm, and `suite-exclusions.csv` copies it into the session.
 
 ## Inngest
 
-Add `--inngest-modes inngest-live,inngest-workflow,inngest-latency` to a source run for the full randomized matrix. Each mode also works alone. The default is `none`. The harness needs Linux host networking, Node.js 20+ and npm. It installs the locked dependencies in `InngestBench/` with lifecycle scripts disabled. Prebuilt bundles omit this worker.
+Add `--inngest-modes inngest-live,inngest-workflow,inngest-latency` to a source run for the full randomized matrix. Each mode also works alone. The default is `none`. The harness needs Linux host networking, Node.js 20+ and npm. It copies `InngestBench/` to the output directory and installs the locked dependencies there with lifecycle scripts disabled. Prebuilt bundles omit this worker.
 
 Run just the Inngest smoke test from the repository root with
 
@@ -89,7 +300,7 @@ Each arm gets a fresh [self-hosted Inngest](https://www.inngest.com/docs/self-ho
 - `inngest-workflow` warms up with 64 runs. Each run increments a value in three sequential `step.run` calls. Like the live Bifrost workflow arms, the timer includes submission and terminal confirmation.
 - `inngest-latency` uses the shared 5 ms producer tick and three-second ramp. Each job is due at its original position in the offered stream, including when submission falls behind. The recorded times use SDK handler entry and the matching terminal history row in PostgreSQL. Each measured window defaults to 20 seconds at 100, 1,000 and 4,000 jobs per second. Keep saturated rows in the results. The worker waits for every durable finish.
 
-For the two drain modes, timing begins at the first SDK send after a checkpoint. The producer awaits each batch of up to 100 events. After all handlers return their results, the worker polls PostgreSQL at 5 ms intervals for the exact run IDs, successful status and expected output. Warm-up runs and earlier depths cannot satisfy that check. A failed block appears in `host.json`. Check it before interpreting `summary.csv`. CPU and database cost columns are blank because PostgreSQL alone accounts for only part of the work. These trials do not simulate crashes.
+For the two drain modes, timing begins at the first SDK send after a checkpoint. The producer awaits each batch of up to 100 events. After all handlers return their results, the worker polls PostgreSQL at 5 ms intervals for the exact run IDs, successful status and expected output. Warm-up runs and earlier depths cannot satisfy that check. A failed block appears in `host.json`. Check it before interpreting `summary.csv`. CPU and database cost columns are blank because PostgreSQL alone accounts for only part of the work. These baseline modes do not simulate crashes.
 
 ## Full seven-engine qualification
 
@@ -99,7 +310,7 @@ Run on a clean source checkout with four dedicated logical CPUs. Choose CPU sets
 bench=verification/benchmarks/postgres-dispatch
 revision=$(git rev-parse HEAD)
 python3 "$bench/compare.py" /tmp/dispatch-qualification \
-  --engine podman --store-cpus 4,5 --worker-cpus 6,7 --seed 587 --repeats 5 \
+  --engine podman --store-cpus 0,2 --worker-cpus 4,6 --seed 587 --repeats 5 \
   --depths 64,2048,20000 --bifrost-modes default,hosted,hosted128,cold,strict4,window32 \
   --bifrost-server-modes default,keyed,workflow \
   --inngest-modes inngest-live,inngest-workflow,inngest-latency
@@ -110,11 +321,11 @@ The final check requires every selected engine, workload, rate and round. It che
 
 ## Run
 
-Linux host with Docker or Podman, .NET 10, Go 1.26+, Python 3 and Git, and at least 4 CPUs:
+Linux host with Docker or Podman, .NET 10, Go 1.26+, Python 3.11+ and Git, and at least 4 CPUs. Choose CPU sets that share no physical core:
 
 ```bash
 python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispatch-results \
-  --engine docker --repeats 5 --store-cpus 0,1 --worker-cpus 2,3
+  --engine docker --repeats 5 --store-cpus 0,2 --worker-cpus 4,6
 ```
 
 A fast smoke pass at depth 64 without Warp:
@@ -126,11 +337,46 @@ python3 verification/benchmarks/postgres-dispatch/compare.py /tmp/postgres-dispa
 
 Skip an engine with `--bifrost-modes none`, `--external-modes none`, `--restate-modes none`, `--dbos-modes none` or `--skip-warp`, and the latency workload with `--latency-rates none`.
 
-A block that fails is logged under its round in `host.json` (`failed_blocks`) and the session continues. To rerun an interrupted session, pass the same output directory and arguments with `--resume-from-round N`: rounds before N are kept, and rounds N onward are rerun in the order the recorded seed gives them.
+A block that fails is logged under its round in `host.json` (`failed_blocks`), its files move to `failed/` and the session continues. The exit code is then 3. To continue an interrupted session, see [Resume a session](#resume-a-session).
 
-To publish a session, copy `summary.csv`, `unified.csv` and `host.json` to `docs/architecture/benchmarks/` and refresh the benchmarks site with `scripts/benchmarks/postgres-dispatch-site-data.py <session dir>`.
+To publish a baseline session, copy `summary.csv`, `unified.csv` and `host.json` to `docs/architecture/benchmarks/` and refresh the benchmarks site with `scripts/benchmarks/postgres-dispatch-site-data.py <session dir>`.
 
 Results and analysis: [docs/architecture/benchmarks/postgres-dispatch-comparison.md](../../../docs/architecture/benchmarks/postgres-dispatch-comparison.md).
+
+## Run on an Azure VM
+
+[`scripts/bench/azure-gate.sh`](../../../scripts/bench/azure-gate.sh) creates one VM, ships the current clean commit and runs `compare.py` there. `prepare` puts Docker and the stores on the local NVMe disk. `compare` starts the run on the VM with `nohup` in its own session, so it needs no `tmux` and survives a lost connection. `wait` returns its exit code, and you can repeat it if your own terminal closed.
+
+```bash
+scripts/bench/azure-gate.sh create Standard_FX8mds_v2
+scripts/bench/azure-gate.sh prepare
+scripts/bench/azure-gate.sh source
+scripts/bench/azure-gate.sh run lscpu -e=CPU,SOCKET,CORE     # choose CPU sets that share no core
+cpus=(--store-cpus 0,2 --worker-cpus 4,6 --block-cooldown-seconds 10)
+scripts/bench/azure-gate.sh compare smoke --suites suite-a,suite-b,suite-c,suite-d --profile smoke --repeats 1 "${cpus[@]}"
+scripts/bench/azure-gate.sh wait smoke
+scripts/bench/azure-gate.sh compare risk --suites suite-a,suite-b,suite-c --repeats 1 \
+  --workloads sleep-timers,noisy-neighbor,fork8,tx-admit-emit,run-search "${cpus[@]}"
+scripts/bench/azure-gate.sh wait risk
+scripts/bench/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}"
+scripts/bench/azure-gate.sh wait suite-a
+scripts/bench/azure-gate.sh collect suite-a ~/bifrost-sessions  # repeat the last three commands for suite-b, suite-c and suite-d
+scripts/bench/azure-gate.sh delete
+```
+
+These are steps 1 to 4 of [Suite session on a dedicated host](#suite-session-on-a-dedicated-host). `compare` sets `--engine docker` and `--store-data-dir`. Run steps 5 and 6 on your workstation with `~/bifrost-sessions/suite-a`. Without a directory, `collect` writes to `./bench-results`. Use `--suites baseline` for the baseline.
+
+The VM shuts down each day at the time that is `AZ_GATE_HOURS` (1 to 23, default 12) after `create` or `start`. `compare` prints the time that is left and refuses to start after the shutdown. Compare it with these estimates for five rounds: Suite A 4 hours, B 3, C 5, D 3 to 5. With 12 hours, run two suites and leave a reserve.
+
+A shutdown stops the session and empties the local disk with the stores and images. The results are on the OS disk, and `delete` removes them, so collect each session first. `collect` leaves out `drivers/`. To continue a session after a shutdown:
+
+```bash
+scripts/bench/azure-gate.sh start          # a new address and a new shutdown time
+scripts/bench/azure-gate.sh prepare        # the local disk is empty again
+scripts/bench/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}" --resume-from-round 3
+```
+
+The resume pulls the images by the digests in `host.json`, so a tag that moved in the meantime changes nothing. A second `prepare` upgrades no installed package, and the first one turns off the automatic updates of Ubuntu, because a resume needs the same .NET runtime, kernel and Docker.
 
 ## Reproduce the Azure qualification
 
@@ -156,7 +402,7 @@ Select keyed mode explicitly on the combined stack. The default selection of `de
 
 ### Investigate storage without changing a customer database
 
-On an isolated Azure VM, `--store-data-dir /mnt/bench` places calibration and every PostgreSQL cluster in separate temporary subdirectories on the chosen disk. Create the parent directory first. Omit the option for container volumes. The dispatch control uses `--wal-compression off`. The kernel comparison uses `lz4`. Keep the same compression and disk across both arms. The harness records the settings and rejects a changed setting on resume.
+On an isolated Azure VM, `--store-data-dir /mnt/bench` places calibration and every store in separate temporary subdirectories on the chosen disk. Create the parent directory first. Omit the option for container volumes. The dispatch control uses `--wal-compression off`. The kernel comparison uses `lz4`. Keep the same compression and disk across both arms. The harness records the settings and rejects a changed setting on resume.
 
 On the disposable VM, use `wal_probe.py` for the diagnostic timeline. The probe samples PostgreSQL WAL and checkpoint counters, logs the segment at each sample and records the producer clock alongside the job file. For runs longer than two minutes it also samples segment inodes. A continuous run needs enough space for all intents, indexes and the final per-job export.
 
@@ -171,4 +417,4 @@ The reserve check starts at the current WAL insert position and requires full-si
 
 For short screens use 20 seconds, omit `--burst`, and compare `--rates 4000` with `--rates 1000,4000`. Omit the reserve flags for fresh WAL. Use `--segments 24 --min-mb 512` to reproduce `--warm-wal`. Use `--segment-mb 256` only for a fresh diagnostic cluster. The burst is three seconds at twice the offered rate, followed by drain. Its timestamps and interval summaries are separate from the 90-minute window. A completion timestamp comes from the durable outcome after the run has committed. It can precede the time a client learns of commit.
 
-Run the file-only report tests with `python3 -m unittest discover -s verification/benchmarks/postgres-dispatch`. Refresh site data only from a complete candidate session using `python3 scripts/benchmarks/postgres-dispatch-site-data.py results/candidate`.
+Run the harness tests with `scripts/ci/dispatch-benchmarks.sh python`, and the tests of the drivers too without the last word. Refresh the baseline data of the site only from a complete session, with `python3 scripts/benchmarks/postgres-dispatch-site-data.py results/candidate`.

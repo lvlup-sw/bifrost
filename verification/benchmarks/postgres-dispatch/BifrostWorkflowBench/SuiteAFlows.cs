@@ -10,289 +10,169 @@ using Bifrost.Services.Routes;
 
 namespace BifrostWorkflowBench;
 
-internal sealed record ForkState(int Run, DateTimeOffset Deadline, int Value);
+internal sealed record LoopState(int Run, DateTimeOffset Deadline, int Value, int Iteration);
 
-internal sealed record BranchLoopState(int Run, DateTimeOffset Deadline, int Iter, int Value, bool Escalated);
-
-internal sealed record ChildState(int Run, DateTimeOffset Deadline, int Value);
-
-internal sealed record SagaState(int Run, DateTimeOffset Deadline, int Value, bool Reserved, bool Compensated);
-
-[Bifrost.Services.Service(Service)]
+[Bifrost.Services.Service("bench-suite-a")]
 [IncludesWorkflow<Fork4Flow>]
 [IncludesWorkflow<Fork8Flow>]
 [IncludesWorkflow<BranchLoopFlow>]
-[IncludesWorkflow<EscalationChildFlow>]
+[IncludesWorkflow<EscalationFlow>]
 [IncludesWorkflow<SagaFlow>]
 internal static partial class SuiteAService
 {
-    internal const string Service = "bench-suite-a";
-    internal const string PoolKey = "suite-a";
-    internal const string NumberSchema = "bench.suitea.number.v1";
+    public static Pool Work { get; } = new(SuiteHost.PoolKey);
 
-    public static Pool SuiteAPool { get; } = new(PoolKey);
+    public static Job<StepInput, int> Prepare { get; } = new("prepare", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.prepare", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> ArmWork { get; } = new("arm-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.arm",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Arm { get; } = new("arm", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.arm", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> FinalizeWork { get; } = new("finalize-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.finalize",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Finalize { get; } = new("finalize", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.finalize", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> LoopWork { get; } = new("loop-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.loop",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Validate { get; } = new("validate", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.validate", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> ChildWork { get; } = new("child-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.child",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Process { get; } = new("process", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.process", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> ReserveWork { get; } = new("reserve-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.reserve",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Review { get; } = new("review", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.review", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> ChargeWork { get; } = new("charge-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.charge",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Audit { get; } = new("audit", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.audit", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> FulfillWork { get; } = new("fulfill-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.fulfill",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Approve { get; } = new("approve", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.approve", Recovery = JobRecovery.Idempotent };
 
-    public static Job<int, int> ReleaseWork { get; } = new("release-work", 1)
-    {
-        InputSchema = NumberSchema,
-        ResultSchema = NumberSchema,
-        Pool = SuiteAPool,
-        HandlerKey = "bench.suitea.release",
-        Recovery = JobRecovery.Idempotent,
-    };
+    public static Job<StepInput, int> Reserve { get; } = new("reserve", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.reserve", Recovery = JobRecovery.Idempotent };
 
-    internal static int ExpectedForkChecksum(int runIndex, int arms)
-    {
-        int sum = 0;
-        int seed = runIndex + 1;
-        for (int a = 0; a < arms; a++)
-        {
-            sum += (seed * arms) + a + 1;
-        }
+    public static Job<StepInput, int> Charge { get; } = new("charge", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.charge", Recovery = JobRecovery.Idempotent };
 
-        return (sum * 10) + arms;
-    }
+    public static Job<StepInput, int> Fulfill { get; } = new("fulfill", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.fulfill", Recovery = JobRecovery.Idempotent };
 
-    internal static int ExpectedBranchLoopChecksum(int runIndex) =>
-        (runIndex % 10) < 7
-            ? 1000 + (runIndex * 10) + 2
-            : 2000 + (runIndex * 10) + 5;
+    public static Job<StepInput, int> Release { get; } = new("release", 1) { InputSchema = SuiteHost.InputSchema, ResultSchema = SuiteHost.NumberSchema, Pool = Work, HandlerKey = "bench.release", Recovery = JobRecovery.Idempotent };
 
-    [Binding("bench.suitea.merge-fork")]
-    internal static ForkState MergeForkArms(ForkState seed, ImmutableArray<JoinedWorkflowArm<ForkState>> arms)
-    {
-        int sum = 0;
-        foreach (var arm in arms)
-        {
-            sum += arm.State.Value;
-        }
+    [Binding("bench.join")]
+    internal static RunState Join(RunState seed, ImmutableArray<JoinedWorkflowArm<RunState>> arms) => seed with { Value = arms.Sum(static arm => arm.State.Value) };
 
-        return seed with { Value = sum };
-    }
+    [Binding("bench.release-input")]
+    internal static StepInput ReleaseInput(RunState state, CompensationContext _) => new(state.Run, state.Value);
 
-    [Binding("bench.suitea.release-req")]
-    internal static int ReleaseRequest(SagaState state, CompensationContext _) => state.Run;
+    [Binding("bench.release-result")]
+    internal static RunState ReleaseResult(RunState state, int result) => state with { Value = result };
 
-    [Binding("bench.suitea.release-apply")]
-    internal static SagaState ReleaseApply(SagaState state, int result) => state with { Value = result, Compensated = true };
-
-    [Binding("bench.suitea.release-deadline")]
-    internal static DateTimeOffset ReleaseDeadline(SagaState state, CompensationContext _) => state.Deadline;
+    [Binding("bench.release-deadline")]
+    internal static DateTimeOffset ReleaseDeadline(RunState state, CompensationContext _) => state.Deadline;
 }
 
-[Workflow("fork4", 1, "bench.suitea.fork.v1")]
-internal sealed class Fork4Flow : Workflow<ForkState>
+[Workflow("fork4", 1, "bench.run.v1")]
+internal sealed class Fork4Flow : Workflow<RunState>
 {
-    public override WorkflowPlan<ForkState> Flow =>
+    public override WorkflowPlan<RunState> Flow =>
     [
-        Step("prepare", static s => s with { Value = s.Run + 1 }),
+        Dispatch("prepare", SuiteAService.Prepare, static s => new StepInput(s.Run, 0, 4), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Parallel(
             "fork",
             "join",
             [
-                Arm("arm0", [Dispatch("arm-0", SuiteAService.ArmWork, static s => (s.Value * 4) + 0, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm1", [Dispatch("arm-1", SuiteAService.ArmWork, static s => (s.Value * 4) + 1, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm2", [Dispatch("arm-2", SuiteAService.ArmWork, static s => (s.Value * 4) + 2, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm3", [Dispatch("arm-3", SuiteAService.ArmWork, static s => (s.Value * 4) + 3, static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-0", [Dispatch("arm-0", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 0), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-1", [Dispatch("arm-1", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 1), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-2", [Dispatch("arm-2", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 2), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-3", [Dispatch("arm-3", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 3), static s => s.Deadline, static (s, r) => s with { Value = r })]),
             ],
-            SuiteAService.MergeForkArms),
-        Dispatch("finalize", SuiteAService.FinalizeWork, static s => s.Value, static s => s.Deadline, static (s, r) => s with { Value = r }),
+            SuiteAService.Join),
+        Dispatch("finalize", SuiteAService.Finalize, static s => new StepInput(s.Run, s.Value, 4), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Finish("done"),
     ];
 }
 
-[Workflow("fork8", 1, "bench.suitea.fork.v1")]
-internal sealed class Fork8Flow : Workflow<ForkState>
+[Workflow("fork8", 1, "bench.run.v1")]
+internal sealed class Fork8Flow : Workflow<RunState>
 {
-    public override WorkflowPlan<ForkState> Flow =>
+    public override WorkflowPlan<RunState> Flow =>
     [
-        Step("prepare", static s => s with { Value = s.Run + 1 }),
+        Dispatch("prepare", SuiteAService.Prepare, static s => new StepInput(s.Run, 0, 8), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Parallel(
             "fork",
             "join",
             [
-                Arm("arm0", [Dispatch("arm-0", SuiteAService.ArmWork, static s => (s.Value * 8) + 0, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm1", [Dispatch("arm-1", SuiteAService.ArmWork, static s => (s.Value * 8) + 1, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm2", [Dispatch("arm-2", SuiteAService.ArmWork, static s => (s.Value * 8) + 2, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm3", [Dispatch("arm-3", SuiteAService.ArmWork, static s => (s.Value * 8) + 3, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm4", [Dispatch("arm-4", SuiteAService.ArmWork, static s => (s.Value * 8) + 4, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm5", [Dispatch("arm-5", SuiteAService.ArmWork, static s => (s.Value * 8) + 5, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm6", [Dispatch("arm-6", SuiteAService.ArmWork, static s => (s.Value * 8) + 6, static s => s.Deadline, static (s, r) => s with { Value = r })]),
-                Arm("arm7", [Dispatch("arm-7", SuiteAService.ArmWork, static s => (s.Value * 8) + 7, static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-0", [Dispatch("arm-0", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 0), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-1", [Dispatch("arm-1", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 1), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-2", [Dispatch("arm-2", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 2), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-3", [Dispatch("arm-3", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 3), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-4", [Dispatch("arm-4", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 4), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-5", [Dispatch("arm-5", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 5), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-6", [Dispatch("arm-6", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 6), static s => s.Deadline, static (s, r) => s with { Value = r })]),
+                Arm("arm-7", [Dispatch("arm-7", SuiteAService.Arm, static s => new StepInput(s.Run, s.Value, 7), static s => s.Deadline, static (s, r) => s with { Value = r })]),
             ],
-            SuiteAService.MergeForkArms),
-        Dispatch("finalize", SuiteAService.FinalizeWork, static s => s.Value, static s => s.Deadline, static (s, r) => s with { Value = r }),
+            SuiteAService.Join),
+        Dispatch("finalize", SuiteAService.Finalize, static s => new StepInput(s.Run, s.Value, 8), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Finish("done"),
     ];
 }
 
-[Workflow("escalation-child", 1, "bench.suitea.child.v1")]
-internal sealed class EscalationChildFlow : Workflow<ChildState>
+[Workflow("escalation", 1, "bench.run.v1")]
+internal sealed class EscalationFlow : Workflow<RunState>
 {
-    public override WorkflowPlan<ChildState> Flow =>
+    public override WorkflowPlan<RunState> Flow =>
     [
-        Dispatch("child-audit", SuiteAService.ChildWork, static s => s.Value, static s => s.Deadline, static (s, r) => s with { Value = r }),
-        Dispatch("child-approve", SuiteAService.ChildWork, static s => s.Value, static s => s.Deadline, static (s, r) => s with { Value = r }),
-        Finish("child-done"),
+        Dispatch("audit", SuiteAService.Audit, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Dispatch("approve", SuiteAService.Approve, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Finish("done"),
     ];
 }
 
-[Workflow("branch-loop", 1, "bench.suitea.branchloop.v1")]
-internal sealed class BranchLoopFlow : Workflow<BranchLoopState>
+[Workflow("branch-loop", 1, "bench.loop.v1")]
+internal sealed class BranchLoopFlow : Workflow<LoopState>
 {
-    public override WorkflowPlan<BranchLoopState> Flow =>
+    public override WorkflowPlan<LoopState> Flow =>
     [
-        Step("validate", static s => (s.Run % 10) < 7
-            ? s with { Escalated = false, Value = 1000 + (s.Run * 10) }
-            : s with { Escalated = true, Value = 2000 + (s.Run * 10) }),
+        Dispatch("validate", SuiteAService.Validate, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Switch(
             "route",
             [
                 When(
                     "standard",
-                    static s => !s.Escalated,
+                    static s => s.Run % 10 < 7,
                     [
                         RepeatWhile(
-                            "std-loop",
+                            "process-loop",
                             2,
-                            static s => s.Iter < 2,
-                            [
-                                Dispatch(
-                                    "std-step",
-                                    SuiteAService.LoopWork,
-                                    static s => s.Value,
-                                    static s => s.Deadline,
-                                    static (s, r) => s with { Iter = s.Iter + 1, Value = r }),
-                            ]),
+                            static s => s.Iteration < 2,
+                            [Dispatch("process", SuiteAService.Process, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r, Iteration = s.Iteration + 1 })]),
                     ]),
             ],
             otherwise:
             [
                 RepeatWhile(
-                    "esc-loop",
+                    "review-loop",
                     3,
-                    static s => s.Iter < 3,
-                    [
-                        Dispatch(
-                            "esc-step",
-                            SuiteAService.LoopWork,
-                            static s => s.Value,
-                            static s => s.Deadline,
-                            static (s, r) => s with { Iter = s.Iter + 1, Value = r }),
-                    ]),
-                Call<ChildState, EscalationChildFlow>(
-                    "escalate-child",
-                    static s => new ChildState(s.Run, s.Deadline, s.Value),
-                    static (s, child) => s with { Value = child.Value }),
+                    static s => s.Iteration < 3,
+                    [Dispatch("review", SuiteAService.Review, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r, Iteration = s.Iteration + 1 })]),
+                Call<RunState, EscalationFlow>("escalate", static s => new RunState(s.Run, s.Deadline, s.Value), static (s, child) => s with { Value = child.Value }),
             ]),
         Finish("done"),
     ];
 }
 
-[Workflow("saga", 1, "bench.suitea.saga.v1")]
-internal sealed class SagaFlow : Workflow<SagaState>
+[Workflow("saga", 1, "bench.run.v1")]
+internal sealed class SagaFlow : Workflow<RunState>
 {
-    public override WorkflowPlan<SagaState> Flow =>
+    public override WorkflowPlan<RunState> Flow =>
     [
         Dispatch(
             "reserve",
-            SuiteAService.ReserveWork,
-            static s => s.Run,
-            static s => s.Deadline,
-            static (s, r) => s with { Value = r, Reserved = true },
-            policy: new VisitPolicy<SagaState>(Compensation: CompensateJob(
-                "release-reserve",
-                SuiteAService.ReleaseWork,
-                SuiteAService.ReleaseRequest,
-                onSuccess: SuiteAService.ReleaseApply,
-                admissionDeadline: SuiteAService.ReleaseDeadline))),
-        Dispatch(
-            "charge",
-            SuiteAService.ChargeWork,
-            static s => s.Run,
+            SuiteAService.Reserve,
+            static s => new StepInput(s.Run, s.Value),
             static s => s.Deadline,
             static (s, r) => s with { Value = r },
-            policy: new(Retry: new RetryPolicy(3, TimeSpan.Zero))),
-        Dispatch(
-            "fulfill",
-            SuiteAService.FulfillWork,
-            static s => s.Run,
-            static s => s.Deadline,
-            static (s, r) => s with { Value = r }),
+            policy: new VisitPolicy<RunState>(Compensation: CompensateJob("release", SuiteAService.Release, SuiteAService.ReleaseInput, onSuccess: SuiteAService.ReleaseResult, admissionDeadline: SuiteAService.ReleaseDeadline))),
+        Dispatch("charge", SuiteAService.Charge, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
+        Dispatch("fulfill", SuiteAService.Fulfill, static s => new StepInput(s.Run, s.Value), static s => s.Deadline, static (s, r) => s with { Value = r }),
         Finish("done"),
     ];
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(ForkState))]
-[JsonSerializable(typeof(JoinedWorkflowArm<ForkState>))]
-[JsonSerializable(typeof(ImmutableArray<JoinedWorkflowArm<ForkState>>))]
-[JsonSerializable(typeof(BranchLoopState))]
-[JsonSerializable(typeof(ChildState))]
-[JsonSerializable(typeof(SagaState))]
+[JsonSerializable(typeof(StepInput))]
+[JsonSerializable(typeof(RunState))]
+[JsonSerializable(typeof(JoinedWorkflowArm<RunState>))]
+[JsonSerializable(typeof(ImmutableArray<JoinedWorkflowArm<RunState>>))]
+[JsonSerializable(typeof(LoopState))]
 [JsonSerializable(typeof(CompensationContext))]
 [JsonSerializable(typeof(DateTimeOffset))]
 [JsonSerializable(typeof(int))]
