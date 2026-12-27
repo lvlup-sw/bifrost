@@ -298,6 +298,11 @@ internal abstract partial class WorkflowKernel
     /// </returns>
     /// <remarks>
     /// <para>
+    /// An item that settles its run on a parent has a call of its own, after the parts of the other items. The settlement
+    /// locks the queue row of the parent. A step that ends a sibling locks that row before the pool, but a part locks the pool
+    /// first, and the rows of several parents have no common order in a part. One of the two commits would end as a deadlock.
+    /// </para>
+    /// <para>
     /// This method does not throw for a call that failed or was cancelled, because the caller must finish the items that
     /// are committed: each one can hold a granted lease. The caller tests the token after that work.
     /// </para>
@@ -317,6 +322,7 @@ internal abstract partial class WorkflowKernel
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
         var results = new WaitInputResult?[inputs.Count];
+        int[] order = [.. Enumerable.Range(0, inputs.Count).OrderBy(index => inputs[index].SettlesOnParent)];
         var part = new List<WaitInput>(Math.Min(inputs.Count, WaitInputBatchLimit));
         for (int start = 0; start < inputs.Count && !cancellationToken.IsCancellationRequested; start += part.Count)
         {
@@ -324,13 +330,14 @@ internal abstract partial class WorkflowKernel
             long bytes = 0;
             for (int next = start; next < inputs.Count && part.Count < WaitInputBatchLimit; next++)
             {
-                bytes += inputs[next].ByteCount;
-                if (part.Count > 0 && bytes > options.ByteLimit)
+                WaitInput input = inputs[order[next]];
+                bytes += input.ByteCount;
+                if (part.Count > 0 && (bytes > options.ByteLimit || input.SettlesOnParent))
                 {
                     break;
                 }
 
-                part.Add(inputs[next]);
+                part.Add(input);
             }
 
             var answers = new WaitInputResult?[part.Count];
@@ -339,7 +346,10 @@ internal abstract partial class WorkflowKernel
                 await SendOneByOneAsync(part, answers);
             }
 
-            answers.CopyTo(results, start);
+            for (int index = 0; index < answers.Length; index++)
+            {
+                results[order[start + index]] = answers[index];
+            }
         }
 
         return results;
@@ -2130,6 +2140,9 @@ internal abstract partial class WorkflowKernel
 
         /// <summary>Gets the decision of the host, or null for an input with no proposal.</summary>
         internal WaitProposal? Proposal { get; }
+
+        /// <summary>Gets a value indicating whether the proposal ends the run and settles it on its parent.</summary>
+        internal bool SettlesOnParent => this.Proposal?.SideRecords.Any(static record => record.IsSettlement) ?? false;
 
         /// <summary>Gets a value indicating whether the function stores the signal with its wake and decides nothing.</summary>
         internal bool Store { get; }
