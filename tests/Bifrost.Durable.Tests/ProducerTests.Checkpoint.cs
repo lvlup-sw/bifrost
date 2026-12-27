@@ -39,7 +39,7 @@ public sealed partial class ProducerTests
             receiver.ApplyAsync(delivery, async tx =>
             {
                 await using var insert = new NpgsqlCommand("INSERT INTO applied VALUES ($1)", tx.Connection, tx);
-                insert.Parameters.AddWithValue(delivery.PartitionSequence!.Value);
+                insert.Parameters.AddWithValue(TestValue.Required(delivery.PartitionSequence));
                 await insert.ExecuteNonQueryAsync(token);
                 if (!interrupt) return;
                 await using var kill = source.CreateCommand("SELECT pg_terminate_backend($1, 5000)");

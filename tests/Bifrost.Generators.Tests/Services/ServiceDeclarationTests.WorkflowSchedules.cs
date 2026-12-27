@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -32,7 +33,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(compiled.PortableJson).DoesNotContain("\"target\":\"Job\"");
         foreach (var schedule in schedules)
         {
-            if ((string)schedule!["key"]! != "nightly")
+            if ((string)TestValue.Required(schedule)["key"]! != "nightly")
             {
                 schedule.AsObject().Remove("target");
             }

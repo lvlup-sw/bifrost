@@ -26,7 +26,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = replacement.VerifyLaunchAuthorityAsync;
         var takeover = (await replacement.ClaimAsync(claim.Address, claim.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await replacement.AdvanceAsync(takeover)).LaunchId).IsEqualTo(started.LaunchId);
-        runner.Fail(started.LaunchId!.Value);
+        runner.Fail(TestValue.Required(started.LaunchId));
         await Assert.That((await replacement.AdvanceAsync(takeover)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
 
         var calls = runner.ReceivedReferences.ToArray();

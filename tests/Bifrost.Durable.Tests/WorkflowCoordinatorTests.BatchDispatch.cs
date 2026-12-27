@@ -55,7 +55,7 @@ public sealed partial class WorkflowCoordinatorTests
             "SELECT count(DISTINCT xmin::text) FROM bifrost_allocation.intent WHERE work_id = ANY($1)",
             claims.Select(claim => claim.WorkId).ToArray());
         await Assert.That(linkCommits).IsEqualTo(1L);
-        await Assert.That((await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!.Count)
+        await Assert.That(TestValue.Required(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default)).Count)
             .IsEqualTo(0);
 
         var first = claims[0];
@@ -84,7 +84,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
         await Assert.That(await fixture.FindReceiptAsync(waiting)).IsNull();
 
-        var refill = (await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default))!;
+        var refill = TestValue.Required(await fixture.Dispatcher.GrantBatchAndClaimAsync(fixture.PhysicalPool, [DispatcherRole()], BatchLease, 8, default));
         await Assert.That(refill.Select(claim => claim.Address)).Contains(waiting.Address);
     }
 

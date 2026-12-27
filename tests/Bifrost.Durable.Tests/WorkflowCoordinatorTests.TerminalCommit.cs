@@ -49,14 +49,14 @@ public sealed partial class WorkflowCoordinatorTests
         await relay;
         await Assert.That(failure!.InvocationId).IsEqualTo(cursor);
 
-        await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(2L);
+        await Assert.That(TestValue.Required(await fixture.ReadRunAsync(run)).Revision).IsEqualTo(2L);
         await Assert.That(((await ReadApprovalAsync(fixture, cursor)) ?? throw new InvalidOperationException("Expected non-null value.")).DecisionId).IsEqualTo(decision.Id);
         var recovered = await TerminalEmissionProbe.RecoverPatchAsync(services.GetRequiredService<WorkflowTransactions>(), open.Run, cursor,
             decision.Id, timeout.Token);
         await Assert.That(recovered.Candidate).IsEqualTo(Digest("patch"));
         var retry = await fixture.Coordinator.DecideApprovalAsync(open.Run, cursor, decision);
         await Assert.That((retry.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).DecisionId).IsEqualTo(decision.Id);
-        var saved = (await fixture.ReadRunAsync(run))!;
+        var saved = TestValue.Required(await fixture.ReadRunAsync(run));
         await Assert.That(saved.Revision).IsEqualTo(2L);
         var receipt = (await SqlDeliveryAndEmissionStore.ListEmissionsAsync(fixture.Documents)).Single();
         await Assert.That(receipt.Id).IsEqualTo(TerminalEmissionProbe.EmissionId(saved, TerminalEmissionProbe.PatchEnd));

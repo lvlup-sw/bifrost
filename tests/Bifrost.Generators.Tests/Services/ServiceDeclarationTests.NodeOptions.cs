@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -29,7 +30,9 @@ public sealed partial class ServiceDeclarationTests
 
         nodes["load-metadata"]["edges"]![0]!["label"] = "window-arm";
         (nodes["write"]["edges"]!.AsArray().Single(e => (e ?? throw new InvalidOperationException("Expected non-null value."))["kind"]!.GetValue<string>() == "Success") ?? throw new InvalidOperationException("Expected non-null value."))["label"] = "file-ready";
-        var cancelled = nodes["preview"]["edges"]!.AsArray().Single(e => e!["kind"]!.GetValue<string>() == "Cancelled") ?? throw new InvalidOperationException("Expected non-null value.");
+        var cancelled = nodes["preview"]["edges"]!.AsArray()
+            .Select(edge => TestValue.Required(edge))
+            .Single(edge => edge["kind"]!.GetValue<string>() == "Cancelled");
         cancelled["target"] = "closed";
         cancelled["label"] = "abandoned";
 

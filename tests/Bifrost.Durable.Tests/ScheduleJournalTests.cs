@@ -137,7 +137,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await journal.ReconcileAsync(initial.Wake ?? throw new InvalidOperationException("Expected non-null value."), now)).IsEqualTo(1);
         var calendarId = ScheduleOccurrenceCalculator.OccurrenceId(scope, 1, now);
         await Assert.That(calendarId).IsNotEqualTo(id);
-        var receipt = (await replacement.ReadOccurrenceAsync(scope, id))!;
+        var receipt = TestValue.Required(await replacement.ReadOccurrenceAsync(scope, id));
         await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
         await Assert.That(receipt.Occurrence.NominalAt).IsEqualTo(((await replacement.ReadOccurrenceAsync(scope, calendarId)) ?? throw new InvalidOperationException("Expected non-null value.")).Occurrence.NominalAt);
 
@@ -221,7 +221,7 @@ public sealed partial class ScheduleJournalTests
         var resumed = await journal.ChangeLifecycleAsync(scope, new(1, paused.Revision), ScheduleControl.Resume);
         await Assert.That(resumed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
         var activeWake = (await journal.ReadDueAsync(scope.Service, now, 10)).Single(wake => wake.Scope == scope);
-        await Assert.That(activeWake).IsEqualTo((resumed.State ?? throw new InvalidOperationException("Expected non-null value.")).Wake!);
+        await Assert.That(activeWake).IsEqualTo(TestValue.Required((resumed.State ?? throw new InvalidOperationException("Expected non-null value.")).Wake));
         await Assert.That(await journal.ReconcileAsync(staleWake, now)).IsEqualTo(0);
         await Assert.That((await replica.TriggerAsync(scope, new(1, resumed.State!.Revision), "paused", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Conflict);
@@ -231,7 +231,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await journal.ReadScheduleAsync(scope)).IsNull();
         await Assert.That((await journal.ReadSchedulesAsync(scope.Service, scope.Tenant)).Single().Schedule.Scope).IsEqualTo(other.Scope);
         await Assert.That(await journal.ReconcileAsync(activeWake, now)).IsEqualTo(0);
-        await Assert.That((await journal.TriggerAsync(scope, new(1, removed.State!.Revision), "new", now)).Outcome)
+        await Assert.That((await journal.TriggerAsync(scope, new(1, TestValue.Required(removed.State).Revision), "new", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Missing);
         await Assert.That((await journal.TriggerAsync(scope, new(1, paused.Revision), "paused", now)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Duplicate);
@@ -415,7 +415,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await journal.ReconcileAsync(wake, now)).IsEqualTo(0);
         var next = (await other.ReadDueAsync(spec.Scope.Service, now, 1)).Single();
         await Assert.That(await other.ReconcileAsync(next, now)).IsEqualTo(1);
-        var nextClaim = (await other.ClaimAsync(spec.Scope.Service, now, Lease))!;
+        var nextClaim = TestValue.Required(await other.ClaimAsync(spec.Scope.Service, now, Lease));
         await Assert.That(nextClaim.Occurrence.NominalAt).IsEqualTo(old.Occurrence.NominalAt);
         await Assert.That(nextClaim.Occurrence.Id).IsNotEqualTo(old.Occurrence.Id);
     }
@@ -703,7 +703,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await replacement.ClaimAsync(seed.Scope.Service, now, Lease)).IsNull();
 
         await Assert.That(await runner.WakeDueAsync(seed.Scope.Service, 1)).IsEqualTo(1);
-        var secondClaim = (await replacement.ClaimAsync(seed.Scope.Service, now, Lease))!;
+        var secondClaim = TestValue.Required(await replacement.ClaimAsync(seed.Scope.Service, now, Lease));
         await Assert.That(secondClaim.Occurrence.Scope).IsEqualTo(cleared[1].Scope);
         await Assert.That(await runner.WakeDueAsync(seed.Scope.Service, 1)).IsEqualTo(0);
         var untouched = await replacement.ReadDueAsync(seed.Scope.Service, now, 100);

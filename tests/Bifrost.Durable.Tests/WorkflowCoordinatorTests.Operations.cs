@@ -177,7 +177,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(send.Sent >= item.GrantedAt && send.Sent <= item.ReleasedAt).IsTrue();
         }
 
-        var starts = grants.Where(item => item.Resource == "provider").Select(item => item.GrantedAt!.Value).ToArray();
+        var starts = grants.Where(item => item.Resource == "provider").Select(item => TestValue.Required(item.GrantedAt)).ToArray();
         await Assert.That(starts.Length).IsEqualTo(6);
         for (int i = 1; i < starts.Length; i++)
         {

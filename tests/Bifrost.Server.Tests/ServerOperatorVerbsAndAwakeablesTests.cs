@@ -227,7 +227,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
             JsonContent(new ServerMemoWriteRequest
             {
                 Tenant = "tenant-op",
-                EffectScope = capturedEffectScope!,
+                EffectScope = TestValue.Required(capturedEffectScope),
                 LeaseToken = supersededLeaseToken,
                 StepKey = "late-step",
                 Value = new { late = true },

@@ -96,7 +96,7 @@ public sealed partial class WorkflowCoordinatorTests
             await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await fixture.WaitForAsync("noncooperative execution to enter review",
                 async () => await fixture.FindOutcomeAsync(run.Tenant, work, 1) is null ? null : work, ct);
-            var receipt = (await fixture.FindOutcomeAsync(run.Tenant, work, 1))!;
+            var receipt = TestValue.Required(await fixture.FindOutcomeAsync(run.Tenant, work, 1));
             await Assert.That(receipt.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
             await Assert.That(finished.Task.IsCompleted).IsFalse();
         }
@@ -106,7 +106,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await finished.Task.WaitAsync(ct);
-        await Assert.That((await fixture.FindOutcomeAsync(run.Tenant, work, 1))!.Outcome.Kind)
+        await Assert.That(TestValue.Required(await fixture.FindOutcomeAsync(run.Tenant, work, 1)).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
         await Assert.That(Volatile.Read(ref calls)).IsEqualTo(1);
     }

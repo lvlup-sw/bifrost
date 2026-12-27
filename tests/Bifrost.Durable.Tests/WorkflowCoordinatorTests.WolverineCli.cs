@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
                     throw new InvalidOperationException($"The restarted producer exited before settling. {await stdout} {await stderr}");
                 }
 
-                var work = (await fixture.FindReceiptAsync(visit))!;
+                var work = TestValue.Required(await fixture.FindReceiptAsync(visit));
                 await Assert.That(await pending).IsEqualTo(work.WorkId.ToString("N"));
                 if (committed is { } original)
                 {

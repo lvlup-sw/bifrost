@@ -76,7 +76,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(history.Occurrences.Count(item => item.Reason == "OverlapSkipped")).IsEqualTo(20);
             now = now.AddSeconds(30);
             await peer.ReconcileDueAsync(fixture.ServiceKey, now, 1);
-            await Assert.That((await peer.ClaimAsync(fixture.ServiceKey, now, Lease))!.Occurrence.NominalAt).IsEqualTo(now);
+            await Assert.That(TestValue.Required(await peer.ClaimAsync(fixture.ServiceKey, now, Lease)).Occurrence.NominalAt).IsEqualTo(now);
         }
         finally
         {

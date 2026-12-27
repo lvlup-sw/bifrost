@@ -163,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(slot.Replacement).IsNull();
         await Assert.That(await fixture.FindReceiptAsync(second)).IsNull();
         await Assert.That((await Complete()).Status).IsEqualTo(OutcomeStatus.Applied);
-        await Assert.That(slot.Replacement!.Address).IsEqualTo(second.Address);
+        await Assert.That(TestValue.Required(slot.Replacement).Address).IsEqualTo(second.Address);
         await Assert.That(await fixture.ClaimAsync(second.Run.Tenant, slot.Replacement.WorkId)).IsNull();
         await Assert.That(await fixture.FindReceiptAsync(second)).IsNotNull();
         await Assert.That((await Complete()).Status).IsEqualTo(OutcomeStatus.Duplicate);
@@ -186,13 +186,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(result.Status).IsEqualTo(AdmissionStatus.Full);
         await Assert.That(result.Receipt).IsNull();
         var linked = ((await fixture.ReadVisitAsync(winner.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId;
-        await Assert.That(linked).IsEqualTo((await fixture.FindReceiptAsync(winner))!.WorkId);
-        var retry = (await fixture.ReadVisitAsync(source.InvocationId))!;
+        await Assert.That(linked).IsEqualTo(TestValue.Required(await fixture.FindReceiptAsync(winner)).WorkId);
+        var retry = TestValue.Required(await fixture.ReadVisitAsync(source.InvocationId));
         await Assert.That(retry.WakeToken).IsNotNull();
         await fixture.Dispatcher.DispatchNextAsync(wake, null, default);
-        await Assert.That((await fixture.ReadVisitAsync(source.InvocationId))!.WakeToken).IsEqualTo(retry.WakeToken);
+        await Assert.That(TestValue.Required(await fixture.ReadVisitAsync(source.InvocationId)).WakeToken).IsEqualTo(retry.WakeToken);
         await Assert.That(await fixture.FindReceiptAsync(source)).IsNull();
-        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(winner.Address))).Receipt!.WorkId).IsEqualTo(linked!.Value);
+        await Assert.That(TestValue.Required((await fixture.Dispatcher.AdmitAsync(new(winner.Address))).Receipt).WorkId).IsEqualTo(TestValue.Required(linked));
     }
 
     [Test]
@@ -262,8 +262,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.DispatchNextAsync(releases[0], null, default));
         var first = await fixture.Dispatcher.DispatchNextAsync(releases[0], null, default);
         var second = await fixture.Dispatcher.DispatchNextAsync(releases[1], null, default);
-        await Assert.That(first.Receipt!.InvocationId).IsEqualTo(waiting[0]);
-        await Assert.That(second.Receipt!.InvocationId).IsEqualTo(waiting[1]);
+        await Assert.That(TestValue.Required(first.Receipt).InvocationId).IsEqualTo(waiting[0]);
+        await Assert.That(TestValue.Required(second.Receipt).InvocationId).IsEqualTo(waiting[1]);
         await Assert.That((await fixture.Dispatcher.DispatchNextAsync(releases[0], null, default)).Status).IsEqualTo(AdmissionStatus.Full);
         await Assert.That(((await fixture.ReadVisitAsync(waiting[2])) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsNull();
     }

@@ -104,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
                 async ct => (result = await store.GetResultAsync(caller, handle.Key, id, ct)) is not null,
                 TimeSpan.FromMinutes(1),
                 token);
-            await Assert.That(result!.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+            await Assert.That(TestValue.Required(result).Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
             results.Add(result.Result.GetInt32());
         }
 

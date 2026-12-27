@@ -135,7 +135,7 @@ public sealed partial class WorkflowCoordinatorTests
         await recovered.CleanupBatchesAsync((await DatabaseNowAsync(second)).AddDays(1), 16, ct);
         await Assert.That(await recovered.GetStatusAsync(owner, handle.Key, receipts[0].Id, ct)).IsNull();
         await Assert.That(await recovered.StartAsync(owner, Start(1), ct)).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Expired));
-        await Assert.That((await recovered.GetBatchItemAsync(owner, handle.Key, invalidId, ct))!.FlushReason).IsEqualTo("Bytes");
+        await Assert.That(TestValue.Required(await recovered.GetBatchItemAsync(owner, handle.Key, invalidId, ct)).FlushReason).IsEqualTo("Bytes");
         await Assert.That(sends.Count).IsEqualTo(3);
     }
 }

@@ -70,7 +70,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         runner.Fail(first);
         await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
-        var waiting = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct))!.Entries.Single();
+        var waiting = TestValue.Required(await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, cancellationToken: ct)).Entries.Single();
         await Assert.That(waiting.State).IsEqualTo(JobWorkerLaunchStateV1.Closed);
         await Assert.That(waiting.Outcome).IsEqualTo(OutcomeKindV1.Failed);
         await Assert.That(waiting.ClosedAt.HasValue).IsTrue();
@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(page.Receipt).IsEqualTo(empty.Receipt);
         await Assert.That(page.Entries.Single()).IsEqualTo(waiting);
         await Assert.That(page.NextAfter).IsEqualTo(1L);
-        var last = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, after: page.NextAfter!.Value,
+        var last = (await client.FindWorkerLaunchHistoryByWorkIdAsync(job, workId, after: TestValue.Required(page.NextAfter),
             limit: 1, cancellationToken: ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(last.Entries.Single().LaunchId).IsEqualTo(second.ToString("N"));
         await Assert.That(last.Entries.Single().Number).IsEqualTo(2L);

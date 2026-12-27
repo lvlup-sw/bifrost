@@ -156,7 +156,7 @@ public sealed partial class WorkflowCoordinatorTests
                 },
                 TimeSpan.FromMinutes(2),
                 token);
-            return contents!;
+            return TestValue.Required(contents);
         }
     }
 

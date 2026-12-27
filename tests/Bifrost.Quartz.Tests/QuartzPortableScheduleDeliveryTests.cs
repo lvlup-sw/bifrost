@@ -37,10 +37,12 @@ public sealed partial class QuartzWakeTests
             var admitted = first.Deliveries[1];
             await Assert.That(admitted.State).IsEqualTo(PortableScheduleDeliveryState.Pending);
             await Assert.That(admitted.SettledWorkId).IsNull();
-            await Assert.That(admitted.Pin!.WorkId).IsEqualTo(Guid.Parse("926d9030-7359-4a48-ae29-aa1876ab70fe"));
-            await Assert.That((admitted.Inbox ?? throw new InvalidOperationException("Expected non-null value.")).WorkId).IsEqualTo(admitted.Pin.WorkId!.Value);
-            await Assert.That(admitted.Inbox!.AdmissionDeadline).IsEqualTo(admitted.AdmissionDeadline);
-            await Assert.That(admitted.Inbox!.WorkState).IsEqualTo(PortableScheduleInboxWorkState.Waiting);
+            var pinnedWork = admitted.Pin?.WorkId ?? throw new InvalidOperationException("Expected a pinned admission.");
+            var inbox = admitted.Inbox ?? throw new InvalidOperationException("Expected an admitted inbox entry.");
+            await Assert.That(pinnedWork).IsEqualTo(Guid.Parse("926d9030-7359-4a48-ae29-aa1876ab70fe"));
+            await Assert.That(inbox.WorkId).IsEqualTo(pinnedWork);
+            await Assert.That(inbox.AdmissionDeadline).IsEqualTo(admitted.AdmissionDeadline);
+            await Assert.That(inbox.WorkState).IsEqualTo(PortableScheduleInboxWorkState.Waiting);
             await Assert.That(first.Next).IsEqualTo(new PortableScheduleDeliveryCursor(source, admitted.OccurrenceId));
 
             var second = await reader.ReadAsync(source, first.Next, limit: 2, cancellationToken: ct);
@@ -49,7 +51,10 @@ public sealed partial class QuartzWakeTests
             await Assert.That(second.Deliveries[0].SettledWorkId).IsEqualTo(Guid.Parse("ef546441-08d8-4fbd-9f1e-8fc81e435fed"));
             await Assert.That(second.Deliveries[0].Inbox).IsNull();
             await Assert.That(second.Deliveries[1].Pin).IsNull();
-            await Assert.That(second.Deliveries[1].Inbox!.WorkId).IsEqualTo(second.Deliveries[1].SettledWorkId!.Value);
+            var settled = second.Deliveries[1];
+            Assert.NotNull(settled.Inbox);
+            Assert.NotNull(settled.SettledWorkId);
+            await Assert.That(settled.Inbox.WorkId).IsEqualTo(settled.SettledWorkId.Value);
 
             var third = await reader.ReadAsync(source, second.Next, limit: 2, cancellationToken: ct);
             await Assert.That(third.Deliveries.Select(row => row.Link)).IsEquivalentTo(

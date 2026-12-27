@@ -472,7 +472,7 @@ public sealed partial class WorkflowCoordinatorTests
                     },
                     TimeSpan.FromMinutes(1),
                     timeout.Token);
-                return found!.Value;
+                return TestValue.Required(found);
             }
             catch (OperationCanceledException exception) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
             {

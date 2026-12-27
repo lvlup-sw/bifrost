@@ -88,7 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
                 try
                 {
                     var phase = prune ? ApprovedInvoicePhase.Review : ApprovedInvoicePhase.Sent;
-                    long revision = prune ? reviewRevision : resolved.Receipt!.Revision;
+                    long revision = prune ? reviewRevision : TestValue.Required(resolved.Receipt).Revision;
                     await WaitForInvoiceAsync(sqlite, phase, revision, ct, checkNumber + 1);
                     await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
                         .IsEqualTo(workId.ToString("N"));

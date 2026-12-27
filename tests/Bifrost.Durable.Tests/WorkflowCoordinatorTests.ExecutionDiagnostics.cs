@@ -65,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
                 inProcessWorker: isolated ? null : (_, _, _) => throw new InvalidOperationException("action"));
             runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
             var claim = await StartSupervisedAsync(fixture);
-            var launch = (await fixture.Supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+            var launch = TestValue.Required((await fixture.Supervisor.AdvanceAsync(claim)).LaunchId);
             if (isolated) runner.FailWith(launch, RunCustomAction(launch), true);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var closed = await ReadLaunchWhenClosedAsync(fixture, claim, launch, timeout.Token);
@@ -160,7 +160,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = successor.VerifyLaunchAuthorityAsync;
         await Task.Delay(200);
         var takeover = (await successor.ClaimAsync(intent.Address, work)) ?? throw new InvalidOperationException("Expected non-null value.");
-        var retry = (await successor.AdvanceAsync(takeover)).LaunchId!.Value;
+        var retry = TestValue.Required((await successor.AdvanceAsync(takeover)).LaunchId);
         await Assert.That(retry).IsNotEqualTo(original);
         runner.Succeed(retry, 27);
         await Assert.That((await successor.AdvanceAsync(takeover)).Disposition).IsEqualTo(SupervisorDisposition.Committed);

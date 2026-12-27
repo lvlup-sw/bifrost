@@ -87,7 +87,7 @@ public sealed class ScheduleExecutionTests
         };
         var first = ScheduleOccurrenceCalculator.Initialize(portable);
         await Assert.That(first.NextAt).IsEqualTo(anchor.AddMinutes(1).AddMicroseconds(-909_976));
-        var next = ScheduleOccurrenceCalculator.Reconcile(first, first.NextAt!.Value).State;
+        var next = ScheduleOccurrenceCalculator.Reconcile(first, TestValue.Required(first.NextAt)).State;
         await Assert.That(next.NextAt).IsEqualTo(anchor.AddMinutes(2).AddMicroseconds(6_529_465));
         await Assert.That(next.NextNominalAt).IsEqualTo(anchor.AddMinutes(2));
 
@@ -95,7 +95,7 @@ public sealed class ScheduleExecutionTests
             timeZone: "America/New_York") with { PortableCronTransitions = true };
         var gap = ScheduleOccurrenceCalculator.Initialize(cron);
         await Assert.That(gap.NextAt).IsEqualTo(new DateTimeOffset(2026, 3, 8, 7, 0, 0, TimeSpan.Zero));
-        var following = ScheduleOccurrenceCalculator.Reconcile(gap, gap.NextAt!.Value);
+        var following = ScheduleOccurrenceCalculator.Reconcile(gap, TestValue.Required(gap.NextAt));
         await Assert.That(following.State.NextAt).IsEqualTo(new DateTimeOffset(2026, 3, 9, 6, 30, 0, TimeSpan.Zero));
     }
 
@@ -149,7 +149,7 @@ public sealed class ScheduleExecutionTests
         var previous = first;
         for (int ordinal = 2; ordinal <= 700; ordinal++)
         {
-            plan = ScheduleOccurrenceCalculator.Reconcile(current, current.NextAt!.Value);
+            plan = ScheduleOccurrenceCalculator.Reconcile(current, TestValue.Required(current.NextAt));
             var observed = plan.Occurrences.Single();
             var due = observed.JitteredDueAt ?? observed.NominalAt;
             await Assert.That(observed.NominalAt).IsEqualTo(anchor + (ordinal * period));
@@ -159,7 +159,7 @@ public sealed class ScheduleExecutionTests
             current = plan.State;
         }
 
-        var cutoff = current.NextAt!.Value.AddTicks(-10);
+        var cutoff = TestValue.Required(current.NextAt).AddTicks(-10);
         var coalesced = ScheduleOccurrenceCalculator.Reconcile(individual, cutoff);
         var retained = coalesced.Occurrences.Single();
         await Assert.That(retained.Id).IsEqualTo(previous.Id);
@@ -321,7 +321,7 @@ public sealed class ScheduleExecutionTests
             await Assert.That(((await operations.ReadOccurrenceAsync(scope, id)) ?? throw new InvalidOperationException("Expected non-null value.")).WorkId).IsEqualTo(receipt.WorkId);
             var resumed = await operations.ChangeLifecycleAsync(scope, new(1, paused.State!.Revision), ScheduleControl.Resume);
             await Assert.That(resumed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
-            await Assert.That(resumed.State!.NextAt).IsEqualTo(due);
+            await Assert.That(TestValue.Required(resumed.State).NextAt).IsEqualTo(due);
             var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
             var filler = dispatcher.TryDispatch(typedJob, new(scope.Tenant, Guid.NewGuid(), new("filler"), due, "queued"));
             await Assert.That(filler.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
@@ -362,9 +362,10 @@ public sealed class ScheduleExecutionTests
         await Assert.That(manual.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
         var resume = await journal.ChangeLifecycleAsync(spec.Scope, new(1, pause.State!.Revision), ScheduleControl.Resume);
         await Assert.That(resume.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
-        await Assert.That(await journal.ReconcileAsync(initial.Wake!, now)).IsEqualTo(0);
-        await Assert.That(await journal.ReconcileAsync(resume.State!.Wake!, now)).IsEqualTo(1);
-        await Assert.That((await journal.ChangeLifecycleAsync(spec.Scope, new(1, resume.State!.Revision), ScheduleControl.Remove)).Outcome)
+        await Assert.That(await journal.ReconcileAsync(TestValue.Required(initial.Wake), now)).IsEqualTo(0);
+        var resumed = TestValue.Required(resume.State);
+        await Assert.That(await journal.ReconcileAsync(TestValue.Required(resumed.Wake), now)).IsEqualTo(1);
+        await Assert.That((await journal.ChangeLifecycleAsync(spec.Scope, new(1, resumed.Revision), ScheduleControl.Remove)).Outcome)
             .IsEqualTo(ScheduleControlOutcome.Updated);
         await Assert.That(await journal.ReadScheduleAsync(spec.Scope)).IsNull();
         await Assert.That(((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."))) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
@@ -405,7 +406,7 @@ public sealed class ScheduleExecutionTests
         await Assert.That(await journal.SettleAsync(claimed, ScheduleSettlement.Delivered, now, cancellationToken: ct)).IsFalse();
         await Assert.That(((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."), ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Superseded);
-        await Assert.That((await journal.ReadScheduleAsync(spec.Scope, ct))!.Schedule.Definition.Generation).IsEqualTo(2L);
+        await Assert.That(TestValue.Required(await journal.ReadScheduleAsync(spec.Scope, ct)).Schedule.Definition.Generation).IsEqualTo(2L);
         var expired = log.Read(spec.Scope);
         await Assert.That(expired.LostHistory).IsTrue();
         await Assert.That(expired.Items[^1].Change).IsEqualTo(LocalScheduleChange.Replaced);

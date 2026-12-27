@@ -44,12 +44,12 @@ public sealed partial class LocalExecutionTests
         await Assert.That(local.TryRerunStoppedWork("shared", "a", parent.WorkId, decision).Status).IsEqualTo(LocalWorkRerunStatus.Full);
         await Assert.That(local.RerunStoppedWork("shared", "a", parent.WorkId, decision)).IsNull();
         local.StopQueuedWork("shared", "a", other.WorkId, stop with { ActionId = Guid.NewGuid() });
-        var child = local.RerunStoppedWork("shared", "a", parent.WorkId, decision)!;
+        var child = TestValue.Required(local.RerunStoppedWork("shared", "a", parent.WorkId, decision));
         await Assert.That(local.RerunStoppedWork("shared", "a", parent.WorkId, decision)).IsEqualTo(child);
         await Assert.That(local.RerunStoppedWork("shared", "b", parent.WorkId, decision)).IsNull();
         await Assert.That((local.FindWork("shared", "a", child.Child) ?? throw new InvalidOperationException("Expected non-null value.")).Lineage).IsEqualTo(new LocalWorkLineage(parent.WorkId, parent.WorkId));
         var lateRequest = Request("late", "expired", clock);
-        var late = local.TryDispatchRetained(fixture.First, lateRequest, LocalCommandJson.Default.String).Ticket!;
+        var late = TestValue.Required(local.TryDispatchRetained(fixture.First, lateRequest, LocalCommandJson.Default.String).Ticket);
         var lateStop = local.StopQueuedWork("shared", "late", late.WorkId, stop with { ActionId = Guid.NewGuid() }) ?? throw new InvalidOperationException("Expected non-null value.");
         clock.SetUtcNow(lateRequest.Deadline);
         var expired = local.TryRerunStoppedWork("shared", "late", late.WorkId, decision with { ExpectedRevision = lateStop.Current.Revision });
@@ -451,7 +451,7 @@ public sealed partial class LocalExecutionTests
             var third = local.TryDispatch(fixture.First, Request("tenant", "next", clock));
             clock.Advance(TimeSpan.FromSeconds(1));
             await canceled.Task.WaitAsync(Timeout);
-            await Assert.That(third.Ticket!.Completion.IsCompleted).IsFalse();
+            await Assert.That(TestValue.Required(third.Ticket).Completion.IsCompleted).IsFalse();
             releaseTimed.TrySetResult();
             var timeout = await Assert.ThrowsAsync<TimeoutException>(() => second.Ticket!.Completion.WaitAsync(Timeout));
             await Assert.That(timeout!.InnerException is OperationCanceledException).IsTrue();

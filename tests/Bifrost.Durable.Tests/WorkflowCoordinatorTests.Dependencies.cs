@@ -48,7 +48,7 @@ public sealed partial class WorkflowCoordinatorTests
                 _ => Task.FromResult(drain.IsAccepting),
                 TimeSpan.FromSeconds(30),
                 token);
-            var recovered = (await supervisor.ClaimAsync(intent.Address, work, token))!;
+            var recovered = TestValue.Required(await supervisor.ClaimAsync(intent.Address, work, token));
             var launch = (await supervisor.AdvanceAsync(recovered, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
             runner.Succeed(launch, 27);
             await Assert.That((await supervisor.AdvanceAsync(recovered, token)).Disposition).IsEqualTo(SupervisorDisposition.Committed);

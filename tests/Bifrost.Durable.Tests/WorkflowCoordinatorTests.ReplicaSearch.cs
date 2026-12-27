@@ -62,7 +62,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
             }
 
-            var handler = new ReplicaBalancer(new(primary.Urls.Single()), new(address!));
+            var handler = new ReplicaBalancer(new(primary.Urls.Single()), new(TestValue.Required(address)));
             using var http = new HttpClient(handler) { BaseAddress = new Uri("http://load-balancer.invalid/") };
             var client = new BifrostClient(http);
             var query = new RunSearchV1 { Limit = 3 };

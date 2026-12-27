@@ -101,8 +101,9 @@ public sealed partial class ServerRemediationClustersTests
 
     private static async Task WithCallsAsync(Func<PrivateDb, BifrostClient, ReplyLoss, ClientWorkflowStart, Task> test)
     {
-        Skip.When(GetBaseConnectionString() is null, "Requires disposable PostgreSQL.");
-        await using var db = await CreatePrivateDatabaseAsync(GetBaseConnectionString()!);
+        var connectionString = GetBaseConnectionString();
+        Skip.When(connectionString is null, "Requires disposable PostgreSQL.");
+        await using var db = await CreatePrivateDatabaseAsync(TestValue.Required(connectionString));
         var json = BuildSingleStepCompiledService("calls-flow").PortableJson;
         await using var worker = await StartSdkWorkerAsync("calls-worker", registry =>
             registry.AddPortableServiceJson(json).AddWorkflowEvaluator("calls-flow", 1, "orders.state", 1, (item, _) =>

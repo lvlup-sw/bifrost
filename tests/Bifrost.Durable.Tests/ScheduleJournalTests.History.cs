@@ -64,7 +64,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(inFlight?.Occurrence.Scope).IsEqualTo(scope);
             var newer = original with { Definition = definition with { Generation = 2 } };
             await Assert.That(await operations.ReplaceAsync(new(1, 0), newer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
-            await Assert.That(await journal.SettleAsync(inFlight!, ScheduleSettlement.Delivered, now.AddSeconds(1),
+            await Assert.That(await journal.SettleAsync(TestValue.Required(inFlight), ScheduleSettlement.Delivered, now.AddSeconds(1),
                 cancellationToken: ct)).IsFalse();
             await Assert.That((await operations.TriggerAsync(scope, new(2, 0), "review", now.AddSeconds(2), ct)).Outcome)
                 .IsEqualTo(ManualScheduleOutcome.Accepted);
@@ -142,7 +142,7 @@ public sealed partial class ScheduleJournalTests
         {
             var claim = await journal.ClaimAsync(scope.Service, at, Lease, ct);
             await Assert.That(claim?.Occurrence.Scope).IsEqualTo(scope);
-            await Assert.That(await journal.SettleAsync(claim!, settlement, at, cancellationToken: ct)).IsTrue();
+            await Assert.That(await journal.SettleAsync(TestValue.Required(claim), settlement, at, cancellationToken: ct)).IsTrue();
         }
     }
 

@@ -49,7 +49,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(first.Entries.Select(item => item.Kind)
             .SequenceEqual([JobAttemptEventKindV1.Claimed, JobAttemptEventKindV1.Expired])).IsTrue();
         await Assert.That(first.NextAfter).IsEqualTo(2L);
-        var last = (await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, first.NextAfter!.Value, 2, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var last = TestValue.Required(
+            await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, TestValue.Required(first.NextAfter), 2, ct));
         await Assert.That(last.Entries.Single().Sequence).IsEqualTo(3L);
         await Assert.That(last.Entries.Single().Attempt).IsEqualTo(2L);
         await Assert.That(last.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV1.Claimed);
@@ -87,8 +88,9 @@ public sealed partial class WorkflowCoordinatorTests
         var claimAndCursor = (await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, 2, 1, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(claimAndCursor.NextAfter).IsEqualTo(3L);
         await Assert.That(claimAndCursor.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV2.Claimed);
-        var finished = (await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, claimAndCursor.NextAfter!.Value, 1, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
-        var committedOutcome = (await client.FindOutcomeHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct))!.Entries.Single();
+        var finished = TestValue.Required(
+            await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, TestValue.Required(claimAndCursor.NextAfter), 1, ct));
+        var committedOutcome = TestValue.Required(await client.FindOutcomeHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct)).Entries.Single();
         await Assert.That(finished.Receipt).IsEqualTo(receipt);
         await Assert.That(finished.Entries.Single()).IsEqualTo(new JobAttemptEventV2(
             4, 2, JobAttemptEventKindV2.Finished, committedOutcome.RecordedAt, committedOutcome.Revision));

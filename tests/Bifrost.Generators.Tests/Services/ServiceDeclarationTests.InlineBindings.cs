@@ -9,6 +9,7 @@ using System.Text.Json;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -473,7 +474,7 @@ public sealed partial class ServiceDeclarationTests
         var (graph, adapter, _, _) = CompileInline(source);
         var flow = graph.Transitions.Single();
         var state = JsonSerializer.SerializeToElement(new { id = "op-42", deadline = DateTimeOffset.UnixEpoch, code = (string?)null });
-        var operationBinding = flow.Nodes["send"].Dispatch!.Operation ?? throw new InvalidOperationException("Expected non-null value.");
+        var operationBinding = TestValue.Required(flow.Nodes["send"].Dispatch).Operation ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(adapter.Invoke(operationBinding, [state]).GetString()).IsEqualTo("op-42");
         var failureBinding = (flow.FindEdge("send", EdgeKind.Failure) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var failurePayload = JsonSerializer.SerializeToElement(new { code = "declined" });

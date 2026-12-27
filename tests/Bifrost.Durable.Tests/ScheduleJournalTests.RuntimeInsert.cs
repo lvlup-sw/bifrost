@@ -78,7 +78,7 @@ public sealed partial class ScheduleJournalTests
             await writer.WaitForExitAsync();
         }
 
-        var orderId = (int)(await read.ExecuteScalarAsync(token))!;
+        var orderId = (int)TestValue.Required(await read.ExecuteScalarAsync(token));
         var restarted = new PostgresWorkflowScheduleJournal(source);
         var due = now.AddMinutes(1);
         await Assert.That(await restarted.ReadDueAsync(settings.Service, due.AddSeconds(-1), 1, token)).IsEmpty();

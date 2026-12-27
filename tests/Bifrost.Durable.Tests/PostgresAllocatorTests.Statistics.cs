@@ -51,7 +51,7 @@ public sealed partial class PostgresAllocatorTests
             var start = Stopwatch.GetTimestamp();
             if (prepare) await Assert.That(await PostgresAllocator.PrepareStatisticsAsync(connection, ct)).IsTrue();
             double preparation = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-            await Assert.That((long)(await ExecuteAsync(connection, null, stats))!).IsEqualTo(prepare ? 2L : 0L);
+            await Assert.That((long)TestValue.Required(await ExecuteAsync(connection, null, stats))).IsEqualTo(prepare ? 2L : 0L);
             var before = await PairedStudy.SnapshotAsync(source, ct);
             var samples = new List<double>();
             for (int i = 0; i < 24; i++)

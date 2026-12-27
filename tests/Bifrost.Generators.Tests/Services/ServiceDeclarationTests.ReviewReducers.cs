@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using Bifrost.Services;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -164,7 +165,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(edge.Target).IsEqualTo(item.Target);
         }
 
-        var undo = (table.Nodes["send"].Compensation ?? throw new InvalidOperationException("Expected non-null value.")).Function!;
+        var undo = TestValue.Required((table.Nodes["send"].Compensation ?? throw new InvalidOperationException("Expected non-null value.")).Function);
         var context = JsonSerializer.SerializeToElement(new CompensationContext("i", "e"));
         await Assert.That(adapter.Invoke(undo, [state, context]).GetProperty("code").GetString()).IsEqualTo("undone");
     }

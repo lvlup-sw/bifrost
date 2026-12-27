@@ -508,8 +508,8 @@ public sealed partial class ServerTransportAuthAndFencingTests
                 JsonContent(new ServerMemoWriteRequest
                 {
                     Tenant = "tenant-fence",
-                    EffectScope = step1EffectScope!,
-                    LeaseToken = step1LeaseToken!,
+                    EffectScope = TestValue.Required(step1EffectScope),
+                    LeaseToken = TestValue.Required(step1LeaseToken),
                     StepKey = "zombie-step1-write",
                     Value = new { zombie = true },
                 }));
@@ -520,8 +520,8 @@ public sealed partial class ServerTransportAuthAndFencingTests
                 JsonContent(new ServerMemoWriteRequest
                 {
                     Tenant = "tenant-fence",
-                    EffectScope = step2EffectScope!,
-                    LeaseToken = step2LeaseToken!,
+                    EffectScope = TestValue.Required(step2EffectScope),
+                    LeaseToken = TestValue.Required(step2LeaseToken),
                     StepKey = "valid-step2-write",
                     Value = new { ok = true },
                 }));

@@ -135,8 +135,7 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(grants.Count).IsEqualTo(3);
             var a = grants.Where(row => row.Tenant == "A").ToArray();
             var b = grants.Single(row => row.Tenant == "B");
-            var first = await this.allocator.ClaimAsync(tx, "A", a[0].WorkId, lease);
-            await Assert.That(first).IsNotNull();
+            var first = TestValue.Required(await this.allocator.ClaimAsync(tx, "A", a[0].WorkId, lease));
             await Assert.That(await this.allocator.ClaimAsync(tx, "A", a[1].WorkId, lease)).IsNull();
             var before = await PostgresAllocator.ReadCapacityAsync(tx, pool, "A", "hot");
             await Assert.That(before).IsNotNull();
@@ -154,14 +153,12 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(await this.allocator.GrantBatchAsync(tx, pool, 1, limits, lease)).IsEmpty();
             var waiting = await PostgresAllocator.ReadCapacityAsync(tx, pool, "C");
             await Assert.That(((waiting ?? throw new InvalidOperationException("Expected non-null value.")).Allocated, waiting.Waiting)).IsEqualTo((0L, 1L));
-            var owner = await this.allocator.ClaimAsync(tx, "B", b.WorkId, lease);
-            var second = await this.allocator.ClaimAsync(tx, "A", a[1].WorkId, lease);
-            await Assert.That(owner).IsNotNull();
-            await Assert.That(second).IsNotNull();
+            var owner = TestValue.Required(await this.allocator.ClaimAsync(tx, "B", b.WorkId, lease));
+            var second = TestValue.Required(await this.allocator.ClaimAsync(tx, "A", a[1].WorkId, lease));
             var resumed = (await this.allocator.GrantBatchAsync(tx, pool, 1, limits, lease)).Single();
             await Assert.That(resumed.Tenant).IsEqualTo("C");
             await this.allocator.CompleteAsync(tx, "C", resumed.WorkId, (resumed.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
-            foreach (var (grant, held) in new[] { (a[0], first!), (a[1], second!), (b, owner!) })
+            foreach (var (grant, held) in new[] { (a[0], first), (a[1], second), (b, owner) })
                 await this.allocator.CompleteAsync(tx, grant.Tenant, grant.WorkId, held.LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));
             var last = (await this.allocator.GrantBatchAsync(tx, pool, 1, limits, lease)).Single();
             await this.allocator.CompleteAsync(tx, "A", last.WorkId, (last.Lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, new(AllocationOutcomeKind.Succeeded, "ok"));

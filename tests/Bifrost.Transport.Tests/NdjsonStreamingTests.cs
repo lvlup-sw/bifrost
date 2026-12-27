@@ -20,6 +20,7 @@ using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Testing;
+using Bifrost.Tests.Shared;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -205,7 +206,7 @@ public sealed partial class NdjsonStreamingTests
         var item3 = new ArchivedWorkSummaryV1(Guid.NewGuid().ToString("D"), BaseInstant.AddMinutes(-3), 0, 2, 1, null);
         discovery.Items = [item1, item2, item3];
 
-        var jsonPage = (await client.SearchArchivedWorkAsync(query))!;
+        var jsonPage = TestValue.Required(await client.SearchArchivedWorkAsync(query));
         var ndjsonItems = await CollectAsync(client.StreamArchivedWorkAsync(query));
         await Assert.That(ndjsonItems).IsEquivalentTo(jsonPage.Items);
 

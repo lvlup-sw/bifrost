@@ -68,7 +68,7 @@ public sealed partial class QuartzWakeTests
             var plainSource = source with { ScheduleId = "plain" };
             var plain = await reader.CheckAsync(plainSource, originalSettings, plainTarget, ct);
             await Assert.That(plain.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
-            await Assert.That(plain.Source!.Lifecycle).IsEqualTo(PortableScheduleLifecycle.Paused);
+            await Assert.That(plain.Source?.Lifecycle).IsEqualTo(PortableScheduleLifecycle.Paused);
             await Assert.That(plain.TargetInitialDueAt).IsEqualTo(first);
             await Assert.That(plain.EquivalentNextDueAt).IsEqualTo(first.AddMinutes(2));
 
@@ -77,7 +77,7 @@ public sealed partial class QuartzWakeTests
             await Assert.That(boundary.Compatibility).IsEqualTo(PortableScheduleCompatibility.Incompatible);
             var late = await reader.CheckAsync(source with { ScheduleId = "late" }, originalSettings, plainTarget, ct);
             await Assert.That(late.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
-            await Assert.That(late.Source!.LateRange).IsEqualTo(new PortableScheduleLateRange(first.AddMinutes(5), 2,
+            await Assert.That(late.Source?.LateRange).IsEqualTo(new PortableScheduleLateRange(first.AddMinutes(5), 2,
                 new PortableScheduleCursor(first.AddMinutes(1), first.AddMinutes(1), 2)));
             await Assert.That(late.EquivalentNextDueAt).IsNull();
             await Assert.That(late.LateRangeEvidence).IsNull();
@@ -87,7 +87,7 @@ public sealed partial class QuartzWakeTests
             var replay = await reader.CheckAsync(replaySource, originalSettings, replayTarget, ct);
             await Assert.That(replay.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
             await Assert.That(replay.EquivalentNextDueAt).IsNull();
-            var evidence = replay.LateRangeEvidence!;
+            var evidence = replay.LateRangeEvidence ?? throw new InvalidOperationException("Expected replay evidence for the late range.");
             await Assert.That(evidence.FirstScannedOrdinal).IsEqualTo(7L);
             await Assert.That(evidence.SourceReplayOccurrenceIds.Count).IsEqualTo(100);
             await Assert.That(evidence.SourceReplayOccurrenceIds[0]).IsEqualTo("2449ca7b5a79249ee28c681d52bf2700503912a5ad3b0b8821cdeb94757c955a");
@@ -116,7 +116,7 @@ public sealed partial class QuartzWakeTests
 
             var retired = await reader.CheckAsync(source with { ScheduleId = "retired" }, originalSettings, target, ct);
             await Assert.That(retired.Compatibility).IsEqualTo(PortableScheduleCompatibility.NoSourceWake);
-            await Assert.That(retired.Source!.Lifecycle).IsEqualTo(PortableScheduleLifecycle.Removed);
+            await Assert.That(retired.Source?.Lifecycle).IsEqualTo(PortableScheduleLifecycle.Removed);
             await Assert.That(retired.EquivalentNextDueAt).IsNull();
         }
         finally
@@ -163,7 +163,7 @@ public sealed partial class QuartzWakeTests
             await Assert.That((aliased.Source ?? throw new InvalidOperationException("Expected non-null value.")).SourceDefinition).IsNull();
             await Assert.That(aliased.EquivalentNextDueAt).IsNull();
             var exact = await reader.CheckAsync(source with { ScheduleId = "late" }, originalSettings, target, ct);
-            await Assert.That(exact.Source!.SourceDefinition).IsNotNull();
+            await Assert.That(exact.Source?.SourceDefinition).IsNotNull();
 
             await RunFixtureSqlAsync(fixture, """
                 ALTER TABLE bifrost_v3_handover_fixture.schedule_namespace DROP CONSTRAINT schedule_namespace_pkey;

@@ -53,11 +53,11 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(history.Count).IsEqualTo(ticks + 1);
         await Assert.That(history.Count(x => x.Reason == "OverlapSkipped" && x.Status == WorkflowOccurrenceStatus.Rejected)).IsEqualTo(ticks - keep);
         await Assert.That(history.Count(x => x.Reason == "OverlapPending" && x.Status == WorkflowOccurrenceStatus.Pending)).IsEqualTo(keep);
-        await CancelPollAsync(source, fixture, (admitted!.Value.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
+        await CancelPollAsync(source, fixture, (TestValue.Required(admitted).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
         await journal.ReconcileDueAsync(fixture.ServiceKey, now, 5);
         if (keep == 1)
         {
-            var next = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+            var next = TestValue.Required(await journal.ClaimAsync(fixture.ServiceKey, now, Lease));
             await Assert.That(next.Occurrence.Id).IsEqualTo(history[1].Occurrence.Id);
             await Assert.That((await fixture.Bindings.DeliverAsync(journal, next, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
         }
@@ -128,7 +128,7 @@ public sealed partial class ScheduleJournalTests
         await CancelPollAsync(source, fixture, ((admitted ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
         now = now.AddMinutes(1);
         await journal.ReconcileDueAsync(fixture.ServiceKey, now, 2);
-        var next = (await journal.ClaimAsync(fixture.ServiceKey, now, Lease))!;
+        var next = TestValue.Required(await journal.ClaimAsync(fixture.ServiceKey, now, Lease));
         await Assert.That(next.Occurrence.Generation).IsEqualTo(2L);
         await Assert.That((await fixture.Bindings.DeliverAsync(journal, next, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
     }

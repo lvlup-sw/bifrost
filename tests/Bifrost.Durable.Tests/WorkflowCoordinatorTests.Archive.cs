@@ -65,7 +65,8 @@ public sealed partial class WorkflowCoordinatorTests
             access.Discovery = false;
             await Assert.That(await client.SearchArchivedWorkAsync(nextQuery)).IsNull();
             access.Discovery = true;
-            var nextPage = (await client.SearchArchivedWorkAsync(nextQuery))!;
+            var nextPage = await client.SearchArchivedWorkAsync(nextQuery)
+                ?? throw new InvalidOperationException("Expected the next archive page after restoring discovery access.");
             await Assert.That(nextPage.Items.Single().WorkId).IsNotEqualTo(work.WorkId.ToString("D"));
             await Assert.That(nextPage.Cursor).IsNull();
             await Assert.ThrowsAsync<HttpRequestException>(() => client.SearchArchivedWorkAsync(nextQuery with { State = 0 }));
