@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Bifrost.Durable.Workflow.Kernel;
+using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Schema;
 using Bifrost.Tests.Shared;
 using Npgsql;
@@ -315,6 +316,45 @@ public sealed partial class WorkflowKernelWaitInputTests
             "SELECT count(*) || '/' || count(DISTINCT xmin::text) FROM bifrost_server.workflow_run WHERE scope ~ '^lane-[0-2]-arm-'")).IsEqualTo("6/2");
         await Assert.That(await bench.TextAsync(LaneState)).IsEqualTo(
             "lane-0=Waiting/2/2,lane-1=Waiting/2/2,lane-2=Waiting/2/2,lane-3=Waiting/2/2,lane-4=Waiting/2/2,lane-5=Running/1/0,lane-6=Running/1/0,other:run=Running/1/0");
+    }
+
+    /// <summary>
+    /// Each call of a shared flush carries the managed epoch of its host. The commit of the first fork moves the epoch, so the
+    /// flush of the other three is refused as a whole. A fork that is then refused alone writes nothing, and a fork that
+    /// starts after the gate followed the epoch has its own commit.
+    /// </summary>
+    /// <remarks>Without the epoch in the calls, the three forks commit together under the epoch that moved.</remarks>
+    [Test]
+    public async Task ASharedFlushCarriesTheManagedEpoch()
+    {
+        await using var bench = await Bench.CreateAsync();
+        List<ChildrenStart> starts = await ForksAsync(bench, 4);
+        string installation = "lane-managed-" + Guid.NewGuid().ToString("N")[..12];
+        var gate = new ManagedRecoveryRuntimeGate(
+            bench.Exchanges.DataSource, WorkflowCoordinatorTests.ManagedOptions(installation, new WorkflowCoordinatorTests.GatedHighWater()));
+        var session = new RecoveryRuntimeSession(gate, await gate.StartAsync(CancellationToken.None));
+        var fence = KernelRecoveryFence.Create(session);
+        KernelRecoveryFence.Enroll(bench.Exchanges.DataSource, fence);
+        await bench.ExecuteAsync($"""
+            CREATE FUNCTION public.move_epoch() RETURNS trigger LANGUAGE plpgsql AS $move$
+            BEGIN
+                UPDATE bifrost_allocation.managed_epoch SET epoch = epoch + 1 WHERE installation = '{installation}';
+                RETURN NULL;
+            END $move$;
+            CREATE TRIGGER move_epoch AFTER UPDATE ON bifrost_server.workflow_run FOR EACH ROW
+                WHEN (NEW.scope = 'lane-0' AND NEW.status = 'Waiting' AND OLD.status = 'Running') EXECUTE FUNCTION public.move_epoch();
+            """);
+
+        Task<ChildrenStartResult>[] pending = await StartInLaneAsync(bench, bench.Kernel, starts);
+
+        await Assert.That((await pending[0]).Code).IsEqualTo(WaitInputCode.Applied);
+        await Assert.That(async () => await Task.WhenAll(pending)).Throws<RecoveryGateException>();
+        string expected = "lane-0=Waiting/2/2," + string.Join(
+            ',', Enumerable.Range(1, 3).Select(index => $"lane-{index}=" + (pending[index].IsFaulted ? "Running/1/0" : "Waiting/2/2")));
+        await Assert.That(await bench.TextAsync(LaneState)).IsEqualTo(expected);
+        await Assert.That(await bench.TextAsync(
+            "SELECT (count(DISTINCT xmin::text) * 2 = count(*))::text FROM bifrost_server.workflow_run WHERE scope LIKE 'lane-%-arm-%'")).IsEqualTo("true");
+        KernelRecoveryFence.Withdraw(bench.Exchanges.DataSource, fence);
     }
 
     /// <summary>
