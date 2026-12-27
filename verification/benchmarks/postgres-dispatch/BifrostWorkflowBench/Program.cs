@@ -29,7 +29,8 @@ namespace BifrostWorkflowBench;
 /// <remarks>
 /// Each cell creates a fresh database, starts the host, drains a warm-up of 64 runs, then starts the measured runs from
 /// 16 concurrent producers with the clock running and stops it when every run has a durable success outcome.
-/// Usage: <c>BifrostWorkflowBench &lt;postgres-host-conn&gt; &lt;depths&gt; [out.csv]</c>.
+/// Usage: <c>BifrostWorkflowBench &lt;postgres-host-conn&gt; &lt;depths&gt; [out.csv]</c>. The suite commands are in
+/// <see cref="SuiteCommand"/>.
 /// </remarks>
 internal static class Program
 {
@@ -40,106 +41,69 @@ internal static class Program
     private const int Steps = 3;
     private static readonly int PollMs = int.TryParse(Environment.GetEnvironmentVariable("BENCH_SUPERVISOR_POLL_MS"), CultureInfo.InvariantCulture, out int ms) ? ms : 10;
 
-    public static async Task Main(string[] args)
+    private static readonly Dictionary<string, SuiteArm> SuiteArms = new()
+    {
+        ["bifrost-wf-fork4"] = SuiteDriver.Arm(static _ => new ForkWork(4)),
+        ["bifrost-wf-fork8"] = SuiteDriver.Arm(static _ => new ForkWork(8)),
+        ["bifrost-wf-branch-loop"] = SuiteDriver.Arm(static _ => new BranchLoopWork()),
+        ["bifrost-wf-saga-0"] = SuiteDriver.Arm(static cell => new SagaWork(cell.Profile, retry: false, compensate: false)),
+        ["bifrost-wf-saga-retry"] = SuiteDriver.Arm(static cell => new SagaWork(cell.Profile, retry: true, compensate: false)),
+        ["bifrost-wf-saga-compensate"] = SuiteDriver.Arm(static cell => new SagaWork(cell.Profile, retry: false, compensate: true)),
+        ["bifrost-wf-fork4-paced"] = SuiteDriver.Arm(static _ => new ForkWork(4)),
+        ["bifrost-wf-branch-loop-paced"] = SuiteDriver.Arm(static _ => new BranchLoopWork()),
+        ["bifrost-wf-saga-0-paced"] = SuiteDriver.Arm(static cell => new SagaWork(cell.Profile, retry: false, compensate: false)),
+        ["bifrost-wf-sleep-timers"] = SuiteDriver.Arm(static _ => new SleepWork()),
+        ["bifrost-wf-signal-late"] = SuiteDriver.Arm(static _ => new SignalWork(early: false)),
+        ["bifrost-wf-approval"] = SuiteDriver.Arm(static _ => new ApprovalWork()),
+        ["bifrost-wf-signal-early"] = SuiteDriver.Arm(static _ => new SignalWork(early: true)),
+        ["bifrost-wf-tx-admit-emit"] = SuiteDriver.Arm(static _ => new OrderWork()),
+        ["bifrost-wf-tx-admit-emit-paced"] = SuiteDriver.Arm(static _ => new OrderWork()),
+        ["bifrost-c1-tenant-cap-noisy-neighbor"] = SuiteDriver.Arm(static cell => new TenantWork(cell, TenantPolicy.Cap)),
+        ["bifrost-c1-fifo-noisy-neighbor"] = SuiteDriver.Arm(static cell => new TenantWork(cell, TenantPolicy.Fifo)),
+        ["bifrost-c1-relaxed-noisy-neighbor"] = SuiteDriver.Arm(static cell => new TenantWork(cell, TenantPolicy.Relaxed)),
+        ["bifrost-c1-keyed-relaxed-noisy-neighbor"] = SuiteDriver.Arm(static cell => new TenantWork(cell, TenantPolicy.Keyed)),
+        ["bifrost-wf-payload-io-matrix"] = SuiteDriver.Arm(static cell => new PayloadWork(cell)),
+        ["bifrost-c3-run-search"] = SuiteDriver.Arm(static cell => new SearchWork(cell)),
+        ["bifrost-c3-schedules"] = SuiteDriver.Arm(static cell => new ScheduleWork(cell)),
+        ["bifrost-c3-crash-takeover"] = SuiteCrash.Arm,
+        ["bifrost-wf-memo-write"] = SuiteDriver.Arm(static cell => new MemoWork(cell, null)),
+        ["bifrost-wf-memo-replay"] = SuiteCrash.Arm,
+    };
+
+    public static async Task<int> Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (SuiteCommand.Matches(args))
+        {
+            return await SuiteCommand.RunAsync(args, SuiteArms, static profile => SuiteDriver.Effective(profile, new SagaWork(profile, retry: false, compensate: false)));
+        }
+
+        if (SuiteWorker.Matches(args))
+        {
+            return await SuiteWorker.RunAsync();
+        }
+
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WORKFLOW_KERNEL") is not (null or "1"))
         {
             throw new ArgumentException("The benchmark requires the workflow kernel. Unset BIFROST_BENCH_WORKFLOW_KERNEL or set it to 1.");
-        }
-
-        if (args.Length >= 4 && string.Equals(args[0], "--suite-c3-worker", StringComparison.Ordinal))
-        {
-            int submitRuns = args.Length >= 5 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 0;
-            int holdMs = args.Length >= 6 ? int.Parse(args[5], CultureInfo.InvariantCulture) : 0;
-            await SuiteCRunner.RunC3ChildWorkerAsync(args[1], args[2], args[3], submitRuns, holdMs);
-            return;
         }
 
         string host = args[0];
         if (args.Length > 1 && string.Equals(args[1], "--barrier-probe", StringComparison.Ordinal))
         {
             await RunBarrierProbeAsync(host);
-            return;
+            return 0;
         }
 
-        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-a", StringComparison.Ordinal))
-        {
-            await SuiteARunner.RunBarrierProbeAsync(host);
-            return;
-        }
-
-        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-b", StringComparison.Ordinal))
-        {
-            await SuiteBRunner.RunBarrierProbeAsync(host);
-            return;
-        }
-
-        if (args.Length > 1 && string.Equals(args[1], "--barrier-probe-suite-c", StringComparison.Ordinal))
-        {
-            await SuiteCRunner.RunBarrierProbeAsync(host);
-            return;
-        }
-
-        string modeArg = "three-steps";
-        int depthArgIdx = 1;
-        if (args.Length > 2 && string.Equals(args[1], "--mode", StringComparison.Ordinal))
-        {
-            modeArg = args[2];
-            depthArgIdx = 3;
-        }
-
-        int[] depths = args[depthArgIdx].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
-        await using StreamWriter? output = args.Length > depthArgIdx + 1 ? new StreamWriter(args[depthArgIdx + 1]) : null;
-        if (SuiteBRunner.IsSuiteBMode(modeArg.Split(',')[0]))
-        {
-            await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows,p50_ms,p95_ms,p99_ms,wake_lag_p99_ms");
-            foreach (string mode in SuiteBRunner.ExpandModes(modeArg))
-            {
-                foreach (int runs in depths)
-                {
-                    await EmitAsync(output, await SuiteBRunner.RunCellAsync(host, mode, runs));
-                }
-            }
-
-            return;
-        }
-
-        if (SuiteCRunner.IsSuiteCMode(modeArg.Split(',')[0]))
-        {
-            await EmitAsync(output, SuiteCRunner.CsvHeader);
-            foreach (string mode in SuiteCRunner.ExpandModes(modeArg))
-            {
-                foreach (int runs in depths)
-                {
-                    foreach (string row in await SuiteCRunner.RunModeRowsAsync(host, mode, runs))
-                    {
-                        await EmitAsync(output, row);
-                    }
-                }
-            }
-
-            return;
-        }
-
+        int[] depths = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+        await using StreamWriter? output = args.Length > 2 ? new StreamWriter(args[2]) : null;
         await EmitAsync(output, "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job,wal_syncs_per_job,store_cpu_ms_per_job,worker_cpu_ms_per_job,completed_workflows");
-        if (string.Equals(modeArg, "three-steps", StringComparison.OrdinalIgnoreCase))
+        foreach (int runs in depths)
         {
-            foreach (int runs in depths)
-            {
-                await EmitAsync(output, await RunCellAsync(host, runs));
-            }
-
-            return;
+            await EmitAsync(output, await RunCellAsync(host, runs));
         }
 
-        foreach (string mode in SuiteARunner.ExpandModes(modeArg))
-        {
-            foreach (int runs in depths)
-            {
-                await EmitAsync(output, await SuiteARunner.RunCellAsync(host, mode, runs));
-            }
-        }
+        return 0;
     }
 
     private static async Task RunBarrierProbeAsync(string hostConn)
@@ -426,7 +390,7 @@ internal static class Program
         }
     }
 
-    internal static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
+    private static async Task TraceStatementsAsync(string monitorConn, string dbName, string label)
     {
         if (Environment.GetEnvironmentVariable("BIFROST_BENCH_TRACE") != "1")
         {
@@ -453,7 +417,7 @@ internal static class Program
         }
     }
 
-    internal static async Task ExecAsync(string conn, string sql)
+    private static async Task ExecAsync(string conn, string sql)
     {
         await using var c = new NpgsqlConnection(conn);
         await c.OpenAsync();
@@ -461,7 +425,7 @@ internal static class Program
         await cmd.ExecuteNonQueryAsync();
     }
 
-    internal static async Task VerifyKernelSchemaAsync(string harnessConn)
+    private static async Task VerifyKernelSchemaAsync(string harnessConn)
     {
         long legacyTables = await ScalarAsync(
             harnessConn,
@@ -472,7 +436,7 @@ internal static class Program
         }
     }
 
-    internal static async Task<long> ScalarAsync(string conn, string sql)
+    private static async Task<long> ScalarAsync(string conn, string sql)
     {
         await using var c = new NpgsqlConnection(conn);
         await c.OpenAsync();
@@ -480,7 +444,7 @@ internal static class Program
         return (long)(await cmd.ExecuteScalarAsync())!;
     }
 
-    internal static async Task<(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs)> ReadCountersAsync(string monitorConn, string dbName)
+    private static async Task<(long Statements, long WalBytes, double DbMs, long Commits, long WalSyncs)> ReadCountersAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
@@ -510,7 +474,7 @@ internal static class Program
     }
 
     /// <summary>Admits every start from the benchmark producer.</summary>
-    internal sealed class AllowAll : IDurableWorkflowStartPolicy, IWorkflowRunAccess
+    private sealed class AllowAll : IDurableWorkflowStartPolicy, IWorkflowRunAccess
     {
         public ValueTask<bool> AuthorizeAsync(RemoteJobPrincipal principal, WorkflowRunIdentity run,
             WorkflowRunOperation operation, CancellationToken cancellationToken) =>
@@ -524,14 +488,14 @@ internal static class Program
         }
     }
 
-    internal sealed class NumberReader(string digest) : IDurableResultReader
+    private sealed class NumberReader(string digest) : IDurableResultReader
     {
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
-            (schema == BenchFlow.NumberSchema || schema == SuiteAService.NumberSchema || schema == SuiteBService.NumberSchema) && readerDigest == digest && result.TryGetInt32(out _);
+            schema == BenchFlow.NumberSchema && readerDigest == digest && result.TryGetInt32(out _);
     }
 
     /// <summary>The step writes nothing outside the workflow, so a relaunch is always safe.</summary>
-    internal sealed class NoEffects : IWorkerEffectReconciler
+    private sealed class NoEffects : IWorkerEffectReconciler
     {
         public ValueTask<WorkerEffectDecision> ReconcileAsync(
             WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken) =>

@@ -39,7 +39,7 @@ public class LedgerAllocationBenchmarks
     /// <summary>
     /// Gets or sets the size of the existing ledger (affects list copy cost).
     /// </summary>
-    [Params(10, 100, 1000)]
+    [Params(10, 100, 1000, 10000)]
     public int ExistingEntryCount { get; set; }
 
     // Setup progress ledger

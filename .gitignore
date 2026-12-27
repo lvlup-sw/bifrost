@@ -101,3 +101,7 @@ __pycache__/
 
 # scripts/ci step outputs
 ci-out/
+
+# Benchmark results that azure-gate.sh copies back. A result file must not make the source of the next session dirty.
+/results/
+/bench-results/

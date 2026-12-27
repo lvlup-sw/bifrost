@@ -13,7 +13,9 @@
 //
 // Usage:
 //
-//	restategobench <service-port> <control-port>
+//	restategobench <service-port> <control-port> [<cell-json> <worker-number> [<entries-file>]]
+//
+// With a cell it is a worker of the benchmark suites instead: see suite.go and suite_flows.go.
 package main
 
 import (
@@ -209,8 +211,12 @@ func (DispatchBenchService) Hold(_ restate.Context, _ int) error {
 }
 
 func main() {
+	if len(os.Args) >= 5 && len(os.Args) <= 6 {
+		serveSuite(os.Args[3:])
+		return
+	}
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: restategobench <service-port> <control-port>")
+		fmt.Fprintln(os.Stderr, "usage: restategobench <service-port> <control-port> [<cell-json> <worker-number> [<entries-file>]]")
 		os.Exit(2)
 	}
 	current.Store(g)
@@ -220,14 +226,7 @@ func main() {
 	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
 		jobs, _ := strconv.ParseInt(r.URL.Query().Get("jobs"), 10, 64)
 		holds, _ := strconv.ParseInt(r.URL.Query().Get("holds"), 10, 64)
-		resetSuiteAState()
 		current.Store(newGates(jobs, holds))
-	})
-	mux.HandleFunc("GET /suite-a-stats", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"compensations": sagaCompCount.Load(),
-		})
 	})
 	mux.HandleFunc("GET /wait-holds", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -257,39 +256,25 @@ func main() {
 	})
 	mux.HandleFunc("GET /preflight", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"sdk":               "restate-sdk-go",
-			"http2_max_streams": maxStreams,
-			"worker_cpus":       runtime.GOMAXPROCS(0),
-			"log_mode":          "discard",
-		})
+		_ = json.NewEncoder(w).Encode(endpointLimits(maxStreams))
 	})
-	mux.HandleFunc("GET /suite-b-stats", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(suiteBStatsPayload())
-	})
-	mux.HandleFunc("POST /suite-b-reset", func(w http.ResponseWriter, r *http.Request) {
-		resetSuiteBState()
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("POST /suite-b-mark-sent", func(w http.ResponseWriter, r *http.Request) {
-		id := r.URL.Query().Get("id")
-		if id != "" {
-			restateB2SentAt.Store(id, time.Now())
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-	go func() {
-		if err := http.ListenAndServe("127.0.0.1:"+os.Args[2], mux); err != nil {
-			fmt.Fprintln(os.Stderr, "control:", err)
-			os.Exit(1)
-		}
-	}()
+	serve(mux, restate.Reflect(DispatchBenchService{}), maxStreams)
+}
 
+func endpointLimits(maxStreams int) map[string]any {
+	return map[string]any{
+		"sdk":               "restate-sdk-go",
+		"http2_max_streams": maxStreams,
+		"worker_cpus":       runtime.GOMAXPROCS(0),
+		"log_mode":          "discard",
+	}
+}
+
+// serve runs the Restate service endpoint and, when that listens, the control listener, until the process is killed.
+func serve(control http.Handler, service restate.ServiceDefinition, maxStreams int) {
 	handler, err := server.NewRestate().
 		WithLogger(slog.DiscardHandler, true).
-		Bind(restate.Reflect(DispatchBenchService{})).
-		Bind(restate.Reflect(C1TenantObject{})).
+		Bind(service).
 		Handler()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "restate handler:", err)
@@ -304,11 +289,19 @@ func main() {
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	listener, err := net.Listen("tcp", "0.0.0.0:"+os.Args[1])
+	listener, err := net.Listen("tcp", "127.0.0.1:"+os.Args[1])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "restate listen:", err)
 		os.Exit(1)
 	}
+
+	go func() {
+		if err := http.ListenAndServe("127.0.0.1:"+os.Args[2], control); err != nil {
+			fmt.Fprintln(os.Stderr, "control:", err)
+			os.Exit(1)
+		}
+	}()
+
 	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "restate:", err)
 		os.Exit(1)
