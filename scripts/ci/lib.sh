@@ -1,8 +1,7 @@
 # Shared helpers for the scripts in scripts/ci. Source this file; do not run it.
 #
-# Buildkite runs each step on a checkout of the tested merge (refs/pull/N/merge),
-# so the merge's first parent is the PR base. Set BASE_SHA to run a script
-# against some other commit, for example on a local branch.
+# A PR build tests refs/pull/N/merge. A merge group tests a chain of signed
+# squash commits on main. Set BASE_SHA for an explicit local comparison.
 
 set -euo pipefail
 shopt -s inherit_errexit
@@ -46,6 +45,23 @@ require_lock_wait_cases() {
 base_sha() {
   if [[ -n "${BASE_SHA:-}" ]]; then
     git rev-parse --verify "${BASE_SHA}^{commit}"
+    return
+  fi
+  if [[ ${BUILDKITE_REFSPEC:-} == refs/heads/gh-readonly-queue/* ]]; then
+    # Admission checks the signatures and approvals. Verify the checked-out
+    # squash against its ref, then compare the entire group with trunk.
+    local parent base
+    [[ $BUILDKITE_REFSPEC =~ ^refs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-([0-9a-f]{40})$ ]] \
+      || die 'Invalid merge queue refspec'
+    parent=${BASH_REMATCH[1]}
+    [[ ${BUILDKITE_BRANCH:-} == "${BUILDKITE_REFSPEC#refs/heads/}" &&
+       $(git --no-replace-objects rev-list --parents -n 1 HEAD) == "${BUILDKITE_COMMIT:-} $parent" ]] \
+      || die 'Queue checkout or parent differs from the admitted squash'
+    base=$(git --no-replace-objects rev-parse --verify 'refs/remotes/origin/main^{commit}') \
+      || die 'Missing origin/main for merge queue comparison'
+    git --no-replace-objects merge-base --is-ancestor "$base" "$parent" \
+      || die 'Queue parent is not based on origin/main'
+    printf '%s\n' "$base"
     return
   fi
   git rev-parse --verify --quiet 'HEAD^2' >/dev/null \
