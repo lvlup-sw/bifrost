@@ -165,6 +165,13 @@ steps:
         self.assertEqual(steps[1]['artifact_paths'], ['one', 'two'])
 
 
+class BenchDriverTests(unittest.TestCase):
+    def test_the_step_of_a_product_change_builds_the_bench_drivers(self):
+        """The coverage step runs for src/**, and bifrost.slnx does not have the drivers."""
+        _, _, branch = (ROOT / 'scripts/ci/durable-validation.sh').read_text(encoding='utf-8').partition('coverage.sh --validation --build-only\n')
+        self.assertIn('\n    bash scripts/ci/dispatch-benchmarks.sh drivers', branch.partition('\n  else\n')[0])
+
+
 @unittest.skipUnless(HAS_YAML, 'PyYAML is not installed')
 class RepositoryPipelineTests(unittest.TestCase):
     """The local-CI parity guard: every Buildkite PR step has a local twin that local.sh runs in the step's own image."""
@@ -181,6 +188,19 @@ class RepositoryPipelineTests(unittest.TestCase):
                 'scripts/ci/services.sh',
             ]),
             ('coverage', 'scripts/ci/durable-validation.sh source-with-coverage', [
+                'scripts/ci/services.sh',
+                'src/Bifrost.Server.Sdk/Bifrost.Server.Sdk.csproj',
+                'verification/benchmarks/postgres-dispatch/Shared/SuiteLoad.cs',
+                'verification/benchmarks/postgres-dispatch/testdata/payloads.json',
+                'verification/benchmarks/postgres-dispatch/CONTRACT.md',
+            ]),
+            ('dispatch-benchmarks', 'scripts/ci/dispatch-benchmarks.sh', [
+                'verification/benchmarks/postgres-dispatch/DbosBench/suite.go',
+                'verification/benchmarks/postgres-dispatch/profile.json',
+                'tests/Bifrost.DispatchBenchmarks.Tests/SuiteCountersTests.cs',
+                'scripts/bench/azure-gate.sh',
+                'scripts/benchmarks/suite-site-data.py',
+                'benchmarks/src/data/suites.json',
                 'scripts/ci/services.sh',
             ]),
             ('package-consumers', 'scripts/ci/durable-validation.sh installed-with-consumers', [

@@ -1,173 +1,196 @@
 ---
-import { suiteSections } from '../lib/suites';
+import { cellLabel, hasSession, metricLabel, suites, type Comparison, type Summary } from '../lib/suites';
+
+const harness = 'https://github.com/lvlup-sw/bifrost/tree/main/verification/benchmarks/postgres-dispatch';
+const contract = 'https://github.com/lvlup-sw/bifrost/blob/main/verification/benchmarks/postgres-dispatch/CONTRACT.md';
+const withdrawn = 'https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/benchmarks/2026-12-24-suite-a-nonlinear-baseline.md';
+const number = (value: number | undefined, digits = 1) =>
+  value === undefined ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: digits });
+const range = (row: Summary) => row.metric_min === undefined ? '—' : `${number(row.metric_min)} to ${number(row.metric_max)}`;
+const interval = (row: Comparison) =>
+  row.ratio === undefined ? '—' : `${number(row.ratio, 3)} (${number(row.low, 3)} to ${number(row.high, 3)})`;
 ---
 <section class="panel suite-explorer" id="suites" aria-labelledby="suites-title">
-  <div class="eyebrow">Multi-suite program &nbsp; / &nbsp; Epic #657 &nbsp; / &nbsp; PG 16 &amp; PG 19</div>
-  <h2 id="suites-title">Suites A–D by topology bucket</h2>
+  <div class="eyebrow">Suites A–D</div>
+  <h2 id="suites-title">Forks, waits, stress and subsystems</h2>
+  {!hasSession && (
+    <div class="state" data-suite-state="empty">
+      <strong>No qualified session yet.</strong>
+      This page has no results for Suites A–D. The lists below show what a session measures. Results appear here only after a full
+      session on a dedicated host passes every check of the <a href={contract}>suite contract</a>. The smoke-size figures of
+      24 December 2026 are <a href={withdrawn}>withdrawn</a>, because that harness did not compare equal work.
+    </div>
+  )}
   <p class="lead">
-    Every cell below passed fail-closed durability barrier probes and deterministic completion census on PostgreSQL 16 and PostgreSQL 19.
-    Topology buckets (<code>embedded-in-process</code>, <code>http2-server</code>, <code>event-driven-broker</code>, and <code>multi-cell-distributed</code>) are always rendered separately under invariant <code>U-20</code>.
+    Each engine does the same work with the same limits, and the <a href={contract}>contract</a> states both. Results from different
+    topology buckets are never compared.{' '}
+    Inngest has no verdict, because it is alone in its bucket in each workload.{' '}
+    {hasSession && 'A paired ratio above 1 favors the first arm. A pair has no ratio if one arm did not sustain the load. Store ms is the CPU time of the store and of an engine server. Worker ms is the CPU time of the worker processes. '}
+    <a href={harness}>Harness</a> · <a href="/api/suites.json">All rows as JSON</a>
   </p>
 
-  <div class="suite-controls">
-    <div class="suite-tabs" role="tablist" aria-label="Benchmark suites">
-      {suiteSections.map((section, idx) => (
-        <button
-          type="button"
-          role="tab"
-          class:list={['tab-btn', idx === 0 && 'active']}
-          aria-selected={idx === 0 ? 'true' : 'false'}
-          data-suite-tab={section.id}
-        >
-          {section.label}
-        </button>
-      ))}
-    </div>
-    <label class="pg-filter">
-      PostgreSQL
-      <select class="control-select" data-suite-pg>
-        <option value="16" selected>PostgreSQL 16</option>
-        <option value="19">PostgreSQL 19</option>
-      </select>
-    </label>
+  <div class="suite-tabs" role="tablist" aria-label="Benchmark suites">
+    {suites.map((suite, index) => (
+      <button type="button" role="tab" class="control-btn" id={`tab-${suite.id}`} aria-controls={`panel-${suite.id}`}
+        aria-selected={index === 0 ? 'true' : 'false'} tabindex={index === 0 ? 0 : -1}>{suite.label}</button>
+    ))}
   </div>
 
-  {suiteSections.map((section, idx) => (
-    <div class:list={['suite-panel', idx !== 0 && 'hidden']} data-suite-panel={section.id}>
-      <div class="suite-meta">
-        <div>
-          <h3>{section.title}</h3>
-          <p>{section.description}</p>
-        </div>
-        <div class="suite-links">
-          <a href={section.reportHref} target="_blank" rel="noreferrer">Report MD</a>
-          <a href={section.csvHref} target="_blank" rel="noreferrer">Raw CSV</a>
-        </div>
-      </div>
+  {suites.map((suite, index) => (
+    <div role="tabpanel" id={`panel-${suite.id}`} aria-labelledby={`tab-${suite.id}`} hidden={index !== 0}>
+      <h3>{suite.title}</h3>
+      {suite.session ? (
+        <>
+          <p class="meta">
+            Revision <a href={`https://github.com/lvlup-sw/bifrost/commit/${suite.session.provenance.revision}`}><code>{suite.session.provenance.revision.slice(0, 8)}</code></a>{' '}
+            of {suite.session.provenance.finished.slice(0, 10)}, {suite.session.provenance.rounds} rounds in pairs of a random order and its reverse,
+            PostgreSQL {suite.session.provenance.pgMajor}, {suite.session.provenance.host.cpu}.
+            Store CPUs {suite.session.provenance.host.storeCpus}, worker CPUs {suite.session.provenance.host.workerCpus}.
+          </p>
+          <p class="meta">
+            The session has {suite.session.verdicts.verdicts} verdicts, and each one stands alone. If no real difference existed, about{' '}
+            {number(suite.session.verdicts.wrong_by_chance)} of them would be wrong by chance at {number(suite.session.verdicts.coverage * 100, 2)}% coverage.
+          </p>
+          {suite.session.provenance.resumes.length > 0 && (
+            <p class="meta">
+              The session was resumed {suite.session.provenance.resumes.map((resume) => `from round ${resume.fromRound}`).join(' and ')}. Replaced attempts:{' '}
+              {suite.session.provenance.superseded.map((old) =>
+                `round ${old.round} (${old.failedBlocks.length > 0 ? `failed: ${old.failedBlocks.join(', ')}` : 'interrupted'})`).join('; ') || 'none'}.
+            </p>
+          )}
+          {suite.planChanged && <p class="meta">The matrix or the profile changed after this session. The workloads below are those that the session measured.</p>}
+          <details class="provenance">
+            <summary>Images and settings</summary>
+            <ul>
+              <li>Kernel <code>{suite.session.provenance.host.kernel}</code>, store file system <code>{suite.session.provenance.host.filesystem}</code></li>
+              <li>Profile <code>{suite.session.provenance.profileSha256}</code></li>
+              <li>Matrix <code>{suite.session.provenance.matrixSha256}</code></li>
+              {Object.entries(suite.session.provenance.images).map(([name, image]) => (
+                <li>{name}: <code>{image.reference}</code> <code>{image.digest}</code></li>
+              ))}
+            </ul>
+          </details>
+        </>
+      ) : <p class="meta">Not measured yet. {suite.entries.length} planned workloads.</p>}
 
-      {section.buckets.map((bucketGroup) => {
-        const maxRateByPg = {
-          '16': Math.max(1, ...bucketGroup.rows.filter((r) => r.pgMajor === '16').map((r) => r.runsPerSec)),
-          '19': Math.max(1, ...bucketGroup.rows.filter((r) => r.pgMajor === '19').map((r) => r.runsPerSec)),
-        };
-        return (
-          <div class="bucket-block" data-topology-bucket={bucketGroup.bucket}>
-            <div class="bucket-header">
-              <span class="bucket-badge">{bucketGroup.bucket}</span>
-              <h4>{bucketGroup.label}</h4>
+      {suite.entries.map((entry) => (
+        <details class="entry" open={suite.session !== undefined}>
+          <summary>
+            <code>{entry.code}</code> {entry.entry}
+            <span>{metricLabel(entry)}, {entry.better} is better</span>
+          </summary>
+          <p class="meta">{entry.load[0].toUpperCase() + entry.load.slice(1)} load. {entry.cells.length === 1 ? 'Cell' : 'Cells'}: {entry.cells.map((cell) => cellLabel(entry, cell)).join('; ')}.</p>
+          {entry.notes.all && <p class="note">{entry.notes.all}</p>}
+
+          {entry.buckets.map((bucket) => (
+            <div class="bucket" data-topology-bucket={bucket.id}>
+              <h4>{bucket.label} <code>{bucket.id}</code></h4>
+              <div class="data-table-wrap" tabindex="0" role="region" aria-label={`${entry.entry}, ${bucket.label}`}>
+                {suite.session ? (
+                  <table class="data-table">
+                    <thead><tr>
+                      <th>Arm</th><th>Role</th><th>Cell</th><th class="num">Median</th><th class="num">Range</th>
+                      <th class="num">WAL B/unit</th><th class="num">Store ms/unit</th><th class="num">Worker ms/unit</th>
+                    </tr></thead>
+                    <tbody>
+                      {bucket.arms.flatMap((arm) => bucket.summaries.filter((row) => row.arm === arm.arm).map((row) => (
+                        <tr>
+                          <td>{arm.arm}</td><td>{arm.role}</td>
+                          <td>{cellLabel(entry, row)}{row.saturated_runs ? ` (saturated in ${row.saturated_runs} of ${row.runs} rounds)` : ''}</td>
+                          <td class="num median">{number(row.metric_median)}</td><td class="num">{range(row)}</td>
+                          <td class="num">{number(row.wal_b_per_unit, 0)}</td><td class="num">{number(row.store_cpu_ms_per_unit, 3)}</td>
+                          <td class="num">{number(row.worker_cpu_ms_per_unit, 3)}</td>
+                        </tr>
+                      )))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table class="data-table">
+                    <thead><tr><th>Arm</th><th>Engine</th><th>Role</th></tr></thead>
+                    <tbody>{bucket.arms.map((arm) => <tr><td>{arm.arm}</td><td>{arm.engine}</td><td>{arm.role}</td></tr>)}</tbody>
+                  </table>
+                )}
+              </div>
+              {bucket.comparisons.length > 0 && (
+                <div class="data-table-wrap" tabindex="0" role="region" aria-label={`Verdicts of ${entry.entry}, ${bucket.label}`}>
+                  <table class="data-table verdicts">
+                    <thead><tr><th>Arm</th><th>Against</th><th>Cell</th><th class="num">Paired ratio (interval)</th><th>Verdict</th></tr></thead>
+                    <tbody>
+                      {bucket.comparisons.map((row) => (
+                        <tr><td>{row.arm}</td><td>{row.against ?? '—'}</td><td>{cellLabel(entry, row)}</td><td class="num">{interval(row)}</td><td>{row.verdict}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {bucket.notes.map((note) => <p class="note"><strong>{note.engine}</strong> {note.text}</p>)}
             </div>
-            <div class="data-table-wrap" tabindex="0" role="region" aria-label={`${section.label} ${bucketGroup.label}`}>
-              <table class="data-table suite-table">
-                <thead>
-                  <tr>
-                    <th>Suite</th>
-                    <th>Arm</th>
-                    <th>Shape</th>
-                    <th>Throughput (ops/s)</th>
-                    <th>WAL B/unit</th>
-                    <th>Tail / Cutover (ms)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bucketGroup.rows.map((row) => {
-                    const maxRate = row.pgMajor === '19' ? maxRateByPg['19'] : maxRateByPg['16'];
-                    const pct = Math.max(2, Math.min(100, (row.runsPerSec / maxRate) * 100));
-                    const shapeParts: string[] = [row.workload];
-                    if (row.payloadBytes > 64 || row.handlerDelayMs > 0) {
-                      shapeParts.push(`${row.payloadBytes} / ${row.handlerDelayMs}`);
-                    }
-                    const tailValue =
-                      row.recoveryTakeoverMs !== null
-                        ? `cutover ${row.recoveryTakeoverMs.toFixed(1)}`
-                        : row.quietTenantP99Ms !== null
-                          ? `quiet p99 ${row.quietTenantP99Ms.toFixed(1)}`
-                          : row.wakeLagP99Ms !== null
-                            ? `wake p99 ${row.wakeLagP99Ms.toFixed(1)}`
-                            : row.p99Ms !== null
-                              ? `p99 ${row.p99Ms.toFixed(1)}`
-                              : row.p95Ms !== null
-                                ? `p95 ${row.p95Ms.toFixed(1)}`
-                                : '—';
-                    return (
-                      <tr data-pg={row.pgMajor} class:list={[row.pgMajor !== '16' && 'hidden']}>
-                        <td><code>{row.suite}</code></td>
-                        <td><code>{row.arm}</code></td>
-                        <td>{shapeParts.join(' · ')}</td>
-                        <td class="bar-cell">
-                          <div class="bar-wrap">
-                            <span class="bar-fill" style={`width:${pct.toFixed(1)}%`}></span>
-                            <span class="bar-num">{row.runsPerSec.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</span>
-                          </div>
-                        </td>
-                        <td>{row.walBytesPerUnit !== null ? row.walBytesPerUnit.toLocaleString('en-US', { maximumFractionDigits: 1 }) : '—'}</td>
-                        <td>{tailValue}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+          ))}
+
+          {entry.exclusions.length > 0 && (
+            <div class="exclusions">
+              <h4>Excluded engines</h4>
+              <ul>{entry.exclusions.map((exclusion) => <li><strong>{exclusion.engine}</strong> {exclusion.reason}</li>)}</ul>
             </div>
-          </div>
-        );
-      })}
+          )}
+        </details>
+      ))}
     </div>
   ))}
 </section>
 
 <script>
-  const root = document.querySelector<HTMLElement>('.suite-explorer');
-  if (root) {
-    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-suite-tab]'));
-    const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-suite-panel]'));
-    const pgSelect = root.querySelector<HTMLSelectElement>('[data-suite-pg]');
-
-    const applyPg = (pg: string) => {
-      root.querySelectorAll<HTMLTableRowElement>('tr[data-pg]').forEach((row) => {
-        row.classList.toggle('hidden', row.dataset.pg !== pg);
-      });
-    };
-
-    tabs.forEach((tab) => {
-      tab.addEventListener('click', () => {
-        const target = tab.dataset.suiteTab;
-        tabs.forEach((t) => {
-          const active = t.dataset.suiteTab === target;
-          t.classList.toggle('active', active);
-          t.setAttribute('aria-selected', active ? 'true' : 'false');
-        });
-        panels.forEach((panel) => {
-          panel.classList.toggle('hidden', panel.dataset.suitePanel !== target);
-        });
-      });
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.suite-explorer [role=tab]'));
+  const select = (chosen: HTMLButtonElement) => {
+    for (const tab of tabs) {
+      const active = tab === chosen;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = !active;
+    }
+  };
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', (event) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (step) {
+        const next = tabs[(index + step + tabs.length) % tabs.length];
+        select(next);
+        next.focus();
+      }
     });
-
-    pgSelect?.addEventListener('change', () => applyPg(pgSelect.value));
-    applyPg(pgSelect?.value || '16');
-  }
+  });
 </script>
 
 <style>
-  .suite-explorer { margin-top:2rem; }
   .eyebrow { color:var(--orange); font:700 .78rem/1.6 var(--font-mono); text-transform:uppercase; letter-spacing:.09em; }
   h2 { margin:.25rem 0 .4rem; font-size:clamp(1.4rem,2.4vw,1.9rem); letter-spacing:-.03em; }
-  h3 { margin:0; font-size:1.15rem; }
-  h4 { margin:0; font-size:.98rem; }
-  .lead, .suite-meta p { color:var(--muted); max-width:95ch; margin:.35rem 0 1rem; }
-  .suite-controls { display:flex; flex-wrap:wrap; gap:.75rem 1rem; align-items:end; justify-content:space-between; padding-block:.9rem; border-block:1px solid var(--border); margin-bottom:1.25rem; }
-  .suite-tabs { display:flex; flex-wrap:wrap; gap:.5rem; }
-  .tab-btn { border:1px solid var(--border); background:var(--surface); color:var(--text); padding:.45rem .8rem; border-radius:6px; font-weight:600; font-size:.86rem; cursor:pointer; }
-  .tab-btn.active { border-color:var(--orange); color:var(--orange); }
-  .pg-filter { display:grid; gap:.25rem; font-size:.78rem; color:var(--muted); font-weight:600; }
-  .suite-meta { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:1rem; margin-bottom:1rem; }
-  .suite-links { display:flex; gap:1rem; font-size:.85rem; }
-  .suite-links a { color:var(--accent); font-weight:700; text-underline-offset:.25em; }
-  .bucket-block { margin-bottom:1.5rem; }
-  .bucket-header { display:flex; align-items:center; gap:.65rem; margin-bottom:.5rem; }
-  .bucket-badge { font:700 .72rem/1.4 var(--font-mono); padding:.15rem .45rem; border-radius:4px; border:1px solid var(--border); color:var(--orange); }
-  .suite-table :is(td,th):nth-child(n+4) { text-align:right; }
-  .bar-cell { min-width:165px; }
-  .bar-wrap { position:relative; display:flex; align-items:center; justify-content:flex-end; gap:.5rem; }
-  .bar-fill { position:absolute; left:0; top:50%; transform:translateY(-50%); height:6px; border-radius:3px; background:color-mix(in srgb, var(--orange) 35%, transparent); }
-  .bar-num { position:relative; font-weight:700; font-variant-numeric:tabular-nums; }
-  .hidden { display:none; }
+  h3 { margin:1.1rem 0 .25rem; font-size:1.15rem; }
+  h4 { margin:0; font-size:.95rem; }
+  h4 code { color:var(--muted); font-weight:500; margin-left:.4rem; }
+  a { color:var(--accent); font-weight:700; text-underline-offset:.25em; }
+  .state { border:1px solid var(--orange); border-radius:8px; padding:.85rem 1rem; margin:.85rem 0; max-width:95ch; }
+  .state strong { display:block; color:var(--orange); }
+  .lead, .meta { color:var(--muted); max-width:95ch; margin:.35rem 0 1rem; }
+  .meta { font-size:.9rem; margin-bottom:.75rem; overflow-wrap:anywhere; }
+  .suite-tabs { display:flex; flex-wrap:wrap; gap:.5rem; padding-block:.9rem; border-block:1px solid var(--border); }
+  .suite-tabs [aria-selected=true] { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
+  summary { cursor:pointer; font-weight:700; }
+  .provenance { font-size:.85rem; margin-bottom:1rem; overflow-wrap:anywhere; }
+  .entry { border-top:1px solid var(--border); padding-block:.8rem; }
+  .entry > summary code { color:var(--orange); margin-right:.35rem; }
+  .entry > summary span { color:var(--muted); font-size:.85rem; font-weight:500; margin-left:.6rem; }
+  .entry > .meta { margin-top:.5rem; }
+  .bucket { margin:1rem 0 1.25rem; }
+  .bucket .data-table-wrap { margin-top:.5rem; }
+  .median { font-weight:800; color:var(--orange); }
+  .note { font-size:.87rem; color:var(--muted); max-width:95ch; margin:.5rem 0; }
+  .note strong, .exclusions strong { color:var(--text); margin-right:.3rem; }
+  .exclusions { font-size:.87rem; color:var(--muted); }
+  .exclusions h4 { color:var(--text); }
+  .exclusions ul, .provenance ul { margin:.35rem 0; padding-left:1.2rem; }
+  @media(max-width:600px) {
+    .panel { padding:1rem; }
+    .entry > summary span { display:block; margin-left:0; }
+  }
 </style>

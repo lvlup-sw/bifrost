@@ -29,6 +29,9 @@ steps:
       - "contracts/**"
       - "src/**"
       - "tests/**"
+      - "verification/benchmarks/postgres-dispatch/Shared/**"
+      - "verification/benchmarks/postgres-dispatch/testdata/**"
+      - "verification/benchmarks/postgres-dispatch/CONTRACT.md"
       - "samples/Bifrost.ManagedWork/**"
       - "samples/Bifrost.RuntimeParity/**"
       - "eng/**"
@@ -286,6 +289,25 @@ steps:
       - "contracts/NOTICE"
       - "LICENSE-APACHE"
       - "NOTICE"
+
+  - label: "Benchmark harness tests"
+    key: dispatch-benchmarks
+    command: scripts/ci/dispatch-benchmarks.sh
+    agents: { queue: pr-large }
+    timeout_in_minutes: 25
+    cancel_on_build_failing: true
+    if_changed:
+      - "verification/benchmarks/postgres-dispatch/**"
+      - "tests/Bifrost.DispatchBenchmarks.Tests/**"
+      - "scripts/bench/**"
+      - "scripts/benchmarks/**"
+      - "benchmarks/**"
+      - "scripts/ci/dispatch-benchmarks.sh"
+      - "scripts/ci/services.sh"
+      - "scripts/ci/lib.sh"
+      - ".buildkite/pipeline.yml"
+      - "Directory.*"
+      - "global.json"
 
   - label: "Contracts codegen and tests"
     key: contracts

@@ -25,10 +25,12 @@ start_service() {
   printf -v "$destination" '%s' "$container"
 }
 
+# start_postgres VARIABLE IMAGE [SERVER_OPTIONS...]
 start_postgres() {
   local destination=$1 image=$2 container
+  shift 2
   container=$("$engine" run --detach --publish "127.0.0.1::5432" "${service_args[@]}" \
-    --env POSTGRES_HOST_AUTH_METHOD=trust "$image" -c max_connections=400)
+    --env POSTGRES_HOST_AUTH_METHOD=trust "$image" -c max_connections=400 "$@")
   containers+=("$container")
   printf -v "$destination" '%s' "$container"
 }

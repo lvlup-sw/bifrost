@@ -1,7 +1,11 @@
 # Sophisticated Benchmark Suite: Non-Linear Workflows, Durable Waits, Operational Stress, and Full Runtime Coverage
 
-Date: 2026-12-24. Status: proposed. Base: `0e2d22d7` (`main`).
-Sources: [#525](https://github.com/lvlup-sw/bifrost/issues/525), [#589](https://github.com/lvlup-sw/bifrost/issues/589), [#360](https://github.com/lvlup-sw/bifrost/issues/360), [#335](https://github.com/lvlup-sw/bifrost/issues/335), [#616](https://github.com/lvlup-sw/bifrost/issues/616), [#649](https://github.com/lvlup-sw/bifrost/issues/649), [#652](https://github.com/lvlup-sw/bifrost/issues/652), [#575](https://github.com/lvlup-sw/bifrost/issues/575), [#656](https://github.com/lvlup-sw/bifrost/pull/656) (cross-engine parity invariants and PostgreSQL 18+ support), and [U-1 workflow durability](../architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md).
+> **Superseded on 2026-12-27** by [Cross-engine benchmark suites](../2026-12-27-cross-engine-benchmark-suites.md). The text
+> below is the original proposal. Its depths, arm names, commands and exit gates are not the current ones, and its
+> reports are [withdrawn](../../architecture/benchmarks/2026-12-24-suite-a-nonlinear-baseline.md).
+
+Date: 2026-12-24. Status: superseded. Base: `0e2d22d7` (`main`).
+Sources: [#525](https://github.com/lvlup-sw/bifrost/issues/525), [#589](https://github.com/lvlup-sw/bifrost/issues/589), [#360](https://github.com/lvlup-sw/bifrost/issues/360), [#335](https://github.com/lvlup-sw/bifrost/issues/335), [#616](https://github.com/lvlup-sw/bifrost/issues/616), [#649](https://github.com/lvlup-sw/bifrost/issues/649), [#652](https://github.com/lvlup-sw/bifrost/issues/652), [#575](https://github.com/lvlup-sw/bifrost/issues/575), [#656](https://github.com/lvlup-sw/bifrost/pull/656) (cross-engine parity invariants and PostgreSQL 18+ support), and [U-1 workflow durability](../../architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md).
 
 ## 1. Problem Statement
 
