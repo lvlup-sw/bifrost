@@ -672,6 +672,11 @@ public sealed partial class WorkflowCoordinatorTests
                     return value;
                 }
 
+                if (value == HeldWork)
+                {
+                    return await this.RunHeldWorkAsync(value, token);
+                }
+
                 this.works.Enqueue(value);
                 return value == FailingWork ? throw new InvalidOperationException("The work of a failing child.") : value * 2;
             });
@@ -731,12 +736,11 @@ public sealed partial class WorkflowCoordinatorTests
         /// </summary>
         public async Task<List<WorkflowKernel.DueSleepCursor>> MakeDueAndClaimAsync()
         {
-            string aside = this.Host.PhysicalPool + "-aside";
-            int count = await this.MakeDueAsync(this.Host.Database, aside);
-            var due = await this.Kernel().ClaimDueWaitsAsync(aside, 64, CancellationToken.None);
+            int count = await this.MakeDueAsync(this.Host.Database, this.Aside);
+            var due = await this.Kernel().ClaimDueWaitsAsync(this.Aside, 64, CancellationToken.None);
             await Assert.That(due.Count).IsEqualTo(count);
             _ = await this.Host.ExecuteEffectFixtureSqlAsync(
-                "UPDATE bifrost_server.workflow_queue SET pool = $3 WHERE tenant = $1 AND pool = $2", this.Tenant, aside, this.Host.PhysicalPool);
+                "UPDATE bifrost_server.workflow_queue SET pool = $3 WHERE tenant = $1 AND pool = $2", this.Tenant, this.Aside, this.Host.PhysicalPool);
             return due;
         }
 

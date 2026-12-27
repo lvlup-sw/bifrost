@@ -28,6 +28,15 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>The input of the work of an arm, which waits until the test lets the arms end.</summary>
     private const int ArmWork = -21;
 
+    /// <summary>The input of a child in a set that sleeps and then ends.</summary>
+    private const int NapChild = 1;
+
+    /// <summary>The input of a child in a set that waits for a child of its own and then ends.</summary>
+    private const int CallChild = 2;
+
+    /// <summary>The input of the work of a child in a set, which waits until the test lets it end.</summary>
+    private const int HeldWork = -31;
+
     /// <summary>
     /// Ten parents whose children or arms ended take two commits, because a page has at most eight parents. Each parent then
     /// works one time. Without the page there are ten commits.
@@ -117,6 +126,103 @@ public sealed partial class WorkflowCoordinatorTests
         await page.AssertNoPlaceIsHeldAsync();
     }
 
+    /// <summary>
+    /// One page has a run whose next step has a reserved place and a child that ends in a set. A sibling of that child ends its
+    /// step at the same time. The step commits one time, so its handler does not run again.
+    /// </summary>
+    /// <remarks>
+    /// The step locks the queue row of the parent and then the pool. When one call takes a place and settles the child, it takes
+    /// these locks in the other order, and PostgreSQL stops the commit of the step. The test holds the pool row until both wait.
+    /// </remarks>
+    /// <param name="waker">The workflow of the run that goes on with a reserved place.</param>
+    /// <param name="set">The workflow whose child ends in the page.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments("nap-then-work", "nap-set")]
+    [Arguments("child-then-work", "call-set")]
+    public async Task AChildThatEndsInAPageDoesNotStopTheStepOfItsSibling(string waker, string set)
+    {
+        await using var page = await TimedPage.StartAsync(ownDatabase: true);
+        var runs = await page.ParkAsync(1, waker, set);
+        await page.WaitForOpenSetsAsync(timers: 2, sets: 1);
+        List<WorkflowKernel.DueSleepCursor> due;
+        if (set == "nap-set")
+        {
+            due = await page.MakeDueAndClaimAsync();
+        }
+        else
+        {
+            await page.MoveParentWakesAsync(page.Aside);
+            due = await page.EndChildrenAndClaimParentsAsync(runs);
+        }
+
+        await Assert.That(due.Count).IsEqualTo(2);
+        var failures = new ConcurrentQueue<Exception>();
+        Task apply;
+        await using (var holder = await page.Host.Database.OpenConnectionAsync())
+        await using (var hold = await holder.BeginTransactionAsync())
+        {
+            await using var row = new NpgsqlCommand("SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE", holder, hold);
+            row.Parameters.AddWithValue(page.Host.PhysicalPool);
+            await Assert.That(await row.ExecuteScalarAsync()).IsEqualTo(1);
+
+            apply = page.ApplyAsync(due, failures.Enqueue, CancellationToken.None);
+            await page.WaitForBlockedAsync("apply_wait_inputs_v1");
+            page.EndHeldWork();
+            await page.WaitForBlockedAsync("advance_leases_v2");
+        }
+
+        await apply;
+
+        foreach (var run in runs)
+        {
+            await page.WaitForStatusAsync(run, "Succeeded");
+        }
+
+        await Assert.That(page.HeldWorks).IsEqualTo(1);
+        await Assert.That(failures).IsEmpty();
+        await page.AssertNoPlaceIsHeldAsync();
+    }
+
+    /// <summary>
+    /// Two hosts have a page at the same time, and each page ends a child of the same two sets. The pages come to the sets in
+    /// opposite orders. Each child ends in its own commit, so no page waits for the other with a set in its hand.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task ChildrenOfTheSameSetsEndInTwoPagesWithoutADeadlock()
+    {
+        await using var page = await TimedPage.StartAsync(ownDatabase: true);
+        var sets = await page.ParkAsync(8, "naps-set");
+        await page.WaitForOpenSetsAsync(timers: 16, sets: 0);
+        var due = (await page.MakeDueAndClaimAsync()).OrderBy(static item => item.Run.Scope, StringComparer.Ordinal).ToList();
+        var parents = await page.ParentsOfAsync(due);
+        var (first, second) = (
+            from a in due
+            from b in due
+            where StringComparer.Ordinal.Compare(a.Run.Scope, b.Run.Scope) < 0 && parents[a.Run.Scope] != parents[b.Run.Scope]
+            from c in due.Except([a, b])
+            from d in due.Except([a, b, c])
+            where StringComparer.Ordinal.Compare(c.Run.Scope, d.Run.Scope) < 0
+                && parents[c.Run.Scope] == parents[b.Run.Scope] && parents[d.Run.Scope] == parents[a.Run.Scope]
+            select (new[] { a, b }, new[] { c, d })).First();
+        await page.PauseAfterEachWakeOfAParentAsync();
+        var failures = new ConcurrentQueue<Exception>();
+
+        await Task.WhenAll(
+            page.ApplyAsync(first, failures.Enqueue, CancellationToken.None),
+            page.ApplyAsync(second, failures.Enqueue, CancellationToken.None));
+
+        await Assert.That(failures).IsEmpty();
+        await page.ApplyAsync([.. due.Except(first).Except(second)], failures.Enqueue, CancellationToken.None);
+        foreach (var set in sets)
+        {
+            await page.WaitForStatusAsync(set, "Succeeded");
+        }
+
+        await Assert.That(failures).IsEmpty();
+    }
+
     private static JsonElement ParentWakePageBinding(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context) =>
         binding.Id switch
         {
@@ -126,6 +232,12 @@ public sealed partial class WorkflowCoordinatorTests
             "page.arm" => JsonSerializer.SerializeToElement(ArmWork),
             "page.undo" => args[0],
             "page.select" => JsonSerializer.SerializeToElement(PageSelect(args[0].GetInt32())),
+            "page.select.nap" => JsonSerializer.SerializeToElement(SelectTwo(args[0].GetInt32(), NapChild, HeldWork)),
+            "page.select.call" => JsonSerializer.SerializeToElement(SelectTwo(args[0].GetInt32(), CallChild, HeldWork)),
+            "page.select.naps" => JsonSerializer.SerializeToElement(SelectTwo(args[0].GetInt32(), NapChild, NapChild)),
+            "page.fold.key" => JsonSerializer.SerializeToElement(args[0].GetInt32() + (args[1].GetProperty("key").GetString() == "A" ? 10 : 20)),
+            "page.is.nap" => JsonSerializer.SerializeToElement(IsNap(args[0].GetInt32())),
+            "page.is.call" => JsonSerializer.SerializeToElement(IsCall(args[0].GetInt32())),
             "page.fold.count" => JsonSerializer.SerializeToElement(args[0].GetInt32() + 1),
             _ => WaitProtocolBinding(binding, args, context),
         };
@@ -145,6 +257,27 @@ public sealed partial class WorkflowCoordinatorTests
         8 => new([new("B", 1)], ["B"]),
         _ => new([], [], true),
     };
+
+    /// <summary>Gives two children at the same time, and ends the set after the second fold. Each fold adds 10 for A and 20 for B.</summary>
+    private static ChildSelection<int> SelectTwo(int state, int a, int b) => state switch
+    {
+        7 => new([new("A", a), new("B", b)], ["A", "B"]),
+        17 => new([], ["B"]),
+        27 => new([], ["A"]),
+        _ => new([], [], true),
+    };
+
+    private static ChildSelection<int> PageSelectNap(int state) => SelectTwo(state, NapChild, HeldWork);
+
+    private static ChildSelection<int> PageSelectCall(int state) => SelectTwo(state, CallChild, HeldWork);
+
+    private static ChildSelection<int> PageSelectNaps(int state) => SelectTwo(state, NapChild, NapChild);
+
+    private static int PageFoldKey(int state, ChildCompletion<int> completion) => state + (completion.Key == "A" ? 10 : 20);
+
+    private static bool IsNap(int state) => state == NapChild;
+
+    private static bool IsCall(int state) => state == CallChild;
 
     private static int PageFold(int state, ChildCompletion<int> completion) => state + 1;
 
@@ -183,6 +316,22 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Workflow("child-set", 1, number)
             .AwaitFirstChild("collect", leaf, 1, "page.select", PageSelect, "page.fold.count", PageFold, "done")
             .End("done");
+        var member = builder.Workflow("set-member", 1, number)
+            .Branch("kind", static branch => branch.When("nap", "page.is.nap", IsNap, "nap").When("call", "page.is.call", IsCall, "call").Otherwise("work"))
+            .Sleep("nap", nap, "member-done")
+            .Subworkflow("call", leaf, "page.child.in", PageChildIn, "page.child.out", PageChildOut, next: "member-done")
+            .End("member-done")
+            .Dispatch("work", job, work);
+        foreach (var (name, binding, select) in new (string, string, Func<int, ChildSelection<int>>)[]
+        {
+            ("nap-set", "page.select.nap", PageSelectNap), ("call-set", "page.select.call", PageSelectCall), ("naps-set", "page.select.naps", PageSelectNaps),
+        })
+        {
+            builder.Workflow(name, 1, number)
+                .AwaitFirstChild("collect", member, 2, binding, select, "page.fold.key", PageFoldKey, "done")
+                .End("done");
+        }
+
         builder.Workflow("work-then-failing-child", 1, number)
             .Dispatch(
                 "prep",
@@ -199,6 +348,64 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed partial class TimedPage
     {
         private readonly TaskCompletionSource armsMayEnd = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource heldWorkMayEnd = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int heldWorks;
+
+        /// <summary>Gets the number of times that a handler got the work of a child in a set.</summary>
+        public int HeldWorks => Volatile.Read(ref this.heldWorks);
+
+        public string Aside => this.Host.PhysicalPool + "-aside";
+
+        /// <summary>Lets the work of each child in a set end.</summary>
+        public void EndHeldWork() => this.heldWorkMayEnd.TrySetResult();
+
+        /// <summary>Waits until <paramref name="timers"/> runs sleep and <paramref name="sets"/> sets have a child whose work has started.</summary>
+        public async Task WaitForOpenSetsAsync(int timers, int sets) =>
+            _ = await this.Host.WaitForAsync("the open children of the sets", async () =>
+                this.HeldWorks == sets && await this.CountTimersAsync("Pending") == timers ? Guid.NewGuid() : null);
+
+        /// <summary>Waits until a session of the database waits for a lock in a call of <paramref name="function"/>.</summary>
+        public async Task WaitForBlockedAsync(string function) =>
+            _ = await this.Host.WaitForAsync("a blocked call of " + function, async () => (long)(await this.Host.ExecuteEffectFixtureSqlAsync(
+                """
+                SELECT count(*) FROM pg_stat_activity
+                WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%' || $1 || '(%'
+                """,
+                function))! > 0
+                ? Guid.NewGuid()
+                : null);
+
+        /// <summary>Gives the scope of the parent of each child.</summary>
+        public async Task<Dictionary<string, string>> ParentsOfAsync(IReadOnlyList<WorkflowKernel.DueSleepCursor> children)
+        {
+            var parents = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var child in children)
+            {
+                parents[child.Run.Scope] = (string)(await this.Host.ExecuteEffectFixtureSqlAsync(
+                    "SELECT parent_scope FROM bifrost_server.workflow_child_link WHERE parent_tenant = $1 AND child_scope = $2", this.Tenant, child.Run.Scope))!;
+            }
+
+            return parents;
+        }
+
+        /// <summary>Makes each transaction wait after it wrote the run-ready row of a parent, so that two transactions hold one row each.</summary>
+        public Task PauseAfterEachWakeOfAParentAsync() => this.database is null
+            ? throw new InvalidOperationException("A pause in the database needs a page with its own database.")
+            : this.Host.ExecuteEffectFixtureSqlAsync(
+            $"""
+            CREATE SCHEMA IF NOT EXISTS {this.schema}doc;
+            CREATE FUNCTION {this.schema}doc.pause_wake() RETURNS trigger LANGUAGE plpgsql AS $pause$
+            BEGIN PERFORM pg_sleep(0.3); RETURN NULL; END $pause$;
+            CREATE TRIGGER {this.schema}_pause AFTER INSERT OR UPDATE ON bifrost_server.workflow_queue FOR EACH ROW
+                WHEN (NEW.tenant = '{this.Tenant}' AND NEW.queue_kind = 6) EXECUTE FUNCTION {this.schema}doc.pause_wake();
+            """);
+
+        private async Task<int> RunHeldWorkAsync(int value, CancellationToken token)
+        {
+            Interlocked.Increment(ref this.heldWorks);
+            await this.heldWorkMayEnd.Task.WaitAsync(token);
+            return value;
+        }
 
         /// <summary>
         /// Starts <paramref name="count"/> parents of each workflow and waits until each one waits for its children and each
@@ -279,12 +486,10 @@ public sealed partial class WorkflowCoordinatorTests
                 WHEN (NEW.tenant = '{this.Tenant}' AND NEW.scope = '{run.Scope}') EXECUTE FUNCTION {this.schema}doc.refuse_run();
             """);
 
-        private string Aside => this.Host.PhysicalPool + "-aside";
-
         private async Task<string?> StatusAsync(WorkflowRunIdentity run) => (string?)await this.Host.ExecuteEffectFixtureSqlAsync(
             "SELECT status FROM bifrost_server.workflow_run WHERE tenant = $1 AND workflow_name = $2 AND scope = $3", this.Tenant, run.Workflow.Name, run.Scope);
 
-        private Task MoveParentWakesAsync(string pool) => this.Host.ExecuteEffectFixtureSqlAsync(
+        public Task MoveParentWakesAsync(string pool) => this.Host.ExecuteEffectFixtureSqlAsync(
             """
             WITH barriers AS (UPDATE bifrost_server.workflow_join_barrier SET pool = $2 WHERE tenant = $1),
             waits AS (UPDATE bifrost_server.workflow_child_wait SET pool = $2 WHERE parent_tenant = $1),
