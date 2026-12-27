@@ -132,14 +132,23 @@ internal sealed class OntologyActionCatalog
     // Object(..., obj => ConfigureActions(obj)) silently disappear from the action catalog.
     internal static OntologyActionCatalog Build(
         Compilation compilation,
+        CancellationToken cancellationToken) =>
+        Build(compilation, compilation.SyntaxTrees, cancellationToken);
+
+    internal static OntologyActionCatalog Build(
+        Compilation compilation,
+        IEnumerable<SyntaxTree> syntaxTrees,
         CancellationToken cancellationToken)
     {
         var actions = new List<OntologyActionContract>();
         var lattices = new Dictionary<string, List<OntologyAuthorityLattice>>(StringComparer.Ordinal);
         var parsedDirectActions = new HashSet<SyntaxNode>();
         var inventoriedBindings = new HashSet<InvocationExpressionSyntax>();
+        var orderedTrees = syntaxTrees
+            .OrderBy(item => item.FilePath, StringComparer.Ordinal)
+            .ToArray();
 
-        foreach (var tree in compilation.SyntaxTrees.OrderBy(item => item.FilePath, StringComparer.Ordinal))
+        foreach (var tree in orderedTrees)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var root = tree.GetRoot(cancellationToken);
@@ -345,7 +354,7 @@ internal sealed class OntologyActionCatalog
             }
         }
 
-        foreach (var tree in compilation.SyntaxTrees.OrderBy(item => item.FilePath, StringComparer.Ordinal))
+        foreach (var tree in orderedTrees)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var root = tree.GetRoot(cancellationToken);

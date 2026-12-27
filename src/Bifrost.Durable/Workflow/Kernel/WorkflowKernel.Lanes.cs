@@ -1072,22 +1072,31 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     /// </summary>
     private sealed class CompactHandoffBuffers
     {
-        private readonly Slot?[] slots = new Slot?[MaxGroupCommitBatchSize + 1];
+        private Slot? cached;
 
         internal Slot Rent(int count)
         {
-            Slot? slot = this.slots[count];
-            if (slot is null)
+            Slot? slot = Interlocked.Exchange(ref this.cached, null);
+            if (slot is null || slot.Capacity < count)
             {
-                slot = new Slot(count);
-                this.slots[count] = slot;
+                return new Slot(Math.Max(count, MaxGroupCommitBatchSize));
             }
 
             return slot;
         }
 
+        internal void Return(Slot slot, int count)
+        {
+            slot.ClearReferences(count);
+            if (slot.Capacity == MaxGroupCommitBatchSize)
+            {
+                Interlocked.CompareExchange(ref this.cached, slot, null);
+            }
+        }
+
         internal sealed class Slot
         {
+            internal readonly int Capacity;
             internal readonly int[] Ords;
             internal readonly string[] Tenants;
             internal readonly string[] WfNames;
@@ -1105,42 +1114,140 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
             internal readonly Guid[] NextLeaseIds;
             internal readonly TPayload[] NextPayloads;
 
-            internal Slot(int count)
+            internal Slot(int capacity)
             {
-                this.Ords = new int[count];
-                this.Tenants = new string[count];
-                this.WfNames = new string[count];
-                this.WfVers = new int[count];
-                this.Scopes = new string[count];
-                this.ExpectedGens = new long[count];
-                this.ExpectedRevs = new int[count];
-                this.CarrierWorkIds = new Guid[count];
-                this.PrevLeaseIds = new Guid[count];
-                this.NextNodes = new string[count];
-                this.StateJsons = new string[count];
-                this.LoopsJsons = new string[count];
-                this.NextEffectScopes = new string[count];
-                this.StagedJsons = new string[count];
-                this.NextLeaseIds = new Guid[count];
-                this.NextPayloads = new TPayload[count];
-                for (int i = 0; i < count; i++)
+                this.Capacity = capacity;
+                this.Ords = new int[capacity];
+                this.Tenants = new string[capacity];
+                this.WfNames = new string[capacity];
+                this.WfVers = new int[capacity];
+                this.Scopes = new string[capacity];
+                this.ExpectedGens = new long[capacity];
+                this.ExpectedRevs = new int[capacity];
+                this.CarrierWorkIds = new Guid[capacity];
+                this.PrevLeaseIds = new Guid[capacity];
+                this.NextNodes = new string[capacity];
+                this.StateJsons = new string[capacity];
+                this.LoopsJsons = new string[capacity];
+                this.NextEffectScopes = new string[capacity];
+                this.StagedJsons = new string[capacity];
+                this.NextLeaseIds = new Guid[capacity];
+                this.NextPayloads = new TPayload[capacity];
+                for (int i = 0; i < capacity; i++)
                 {
                     this.Ords[i] = i;
                 }
             }
 
-            internal void ClearReferences()
+            internal void ClearReferences(int count)
             {
-                Array.Clear(this.Tenants);
-                Array.Clear(this.WfNames);
-                Array.Clear(this.Scopes);
-                Array.Clear(this.NextNodes);
-                Array.Clear(this.StateJsons);
-                Array.Clear(this.LoopsJsons);
-                Array.Clear(this.NextEffectScopes);
-                Array.Clear(this.StagedJsons);
-                Array.Clear(this.NextPayloads);
+                int len = Math.Min(count, this.Capacity);
+                if (len <= 0)
+                {
+                    return;
+                }
+
+                this.Tenants.AsSpan(0, len).Clear();
+                this.WfNames.AsSpan(0, len).Clear();
+                this.Scopes.AsSpan(0, len).Clear();
+                this.NextNodes.AsSpan(0, len).Clear();
+                this.StateJsons.AsSpan(0, len).Clear();
+                this.LoopsJsons.AsSpan(0, len).Clear();
+                this.NextEffectScopes.AsSpan(0, len).Clear();
+                this.StagedJsons.AsSpan(0, len).Clear();
+                this.NextPayloads.AsSpan(0, len).Clear();
             }
         }
+    }
+}
+
+internal static class FastUuidV7
+{
+    [ThreadStatic]
+    private static ThreadUuidState threadState;
+
+    internal static Guid Create()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        if (!TryFillBytes(bytes))
+        {
+            return Guid.CreateVersion7();
+        }
+
+        return new Guid(bytes, bigEndian: true);
+    }
+
+    internal static Guid CreateWithHex(out string hex32)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        if (!TryFillBytes(bytes))
+        {
+            Guid fallback = Guid.CreateVersion7();
+            hex32 = fallback.ToString("N");
+            return fallback;
+        }
+
+        hex32 = Convert.ToHexStringLower(bytes);
+        return new Guid(bytes, bigEndian: true);
+    }
+
+    internal static string CreateHex()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        if (!TryFillBytes(bytes))
+        {
+            return Guid.CreateVersion7().ToString("N");
+        }
+
+        return Convert.ToHexStringLower(bytes);
+    }
+
+    private static bool TryFillBytes(Span<byte> destination)
+    {
+        long nowMsSigned = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (nowMsSigned < 0)
+        {
+            return false;
+        }
+
+        ulong unixMs = (ulong)nowMsSigned;
+        ref ThreadUuidState state = ref threadState;
+        if (!state.Initialized || unixMs != state.LastMs)
+        {
+            Span<byte> entropy = stackalloc byte[10];
+            System.Security.Cryptography.RandomNumberGenerator.Fill(entropy);
+            state.LastMs = unixMs;
+            state.Seq = (ushort)(System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(entropy) & 0x03FF);
+            state.RandB = (System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(entropy[2..]) & 0x3FFF_FFFF_FFFF_FFFFUL)
+                | 0x8000_0000_0000_0000UL;
+            state.Initialized = true;
+        }
+        else if (state.Seq >= 0x1000)
+        {
+            return false;
+        }
+
+        ushort seq = state.Seq++;
+        ulong randB = state.RandB;
+        state.RandB = 0x8000_0000_0000_0000UL | (((randB * 6364136223846793005UL) + 1442695040888963407UL) & 0x3FFF_FFFF_FFFF_FFFFUL);
+
+        destination[0] = (byte)(unixMs >> 40);
+        destination[1] = (byte)(unixMs >> 32);
+        destination[2] = (byte)(unixMs >> 24);
+        destination[3] = (byte)(unixMs >> 16);
+        destination[4] = (byte)(unixMs >> 8);
+        destination[5] = (byte)unixMs;
+        ushort verAndSeq = (ushort)(0x7000 | (seq & 0x0FFF));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(destination[6..8], verAndSeq);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(destination[8..16], randB);
+        return true;
+    }
+
+    private struct ThreadUuidState
+    {
+        public ulong LastMs;
+        public ulong RandB;
+        public ushort Seq;
+        public bool Initialized;
     }
 }

@@ -19,9 +19,10 @@ namespace Bifrost.Generators.Proof;
 /// </summary>
 internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntologyProofInputs>
 {
+    private const int MaxAssemblyMemoEntries = 32;
     private static readonly object MemoSync = new();
-    private static LocalCatalogMemoEntry? s_lastLocalCatalog;
-    private static ReferencedCatalogMemoEntry? s_lastReferencedCatalogs;
+    private static readonly Dictionary<string, LocalCatalogMemoEntry> s_localCatalogByAssembly = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, ReferencedCatalogMemoEntry> s_referencedCatalogsByAssembly = new(StringComparer.Ordinal);
     private static OntologyActionCatalog? s_emptyCatalog;
 
     private readonly int _hashCode;
@@ -186,8 +187,7 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         }
 
         var created = OntologyActionCatalog.Build(compilation.RemoveAllSyntaxTrees(), ct);
-        Interlocked.CompareExchange(ref s_emptyCatalog, created, null);
-        return s_emptyCatalog!;
+        return Interlocked.CompareExchange(ref s_emptyCatalog, created, null) ?? created;
     }
 
     private static OntologyActionCatalog GetLocalCatalogMemoized(
@@ -197,10 +197,11 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         CancellationToken ct)
     {
         var normalizedTrees = NormalizeDistinctTrees(ontologyTrees);
+        var assemblyKey = stamp.AssemblyName;
 
         lock (MemoSync)
         {
-            if (s_lastLocalCatalog is { } entry
+            if (s_localCatalogByAssembly.TryGetValue(assemblyKey, out var entry)
                 && entry.Stamp.Equals(stamp)
                 && TreeArraysReferenceEqual(entry.OntologyTrees, normalizedTrees)
                 && AllActionSourceTreesLive(compilation, entry.Catalog))
@@ -209,21 +210,21 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
             }
         }
 
-        var scopedCompilation = ScopeCompilationToOntologyTreesIfSafe(compilation, normalizedTrees);
-        var built = OntologyActionCatalog.Build(scopedCompilation, ct);
+        var built = OntologyActionCatalog.Build(compilation, normalizedTrees, ct);
 
         lock (MemoSync)
         {
-            s_lastLocalCatalog = new LocalCatalogMemoEntry(stamp, normalizedTrees, built);
+            if (s_localCatalogByAssembly.Count >= MaxAssemblyMemoEntries
+                && !s_localCatalogByAssembly.ContainsKey(assemblyKey))
+            {
+                s_localCatalogByAssembly.Clear();
+            }
+
+            s_localCatalogByAssembly[assemblyKey] = new LocalCatalogMemoEntry(stamp, normalizedTrees, built);
         }
 
         return built;
     }
-
-    private static Compilation ScopeCompilationToOntologyTreesIfSafe(
-        Compilation compilation,
-        ImmutableArray<SyntaxTree> ontologyTrees) =>
-        compilation;
 
     private static ImmutableArray<SyntaxTree> NormalizeDistinctTrees(ImmutableArray<SyntaxTree> trees)
     {
@@ -293,9 +294,12 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         CompilationDeclarationStamp stamp,
         CancellationToken ct)
     {
+        var assemblyKey = stamp.AssemblyName;
+
         lock (MemoSync)
         {
-            if (s_lastReferencedCatalogs is { } entry && entry.Stamp.ReferencesEqual(stamp))
+            if (s_referencedCatalogsByAssembly.TryGetValue(assemblyKey, out var entry)
+                && entry.Stamp.ReferencesEqual(stamp))
             {
                 return entry.Catalogs;
             }
@@ -305,7 +309,13 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
 
         lock (MemoSync)
         {
-            s_lastReferencedCatalogs = new ReferencedCatalogMemoEntry(stamp, loaded);
+            if (s_referencedCatalogsByAssembly.Count >= MaxAssemblyMemoEntries
+                && !s_referencedCatalogsByAssembly.ContainsKey(assemblyKey))
+            {
+                s_referencedCatalogsByAssembly.Clear();
+            }
+
+            s_referencedCatalogsByAssembly[assemblyKey] = new ReferencedCatalogMemoEntry(stamp, loaded);
         }
 
         return loaded;

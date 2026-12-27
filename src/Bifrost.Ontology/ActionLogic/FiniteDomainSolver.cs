@@ -104,24 +104,34 @@ internal static class FiniteDomainSolver
             return new LogicDecision(LogicDecisionKind.Invalid, reason: reason);
         }
 
-        var formulaDag = new FormulaDag(formula, budget, cancellationToken);
         var ordered = domains.Values
             .OrderBy(domain => domain.Resource.Key, StringComparer.Ordinal)
-            .ToImmutableArray();
-        var assignment = new Dictionary<string, LogicCell>(StringComparer.Ordinal);
-        var unsatisfiablePrefixes = new HashSet<string>(StringComparer.Ordinal);
-        Dictionary<string, LogicCell> witness;
+            .ToArray();
+        if (ordered.Length == 0)
+        {
+            return EvaluateConstantFormula(formula, cancellationToken)
+                ? new LogicDecision(LogicDecisionKind.Satisfiable)
+                : new LogicDecision(LogicDecisionKind.Unsatisfiable);
+        }
+
+        var slotByKey = new Dictionary<string, int>(ordered.Length, StringComparer.Ordinal);
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            slotByKey.Add(ordered[i].Resource.Key, i);
+        }
+
+        int[]? witnessCells;
+        FormulaDag formulaDag;
         try
         {
-            if (!Search(
-                    formulaDag,
-                    ordered,
-                    assignment,
-                    0,
-                    unsatisfiablePrefixes,
-                    budget,
-                    cancellationToken,
-                    out witness))
+            formulaDag = new FormulaDag(formula, ordered, slotByKey, budget, cancellationToken);
+            var solver = new LogicCdclSolver(
+                formulaDag.Root,
+                ordered,
+                assertRootTrue: true,
+                budget,
+                cancellationToken);
+            if (!solver.Solve(budget, cancellationToken, out witnessCells))
             {
                 return new LogicDecision(LogicDecisionKind.Unsatisfiable);
             }
@@ -131,17 +141,27 @@ internal static class FiniteDomainSolver
             return new LogicDecision(LogicDecisionKind.Invalid, reason: SearchBudgetExceededReason);
         }
 
+        var resolvedCells = witnessCells ?? throw new InvalidOperationException("Satisfiable CDCL decision must produce witness cells.");
         if (minimizeWitness)
         {
-            MinimizeWitness(formula, formulaDag, witness, budget, cancellationToken);
+            MinimizeWitnessCdcl(formulaDag, ordered, resolvedCells, budget, cancellationToken);
+        }
+
+        var witnessBuilder = ImmutableArray.CreateBuilder<KeyValuePair<string, string>>(ordered.Length);
+        for (var d = 0; d < ordered.Length; d++)
+        {
+            var cellIndex = resolvedCells[d];
+            if (cellIndex >= 0)
+            {
+                witnessBuilder.Add(new KeyValuePair<string, string>(
+                    ordered[d].Resource.Key,
+                    ordered[d].Cells[cellIndex].Display));
+            }
         }
 
         return new LogicDecision(
             LogicDecisionKind.Satisfiable,
-            witness
-                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => new KeyValuePair<string, string>(pair.Key, pair.Value.Display))
-                .ToImmutableArray());
+            witnessBuilder.ToImmutable());
     }
 
     internal static LogicDecision Implies(
@@ -623,157 +643,228 @@ internal static class FiniteDomainSolver
 
     private static string OpaqueResourceKey(string opaqueKey) => "opaque|" + opaqueKey;
 
-    private static bool Search(
-        FormulaDag formula,
-        ImmutableArray<LogicDomain> domains,
-        Dictionary<string, LogicCell> assignment,
-        int index,
-        HashSet<string> unsatisfiablePrefixes,
-        SolverBudget budget,
-        CancellationToken cancellationToken,
-        out Dictionary<string, LogicCell> witness)
+    private static bool EvaluateConstantFormula(
+        LogicFormula formula,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var partial = formula.Evaluate(assignment, cancellationToken);
-        if (partial == LogicTruthValue.False)
+        switch (formula.Kind)
         {
-            witness = null!;
-            return false;
-        }
-
-        if (partial == LogicTruthValue.True)
-        {
-            witness = new Dictionary<string, LogicCell>(assignment, StringComparer.Ordinal);
-            return true;
-        }
-
-        while (index < domains.Length && assignment.ContainsKey(domains[index].Resource.Key))
-        {
-            index++;
-        }
-
-        if (index == domains.Length)
-        {
-            witness = null!;
-            return false;
-        }
-
-        var prefixKey = BuildPrefixKey(domains, assignment, index);
-        budget.Charge(prefixKey.Length + SearchKeyOverhead);
-        if (unsatisfiablePrefixes.Contains(prefixKey))
-        {
-            witness = null!;
-            return false;
-        }
-
-        var domain = domains[index];
-        foreach (var cell in domain.Cells)
-        {
-            assignment[domain.Resource.Key] = cell;
-            if (Search(
-                    formula,
-                    domains,
-                    assignment,
-                    index + 1,
-                    unsatisfiablePrefixes,
-                    budget,
-                    cancellationToken,
-                    out witness))
-            {
-                assignment.Remove(domain.Resource.Key);
+            case LogicFormulaKind.True:
                 return true;
-            }
+            case LogicFormulaKind.False:
+                return false;
+            case LogicFormulaKind.Not:
+                return !EvaluateConstantFormula(formula.Operands[0], cancellationToken);
+            case LogicFormulaKind.All:
+                for (var i = 0; i < formula.Operands.Length; i++)
+                {
+                    if (!EvaluateConstantFormula(formula.Operands[i], cancellationToken))
+                    {
+                        return false;
+                    }
+                }
 
-            assignment.Remove(domain.Resource.Key);
+                return true;
+            case LogicFormulaKind.Any:
+                for (var i = 0; i < formula.Operands.Length; i++)
+                {
+                    if (EvaluateConstantFormula(formula.Operands[i], cancellationToken))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            default:
+                throw new InvalidOperationException($"Unexpected non-constant formula kind '{formula.Kind}'.");
         }
-
-        unsatisfiablePrefixes.Add(prefixKey);
-        witness = null!;
-        return false;
     }
 
-    // The witness found by the search is already complete; an
-    // exhausted budget only stops it from being made smaller.
-    private static void MinimizeWitness(
-        LogicFormula formula,
+    private static void MinimizeWitnessCdcl(
         FormulaDag formulaDag,
-        Dictionary<string, LogicCell> witness,
+        LogicDomain[] domains,
+        int[] witnessCells,
         SolverBudget budget,
         CancellationToken cancellationToken)
     {
-        foreach (var key in witness.Keys.OrderByDescending(key => key, StringComparer.Ordinal).ToArray())
+        var memoStamps = new int[formulaDag.NodeCount];
+        var memoValues = new LogicTruthValue[formulaDag.NodeCount];
+        var currentEvalStamp = 0;
+        LogicCdclSolver? negSolver = null;
+
+        for (var d = domains.Length - 1; d >= 0; d--)
         {
+            var saved = witnessCells[d];
+            if (saved < 0)
+            {
+                continue;
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
-            var value = witness[key];
-            witness.Remove(key);
+            witnessCells[d] = -1;
             bool removable;
             try
             {
-                removable = formulaDag.Evaluate(witness, cancellationToken) == LogicTruthValue.True
-                    || IsTrueForAllCompletions(formula, witness, budget, cancellationToken);
+                var kleene = EvaluateKleeneWithScratch(
+                    formulaDag,
+                    witnessCells,
+                    memoStamps,
+                    memoValues,
+                    ref currentEvalStamp,
+                    budget,
+                    cancellationToken);
+                if (kleene == LogicTruthValue.True)
+                {
+                    removable = true;
+                }
+                else if (kleene == LogicTruthValue.False)
+                {
+                    removable = false;
+                }
+                else
+                {
+                    var cellCount = domains[d].Cells.Length;
+                    if (cellCount <= 4)
+                    {
+                        var sawFalse = false;
+                        var sawUnknown = false;
+                        for (var c = 0; c < cellCount; c++)
+                        {
+                            if (c == saved)
+                            {
+                                continue;
+                            }
+
+                            witnessCells[d] = c;
+                            var cellKleene = EvaluateKleeneWithScratch(
+                                formulaDag,
+                                witnessCells,
+                                memoStamps,
+                                memoValues,
+                                ref currentEvalStamp,
+                                budget,
+                                cancellationToken);
+                            if (cellKleene == LogicTruthValue.False)
+                            {
+                                sawFalse = true;
+                                break;
+                            }
+
+                            if (cellKleene == LogicTruthValue.Unknown)
+                            {
+                                sawUnknown = true;
+                            }
+                        }
+
+                        witnessCells[d] = -1;
+                        if (sawFalse)
+                        {
+                            removable = false;
+                        }
+                        else if (!sawUnknown)
+                        {
+                            removable = true;
+                        }
+                        else
+                        {
+                            negSolver ??= new LogicCdclSolver(
+                                formulaDag.Root,
+                                domains,
+                                assertRootTrue: false,
+                                budget,
+                                cancellationToken);
+                            removable = !negSolver.SolveWithDomainAssumptions(witnessCells, budget, cancellationToken);
+                        }
+                    }
+                    else
+                    {
+                        var refutedByBoundary = false;
+                        if (saved != 0)
+                        {
+                            witnessCells[d] = 0;
+                            if (EvaluateKleeneWithScratch(
+                                    formulaDag,
+                                    witnessCells,
+                                    memoStamps,
+                                    memoValues,
+                                    ref currentEvalStamp,
+                                    budget,
+                                    cancellationToken) == LogicTruthValue.False)
+                            {
+                                refutedByBoundary = true;
+                            }
+                        }
+
+                        if (!refutedByBoundary && saved != cellCount - 1)
+                        {
+                            witnessCells[d] = cellCount - 1;
+                            if (EvaluateKleeneWithScratch(
+                                    formulaDag,
+                                    witnessCells,
+                                    memoStamps,
+                                    memoValues,
+                                    ref currentEvalStamp,
+                                    budget,
+                                    cancellationToken) == LogicTruthValue.False)
+                            {
+                                refutedByBoundary = true;
+                            }
+                        }
+
+                        witnessCells[d] = -1;
+                        if (refutedByBoundary)
+                        {
+                            removable = false;
+                        }
+                        else
+                        {
+                            negSolver ??= new LogicCdclSolver(
+                                formulaDag.Root,
+                                domains,
+                                assertRootTrue: false,
+                                budget,
+                                cancellationToken);
+                            removable = !negSolver.SolveWithDomainAssumptions(witnessCells, budget, cancellationToken);
+                        }
+                    }
+                }
             }
             catch (SolverBudgetExceededException)
             {
-                witness[key] = value;
+                witnessCells[d] = saved;
                 return;
             }
 
             if (!removable)
             {
-                witness[key] = value;
+                witnessCells[d] = saved;
             }
         }
     }
 
-    private static bool IsTrueForAllCompletions(
-        LogicFormula formula,
-        IReadOnlyDictionary<string, LogicCell> assignment,
+    private static LogicTruthValue EvaluateKleeneWithScratch(
+        FormulaDag formulaDag,
+        int[] witnessCells,
+        int[] memoStamps,
+        LogicTruthValue[] memoValues,
+        ref int currentEvalStamp,
         SolverBudget budget,
         CancellationToken cancellationToken)
     {
-        var reduced = SubstituteWithinBudget(formula, assignment, budget, cancellationToken)
-            ?? throw new SolverBudgetExceededException();
-
-        if (ReferenceEquals(reduced, LogicFormula.True))
+        if (++currentEvalStamp == int.MaxValue)
         {
-            return true;
+            Array.Clear(memoStamps, 0, memoStamps.Length);
+            currentEvalStamp = 1;
         }
 
-        if (ReferenceEquals(reduced, LogicFormula.False))
-        {
-            return false;
-        }
-
-        var counterexample = DecideSatisfiability(
-            LogicFormula.Not(reduced),
+        return formulaDag.EvaluateKleene(
+            witnessCells,
+            memoStamps,
+            memoValues,
+            currentEvalStamp,
             budget,
-            cancellationToken,
-            minimizeWitness: false);
-        return counterexample.Kind == LogicDecisionKind.Unsatisfiable;
-    }
-
-    private static string BuildPrefixKey(
-        ImmutableArray<LogicDomain> domains,
-        IReadOnlyDictionary<string, LogicCell> assignment,
-        int index)
-    {
-#if NET11_0_OR_GREATER
-        List<string> pieces = [with(capacity: 1 + (index * 3)), index.ToString(CultureInfo.InvariantCulture)];
-#else
-        var pieces = new List<string>(1 + (index * 3)) { index.ToString(CultureInfo.InvariantCulture) };
-#endif
-        for (var i = 0; i < index; i++)
-        {
-            var key = domains[i].Resource.Key;
-            if (assignment.TryGetValue(key, out var cell))
-            {
-                pieces.Add(key.Length.ToString(CultureInfo.InvariantCulture));
-                pieces.Add(key);
-                pieces.Add(cell.Literal.StableKey);
-            }
-        }
-
-        return string.Join("|", pieces);
+            cancellationToken);
     }
 
     private static bool EvaluateComparison(
@@ -1345,24 +1436,67 @@ internal static class FiniteDomainSolver
     /// keys hash-cons repeated sub-formulas without retaining compiler inputs in
     /// process-global state.
     /// </summary>
+    private sealed class DagNode
+    {
+        internal DagNode(
+            int id,
+            LogicFormula formula,
+            ImmutableArray<DagNode> operands,
+            int domainSlot,
+            bool[]? atomTruthByCell)
+        {
+            Id = id;
+            Formula = formula;
+            Operands = operands;
+            DomainSlot = domainSlot;
+            AtomTruthByCell = atomTruthByCell;
+        }
+
+        internal int Id { get; }
+
+        internal LogicFormula Formula { get; }
+
+        internal ImmutableArray<DagNode> Operands { get; }
+
+        internal int DomainSlot { get; }
+
+        internal bool[]? AtomTruthByCell { get; }
+    }
+
     private sealed class FormulaDag
     {
         private readonly Dictionary<string, DagNode> nodes = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, LogicTruthValue> evaluations = new(StringComparer.Ordinal);
-        private readonly DagNode root;
+        private readonly LogicDomain[] domains;
+        private readonly Dictionary<string, int> slotByKey;
         private readonly SolverBudget budget;
+        private readonly DagNode root;
         private int nextNodeId;
 
-        internal FormulaDag(LogicFormula formula, SolverBudget budget, CancellationToken cancellationToken)
+        internal FormulaDag(
+            LogicFormula formula,
+            LogicDomain[] domains,
+            Dictionary<string, int> slotByKey,
+            SolverBudget budget,
+            CancellationToken cancellationToken)
         {
+            this.domains = domains;
+            this.slotByKey = slotByKey;
             this.budget = budget;
             root = Intern(formula, cancellationToken);
         }
 
-        internal LogicTruthValue Evaluate(
-            IReadOnlyDictionary<string, LogicCell> assignment,
+        internal DagNode Root => root;
+
+        internal int NodeCount => nextNodeId;
+
+        internal LogicTruthValue EvaluateKleene(
+            int[] witnessCells,
+            int[] memoStamps,
+            LogicTruthValue[] memoValues,
+            int evalStamp,
+            SolverBudget evalBudget,
             CancellationToken cancellationToken) =>
-            Evaluate(root, assignment, cancellationToken);
+            EvaluateKleeneNode(root, witnessCells, memoStamps, memoValues, evalStamp, evalBudget, cancellationToken);
 
         private DagNode Intern(LogicFormula formula, CancellationToken cancellationToken)
         {
@@ -1372,33 +1506,84 @@ internal static class FiniteDomainSolver
                 return existing;
             }
 
-            var operands = formula.Operands
-                .Select(operand => Intern(operand, cancellationToken))
-                .ToImmutableArray();
-            var resourceKeys = formula.Resource is null
-                ? operands
-                    .SelectMany(operand => operand.ResourceKeys)
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(key => key, StringComparer.Ordinal)
-                    .ToImmutableArray()
-                : ImmutableArray.Create(formula.Resource.Key);
-            var node = new DagNode(nextNodeId++, formula, operands, resourceKeys);
+            ImmutableArray<DagNode> operands;
+            if (formula.Operands.IsEmpty)
+            {
+                operands = ImmutableArray<DagNode>.Empty;
+            }
+            else
+            {
+                var opBuilder = ImmutableArray.CreateBuilder<DagNode>(formula.Operands.Length);
+                for (var i = 0; i < formula.Operands.Length; i++)
+                {
+                    opBuilder.Add(Intern(formula.Operands[i], cancellationToken));
+                }
+
+                operands = opBuilder.ToImmutable();
+            }
+
+            var domainSlot = -1;
+            bool[]? atomTruth = null;
+            if (formula.Kind == LogicFormulaKind.BooleanAtom)
+            {
+                if (formula.Resource is not { } boolResource)
+                {
+                    throw new InvalidOperationException("Boolean atom is missing its resource.");
+                }
+
+                budget.Charge(22L + boolResource.Key.Length);
+                domainSlot = slotByKey[boolResource.Key];
+                var cells = domains[domainSlot].Cells;
+                atomTruth = new bool[cells.Length];
+                for (var c = 0; c < cells.Length; c++)
+                {
+                    var lit = cells[c].Literal;
+                    atomTruth[c] = lit.Kind == LogicLiteralKind.Boolean
+                        && string.Equals(lit.CanonicalValue, "true", StringComparison.Ordinal);
+                }
+            }
+            else if (formula.Kind == LogicFormulaKind.Comparison)
+            {
+                if (formula.Resource is not { } cmpResource || formula.Literal is not { } cmpLiteral)
+                {
+                    throw new InvalidOperationException("Comparison atom is missing its resource or literal.");
+                }
+
+                budget.Charge(34L + cmpResource.Key.Length + cmpLiteral.CanonicalValue.Length);
+                domainSlot = slotByKey[cmpResource.Key];
+                var cells = domains[domainSlot].Cells;
+                atomTruth = new bool[cells.Length];
+                for (var c = 0; c < cells.Length; c++)
+                {
+                    atomTruth[c] = EvaluateComparison(cells[c].Literal, formula.ComparisonOperator, cmpLiteral);
+                }
+            }
+            else
+            {
+                budget.Charge(8L + (operands.Length * 4L));
+            }
+
+            var node = new DagNode(nextNodeId++, formula, operands, domainSlot, atomTruth);
             nodes.Add(formula.StableKey, node);
             return node;
         }
 
-        private LogicTruthValue Evaluate(
+        private static LogicTruthValue EvaluateKleeneNode(
             DagNode node,
-            IReadOnlyDictionary<string, LogicCell> assignment,
+            int[] witnessCells,
+            int[] memoStamps,
+            LogicTruthValue[] memoValues,
+            int evalStamp,
+            SolverBudget evalBudget,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var cacheKey = BuildEvaluationKey(node, assignment);
-            budget.Charge(cacheKey.Length + SearchKeyOverhead);
-            if (evaluations.TryGetValue(cacheKey, out var cached))
+            if (memoStamps[node.Id] == evalStamp)
             {
-                return cached;
+                return memoValues[node.Id];
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            evalBudget.Charge(4L);
 
             LogicTruthValue result;
             switch (node.Formula.Kind)
@@ -1413,141 +1598,1830 @@ internal static class FiniteDomainSolver
                     result = LogicTruthValue.Unknown;
                     break;
                 case LogicFormulaKind.BooleanAtom:
-                    if (!assignment.TryGetValue(node.Formula.Resource!.Key, out var atomCell))
-                    {
-                        result = LogicTruthValue.Unknown;
-                        break;
-                    }
-
-                    result = atomCell.Literal.Kind == LogicLiteralKind.Boolean
-                        && string.Equals(atomCell.Literal.CanonicalValue, "true", StringComparison.Ordinal)
-                            ? LogicTruthValue.True
-                            : LogicTruthValue.False;
-                    break;
                 case LogicFormulaKind.Comparison:
-                    if (!assignment.TryGetValue(node.Formula.Resource!.Key, out var comparisonCell))
+                {
+                    var cell = witnessCells[node.DomainSlot];
+                    if (cell < 0 || node.AtomTruthByCell is not { } truthTable)
                     {
                         result = LogicTruthValue.Unknown;
-                        break;
+                    }
+                    else
+                    {
+                        result = truthTable[cell] ? LogicTruthValue.True : LogicTruthValue.False;
                     }
 
-                    result = EvaluateComparison(
-                        comparisonCell.Literal,
-                        node.Formula.ComparisonOperator,
-                        node.Formula.Literal!)
-                        ? LogicTruthValue.True
-                        : LogicTruthValue.False;
                     break;
+                }
+
                 case LogicFormulaKind.Not:
-                    result = Evaluate(node.Operands[0], assignment, cancellationToken) switch
+                {
+                    var inner = EvaluateKleeneNode(
+                        node.Operands[0],
+                        witnessCells,
+                        memoStamps,
+                        memoValues,
+                        evalStamp,
+                        evalBudget,
+                        cancellationToken);
+                    result = inner switch
                     {
                         LogicTruthValue.True => LogicTruthValue.False,
                         LogicTruthValue.False => LogicTruthValue.True,
                         _ => LogicTruthValue.Unknown,
                     };
                     break;
+                }
+
                 case LogicFormulaKind.All:
-                    result = EvaluateAll(node.Operands, assignment, cancellationToken);
+                {
+                    var sawUnknown = false;
+                    result = LogicTruthValue.True;
+                    for (var i = 0; i < node.Operands.Length; i++)
+                    {
+                        var child = EvaluateKleeneNode(
+                            node.Operands[i],
+                            witnessCells,
+                            memoStamps,
+                            memoValues,
+                            evalStamp,
+                            evalBudget,
+                            cancellationToken);
+                        if (child == LogicTruthValue.False)
+                        {
+                            result = LogicTruthValue.False;
+                            sawUnknown = false;
+                            break;
+                        }
+
+                        if (child == LogicTruthValue.Unknown)
+                        {
+                            sawUnknown = true;
+                        }
+                    }
+
+                    if (sawUnknown)
+                    {
+                        result = LogicTruthValue.Unknown;
+                    }
+
                     break;
+                }
+
                 case LogicFormulaKind.Any:
-                    result = EvaluateAny(node.Operands, assignment, cancellationToken);
+                {
+                    var sawUnknown = false;
+                    result = LogicTruthValue.False;
+                    for (var i = 0; i < node.Operands.Length; i++)
+                    {
+                        var child = EvaluateKleeneNode(
+                            node.Operands[i],
+                            witnessCells,
+                            memoStamps,
+                            memoValues,
+                            evalStamp,
+                            evalBudget,
+                            cancellationToken);
+                        if (child == LogicTruthValue.True)
+                        {
+                            result = LogicTruthValue.True;
+                            sawUnknown = false;
+                            break;
+                        }
+
+                        if (child == LogicTruthValue.Unknown)
+                        {
+                            sawUnknown = true;
+                        }
+                    }
+
+                    if (sawUnknown)
+                    {
+                        result = LogicTruthValue.Unknown;
+                    }
+
                     break;
+                }
+
                 default:
-                    throw new InvalidOperationException(
-                        $"Unknown logic formula kind '{node.Formula.Kind}'.");
+                    throw new InvalidOperationException($"Unknown logic formula kind '{node.Formula.Kind}'.");
             }
 
-            evaluations[cacheKey] = result;
+            memoStamps[node.Id] = evalStamp;
+            memoValues[node.Id] = result;
             return result;
         }
+    }
 
-        private LogicTruthValue EvaluateAll(
-            ImmutableArray<DagNode> operands,
-            IReadOnlyDictionary<string, LogicCell> assignment,
+    private sealed class LogicCdclSolver
+    {
+        private const int TrueLit = -2;
+        private const int FalseLit = -3;
+        private const int ReasonNone = -1;
+        private const int ReasonDecision = -2;
+        private const int ReasonUnit = -3;
+        private const int BinaryReasonBase = -4;
+        private const double VarDecay = 0.95;
+
+        private readonly LogicDomain[] domains;
+        private readonly byte[] domainModes;
+        private readonly int[] domainFirstVars;
+        private readonly int[] assignedDomainCells;
+        private readonly SolverBudget budget;
+
+        private sbyte[] assigns;
+        private sbyte[] savedPhases;
+        private int[] levels;
+        private int[] reasons;
+        private int[] varDomainSlots;
+        private int[] varCellIndexes;
+        private double[] activities;
+        private WatcherList[] longWatches;
+        private IntList[] binaryWatches;
+        private int varCount;
+
+        private int[] clauseArena;
+        private int clauseArenaSize;
+        private int problemClauseCount;
+        private readonly List<int> learnedCrefs;
+        private int maxLearnedClauses;
+
+        private int[] trail;
+        private int trailSize;
+        private int[] trailLim;
+        private int decisionLevel;
+        private int qhead;
+        private int bhead;
+
+        private int[] heap;
+        private int[] heapPos;
+        private int heapSize;
+        private double varInc = 1.0;
+
+        private int[] seenStamps;
+        private int currentStamp;
+        private readonly List<int> learnedBuffer;
+        private int[] clauseScratch;
+        private int[] assumptionScratch;
+        private ulong[] wordsScratch;
+        private readonly int[] binaryPairScratch = new int[2];
+        private Dictionary<int, int>? tseitinCache;
+        private Dictionary<SubsetVarKey, int>? subsetVarCache;
+        private List<ulong>? subsetWordPool;
+        private bool unsatAtZero;
+
+        internal LogicCdclSolver(
+            DagNode rootNode,
+            LogicDomain[] domains,
+            bool assertRootTrue,
+            SolverBudget budget,
             CancellationToken cancellationToken)
         {
-            var sawUnknown = false;
-            foreach (var operand in operands)
-            {
-                var value = Evaluate(operand, assignment, cancellationToken);
-                if (value == LogicTruthValue.False)
-                {
-                    return LogicTruthValue.False;
-                }
+            this.domains = domains;
+            this.budget = budget;
+            domainModes = new byte[domains.Length];
+            domainFirstVars = new int[domains.Length];
+            assignedDomainCells = new int[domains.Length];
+            FillInt(assignedDomainCells, 0, assignedDomainCells.Length, -1);
 
-                sawUnknown |= value == LogicTruthValue.Unknown;
+            var estimatedVars = 8;
+            for (var d = 0; d < domains.Length; d++)
+            {
+                var c = domains[d].Cells.Length;
+                estimatedVars += c == 2 ? 1 : c >= 3 ? c : 0;
             }
 
-            return sawUnknown ? LogicTruthValue.Unknown : LogicTruthValue.True;
+            assigns = new sbyte[estimatedVars];
+            savedPhases = new sbyte[estimatedVars];
+            levels = new int[estimatedVars];
+            reasons = new int[estimatedVars];
+            FillInt(reasons, 0, reasons.Length, ReasonNone);
+            varDomainSlots = new int[estimatedVars];
+            varCellIndexes = new int[estimatedVars];
+            activities = new double[estimatedVars];
+            longWatches = new WatcherList[estimatedVars * 2];
+            binaryWatches = new IntList[estimatedVars * 2];
+            clauseArena = new int[Math.Max(128, estimatedVars * 8)];
+            learnedCrefs = new List<int>(64);
+            trail = new int[estimatedVars];
+            trailLim = new int[estimatedVars + 8];
+            heap = new int[estimatedVars];
+            heapPos = new int[estimatedVars];
+            FillInt(heapPos, 0, heapPos.Length, -1);
+            seenStamps = new int[estimatedVars];
+            learnedBuffer = new List<int>(32);
+            clauseScratch = new int[32];
+            assumptionScratch = new int[Math.Max(4, domains.Length)];
+            wordsScratch = new ulong[4];
+
+            InitializeDomains(cancellationToken);
+            if (!unsatAtZero)
+            {
+                if (assertRootTrue)
+                {
+                    AssertFormulaTrue(rootNode, cancellationToken);
+                }
+                else
+                {
+                    AssertFormulaFalse(rootNode, cancellationToken);
+                }
+            }
+
+            if (!unsatAtZero && !Propagate(out _))
+            {
+                unsatAtZero = true;
+            }
+
+            maxLearnedClauses = Math.Max(96, (problemClauseCount / 2) + 64);
+            BuildOrderHeap();
         }
 
-        private LogicTruthValue EvaluateAny(
-            ImmutableArray<DagNode> operands,
-            IReadOnlyDictionary<string, LogicCell> assignment,
+        internal bool Solve(
+            SolverBudget activeBudget,
+            CancellationToken cancellationToken,
+            out int[]? witnessCells)
+        {
+            _ = activeBudget;
+            if (unsatAtZero)
+            {
+                witnessCells = null;
+                return false;
+            }
+
+            var lubyIndex = 1;
+            var conflictsUntilRestart = ComputeLuby(lubyIndex) * 64;
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!Propagate(out var conflict))
+                {
+                    if (decisionLevel == 0)
+                    {
+                        unsatAtZero = true;
+                        witnessCells = null;
+                        return false;
+                    }
+
+                    AnalyzeConflictAndBackjump(conflict);
+                    DecayVarActivity();
+
+                    if (--conflictsUntilRestart <= 0)
+                    {
+                        lubyIndex++;
+                        conflictsUntilRestart = ComputeLuby(lubyIndex) * 64;
+                        BacktrackTo(0);
+                        if (learnedCrefs.Count >= maxLearnedClauses)
+                        {
+                            ReduceLearnedDatabase();
+                        }
+                    }
+
+                    continue;
+                }
+
+                var nextLit = PickBranchLiteral();
+                if (nextLit < 0)
+                {
+                    witnessCells = ExtractWitnessCells();
+                    return true;
+                }
+
+                PushDecisionLevel();
+                Enqueue(nextLit, ReasonDecision);
+            }
+        }
+
+        internal bool SolveWithDomainAssumptions(
+            int[] partialAssignment,
+            SolverBudget activeBudget,
             CancellationToken cancellationToken)
         {
-            var sawUnknown = false;
-            foreach (var operand in operands)
+            _ = activeBudget;
+            if (unsatAtZero)
             {
-                var value = Evaluate(operand, assignment, cancellationToken);
-                if (value == LogicTruthValue.True)
-                {
-                    return LogicTruthValue.True;
-                }
-
-                sawUnknown |= value == LogicTruthValue.Unknown;
+                return false;
             }
 
-            return sawUnknown ? LogicTruthValue.Unknown : LogicTruthValue.False;
-        }
-
-        private static string BuildEvaluationKey(
-            DagNode node,
-            IReadOnlyDictionary<string, LogicCell> assignment)
-        {
-            var builder = new StringBuilder()
-                .Append(node.Id.ToString(CultureInfo.InvariantCulture))
-                .Append('|');
-            for (var index = 0; index < node.ResourceKeys.Length; index++)
+            if (decisionLevel > 0)
             {
-                var resourceKey = node.ResourceKeys[index];
-                if (!assignment.TryGetValue(resourceKey, out var cell))
+                BacktrackTo(0);
+            }
+
+            if (!Propagate(out _))
+            {
+                unsatAtZero = true;
+                return false;
+            }
+
+            var assumptionCount = 0;
+            for (var d = 0; d < domains.Length; d++)
+            {
+                var cell = partialAssignment[d];
+                if (cell < 0 || domainModes[d] == 1)
                 {
                     continue;
                 }
 
-                builder.Append(index.ToString(CultureInfo.InvariantCulture))
-                    .Append('=')
-                    .Append(cell.Literal.StableKey.Length.ToString(CultureInfo.InvariantCulture))
-                    .Append(':')
-                    .Append(cell.Literal.StableKey)
-                    .Append(';');
+                assumptionScratch[assumptionCount++] = GetCellLiteral(d, cell);
             }
 
-            return builder.ToString();
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!Propagate(out var conflict))
+                {
+                    if (decisionLevel == 0)
+                    {
+                        unsatAtZero = true;
+                        return false;
+                    }
+
+                    AnalyzeConflictAndBackjump(conflict);
+                    DecayVarActivity();
+                    continue;
+                }
+
+                var nextLit = -1;
+                var hasPendingAssumption = false;
+                for (var a = 0; a < assumptionCount; a++)
+                {
+                    var assumeLit = assumptionScratch[a];
+                    var val = LitValue(assumeLit);
+                    if (val == 1)
+                    {
+                        continue;
+                    }
+
+                    if (val == -1)
+                    {
+                        BacktrackTo(0);
+                        return false;
+                    }
+
+                    nextLit = assumeLit;
+                    hasPendingAssumption = true;
+                    break;
+                }
+
+                if (!hasPendingAssumption)
+                {
+                    nextLit = PickBranchLiteral();
+                    if (nextLit < 0)
+                    {
+                        BacktrackTo(0);
+                        return true;
+                    }
+                }
+
+                PushDecisionLevel();
+                Enqueue(nextLit, ReasonDecision);
+            }
         }
 
-        private sealed class DagNode
+        private static void FillInt(int[] array, int start, int count, int value)
         {
-            internal DagNode(
-                int id,
-                LogicFormula formula,
-                ImmutableArray<DagNode> operands,
-                ImmutableArray<string> resourceKeys)
+            var end = start + count;
+            for (var i = start; i < end; i++)
             {
-                Id = id;
-                Formula = formula;
-                Operands = operands;
-                ResourceKeys = resourceKeys;
+                array[i] = value;
+            }
+        }
+
+        private static int PosLit(int v) => v << 1;
+
+        private static int NegLit(int v) => (v << 1) | 1;
+
+        private static int NegateEncoded(int lit) => lit switch
+        {
+            TrueLit => FalseLit,
+            FalseLit => TrueLit,
+            _ => lit ^ 1,
+        };
+
+        private static int EncodeBinaryReason(int otherFalseLit) => BinaryReasonBase - otherFalseLit;
+
+        private static int DecodeBinaryReason(int reasonCode) => BinaryReasonBase - reasonCode;
+
+        private static int ComputeLuby(int i)
+        {
+            var size = 1;
+            var seq = 0;
+            while (size < i + 1)
+            {
+                seq++;
+                size = (2 * size) + 1;
             }
 
-            internal int Id { get; }
+            while (size - 1 != i)
+            {
+                size = (size - 1) >> 1;
+                seq--;
+                i %= size;
+            }
 
-            internal LogicFormula Formula { get; }
+            return 1 << seq;
+        }
 
-            internal ImmutableArray<DagNode> Operands { get; }
+        private sbyte LitValue(int lit)
+        {
+            var val = assigns[lit >> 1];
+            if (val == 0)
+            {
+                return 0;
+            }
 
-            internal ImmutableArray<string> ResourceKeys { get; }
+            return (lit & 1) == 0 ? val : (sbyte)(-val);
+        }
+
+        private int[] EnsureClauseScratch(int minLength)
+        {
+            if (clauseScratch.Length < minLength)
+            {
+                Array.Resize(ref clauseScratch, Math.Max(clauseScratch.Length * 2, minLength));
+            }
+
+            return clauseScratch;
+        }
+
+        private int NewVar(int domainSlot, int cellIndex, sbyte initialPhase)
+        {
+            var v = varCount++;
+            if (v >= assigns.Length)
+            {
+                var nextCap = assigns.Length * 2;
+                Array.Resize(ref assigns, nextCap);
+                Array.Resize(ref savedPhases, nextCap);
+                Array.Resize(ref levels, nextCap);
+                var oldLen = reasons.Length;
+                Array.Resize(ref reasons, nextCap);
+                FillInt(reasons, oldLen, nextCap - oldLen, ReasonNone);
+                Array.Resize(ref varDomainSlots, nextCap);
+                Array.Resize(ref varCellIndexes, nextCap);
+                Array.Resize(ref activities, nextCap);
+                Array.Resize(ref longWatches, nextCap * 2);
+                Array.Resize(ref binaryWatches, nextCap * 2);
+                Array.Resize(ref trail, nextCap);
+                Array.Resize(ref trailLim, nextCap + 8);
+                Array.Resize(ref heap, nextCap);
+                var oldHeapLen = heapPos.Length;
+                Array.Resize(ref heapPos, nextCap);
+                FillInt(heapPos, oldHeapLen, nextCap - oldHeapLen, -1);
+                Array.Resize(ref seenStamps, nextCap);
+            }
+
+            savedPhases[v] = initialPhase;
+            varDomainSlots[v] = domainSlot;
+            varCellIndexes[v] = cellIndex;
+            return v;
+        }
+
+        private void InitializeDomains(CancellationToken cancellationToken)
+        {
+            for (var d = 0; d < domains.Length; d++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var domain = domains[d];
+                var cellCount = domain.Cells.Length;
+                if (cellCount == 1)
+                {
+                    domainModes[d] = 1;
+                    domainFirstVars[d] = -1;
+                    assignedDomainCells[d] = 0;
+                    budget.Charge(domain.Cells[0].Literal.StableKey.Length + SearchKeyOverhead);
+                }
+                else if (cellCount == 2)
+                {
+                    domainModes[d] = 2;
+                    domainFirstVars[d] = NewVar(d, -1, initialPhase: -1);
+                }
+                else
+                {
+                    domainModes[d] = 3;
+                    var first = varCount;
+                    domainFirstVars[d] = first;
+                    var alo = EnsureClauseScratch(cellCount);
+                    for (var c = 0; c < cellCount; c++)
+                    {
+                        var v = NewVar(d, c, initialPhase: 1);
+                        alo[c] = PosLit(v);
+                    }
+
+                    AddProblemClause(alo, cellCount);
+                    if (unsatAtZero)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+
+        private int GetCellLiteral(int domainSlot, int cellIndex)
+        {
+            var mode = domainModes[domainSlot];
+            if (mode == 1)
+            {
+                return cellIndex == 0 ? TrueLit : FalseLit;
+            }
+
+            if (mode == 2)
+            {
+                var v = domainFirstVars[domainSlot];
+                return cellIndex == 0 ? NegLit(v) : PosLit(v);
+            }
+
+            return PosLit(domainFirstVars[domainSlot] + cellIndex);
+        }
+
+        private void AssertFormulaTrue(DagNode node, CancellationToken cancellationToken)
+        {
+            if (unsatAtZero)
+            {
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (node.Formula.Kind)
+            {
+                case LogicFormulaKind.False:
+                    unsatAtZero = true;
+                    return;
+                case LogicFormulaKind.True:
+                    return;
+                case LogicFormulaKind.BooleanAtom:
+                case LogicFormulaKind.Comparison:
+                    AssertEncodedLiteral(EncodeAtom(node));
+                    return;
+                case LogicFormulaKind.Not:
+                    AssertFormulaFalse(node.Operands[0], cancellationToken);
+                    return;
+                case LogicFormulaKind.All:
+                {
+                    for (var i = 0; i < node.Operands.Length; i++)
+                    {
+                        AssertFormulaTrue(node.Operands[i], cancellationToken);
+                        if (unsatAtZero)
+                        {
+                            return;
+                        }
+                    }
+
+                    return;
+                }
+
+                case LogicFormulaKind.Any:
+                {
+                    var buf = new List<int>(node.Operands.Length);
+                    if (CollectDisjunctionPositive(node, buf, cancellationToken))
+                    {
+                        return;
+                    }
+
+                    var scratch = EnsureClauseScratch(buf.Count);
+                    buf.CopyTo(scratch);
+                    AddProblemClause(scratch, buf.Count);
+                    return;
+                }
+            }
+        }
+
+        private void AssertFormulaFalse(DagNode node, CancellationToken cancellationToken)
+        {
+            if (unsatAtZero)
+            {
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (node.Formula.Kind)
+            {
+                case LogicFormulaKind.False:
+                    return;
+                case LogicFormulaKind.True:
+                    unsatAtZero = true;
+                    return;
+                case LogicFormulaKind.BooleanAtom:
+                case LogicFormulaKind.Comparison:
+                    AssertEncodedLiteral(NegateEncoded(EncodeAtom(node)));
+                    return;
+                case LogicFormulaKind.Not:
+                    AssertFormulaTrue(node.Operands[0], cancellationToken);
+                    return;
+                case LogicFormulaKind.Any:
+                {
+                    for (var i = 0; i < node.Operands.Length; i++)
+                    {
+                        AssertFormulaFalse(node.Operands[i], cancellationToken);
+                        if (unsatAtZero)
+                        {
+                            return;
+                        }
+                    }
+
+                    return;
+                }
+
+                case LogicFormulaKind.All:
+                {
+                    var buf = new List<int>(node.Operands.Length);
+                    if (CollectDisjunctionNegative(node, buf, cancellationToken))
+                    {
+                        return;
+                    }
+
+                    var scratch = EnsureClauseScratch(buf.Count);
+                    buf.CopyTo(scratch);
+                    AddProblemClause(scratch, buf.Count);
+                    return;
+                }
+            }
+        }
+
+        private bool CollectDisjunctionPositive(
+            DagNode node,
+            List<int> destination,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (node.Formula.Kind == LogicFormulaKind.Any)
+            {
+                for (var i = 0; i < node.Operands.Length; i++)
+                {
+                    if (CollectDisjunctionPositive(node.Operands[i], destination, cancellationToken))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            if (node.Formula.Kind == LogicFormulaKind.Not && node.Operands[0].Formula.Kind == LogicFormulaKind.All)
+            {
+                return CollectDisjunctionNegative(node.Operands[0], destination, cancellationToken);
+            }
+
+            var lit = EncodeNode(node, cancellationToken);
+            if (lit == TrueLit)
+            {
+                return true;
+            }
+
+            if (lit != FalseLit)
+            {
+                destination.Add(lit);
+            }
+
+            return false;
+        }
+
+        private bool CollectDisjunctionNegative(
+            DagNode node,
+            List<int> destination,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (node.Formula.Kind == LogicFormulaKind.All)
+            {
+                for (var i = 0; i < node.Operands.Length; i++)
+                {
+                    if (CollectDisjunctionNegative(node.Operands[i], destination, cancellationToken))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            if (node.Formula.Kind == LogicFormulaKind.Not && node.Operands[0].Formula.Kind == LogicFormulaKind.Any)
+            {
+                return CollectDisjunctionPositive(node.Operands[0], destination, cancellationToken);
+            }
+
+            var lit = NegateEncoded(EncodeNode(node, cancellationToken));
+            if (lit == TrueLit)
+            {
+                return true;
+            }
+
+            if (lit != FalseLit)
+            {
+                destination.Add(lit);
+            }
+
+            return false;
+        }
+
+        private int EncodeNode(DagNode node, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (node.Formula.Kind)
+            {
+                case LogicFormulaKind.False:
+                    return FalseLit;
+                case LogicFormulaKind.True:
+                    return TrueLit;
+                case LogicFormulaKind.BooleanAtom:
+                case LogicFormulaKind.Comparison:
+                    return EncodeAtom(node);
+                case LogicFormulaKind.Not:
+                    return NegateEncoded(EncodeNode(node.Operands[0], cancellationToken));
+            }
+
+            tseitinCache ??= new Dictionary<int, int>(32);
+            if (tseitinCache.TryGetValue(node.Id, out var cached))
+            {
+                return cached;
+            }
+
+            var operandCount = node.Operands.Length;
+            budget.Charge(12L + (operandCount * 4L));
+            var isAll = node.Formula.Kind == LogicFormulaKind.All;
+            var children = new int[operandCount];
+            var activeCount = 0;
+            for (var i = 0; i < operandCount; i++)
+            {
+                var childLit = EncodeNode(node.Operands[i], cancellationToken);
+                if (isAll && childLit == FalseLit)
+                {
+                    tseitinCache[node.Id] = FalseLit;
+                    return FalseLit;
+                }
+
+                if (!isAll && childLit == TrueLit)
+                {
+                    tseitinCache[node.Id] = TrueLit;
+                    return TrueLit;
+                }
+
+                if ((isAll && childLit == TrueLit) || (!isAll && childLit == FalseLit))
+                {
+                    continue;
+                }
+
+                children[activeCount++] = childLit;
+            }
+
+            if (activeCount == 0)
+            {
+                var emptyResult = isAll ? TrueLit : FalseLit;
+                tseitinCache[node.Id] = emptyResult;
+                return emptyResult;
+            }
+
+            if (activeCount == 1)
+            {
+                var single = children[0];
+                tseitinCache[node.Id] = single;
+                return single;
+            }
+
+            var gateVar = NewVar(-1, -1, initialPhase: 1);
+            var gatePos = PosLit(gateVar);
+            var gateNeg = NegLit(gateVar);
+            var longClause = new int[activeCount + 1];
+            if (isAll)
+            {
+                longClause[0] = gatePos;
+                for (var i = 0; i < activeCount; i++)
+                {
+                    binaryPairScratch[0] = gateNeg;
+                    binaryPairScratch[1] = children[i];
+                    AddProblemClause(binaryPairScratch, 2);
+                    longClause[i + 1] = children[i] ^ 1;
+                }
+            }
+            else
+            {
+                longClause[0] = gateNeg;
+                for (var i = 0; i < activeCount; i++)
+                {
+                    binaryPairScratch[0] = gatePos;
+                    binaryPairScratch[1] = children[i] ^ 1;
+                    AddProblemClause(binaryPairScratch, 2);
+                    longClause[i + 1] = children[i];
+                }
+            }
+
+            AddProblemClause(longClause, activeCount + 1);
+            tseitinCache[node.Id] = gatePos;
+            return gatePos;
+        }
+
+        private int EncodeAtom(DagNode atomNode)
+        {
+            var slot = atomNode.DomainSlot;
+            var truthTable = atomNode.AtomTruthByCell
+                ?? throw new InvalidOperationException("Atom DAG node is missing its precomputed truth table.");
+            var cellCount = truthTable.Length;
+            var wordCount = (cellCount + 63) >> 6;
+            if (wordsScratch.Length < wordCount)
+            {
+                Array.Resize(ref wordsScratch, Math.Max(wordsScratch.Length * 2, wordCount));
+            }
+
+            Array.Clear(wordsScratch, 0, wordCount);
+            var trueCount = 0;
+            var singleTrueCell = -1;
+            var singleFalseCell = -1;
+            for (var c = 0; c < cellCount; c++)
+            {
+                if (truthTable[c])
+                {
+                    wordsScratch[c >> 6] |= 1UL << (c & 63);
+                    trueCount++;
+                    singleTrueCell = c;
+                }
+                else
+                {
+                    singleFalseCell = c;
+                }
+            }
+
+            if (trueCount == 0)
+            {
+                return FalseLit;
+            }
+
+            if (trueCount == cellCount)
+            {
+                return TrueLit;
+            }
+
+            if (trueCount == 1)
+            {
+                return GetCellLiteral(slot, singleTrueCell);
+            }
+
+            if (trueCount == cellCount - 1)
+            {
+                return NegateEncoded(GetCellLiteral(slot, singleFalseCell));
+            }
+
+            var inverted = (wordsScratch[0] & 1UL) != 0;
+            if (inverted)
+            {
+                for (var w = 0; w < wordCount; w++)
+                {
+                    wordsScratch[w] = ~wordsScratch[w];
+                }
+
+                var tailBits = cellCount & 63;
+                if (tailBits != 0)
+                {
+                    wordsScratch[wordCount - 1] &= (1UL << tailBits) - 1UL;
+                }
+            }
+
+            subsetVarCache ??= new Dictionary<SubsetVarKey, int>(16);
+            subsetWordPool ??= new List<ulong>(32);
+            var poolStart = subsetWordPool.Count;
+            var hash = unchecked((slot * 397) ^ wordCount);
+            for (var w = 0; w < wordCount; w++)
+            {
+                var word = wordsScratch[w];
+                subsetWordPool.Add(word);
+                hash = unchecked((hash * 31) + (int)(word ^ (word >> 32)));
+            }
+
+            var key = new SubsetVarKey(slot, subsetWordPool, poolStart, wordCount, hash);
+            if (subsetVarCache.TryGetValue(key, out var existingVar))
+            {
+                subsetWordPool.RemoveRange(poolStart, wordCount);
+                return inverted ? NegLit(existingVar) : PosLit(existingVar);
+            }
+
+            var subVar = NewVar(-1, -1, initialPhase: 1);
+            subsetVarCache.Add(key, subVar);
+            var posSub = PosLit(subVar);
+            var negSub = NegLit(subVar);
+            budget.Charge(cellCount * 2L);
+            for (var c = 0; c < cellCount; c++)
+            {
+                var inCanonical = (wordsScratch[c >> 6] & (1UL << (c & 63))) != 0;
+                var notCellLit = NegateEncoded(GetCellLiteral(slot, c));
+                binaryPairScratch[0] = inCanonical ? posSub : negSub;
+                binaryPairScratch[1] = notCellLit;
+                AddProblemClause(binaryPairScratch, 2);
+            }
+
+            return inverted ? negSub : posSub;
+        }
+
+        private void AssertEncodedLiteral(int lit)
+        {
+            if (unsatAtZero || lit == TrueLit)
+            {
+                return;
+            }
+
+            if (lit == FalseLit)
+            {
+                unsatAtZero = true;
+                return;
+            }
+
+            var val = LitValue(lit);
+            if (val == -1)
+            {
+                unsatAtZero = true;
+                return;
+            }
+
+            if (val == 0)
+            {
+                Enqueue(lit, ReasonUnit);
+            }
+        }
+
+        private void AddProblemClause(int[] rawLits, int count)
+        {
+            if (unsatAtZero)
+            {
+                return;
+            }
+
+            var write = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var lit = rawLits[i];
+                if (lit == TrueLit)
+                {
+                    return;
+                }
+
+                if (lit == FalseLit)
+                {
+                    continue;
+                }
+
+                var val = LitValue(lit);
+                if (val == 1)
+                {
+                    return;
+                }
+
+                if (val == -1)
+                {
+                    continue;
+                }
+
+                rawLits[write++] = lit;
+            }
+
+            if (write == 0)
+            {
+                unsatAtZero = true;
+                return;
+            }
+
+            if (write > 1)
+            {
+                Array.Sort(rawLits, 0, write);
+                var unique = 1;
+                for (var i = 1; i < write; i++)
+                {
+                    if (rawLits[i] == (rawLits[unique - 1] ^ 1))
+                    {
+                        return;
+                    }
+
+                    if (rawLits[i] != rawLits[unique - 1])
+                    {
+                        rawLits[unique++] = rawLits[i];
+                    }
+                }
+
+                write = unique;
+            }
+
+            if (write == 1)
+            {
+                Enqueue(rawLits[0], ReasonUnit);
+                if (!Propagate(out _))
+                {
+                    unsatAtZero = true;
+                }
+
+                return;
+            }
+
+            problemClauseCount++;
+            for (var i = 0; i < write; i++)
+            {
+                activities[rawLits[i] >> 1] += 1.0;
+            }
+
+            if (write == 2)
+            {
+                var a = rawLits[0];
+                var b = rawLits[1];
+                binaryWatches[a ^ 1].Add(b);
+                binaryWatches[b ^ 1].Add(a);
+                return;
+            }
+
+            var cref = AllocateClause(rawLits, write, isLearned: false, lbd: 0);
+            longWatches[rawLits[0]].Add(cref, rawLits[1]);
+            longWatches[rawLits[1]].Add(cref, rawLits[0]);
+        }
+
+        private int AllocateClause(int[] lits, int length, bool isLearned, int lbd)
+        {
+            var wordsNeeded = 2 + length;
+            if (clauseArenaSize + wordsNeeded > clauseArena.Length)
+            {
+                var nextLen = Math.Max(clauseArena.Length * 2, clauseArenaSize + wordsNeeded + 64);
+                Array.Resize(ref clauseArena, nextLen);
+            }
+
+            var cref = clauseArenaSize;
+            clauseArenaSize += wordsNeeded;
+            clauseArena[cref] = (length << 2) | (isLearned ? 1 : 0);
+            clauseArena[cref + 1] = lbd;
+            Array.Copy(lits, 0, clauseArena, cref + 2, length);
+            return cref;
+        }
+
+        private void PushDecisionLevel()
+        {
+            trailLim[decisionLevel++] = trailSize;
+        }
+
+        private void Enqueue(int lit, int reasonCode)
+        {
+            var v = lit >> 1;
+            assigns[v] = (lit & 1) == 0 ? (sbyte)1 : (sbyte)-1;
+            levels[v] = decisionLevel;
+            reasons[v] = reasonCode;
+            trail[trailSize++] = lit;
+
+            var slot = varDomainSlots[v];
+            if (slot >= 0)
+            {
+                var mode = domainModes[slot];
+                if (mode == 2)
+                {
+                    var cell = (lit & 1) == 0 ? 1 : 0;
+                    assignedDomainCells[slot] = cell;
+                    budget.Charge(domains[slot].Cells[cell].Literal.StableKey.Length + SearchKeyOverhead);
+                }
+                else if (mode == 3 && (lit & 1) == 0)
+                {
+                    var cell = varCellIndexes[v];
+                    assignedDomainCells[slot] = cell;
+                    budget.Charge(domains[slot].Cells[cell].Literal.StableKey.Length + SearchKeyOverhead);
+                }
+                else
+                {
+                    budget.Charge(4L);
+                }
+            }
+            else
+            {
+                budget.Charge(4L);
+            }
+        }
+
+        private bool Propagate(out SolverConflict conflict)
+        {
+            while (true)
+            {
+                while (bhead < trailSize)
+                {
+                    var bp = trail[bhead++];
+                    if (!PropagateTheoryAndBinary(bp, out conflict))
+                    {
+                        return false;
+                    }
+                }
+
+                if (qhead >= trailSize)
+                {
+                    conflict = default;
+                    return true;
+                }
+
+                var p = trail[qhead++];
+                if (!PropagateLongWatches(p, out conflict))
+                {
+                    return false;
+                }
+            }
+        }
+
+        private bool PropagateTheoryAndBinary(int p, out SolverConflict conflict)
+        {
+            var pv = p >> 1;
+            var slot = varDomainSlots[pv];
+            if (slot >= 0 && (p & 1) == 0 && domainModes[slot] == 3)
+            {
+                var chosenCell = varCellIndexes[pv];
+                var firstVar = domainFirstVars[slot];
+                var cellCount = domains[slot].Cells.Length;
+                var negChosen = p ^ 1;
+                var encodedReason = EncodeBinaryReason(negChosen);
+                budget.Charge(cellCount * 2L);
+                for (var c = 0; c < cellCount; c++)
+                {
+                    if (c == chosenCell)
+                    {
+                        continue;
+                    }
+
+                    var negOther = NegLit(firstVar + c);
+                    var val = LitValue(negOther);
+                    if (val == -1)
+                    {
+                        conflict = SolverConflict.Binary(negChosen, negOther);
+                        return false;
+                    }
+
+                    if (val == 0)
+                    {
+                        Enqueue(negOther, encodedReason);
+                    }
+                }
+            }
+
+            ref var binList = ref binaryWatches[p];
+            var count = binList.Count;
+            if (count > 0 && binList.Items is { } items)
+            {
+                var negP = p ^ 1;
+                var binReason = EncodeBinaryReason(negP);
+                budget.Charge(count * 2L);
+                for (var i = 0; i < count; i++)
+                {
+                    var implied = items[i];
+                    var val = LitValue(implied);
+                    if (val == -1)
+                    {
+                        conflict = SolverConflict.Binary(negP, implied);
+                        return false;
+                    }
+
+                    if (val == 0)
+                    {
+                        Enqueue(implied, binReason);
+                    }
+                }
+            }
+
+            conflict = default;
+            return true;
+        }
+
+        private bool PropagateLongWatches(int p, out SolverConflict conflict)
+        {
+            var falseLit = p ^ 1;
+            ref var watchList = ref longWatches[falseLit];
+            var count = watchList.Count;
+            if (count == 0 || watchList.Crefs is not { } crefs || watchList.Blockers is not { } blockers)
+            {
+                conflict = default;
+                return true;
+            }
+
+            var i = 0;
+            var j = 0;
+            while (i < count)
+            {
+                var blocker = blockers[i];
+                if (LitValue(blocker) == 1)
+                {
+                    crefs[j] = crefs[i];
+                    blockers[j] = blocker;
+                    j++;
+                    i++;
+                    continue;
+                }
+
+                var cref = crefs[i];
+                i++;
+                budget.Charge(4L);
+
+                if ((clauseArena[cref] & 2) != 0)
+                {
+                    continue;
+                }
+
+                if (clauseArena[cref + 2] == falseLit)
+                {
+                    clauseArena[cref + 2] = clauseArena[cref + 3];
+                    clauseArena[cref + 3] = falseLit;
+                }
+
+                var first = clauseArena[cref + 2];
+                if (first != blocker && LitValue(first) == 1)
+                {
+                    crefs[j] = cref;
+                    blockers[j] = first;
+                    j++;
+                    continue;
+                }
+
+                var len = clauseArena[cref] >> 2;
+                var end = cref + 2 + len;
+                var moved = false;
+                for (var k = cref + 4; k < end; k++)
+                {
+                    var cand = clauseArena[k];
+                    if (LitValue(cand) != -1)
+                    {
+                        clauseArena[cref + 3] = cand;
+                        clauseArena[k] = falseLit;
+                        longWatches[cand].Add(cref, first);
+                        moved = true;
+                        break;
+                    }
+                }
+
+                if (moved)
+                {
+                    continue;
+                }
+
+                crefs[j] = cref;
+                blockers[j] = first;
+                j++;
+
+                if (LitValue(first) == -1)
+                {
+                    while (i < count)
+                    {
+                        crefs[j] = crefs[i];
+                        blockers[j] = blockers[i];
+                        j++;
+                        i++;
+                    }
+
+                    watchList.Count = j;
+                    conflict = SolverConflict.Clause(cref);
+                    return false;
+                }
+
+                Enqueue(first, cref);
+            }
+
+            watchList.Count = j;
+            conflict = default;
+            return true;
+        }
+
+        private void AnalyzeConflictAndBackjump(SolverConflict conflict)
+        {
+            var stamp = NextStamp();
+            learnedBuffer.Clear();
+            learnedBuffer.Add(0);
+            var pathCount = 0;
+
+            if (conflict.IsBinary)
+            {
+                SeedConflictLiteral(conflict.LitA, stamp, ref pathCount);
+                SeedConflictLiteral(conflict.LitB, stamp, ref pathCount);
+                budget.Charge(SearchKeyOverhead + 16L);
+            }
+            else
+            {
+                var cref = conflict.Cref;
+                var len = clauseArena[cref] >> 2;
+                budget.Charge(SearchKeyOverhead + (len * 8L));
+                for (var i = 0; i < len; i++)
+                {
+                    SeedConflictLiteral(clauseArena[cref + 2 + i], stamp, ref pathCount);
+                }
+            }
+
+            var idx = trailSize - 1;
+            int uipLit;
+            while (true)
+            {
+                while (seenStamps[trail[idx] >> 1] != stamp)
+                {
+                    idx--;
+                }
+
+                uipLit = trail[idx--];
+                var v = uipLit >> 1;
+                seenStamps[v] = 0;
+                pathCount--;
+                if (pathCount == 0)
+                {
+                    break;
+                }
+
+                var r = reasons[v];
+                if (r <= BinaryReasonBase)
+                {
+                    budget.Charge(6L);
+                    SeedConflictLiteral(DecodeBinaryReason(r), stamp, ref pathCount);
+                }
+                else if (r >= 0)
+                {
+                    var rLen = clauseArena[r] >> 2;
+                    budget.Charge(4L + (rLen * 4L));
+                    for (var k = 0; k < rLen; k++)
+                    {
+                        var q = clauseArena[r + 2 + k];
+                        if ((q >> 1) != v)
+                        {
+                            SeedConflictLiteral(q, stamp, ref pathCount);
+                        }
+                    }
+                }
+            }
+
+            var assertingLit = uipLit ^ 1;
+            learnedBuffer[0] = assertingLit;
+
+            if (learnedBuffer.Count == 1)
+            {
+                BacktrackTo(0);
+                Enqueue(assertingLit, ReasonUnit);
+                return;
+            }
+
+            var maxIdx = 1;
+            var btLevel = levels[learnedBuffer[1] >> 1];
+            for (var i = 2; i < learnedBuffer.Count; i++)
+            {
+                var lvl = levels[learnedBuffer[i] >> 1];
+                if (lvl > btLevel)
+                {
+                    btLevel = lvl;
+                    maxIdx = i;
+                }
+            }
+
+            if (maxIdx != 1)
+            {
+                var temp = learnedBuffer[1];
+                learnedBuffer[1] = learnedBuffer[maxIdx];
+                learnedBuffer[maxIdx] = temp;
+            }
+
+            if (learnedBuffer.Count == 2)
+            {
+                var a = learnedBuffer[0];
+                var b = learnedBuffer[1];
+                binaryWatches[a ^ 1].Add(b);
+                binaryWatches[b ^ 1].Add(a);
+                BacktrackTo(btLevel);
+                Enqueue(a, EncodeBinaryReason(b));
+                return;
+            }
+
+            var lbd = ComputeLbd(learnedBuffer);
+            var scratch = EnsureClauseScratch(learnedBuffer.Count);
+            learnedBuffer.CopyTo(scratch);
+            var learnedCref = AllocateClause(scratch, learnedBuffer.Count, isLearned: true, lbd);
+            learnedCrefs.Add(learnedCref);
+            longWatches[learnedBuffer[0]].Add(learnedCref, learnedBuffer[1]);
+            longWatches[learnedBuffer[1]].Add(learnedCref, learnedBuffer[0]);
+            BacktrackTo(btLevel);
+            Enqueue(learnedBuffer[0], learnedCref);
+        }
+
+        private void SeedConflictLiteral(int q, int stamp, ref int pathCount)
+        {
+            var v = q >> 1;
+            var lvl = levels[v];
+            if (lvl == 0 || seenStamps[v] == stamp)
+            {
+                return;
+            }
+
+            seenStamps[v] = stamp;
+            BumpVarActivity(v);
+            if (lvl == decisionLevel)
+            {
+                pathCount++;
+            }
+            else
+            {
+                learnedBuffer.Add(q);
+            }
+        }
+
+        private int ComputeLbd(List<int> lits)
+        {
+            var stamp = NextStamp();
+            var lbd = 0;
+            for (var i = 0; i < lits.Count; i++)
+            {
+                var lvl = levels[lits[i] >> 1];
+                if (lvl < seenStamps.Length && seenStamps[lvl] != stamp)
+                {
+                    seenStamps[lvl] = stamp;
+                    lbd++;
+                }
+            }
+
+            return lbd;
+        }
+
+        private int NextStamp()
+        {
+            if (++currentStamp == int.MaxValue)
+            {
+                Array.Clear(seenStamps, 0, seenStamps.Length);
+                currentStamp = 1;
+            }
+
+            return currentStamp;
+        }
+
+        private void BacktrackTo(int targetLevel)
+        {
+            if (decisionLevel <= targetLevel)
+            {
+                return;
+            }
+
+            var stop = trailLim[targetLevel];
+            for (var t = trailSize - 1; t >= stop; t--)
+            {
+                var lit = trail[t];
+                var v = lit >> 1;
+                var slot = varDomainSlots[v];
+                if (slot < 0)
+                {
+                    savedPhases[v] = assigns[v];
+                }
+                else if (domainModes[slot] == 2)
+                {
+                    savedPhases[v] = assigns[v];
+                    assignedDomainCells[slot] = -1;
+                }
+                else if ((lit & 1) == 0)
+                {
+                    assignedDomainCells[slot] = -1;
+                }
+
+                assigns[v] = 0;
+                reasons[v] = ReasonNone;
+                HeapInsert(v);
+            }
+
+            trailSize = stop;
+            qhead = stop;
+            bhead = stop;
+            decisionLevel = targetLevel;
+        }
+
+        private int PickBranchLiteral()
+        {
+            while (heapSize > 0)
+            {
+                var v = HeapPopMax();
+                if (assigns[v] != 0)
+                {
+                    continue;
+                }
+
+                var slot = varDomainSlots[v];
+                if (slot >= 0 && domainModes[slot] == 3)
+                {
+                    return PosLit(v);
+                }
+
+                return savedPhases[v] >= 0 ? PosLit(v) : NegLit(v);
+            }
+
+            return -1;
+        }
+
+        private int[] ExtractWitnessCells()
+        {
+            var result = new int[domains.Length];
+            for (var d = 0; d < domains.Length; d++)
+            {
+                var mode = domainModes[d];
+                if (mode == 1)
+                {
+                    result[d] = 0;
+                }
+                else if (mode == 2)
+                {
+                    var v = domainFirstVars[d];
+                    result[d] = assigns[v] > 0 ? 1 : 0;
+                }
+                else
+                {
+                    var cell = assignedDomainCells[d];
+                    if (cell < 0)
+                    {
+                        var first = domainFirstVars[d];
+                        var count = domains[d].Cells.Length;
+                        for (var c = 0; c < count; c++)
+                        {
+                            if (assigns[first + c] >= 0)
+                            {
+                                cell = c;
+                                break;
+                            }
+                        }
+                    }
+
+                    result[d] = cell;
+                }
+            }
+
+            return result;
+        }
+
+        private void ReduceLearnedDatabase()
+        {
+            learnedCrefs.Sort((a, b) => clauseArena[a + 1].CompareTo(clauseArena[b + 1]));
+            var keepLimit = learnedCrefs.Count / 2;
+            var write = 0;
+            for (var i = 0; i < learnedCrefs.Count; i++)
+            {
+                var cref = learnedCrefs[i];
+                var lbd = clauseArena[cref + 1];
+                if (i < keepLimit || lbd <= 2 || IsClauseLocked(cref))
+                {
+                    learnedCrefs[write++] = cref;
+                }
+                else
+                {
+                    clauseArena[cref] |= 2;
+                }
+            }
+
+            if (write < learnedCrefs.Count)
+            {
+                learnedCrefs.RemoveRange(write, learnedCrefs.Count - write);
+            }
+
+            maxLearnedClauses = (int)(maxLearnedClauses * 1.15) + 32;
+        }
+
+        private bool IsClauseLocked(int cref)
+        {
+            var w0 = clauseArena[cref + 2];
+            if (LitValue(w0) == 1 && reasons[w0 >> 1] == cref)
+            {
+                return true;
+            }
+
+            var w1 = clauseArena[cref + 3];
+            return LitValue(w1) == 1 && reasons[w1 >> 1] == cref;
+        }
+
+        private void BumpVarActivity(int v)
+        {
+            var next = activities[v] + varInc;
+            activities[v] = next;
+            if (next > 1e100)
+            {
+                for (var i = 0; i < varCount; i++)
+                {
+                    activities[i] *= 1e-100;
+                }
+
+                varInc *= 1e-100;
+            }
+
+            if (heapPos[v] >= 0)
+            {
+                HeapSiftUp(heapPos[v]);
+            }
+        }
+
+        private void DecayVarActivity()
+        {
+            varInc /= VarDecay;
+        }
+
+        private bool HasHigherPriority(int varA, int varB)
+        {
+            var actA = activities[varA];
+            var actB = activities[varB];
+            return actA > actB || (actA == actB && varA < varB);
+        }
+
+        private void BuildOrderHeap()
+        {
+            heapSize = 0;
+            for (var v = 0; v < varCount; v++)
+            {
+                if (assigns[v] == 0)
+                {
+                    var idx = heapSize++;
+                    heap[idx] = v;
+                    heapPos[v] = idx;
+                }
+                else
+                {
+                    heapPos[v] = -1;
+                }
+            }
+
+            for (var i = (heapSize / 2) - 1; i >= 0; i--)
+            {
+                HeapSiftDown(i);
+            }
+        }
+
+        private void HeapInsert(int v)
+        {
+            if (heapPos[v] >= 0)
+            {
+                return;
+            }
+
+            var idx = heapSize++;
+            heap[idx] = v;
+            heapPos[v] = idx;
+            HeapSiftUp(idx);
+        }
+
+        private int HeapPopMax()
+        {
+            var top = heap[0];
+            heapPos[top] = -1;
+            heapSize--;
+            if (heapSize > 0)
+            {
+                var last = heap[heapSize];
+                heap[0] = last;
+                heapPos[last] = 0;
+                HeapSiftDown(0);
+            }
+
+            return top;
+        }
+
+        private void HeapSiftUp(int idx)
+        {
+            var v = heap[idx];
+            while (idx > 0)
+            {
+                var parent = (idx - 1) >> 1;
+                var pv = heap[parent];
+                if (!HasHigherPriority(v, pv))
+                {
+                    break;
+                }
+
+                heap[idx] = pv;
+                heapPos[pv] = idx;
+                idx = parent;
+            }
+
+            heap[idx] = v;
+            heapPos[v] = idx;
+        }
+
+        private void HeapSiftDown(int idx)
+        {
+            var v = heap[idx];
+            while (true)
+            {
+                var left = (idx << 1) + 1;
+                if (left >= heapSize)
+                {
+                    break;
+                }
+
+                var right = left + 1;
+                var bestChild = right < heapSize && HasHigherPriority(heap[right], heap[left])
+                    ? right
+                    : left;
+                var cv = heap[bestChild];
+                if (!HasHigherPriority(cv, v))
+                {
+                    break;
+                }
+
+                heap[idx] = cv;
+                heapPos[cv] = idx;
+                idx = bestChild;
+            }
+
+            heap[idx] = v;
+            heapPos[v] = idx;
+        }
+
+        private readonly struct SolverConflict
+        {
+            private SolverConflict(bool isBinary, int cref, int litA, int litB)
+            {
+                IsBinary = isBinary;
+                Cref = cref;
+                LitA = litA;
+                LitB = litB;
+            }
+
+            internal bool IsBinary { get; }
+
+            internal int Cref { get; }
+
+            internal int LitA { get; }
+
+            internal int LitB { get; }
+
+            internal static SolverConflict Clause(int cref) => new(isBinary: false, cref, -1, -1);
+
+            internal static SolverConflict Binary(int litA, int litB) => new(isBinary: true, -1, litA, litB);
+        }
+
+        private struct WatcherList
+        {
+            internal int[]? Crefs;
+            internal int[]? Blockers;
+            internal int Count;
+
+            internal void Add(int cref, int blocker)
+            {
+                var crefs = Crefs;
+                var blockers = Blockers;
+                if (crefs is null || blockers is null)
+                {
+                    crefs = new int[4];
+                    blockers = new int[4];
+                    Crefs = crefs;
+                    Blockers = blockers;
+                }
+                else if (Count == crefs.Length)
+                {
+                    var next = crefs.Length * 2;
+                    Array.Resize(ref crefs, next);
+                    Array.Resize(ref blockers, next);
+                    Crefs = crefs;
+                    Blockers = blockers;
+                }
+
+                crefs[Count] = cref;
+                blockers[Count] = blocker;
+                Count++;
+            }
+        }
+
+        private struct IntList
+        {
+            internal int[]? Items;
+            internal int Count;
+
+            internal void Add(int item)
+            {
+                if (Items is null)
+                {
+                    Items = new int[4];
+                }
+                else if (Count == Items.Length)
+                {
+                    Array.Resize(ref Items, Items.Length * 2);
+                }
+
+                Items[Count++] = item;
+            }
+        }
+
+        private readonly struct SubsetVarKey : IEquatable<SubsetVarKey>
+        {
+            private readonly List<ulong> pool;
+
+            internal SubsetVarKey(int domainSlot, List<ulong> pool, int start, int length, int hash)
+            {
+                DomainSlot = domainSlot;
+                this.pool = pool;
+                Start = start;
+                Length = length;
+                Hash = hash;
+            }
+
+            internal int DomainSlot { get; }
+
+            internal int Start { get; }
+
+            internal int Length { get; }
+
+            internal int Hash { get; }
+
+            public bool Equals(SubsetVarKey other)
+            {
+                if (Hash != other.Hash || DomainSlot != other.DomainSlot || Length != other.Length)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < Length; i++)
+                {
+                    if (pool[Start + i] != other.pool[other.Start + i])
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            public override bool Equals(object? obj) => obj is SubsetVarKey other && Equals(other);
+
+            public override int GetHashCode() => Hash;
         }
     }
 

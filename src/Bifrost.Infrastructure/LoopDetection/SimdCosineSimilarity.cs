@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -18,6 +19,8 @@ namespace Bifrost.Infrastructure.LoopDetection;
 /// </summary>
 public static class SimdCosineSimilarity
 {
+    private const int StackNormThreshold = 64;
+
     /// <summary>
     /// Computes the cosine similarity between two equal-length embedding spans in a single pass.
     /// </summary>
@@ -88,39 +91,60 @@ public static class SimdCosineSimilarity
     /// <returns>The maximum pairwise cosine similarity, or <c>0.0</c> when fewer than two vectors exist.</returns>
     public static double MaxPairwiseCosineSimilarity(ReadOnlySpan<ReadOnlyMemory<float>> embeddings)
     {
-        if (embeddings.Length < 2)
+        var count = embeddings.Length;
+        if (count < 2)
         {
             return 0.0;
         }
 
-        var maxSimilarity = double.NegativeInfinity;
-        var anyCompared = false;
-        for (var i = 0; i < embeddings.Length - 1; i++)
+        double[]? rentedNorms = null;
+        Span<double> invNorms = count <= StackNormThreshold
+            ? stackalloc double[count]
+            : (rentedNorms = ArrayPool<double>.Shared.Rent(count)).AsSpan(0, count);
+        try
         {
-            var left = embeddings[i].Span;
-            if (left.IsEmpty)
+            for (var i = 0; i < count; i++)
             {
-                continue;
+                invNorms[i] = ComputeInverseNorm(embeddings[i].Span);
             }
 
-            for (var j = i + 1; j < embeddings.Length; j++)
+            var maxSimilarity = double.NegativeInfinity;
+            var anyCompared = false;
+            for (var i = 0; i < count - 1; i++)
             {
-                var right = embeddings[j].Span;
-                if (right.Length != left.Length)
+                var left = embeddings[i].Span;
+                if (left.IsEmpty)
                 {
                     continue;
                 }
 
-                var similarity = CosineSimilarity(left, right);
-                if (!anyCompared || similarity > maxSimilarity)
+                var invLeft = invNorms[i];
+                for (var j = i + 1; j < count; j++)
                 {
-                    maxSimilarity = similarity;
-                    anyCompared = true;
+                    var right = embeddings[j].Span;
+                    if (right.Length != left.Length)
+                    {
+                        continue;
+                    }
+
+                    var similarity = PairwiseSimilarityWithNorms(left, invLeft, right, invNorms[j]);
+                    if (!anyCompared || similarity > maxSimilarity)
+                    {
+                        maxSimilarity = similarity;
+                        anyCompared = true;
+                    }
                 }
             }
-        }
 
-        return anyCompared ? maxSimilarity : 0.0;
+            return anyCompared ? maxSimilarity : 0.0;
+        }
+        finally
+        {
+            if (rentedNorms is not null)
+            {
+                ArrayPool<double>.Shared.Return(rentedNorms);
+            }
+        }
     }
 
     /// <summary>
@@ -138,35 +162,288 @@ public static class SimdCosineSimilarity
             return 0.0;
         }
 
-        var maxSimilarity = double.NegativeInfinity;
-        var anyCompared = false;
-        for (var i = 0; i < count - 1; i++)
+        double[]? rentedNorms = null;
+        Span<double> invNorms = count <= StackNormThreshold
+            ? stackalloc double[count]
+            : (rentedNorms = ArrayPool<double>.Shared.Rent(count)).AsSpan(0, count);
+        try
         {
-            var left = embeddings[i];
-            if (left is null || left.Length == 0)
+            for (var i = 0; i < count; i++)
             {
-                continue;
+                var vec = embeddings[i];
+                invNorms[i] = vec is null || vec.Length == 0 ? 0.0 : ComputeInverseNorm(vec);
             }
 
-            ReadOnlySpan<float> leftSpan = left;
-            for (var j = i + 1; j < count; j++)
+            var maxSimilarity = double.NegativeInfinity;
+            var anyCompared = false;
+            for (var i = 0; i < count - 1; i++)
             {
-                var right = embeddings[j];
-                if (right is null || right.Length != leftSpan.Length)
+                var left = embeddings[i];
+                if (left is null || left.Length == 0)
                 {
                     continue;
                 }
 
-                var similarity = CosineSimilarity(leftSpan, right);
-                if (!anyCompared || similarity > maxSimilarity)
+                ReadOnlySpan<float> leftSpan = left;
+                var invLeft = invNorms[i];
+                for (var j = i + 1; j < count; j++)
                 {
-                    maxSimilarity = similarity;
-                    anyCompared = true;
+                    var right = embeddings[j];
+                    if (right is null || right.Length != leftSpan.Length)
+                    {
+                        continue;
+                    }
+
+                    var similarity = PairwiseSimilarityWithNorms(leftSpan, invLeft, right, invNorms[j]);
+                    if (!anyCompared || similarity > maxSimilarity)
+                    {
+                        maxSimilarity = similarity;
+                        anyCompared = true;
+                    }
                 }
+            }
+
+            return anyCompared ? maxSimilarity : 0.0;
+        }
+        finally
+        {
+            if (rentedNorms is not null)
+            {
+                ArrayPool<double>.Shared.Return(rentedNorms);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ComputeInverseNorm(ReadOnlySpan<float> span)
+    {
+        if (span.IsEmpty)
+        {
+            return 0.0;
+        }
+
+        double sumSq = ComputeSumOfSquaresSimd(span);
+        if (double.IsFinite(sumSq) && sumSq > 0.0)
+        {
+            return 1.0 / Math.Sqrt(sumSq);
+        }
+
+        double sumSqDouble = 0.0;
+        for (var i = 0; i < span.Length; i++)
+        {
+            double v = span[i];
+            sumSqDouble += v * v;
+        }
+
+        if (sumSqDouble <= 0.0)
+        {
+            return 0.0;
+        }
+
+        if (!double.IsFinite(sumSqDouble))
+        {
+            return double.NaN;
+        }
+
+        return 1.0 / Math.Sqrt(sumSqDouble);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double PairwiseSimilarityWithNorms(
+        ReadOnlySpan<float> left,
+        double invLeft,
+        ReadOnlySpan<float> right,
+        double invRight)
+    {
+        if (double.IsNaN(invLeft) || double.IsNaN(invRight))
+        {
+            return CosineSimilarity(left, right);
+        }
+
+        var invProduct = invLeft * invRight;
+        if (invProduct <= 0.0)
+        {
+            return 0.0;
+        }
+
+        double dot = ComputeDotSimd(left, right);
+        if (!double.IsFinite(dot))
+        {
+            dot = ComputeScalarDotDouble(left, right);
+            if (!double.IsFinite(dot))
+            {
+                return CosineSimilarity(left, right);
             }
         }
 
-        return anyCompared ? maxSimilarity : 0.0;
+        var similarity = dot * invProduct;
+        return double.IsFinite(similarity) ? Math.Clamp(similarity, -1.0, 1.0) : CosineSimilarity(left, right);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ComputeSumOfSquaresSimd(ReadOnlySpan<float> span)
+    {
+        ref var srcRef = ref MemoryMarshal.GetReference(span);
+        var length = span.Length;
+        var i = 0;
+        double sum = 0.0;
+
+        if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
+        {
+            var acc0 = Vector256<float>.Zero;
+            var acc1 = Vector256<float>.Zero;
+            var unrolledEnd = length - (Vector256<float>.Count * 2);
+
+            if (Fma.IsSupported)
+            {
+                for (; i <= unrolledEnd; i += Vector256<float>.Count * 2)
+                {
+                    var v0 = Vector256.LoadUnsafe(ref srcRef, (nuint)i);
+                    var v1 = Vector256.LoadUnsafe(ref srcRef, (nuint)(i + Vector256<float>.Count));
+                    acc0 = Fma.MultiplyAdd(v0, v0, acc0);
+                    acc1 = Fma.MultiplyAdd(v1, v1, acc1);
+                }
+
+                if (i <= length - Vector256<float>.Count)
+                {
+                    var v0 = Vector256.LoadUnsafe(ref srcRef, (nuint)i);
+                    acc0 = Fma.MultiplyAdd(v0, v0, acc0);
+                    i += Vector256<float>.Count;
+                }
+            }
+            else
+            {
+                for (; i <= unrolledEnd; i += Vector256<float>.Count * 2)
+                {
+                    var v0 = Vector256.LoadUnsafe(ref srcRef, (nuint)i);
+                    var v1 = Vector256.LoadUnsafe(ref srcRef, (nuint)(i + Vector256<float>.Count));
+                    acc0 += v0 * v0;
+                    acc1 += v1 * v1;
+                }
+
+                if (i <= length - Vector256<float>.Count)
+                {
+                    var v0 = Vector256.LoadUnsafe(ref srcRef, (nuint)i);
+                    acc0 += v0 * v0;
+                    i += Vector256<float>.Count;
+                }
+            }
+
+            sum = Vector256.Sum(acc0 + acc1);
+        }
+        else if (Vector.IsHardwareAccelerated && length >= Vector<float>.Count)
+        {
+            var width = Vector<float>.Count;
+            var acc = Vector<float>.Zero;
+            for (; i <= length - width; i += width)
+            {
+                var v = Vector.LoadUnsafe(ref srcRef, (nuint)i);
+                acc += v * v;
+            }
+
+            sum = Vector.Sum(acc);
+        }
+
+        double tail = 0.0;
+        for (; i < length; i++)
+        {
+            double v = Unsafe.Add(ref srcRef, i);
+            tail += v * v;
+        }
+
+        return sum + tail;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ComputeDotSimd(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        ref var leftRef = ref MemoryMarshal.GetReference(left);
+        ref var rightRef = ref MemoryMarshal.GetReference(right);
+        var length = left.Length;
+        var i = 0;
+        double sum = 0.0;
+
+        if (Vector256.IsHardwareAccelerated && length >= Vector256<float>.Count)
+        {
+            var acc0 = Vector256<float>.Zero;
+            var acc1 = Vector256<float>.Zero;
+            var unrolledEnd = length - (Vector256<float>.Count * 2);
+
+            if (Fma.IsSupported)
+            {
+                for (; i <= unrolledEnd; i += Vector256<float>.Count * 2)
+                {
+                    var l0 = Vector256.LoadUnsafe(ref leftRef, (nuint)i);
+                    var r0 = Vector256.LoadUnsafe(ref rightRef, (nuint)i);
+                    var l1 = Vector256.LoadUnsafe(ref leftRef, (nuint)(i + Vector256<float>.Count));
+                    var r1 = Vector256.LoadUnsafe(ref rightRef, (nuint)(i + Vector256<float>.Count));
+                    acc0 = Fma.MultiplyAdd(l0, r0, acc0);
+                    acc1 = Fma.MultiplyAdd(l1, r1, acc1);
+                }
+
+                if (i <= length - Vector256<float>.Count)
+                {
+                    var l0 = Vector256.LoadUnsafe(ref leftRef, (nuint)i);
+                    var r0 = Vector256.LoadUnsafe(ref rightRef, (nuint)i);
+                    acc0 = Fma.MultiplyAdd(l0, r0, acc0);
+                    i += Vector256<float>.Count;
+                }
+            }
+            else
+            {
+                for (; i <= unrolledEnd; i += Vector256<float>.Count * 2)
+                {
+                    var l0 = Vector256.LoadUnsafe(ref leftRef, (nuint)i);
+                    var r0 = Vector256.LoadUnsafe(ref rightRef, (nuint)i);
+                    var l1 = Vector256.LoadUnsafe(ref leftRef, (nuint)(i + Vector256<float>.Count));
+                    var r1 = Vector256.LoadUnsafe(ref rightRef, (nuint)(i + Vector256<float>.Count));
+                    acc0 += l0 * r0;
+                    acc1 += l1 * r1;
+                }
+
+                if (i <= length - Vector256<float>.Count)
+                {
+                    var l0 = Vector256.LoadUnsafe(ref leftRef, (nuint)i);
+                    var r0 = Vector256.LoadUnsafe(ref rightRef, (nuint)i);
+                    acc0 += l0 * r0;
+                    i += Vector256<float>.Count;
+                }
+            }
+
+            sum = Vector256.Sum(acc0 + acc1);
+        }
+        else if (Vector.IsHardwareAccelerated && length >= Vector<float>.Count)
+        {
+            var width = Vector<float>.Count;
+            var acc = Vector<float>.Zero;
+            for (; i <= length - width; i += width)
+            {
+                var l = Vector.LoadUnsafe(ref leftRef, (nuint)i);
+                var r = Vector.LoadUnsafe(ref rightRef, (nuint)i);
+                acc += l * r;
+            }
+
+            sum = Vector.Sum(acc);
+        }
+
+        double tail = 0.0;
+        for (; i < length; i++)
+        {
+            tail += (double)Unsafe.Add(ref leftRef, i) * Unsafe.Add(ref rightRef, i);
+        }
+
+        return sum + tail;
+    }
+
+    private static double ComputeScalarDotDouble(ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        double sum = 0.0;
+        for (var i = 0; i < left.Length; i++)
+        {
+            sum += (double)left[i] * right[i];
+        }
+
+        return sum;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

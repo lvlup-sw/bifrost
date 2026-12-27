@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
 
@@ -38,47 +39,61 @@ public static class Rfc6901JsonPointer
 
         JsonElement current = root;
         int index = 1;
-        while (index <= pointer.Length)
+        char[]? rentedBuffer = null;
+        Span<char> stackBuffer = stackalloc char[128];
+        try
         {
-            int nextSlash = pointer.IndexOf('/', index);
-            ReadOnlySpan<char> rawToken = nextSlash < 0
-                ? pointer.AsSpan(index)
-                : pointer.AsSpan(index, nextSlash - index);
-            string token = UnescapeToken(rawToken);
-
-            if (current.ValueKind == JsonValueKind.Object)
+            while (index <= pointer.Length)
             {
-                if (!current.TryGetProperty(token, out current))
+                int nextSlash = pointer.IndexOf('/', index);
+                ReadOnlySpan<char> rawToken = nextSlash < 0
+                    ? pointer.AsSpan(index)
+                    : pointer.AsSpan(index, nextSlash - index);
+                ReadOnlySpan<char> token = rawToken.IndexOf('~') < 0
+                    ? rawToken
+                    : UnescapeTokenToSpan(rawToken, stackBuffer, ref rentedBuffer);
+
+                if (current.ValueKind == JsonValueKind.Object)
+                {
+                    if (!current.TryGetProperty(token, out current))
+                    {
+                        resolved = default;
+                        return false;
+                    }
+                }
+                else if (current.ValueKind == JsonValueKind.Array)
+                {
+                    if ((token.Length > 1 && token[0] == '0') ||
+                        !int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int arrayIndex) ||
+                        arrayIndex < 0 ||
+                        arrayIndex >= current.GetArrayLength())
+                    {
+                        resolved = default;
+                        return false;
+                    }
+
+                    current = current[arrayIndex];
+                }
+                else
                 {
                     resolved = default;
                     return false;
                 }
-            }
-            else if (current.ValueKind == JsonValueKind.Array)
-            {
-                if ((token.Length > 1 && token[0] == '0') ||
-                    !int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out int arrayIndex) ||
-                    arrayIndex < 0 ||
-                    arrayIndex >= current.GetArrayLength())
+
+                if (nextSlash < 0)
                 {
-                    resolved = default;
-                    return false;
+                    break;
                 }
 
-                current = current[arrayIndex];
+                index = nextSlash + 1;
             }
-            else
+        }
+        finally
+        {
+            if (rentedBuffer is not null)
             {
-                resolved = default;
-                return false;
+                ArrayPool<char>.Shared.Return(rentedBuffer);
             }
-
-            if (nextSlash < 0)
-            {
-                break;
-            }
-
-            index = nextSlash + 1;
         }
 
         resolved = current;
@@ -119,15 +134,31 @@ public static class Rfc6901JsonPointer
         return true;
     }
 
-    private static string UnescapeToken(ReadOnlySpan<char> raw)
+    private static ReadOnlySpan<char> UnescapeTokenToSpan(
+        ReadOnlySpan<char> raw,
+        Span<char> stackBuffer,
+        ref char[]? rentedBuffer)
     {
-        int tilde = raw.IndexOf('~');
-        if (tilde < 0)
+        Span<char> buffer;
+        if (raw.Length <= stackBuffer.Length)
         {
-            return raw.ToString();
+            buffer = stackBuffer;
+        }
+        else
+        {
+            if (rentedBuffer is null || rentedBuffer.Length < raw.Length)
+            {
+                if (rentedBuffer is not null)
+                {
+                    ArrayPool<char>.Shared.Return(rentedBuffer);
+                }
+
+                rentedBuffer = ArrayPool<char>.Shared.Rent(raw.Length);
+            }
+
+            buffer = rentedBuffer;
         }
 
-        Span<char> buffer = raw.Length <= 128 ? stackalloc char[raw.Length] : new char[raw.Length];
         int written = 0;
         for (int i = 0; i < raw.Length; i++)
         {
@@ -153,6 +184,6 @@ public static class Rfc6901JsonPointer
             }
         }
 
-        return new string(buffer[..written]);
+        return buffer[..written];
     }
 }

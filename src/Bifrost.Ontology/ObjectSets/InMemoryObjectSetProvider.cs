@@ -56,6 +56,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // graph-less instances, whose seeded items carry no key accessor.
     private readonly IReadOnlyDictionary<string, ObjectTypeDescriptor>? _descriptorIndex;
     private readonly ObjectIdentityProjector _idProjector = new();
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, int>> _projectedIdCounts = new(StringComparer.Ordinal);
 
     // Serializes all relation-store access. ConcurrentDictionary guards only the
     // partition map; the per-key List<RelationRow> values are still read, mutated,
@@ -166,6 +167,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         var embedding = item is ISearchable searchable ? searchable.Embedding : [];
         _embeddings.GetOrAdd(key, _ => new List<float[]>()).Add(embedding);
+        TrackProjectedId(key, item);
     }
 
     // Both default overloads delegate into the explicit-name variants with
@@ -198,8 +200,21 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         var embedding = item is ISearchable searchable ? searchable.Embedding : [];
         _embeddings.GetOrAdd(descriptorName, _ => new List<float[]>()).Add(embedding);
+        TrackProjectedId(descriptorName, item);
 
         return Task.CompletedTask;
+    }
+
+    private void TrackProjectedId(string descriptorName, object item)
+    {
+        if (_descriptorIndex is not null && _descriptorIndex.TryGetValue(descriptorName, out var descriptor))
+        {
+            var id = _idProjector.ProjectId(descriptor, item);
+            var partition = _projectedIdCounts.GetOrAdd(
+                descriptorName,
+                static _ => new ConcurrentDictionary<string, int>(StringComparer.Ordinal));
+            partition.AddOrUpdate(id, 1, static (_, current) => current + 1);
+        }
     }
 
     /// <inheritdoc />
@@ -538,6 +553,15 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 embeddings.RemoveAt(i);
             }
 
+            if (_projectedIdCounts.TryGetValue(descriptorName, out var idCounts))
+            {
+                var remaining = idCounts.AddOrUpdate(id, 0, static (_, current) => Math.Max(0, current - 1));
+                if (remaining == 0)
+                {
+                    idCounts.TryRemove(new KeyValuePair<string, int>(id, 0));
+                }
+            }
+
             return;
         }
     }
@@ -682,21 +706,16 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             return;
         }
 
-        if (!_descriptorIndex.TryGetValue(descriptorName, out var descriptor))
+        if (!_descriptorIndex.ContainsKey(descriptorName))
         {
             throw new RelationEndpointNotFoundException(descriptorName, id);
         }
 
-        var stored = _items.TryGetValue(descriptorName, out var items) ? items : null;
-        if (stored is not null)
+        if (_projectedIdCounts.TryGetValue(descriptorName, out var idCounts)
+            && idCounts.TryGetValue(id, out var count)
+            && count > 0)
         {
-            foreach (var instance in stored)
-            {
-                if (string.Equals(_idProjector.ProjectId(descriptor, instance), id, StringComparison.Ordinal))
-                {
-                    return;
-                }
-            }
+            return;
         }
 
         throw new RelationEndpointNotFoundException(descriptorName, id);
@@ -909,30 +928,37 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         string partitionKey,
         SimilarityExpression expression) where T : class
     {
+        var queryTerms = string.IsNullOrWhiteSpace(expression.QueryText)
+            ? Array.Empty<string>()
+            : expression.QueryText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var allItems = GetSeededItems<T>(partitionKey);
         var allContent = GetSearchableContent(partitionKey);
         var indexMap = BuildIdentityIndexMap(allItems);
 
-        var scored = items
-            .Select(item =>
+        var scored = new List<(T Item, double Score)>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var content = indexMap.TryGetValue(item, out var idx) && idx < allContent.Count
+                ? allContent[idx]
+                : string.Empty;
+            var score = CalculateKeywordScore(queryTerms, content);
+            if (score >= expression.MinRelevance)
             {
-                var content = indexMap.TryGetValue(item, out var idx) && idx < allContent.Count
-                    ? allContent[idx]
-                    : string.Empty;
-                return (Item: item, Score: CalculateKeywordScore(expression.QueryText, content));
-            })
-            .Where(pair => pair.Score >= expression.MinRelevance)
-            .OrderByDescending(pair => pair.Score)
-            .ToList();
+                scored.Add((item, score));
+            }
+        }
 
-        var totalCount = scored.Count;
-
-        var limited = scored
-            .Take(expression.TopK)
-            .ToList();
-
-        var resultItems = limited.Select(p => p.Item).ToList();
-        var resultScores = limited.Select(p => p.Score).ToList();
+        var ordered = scored.OrderByDescending(static pair => pair.Score).ToList();
+        var totalCount = ordered.Count;
+        var takeCount = Math.Min(expression.TopK, totalCount);
+        var resultItems = new List<T>(takeCount);
+        var resultScores = new List<double>(takeCount);
+        for (var i = 0; i < takeCount; i++)
+        {
+            resultItems.Add(ordered[i].Item);
+            resultScores.Add(ordered[i].Score);
+        }
 
         return new ScoredObjectSetResult<T>(
             resultItems, totalCount, ObjectSetInclusion.Properties, resultScores);
@@ -1051,15 +1077,22 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         return items;
     }
 
-    private static double CalculateKeywordScore(string query, string content)
+    private static double CalculateKeywordScore(string[] queryTerms, string content)
     {
-        if (string.IsNullOrWhiteSpace(query) || string.IsNullOrWhiteSpace(content))
+        if (queryTerms.Length == 0 || string.IsNullOrWhiteSpace(content))
         {
             return 0.0;
         }
 
-        var queryTerms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var matchCount = queryTerms.Count(q => content.Contains(q, StringComparison.OrdinalIgnoreCase));
+        var matchCount = 0;
+        for (var i = 0; i < queryTerms.Length; i++)
+        {
+            if (content.Contains(queryTerms[i], StringComparison.OrdinalIgnoreCase))
+            {
+                matchCount++;
+            }
+        }
+
         return (double)matchCount / queryTerms.Length;
     }
 

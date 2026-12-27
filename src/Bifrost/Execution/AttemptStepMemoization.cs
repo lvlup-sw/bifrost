@@ -45,6 +45,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     private const int DefaultMaxEffects = 65_536;
 
     private readonly ConcurrentDictionary<(string Tenant, string EffectScope), ConcurrentDictionary<string, Entry>> effects = new();
+    private readonly ConcurrentDictionary<(string Tenant, Guid EffectId), byte> trackedGuidScopes = new();
     private readonly Lock retention = new();
     private readonly LinkedList<EffectScope> inactive = [];
     private readonly Dictionary<EffectScope, LinkedListNode<EffectScope>> retained = [];
@@ -138,7 +139,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
     internal void ReleaseEffect(string tenant, Guid effectId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
-        if (Volatile.Read(ref this.trackedScopes) == 0)
+        if (Volatile.Read(ref this.trackedScopes) == 0 || !this.trackedGuidScopes.ContainsKey((tenant, effectId)))
         {
             return;
         }
@@ -159,6 +160,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
 
             if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
             this.RemoveEffect(key);
+            this.UntrackGuidScopeIfAbsentLocked(key);
             this.PublishTrackedScopes();
         }
     }
@@ -171,6 +173,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             if (this.retained.Remove(key, out var node)) this.inactive.Remove(node);
             var pins = this.active.GetValueOrDefault(key);
             this.active[key] = (pins.Count + 1, pins.Release);
+            this.TrackGuidScopeLocked(key);
             this.PublishTrackedScopes();
         }
     }
@@ -189,6 +192,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             this.active.Remove(key);
             if (pins.Release) this.RemoveEffect(key);
             else if (this.effects.ContainsKey(key)) this.Retain(key);
+            this.UntrackGuidScopeIfAbsentLocked(key);
             this.PublishTrackedScopes();
         }
     }
@@ -202,6 +206,7 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
             var steps = new ConcurrentDictionary<string, Entry>(StringComparer.Ordinal);
             this.effects[scope] = steps;
             this.effectsCount++;
+            this.TrackGuidScopeLocked(scope);
             if (!this.active.ContainsKey(scope)) this.Retain(scope);
             this.PublishTrackedScopes();
             return steps;
@@ -215,7 +220,47 @@ public sealed class InMemoryAttemptStepMemoizer : IAttemptStepMemoizer
         {
             this.effectsCount--;
             foreach (var pair in entries) pair.Value.Operation?.Gate.Dispose();
+            this.UntrackGuidScopeIfAbsentLocked(key);
         }
+    }
+
+    private void TrackGuidScopeLocked(EffectScope scope)
+    {
+        if (TryParseCanonicalLowerGuid(scope.EffectScope, out Guid effectId))
+        {
+            this.trackedGuidScopes[(scope.Tenant, effectId)] = 1;
+        }
+    }
+
+    private void UntrackGuidScopeIfAbsentLocked(EffectScope scope)
+    {
+        if (!this.active.ContainsKey(scope)
+            && !this.effects.ContainsKey(scope)
+            && TryParseCanonicalLowerGuid(scope.EffectScope, out Guid effectId))
+        {
+            this.trackedGuidScopes.TryRemove((scope.Tenant, effectId), out _);
+        }
+    }
+
+    private static bool TryParseCanonicalLowerGuid(string effectScope, out Guid effectId)
+    {
+        if (effectScope.Length != 32)
+        {
+            effectId = default;
+            return false;
+        }
+
+        for (int i = 0; i < 32; i++)
+        {
+            char ch = effectScope[i];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            {
+                effectId = default;
+                return false;
+            }
+        }
+
+        return Guid.TryParseExact(effectScope.AsSpan(), "N", out effectId);
     }
 
     private void PublishTrackedScopes() =>

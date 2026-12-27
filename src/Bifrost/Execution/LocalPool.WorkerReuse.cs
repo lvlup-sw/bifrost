@@ -98,31 +98,111 @@ internal sealed partial class LocalPool
         internal KeyQueue WindowStartKey = key;
         internal TenantQueue ActiveTenant = tenant;
         internal KeyQueue ActiveKey = key;
-        internal ConcurrentPriorityQueue<int, DispatchRank>? SessionQueue;
-        internal ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession Session;
+        private const int SessionCacheSize = 16;
+        private const int SessionCacheMask = SessionCacheSize - 1;
+
+        private ConcurrentPriorityQueue<int, DispatchRank>? activeQueue;
+        private ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession inlineSession;
+        private int activeSlot = -1;
+        private int evictToggle;
+        private bool tablePopulated;
+        private ConcurrentPriorityQueue<int, DispatchRank>?[]? sessionQueues;
+        private ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession[]? sessions;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void BindSession(ConcurrentPriorityQueue<int, DispatchRank> queue)
         {
-            if (!ReferenceEquals(this.SessionQueue, queue))
+            if (ReferenceEquals(this.activeQueue, queue))
             {
-                this.SessionQueue = queue;
-                this.Session = queue.CreateSession();
+                return;
             }
+
+            this.BindSessionSlow(queue);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void BindSessionSlow(ConcurrentPriorityQueue<int, DispatchRank> queue)
+        {
+            if (this.activeQueue is null && !this.tablePopulated)
+            {
+                this.activeQueue = queue;
+                this.inlineSession = queue.CreateSession();
+                this.activeSlot = -1;
+                return;
+            }
+
+            var queues = this.sessionQueues ??= new ConcurrentPriorityQueue<int, DispatchRank>?[SessionCacheSize];
+            var slots = this.sessions ??= new ConcurrentPriorityQueue<int, DispatchRank>.WorkerSession[SessionCacheSize];
+            if (this.activeSlot < 0 && this.activeQueue is { } firstQueue)
+            {
+                int firstIdx = (int)((uint)(RuntimeHelpers.GetHashCode(firstQueue) * -1640531527) >> 28) & SessionCacheMask;
+                queues[firstIdx] = firstQueue;
+                slots[firstIdx] = this.inlineSession;
+                this.inlineSession = default;
+            }
+
+            this.tablePopulated = true;
+            int idx0 = (int)((uint)(RuntimeHelpers.GetHashCode(queue) * -1640531527) >> 28) & SessionCacheMask;
+            if (ReferenceEquals(queues[idx0], queue))
+            {
+                this.activeQueue = queue;
+                this.activeSlot = idx0;
+                return;
+            }
+
+            int idx1 = (idx0 + 1) & SessionCacheMask;
+            if (ReferenceEquals(queues[idx1], queue))
+            {
+                this.activeQueue = queue;
+                this.activeSlot = idx1;
+                return;
+            }
+
+            int target = queues[idx0] is null
+                ? idx0
+                : queues[idx1] is null
+                    ? idx1
+                    : (idx0 + (this.evictToggle ^= 1)) & SessionCacheMask;
+            queues[target] = queue;
+            slots[target] = queue.CreateSession();
+            this.activeQueue = queue;
+            this.activeSlot = target;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool TryDequeueFrom(ConcurrentPriorityQueue<int, DispatchRank> queue, out int slot, out DispatchRank rank)
         {
             this.BindSession(queue);
-            return this.Session.TryDequeue(out slot, out rank);
+            if (this.activeSlot < 0)
+            {
+                return this.inlineSession.TryDequeue(out slot, out rank);
+            }
+
+            var cachedSlots = this.sessions
+                ?? throw new InvalidOperationException("WorkerGrant session cache was uninitialized for active slot.");
+            return cachedSlots[this.activeSlot].TryDequeue(out slot, out rank);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void ClearSession()
         {
-            this.SessionQueue = null;
-            this.Session = default;
+            this.activeQueue = null;
+            this.inlineSession = default;
+            this.activeSlot = -1;
+            if (this.tablePopulated)
+            {
+                if (this.sessionQueues is { } queues)
+                {
+                    Array.Clear(queues);
+                }
+
+                if (this.sessions is { } slots)
+                {
+                    Array.Clear(slots);
+                }
+
+                this.tablePopulated = false;
+            }
         }
     }
 
