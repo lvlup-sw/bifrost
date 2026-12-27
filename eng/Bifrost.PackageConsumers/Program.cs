@@ -157,7 +157,8 @@ internal static class Program
                     "Bifrost.Ontology.MCP.Hosting.Tests/AddOntologyToolsTests.cs", "Bifrost.Agents.Mcp.Tests/ScopedMcpToolSourceTests.cs"],
                 "Bifrost.Testing" => ["Bifrost.Testing.Tests/ExecutionHarnessTests.cs"],
                 "Bifrost.Quartz" => ["Bifrost.Quartz.Tests/QuartzWakeTests.cs", "Bifrost.Quartz.Tests/QuartzWakeOptionsCopy.cs"],
-                "Bifrost.AspNetCore" => ["Bifrost.Transport.Tests/LocalPoolHealthTests.cs"],
+                "Bifrost.AspNetCore" => ["Bifrost.Transport.Tests/LocalPoolHealthTests.cs",
+                    "Shared/AsyncResourceStack.cs", "Shared/AsyncResourceStack.WebApp.cs"],
                 _ => throw new InvalidDataException($"Unknown package role {role}."),
             };
             foreach (var source in sources)
