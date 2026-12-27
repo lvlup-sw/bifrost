@@ -532,7 +532,7 @@ func dueAt(begin time.Time, perSecond float64, i int) time.Time {
 	return begin.Add(time.Duration(float64(i) * float64(time.Second) / perSecond))
 }
 
-// tooLate counts the calls that began more than 100 ms after their due time. A real load has at most 1% of them.
+// tooLate counts the calls that began more than 100 ms after their due time. An arm that sustains the load has at most 1% of them.
 func tooLate(late []float64) int {
 	count := 0
 	for _, ms := range late {
@@ -590,14 +590,18 @@ func (c *cell) drain(ctx context.Context) error {
 }
 
 func (c *cell) warm(ctx context.Context) error {
-	if err := c.serve(ctx, "warm", c.prof.Contract.WarmupRuns); err != nil {
+	if err := c.serve(ctx, "warm", c.warmupRuns); err != nil {
 		return err
 	}
 	return c.settle(ctx)
 }
 
+// settle ends a warm-up. Each suite with a PostgreSQL store does one ANALYZE there, before the first counter read.
 func (c *cell) settle(ctx context.Context) error {
-	return pause(ctx, time.Duration(c.prof.Contract.SettleMs)*time.Millisecond)
+	if err := pause(ctx, time.Duration(c.prof.Contract.SettleMs)*time.Millisecond); err != nil {
+		return err
+	}
+	return c.harness.exec(ctx, "ANALYZE")
 }
 
 // serve does the given number of runs from start to end without a load shape.
@@ -716,14 +720,15 @@ func driveOpen(ctx context.Context, c *cell) (measure, error) {
 	}
 	return func(row suiteRow, census *storeCensus) error {
 		row.throughput(w, census.runs)
-		row.verify(tooLate(late)*100 <= len(late), "%d of %d start calls began too late", tooLate(late), len(late))
-		_, err := row.openLatency(c.prof, w, rate, census.runs)
+		row.verify(true, "")
+		_, err := row.openLatency(c.prof, w, rate, census.runs, late)
 		return err
 	}, c.drain(ctx)
 }
 
-// openLatency takes the terminal timestamp minus the due time of the runs that are due in the window.
-func (r suiteRow) openLatency(p *suiteProfile, w window, perSecond float64, runs []storedRun) ([]float64, error) {
+// openLatency takes the terminal timestamp minus the due time of the runs that are due in the window. The engine did not
+// sustain the load if more than 1% of the start calls began too late, or if more than 5% of the runs did not end in the window.
+func (r suiteRow) openLatency(p *suiteProfile, w window, perSecond float64, runs []storedRun, late []float64) ([]float64, error) {
 	var samples []float64
 	unfinished := 0
 	for i, run := range runs {
@@ -736,7 +741,12 @@ func (r suiteRow) openLatency(p *suiteProfile, w window, perSecond float64, runs
 			unfinished++
 		}
 	}
-	r["units"], r["saturated"] = len(samples), unfinished*20 > len(samples)
+	saturated := tooLate(late)*100 > len(late) || unfinished*20 > len(samples)
+	if saturated {
+		fmt.Fprintf(os.Stderr, "cell %v/%v/%v: the arm did not sustain the load: %d of %d start calls began too late, and %d of %d runs were open at the end of the window\n",
+			r["arm"], r["depth"], r["variant"], tooLate(late), len(late), unfinished, len(samples))
+	}
+	r["units"], r["saturated"] = len(samples), saturated
 	return samples, r.latency(p, samples)
 }
 
@@ -870,7 +880,7 @@ func driveTenants(ctx context.Context, c *cell) (measure, error) {
 		}
 		// The open load of the cell is the quiet one.
 		row.throughput(w, census.runs[:quiet])
-		samples, err := row.openLatency(c.prof, w, rate, census.runs[:quiet])
+		samples, err := row.openLatency(c.prof, w, rate, census.runs[:quiet], late)
 		if err := errors.Join(err, row.percentiles(c.prof, "quiet_", "_ms", samples, 50, 95, 99)); err != nil {
 			return err
 		}
@@ -887,8 +897,7 @@ func driveTenants(ctx context.Context, c *cell) (measure, error) {
 			row["jain"] = jainIndex(finished) // the index has no value when no quiet run finished
 		}
 		backlog := smallestBacklog(w, census.runs[quiet:])
-		row.verify(tooLate(late)*100 <= len(late) && backlog >= p.PerTenantCap, "%d of %d start calls began too late, and the noisy backlog fell to %d runs",
-			tooLate(late), len(late), backlog)
+		row.verify(backlog >= p.PerTenantCap, "the noisy backlog fell to %d runs", backlog)
 		return nil
 	}, c.drain(ctx)
 }

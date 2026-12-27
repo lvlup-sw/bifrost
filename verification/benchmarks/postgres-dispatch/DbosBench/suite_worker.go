@@ -28,6 +28,8 @@ type suiteEnv struct {
 	spec suiteCell
 	arm  suiteArm
 	flow workload
+	// warmupRuns comes from the cell, because a workload can set its own number.
+	warmupRuns int
 }
 
 func newEnv(prof *suiteProfile, spec suiteCell) (suiteEnv, error) {
@@ -38,7 +40,13 @@ func newEnv(prof *suiteProfile, spec suiteCell) (suiteEnv, error) {
 	if spec.Entry != arm.entry || spec.Load != arm.load || spec.Depth < 1 {
 		return suiteEnv{}, fmt.Errorf("arm %s runs entry %s with load %s, not %s with %s at depth %d", spec.Arm, arm.entry, arm.load, spec.Entry, spec.Load, spec.Depth)
 	}
-	env := suiteEnv{prof: prof, spec: spec, arm: arm}
+	var p struct {
+		WarmupRuns int `json:"warmup_runs"`
+	}
+	if err := decodeStrict(spec.Params, &p); err != nil {
+		return suiteEnv{}, err
+	}
+	env := suiteEnv{prof: prof, spec: spec, arm: arm, warmupRuns: p.WarmupRuns}
 	var err error
 	env.flow, err = arm.flow(&env)
 	return env, err

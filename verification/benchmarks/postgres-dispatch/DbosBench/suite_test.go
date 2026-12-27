@@ -95,6 +95,33 @@ func TestSmallestBacklog(t *testing.T) {
 	}
 }
 
+func TestAnArmThatDoesNotSustainTheLoadIsSaturated(t *testing.T) {
+	w := window{begin: time.UnixMilli(0), from: time.UnixMilli(0), to: time.UnixMilli(1000)}
+	for name, test := range map[string]struct {
+		late, open int
+		want       bool
+	}{
+		"in time":          {1, 5, false},
+		"late start calls": {2, 0, true},
+		"unfinished runs":  {0, 6, true},
+	} {
+		late, runs := make([]float64, 100), make([]storedRun, 100)
+		for i := range runs {
+			runs[i].completed = float64(i*10 + 1)
+			if i < test.late {
+				late[i] = 101
+			}
+			if i < test.open {
+				runs[i].completed = 1000
+			}
+		}
+		row := suiteRow{}
+		if _, err := row.openLatency(&suiteProfile{}, w, 100, runs, late); err != nil || row["saturated"] != test.want {
+			t.Errorf("%s: %v with the error %v, not saturated=%v", name, row, err, test.want)
+		}
+	}
+}
+
 func TestAShortBodyFails(t *testing.T) {
 	flow := workload{delays: map[string]time.Duration{"hold": 20 * time.Millisecond, "free": 0}}
 	for name, test := range map[string]struct {
@@ -130,7 +157,7 @@ func TestOpenWorkHasALimit(t *testing.T) {
 const testRuns = 10
 
 const testProfile = `{
-	"contract": {"seed": 657, "producers": 4, "max_executing_handlers": 16, "client_poll_ms": 10, "warmup_runs": 2, "settle_ms": 200, "lease_s": 30,
+	"contract": {"seed": 657, "producers": 4, "max_executing_handlers": 16, "client_poll_ms": 10, "settle_ms": 200, "lease_s": 30,
 		"worker_db_connections": 128, "retry": {"max_attempts": 3, "delay_ms": 0, "fault_every": 5}, "terminal": {"max_attempts": 1}},
 	"session": {"min_p99_samples": 1, "cell_timeout_s": 60}}`
 
@@ -153,6 +180,9 @@ func testEnv(t *testing.T, arm, params string) (suiteEnv, string) {
 		t.Fatal(err)
 	}
 	known := suiteArms[arm]
+	if !strings.Contains(params, "warmup_runs") {
+		params = strings.Replace(`{"warmup_runs": 2, `+params[1:], ", }", "}", 1)
+	}
 	env, err := newEnv(prof, suiteCell{Arm: arm, Entry: known.entry, Load: known.load, Depth: testRuns, Params: json.RawMessage(params)})
 	if err != nil {
 		t.Fatal(err)
@@ -646,8 +676,19 @@ func TestCheckpointProofFindsFaults(t *testing.T) {
 
 // The warm-up, the migrations and the flush itself must not enter the cost columns. Some idle polls of the queue do.
 func TestWarmUpIsNotCounted(t *testing.T) {
-	c, ctx := testCell(t, "dbos-wf-saga-0", `{}`)
-	if err := errors.Join(c.warm(ctx), c.beginCosts(ctx), c.endCosts(ctx)); err != nil {
+	c, ctx := testCell(t, "dbos-wf-saga-0", `{"warmup_runs": 3}`)
+	if err := errors.Join(c.warm(ctx), c.beginCosts(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	var warmed, unknown int
+	if err := errors.Join(c.harness.scan(ctx, "SELECT count(*) FROM dbos.workflow_status WHERE workflow_uuid LIKE 'warm-%'", nil, &warmed),
+		c.harness.scan(ctx, "SELECT count(*) FROM pg_class WHERE relnamespace = 'dbos'::regnamespace AND relkind = 'r' AND reltuples < 0", nil, &unknown)); err != nil {
+		t.Fatal(err)
+	}
+	if warmed != 3 || unknown != 0 {
+		t.Fatalf("the warm-up did %d of 3 runs, and %d tables have no statistics", warmed, unknown)
+	}
+	if err := c.endCosts(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if limit := int64(c.prof.Contract.WorkerDBConnections); c.cost.commits < 0 || c.cost.commits > limit {

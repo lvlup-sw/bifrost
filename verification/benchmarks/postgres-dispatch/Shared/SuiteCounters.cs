@@ -221,7 +221,8 @@ internal sealed class SuiteCounters(BenchProfile profile, IReadOnlyList<SuiteDat
 
     /// <summary>
     /// The first read, after the warm-up and before the clock starts. It waits <c>contract.settle_ms</c>, then until every
-    /// worker backend reported its warm-up counts, which takes up to 11 seconds for idle connections.
+    /// worker backend reported its warm-up counts, which takes up to 11 seconds for idle connections. Between the two, each
+    /// database gets one ANALYZE, as in every suite with a PostgreSQL store.
     /// </summary>
     /// <param name="workerPools">Pools of the engine that this process can reach. Their idle connections report at once, so the wait is short, and they stay open.</param>
     public async Task BeforeAsync(params NpgsqlDataSource[] workerPools)
@@ -231,7 +232,10 @@ internal sealed class SuiteCounters(BenchProfile profile, IReadOnlyList<SuiteDat
         await Task.Delay(profile.Int("contract.settle_ms"));
         foreach (SuiteDatabase database in databases)
         {
-            _harness.Add(database.Name, await OpenAsync(database.Harness));
+            NpgsqlConnection harness = await OpenAsync(database.Harness);
+            _harness.Add(database.Name, harness);
+            await using var analyze = new NpgsqlCommand("ANALYZE", harness) { CommandTimeout = 0 };
+            await analyze.ExecuteNonQueryAsync();
         }
 
         Dictionary<int, string> stale = await BackendsAsync(monitor, StaleSql, warmUpEnd);

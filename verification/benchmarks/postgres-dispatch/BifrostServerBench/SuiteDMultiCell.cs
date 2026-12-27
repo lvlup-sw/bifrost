@@ -122,7 +122,7 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
     private async Task<SuiteRow> EscrowTransferAsync()
     {
         int transfers = probe?.Runs ?? Math.Max(_cell.Depth, _cell.Int("min_samples"));
-        int warmUps = _profile.Int("contract.warmup_runs");
+        int warmUps = _load.WarmUpRuns;
         await SeedUnitsAsync(WarmUnits, warmUps);
         await SeedUnitsAsync(Units, transfers);
         ConcurrentDictionary<int, string> warm = new();
@@ -232,7 +232,7 @@ internal sealed class SuiteMultiCell(SuiteContext context, SuiteProbe? probe)
 
         LoadResult pauses = LoadResult.Fixed(windowS, pausesMs, _cell.Int("min_samples"));
         return Row(cost, foundA with { Retries = foundA.Retries + foundB.Retries })
-            .Set(pauses with { WorkVerified = pauses.WorkVerified && beside.WorkVerified && lastNs <= background.Window.EndNs });
+            .Set(pauses with { WorkVerified = pauses.WorkVerified && beside.OnTime && lastNs <= background.Window.EndNs });
     }
 
     /// <summary>

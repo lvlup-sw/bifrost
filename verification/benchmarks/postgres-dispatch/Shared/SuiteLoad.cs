@@ -17,7 +17,10 @@ internal sealed record LoadResult(int Units, double WindowS, double? RunsPerS, b
 
     public ParkedProof? Parked { get; init; }
 
-    /// <summary>What decided <see cref="WorkVerified"/>, for the log of the driver. The row has only the verdict.</summary>
+    /// <summary>Whether at least 99% of the start calls of an open load began within 100 ms of their due time. It is true for each other load.</summary>
+    public bool OnTime { get; init; } = true;
+
+    /// <summary>What decided <see cref="WorkVerified"/> and <see cref="Saturated"/>, for the log of the driver. The row has only the verdicts.</summary>
     public string Basis { get; init; } = "";
 
     /// <summary>The fixed shape: the driver timed its own operations. The load is real when there are at least <paramref name="minSamples"/> of them.</summary>
@@ -75,6 +78,9 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
 
     public int ClientPollMs { get; } = profile.Int("contract.client_poll_ms");
 
+    /// <summary>The runs of <see cref="WarmUpAsync"/>. <see cref="SuiteContext.Load"/> gets the value of the cell.</summary>
+    public int WarmUpRuns { get; init; }
+
     /// <summary>Runs that the load started. Their indexes are 0 to this number minus 1.</summary>
     public int Started => _started;
 
@@ -97,13 +103,13 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
     /// <summary>The measurement window in Unix nanoseconds. The end is not part of it.</summary>
     public (long StartNs, long EndNs) Window => (_windowStartNs, _windowEndNs);
 
-    /// <summary>Starts <c>contract.warmup_runs</c> runs and waits until <paramref name="terminal"/> counts them all. Keep them out of the census scope.</summary>
+    /// <summary>Starts <see cref="WarmUpRuns"/> runs and waits until <paramref name="terminal"/> counts them all. Keep them out of the census scope.</summary>
     public async Task WarmUpAsync(Func<int, Task> start, Func<Task<long>> terminal)
     {
-        int runs = profile.Int("contract.warmup_runs");
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(WarmUpRuns);
         _warmingUp = true;
-        await StartAllAsync(runs, start, Producers);
-        await WaitForAsync(terminal, runs, "warm-up runs");
+        await StartAllAsync(WarmUpRuns, start, Producers);
+        await WaitForAsync(terminal, WarmUpRuns, "warm-up runs");
         _calledRuns.Clear();
         _warmingUp = false;
     }
@@ -286,12 +292,14 @@ internal sealed class SuiteLoad(BenchProfile profile, int? producers = null)
 
         RunTimes[] due = [.. runs.Where(run => IsDueInWindow(run.Run))];
         double[] latencyMs = [.. due.Select(run => (run.TerminalNs - DueNs(run.Run)) / 1e6)];
+        int unfinished = due.Count(run => run.TerminalNs >= _windowEndNs);
+        bool onTime = _onTime >= MinOnTimeShare * Started;
         return _shape switch
         {
-            Shape.Open => new LoadResult(due.Length, windowS, completed / windowS,
-                due.Count(run => run.TerminalNs >= _windowEndNs) > MaxUnfinishedShare * due.Length, latencyMs, _onTime >= MinOnTimeShare * Started)
+            Shape.Open => new LoadResult(due.Length, windowS, completed / windowS, !onTime || unfinished > MaxUnfinishedShare * due.Length, latencyMs, true)
             {
-                Basis = $"{_onTime} of {Started} start calls began within {OnTimeNs / 1_000_000} ms of their due time",
+                OnTime = onTime,
+                Basis = $"{_onTime} of {Started} start calls began within {OnTimeNs / 1_000_000} ms of their due time, and {unfinished} of {due.Length} runs were open at the end of the window",
             },
             Shape.Parked => new LoadResult(due.Length, windowS, null, null, latencyMs, _parked is not null) { Parked = _parked },
             _ => throw new InvalidOperationException("No load ran."),

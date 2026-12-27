@@ -3,6 +3,8 @@
 
 using System.Collections.Concurrent;
 
+using System.Text.Json;
+
 using PostgresDispatchBench;
 
 namespace Bifrost.DispatchBenchmarks.Tests;
@@ -172,7 +174,7 @@ public sealed class SuiteLoadTests
     [Test]
     public async Task ATimeoutInTheWarmUpNamesItsRunsAndLimitsTheList()
     {
-        var load = new SuiteLoad(TestProfile.Load(timeoutS: 1)) { Finished = warmUp => Task.FromResult<IEnumerable<int>>(warmUp ? [0, 2] : []) };
+        var load = new SuiteLoad(TestProfile.Load(timeoutS: 1)) { WarmUpRuns = 3, Finished = warmUp => Task.FromResult<IEnumerable<int>>(warmUp ? [0, 2] : []) };
         await Assert.That(() => load.WarmUpAsync(_ => Task.CompletedTask, () => Task.FromResult(2L))).Throws<TimeoutException>()
             .WithMessageMatching("*2 of 3 warm-up runs*Started warm-up runs that are not terminal: 1.");
 
@@ -329,17 +331,17 @@ public sealed class SuiteLoadTests
         await Assert.That(fast.LatencyMs!.All(ms => Math.Abs(ms - 7) < 1e-6)).IsTrue();
 
         LoadResult slow = load.Measure([.. Enumerable.Range(0, 50).Select(run => new RunTimes(run, 1, load.DueNs(run) + 30_000_000))]);
-        await Assert.That(slow.Saturated!.Value).IsTrue();
+        await Assert.That((slow.Saturated, slow.OnTime)).IsEqualTo((true, true));
     }
 
     [Test]
-    public async Task OpenIsNotVerifiedWhenStartCallsAreLate()
+    public async Task OpenIsSaturatedWhenStartCallsAreLate()
     {
         var load = new SuiteLoad(TestProfile.Load());
         await load.OpenAsync(100, 0, 0.3, _ => Task.Delay(150));
         LoadResult result = load.Measure([.. Enumerable.Range(0, load.Started).Select(run => new RunTimes(run, 1, load.DueNs(run) + 1))]);
-        await Assert.That(result.WorkVerified).IsFalse();
-        await Assert.That(result.Basis).Matches($"^\\d+ of {load.Started} start calls began within 100 ms of their due time$");
+        await Assert.That((result.Saturated, result.OnTime, result.WorkVerified)).IsEqualTo((true, false, true));
+        await Assert.That(result.Basis).Matches($"^\\d+ of {load.Started} start calls began within 100 ms of their due time, and 0 of {load.Started} runs were open at the end of the window$");
     }
 
     [Test]
@@ -448,11 +450,14 @@ public sealed class SuiteLoadTests
     }
 
     [Test]
-    public async Task WarmUpRunsTheProfileCountAndIgnoresRefillSignals()
+    public async Task WarmUpRunsTheCountOfTheCellAndIgnoresRefillSignals()
     {
-        var load = new SuiteLoad(TestProfile.Load());
+        using var settings = JsonDocument.Parse("""{ "arm": "a", "entry": "e", "code": "A1", "load": "closed", "depth": 1, "variant": "", "params": { "warmup_runs": 5 } }""");
+        var cell = new SuiteCell(settings.RootElement);
+        SuiteLoad load = new SuiteContext(TestProfile.Load(), cell, cell).Load;
         await load.WarmUpAsync(run => Execute(load, run, TimeSpan.FromMilliseconds(1), signals: 1), TerminalAsync);
-        await Assert.That(_store.Keys.Order()).IsEquivalentTo([0, 1, 2]);
+        await Assert.That(_store.Keys.Order()).IsEquivalentTo([0, 1, 2, 3, 4]);
+        await Assert.That(() => new SuiteLoad(TestProfile.Load()).WarmUpAsync(_ => Task.CompletedTask, TerminalAsync)).Throws<ArgumentOutOfRangeException>();
         await load.ClosedAsync(2, 0, 0.1, _ => Task.CompletedTask);
         await Assert.That(load.Started).IsEqualTo(2);
     }

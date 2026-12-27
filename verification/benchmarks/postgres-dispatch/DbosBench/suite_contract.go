@@ -26,7 +26,6 @@ type suiteProfile struct {
 		Producers            int    `json:"producers"`
 		MaxExecutingHandlers int    `json:"max_executing_handlers"`
 		ClientPollMs         int    `json:"client_poll_ms"`
-		WarmupRuns           int    `json:"warmup_runs"`
 		SettleMs             int    `json:"settle_ms"`
 		LeaseS               int    `json:"lease_s"`
 		WorkerDBConnections  int    `json:"worker_db_connections"`

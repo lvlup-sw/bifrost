@@ -9,7 +9,7 @@ import { availableParallelism } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
 import pg from "pg";
-import { checkPayloadVectors, checksum, csvLine, MAX_EARLY_MS, mostAtOnce, percentiles, readProfile, ROW_COLUMNS, smallestBacklog, strict } from "./contract.mjs";
+import { checkPayloadVectors, checksum, csvLine, isSaturated, MAX_EARLY_MS, mostAtOnce, percentiles, readProfile, ROW_COLUMNS, smallestBacklog, strict } from "./contract.mjs";
 import { ARMS } from "./workloads.mjs";
 
 const command = promisify(execFile);
@@ -161,12 +161,13 @@ class Stack {
   }
 
   /**
-   * Waits after the warm-up until each backend of the server reported its counts, which takes an idle one 10 s, and then
-   * starts the statement statistics again.
+   * Waits after the warm-up, does the one ANALYZE of each suite with a PostgreSQL store, and waits until each backend of the
+   * server reported its counts, which takes an idle one 10 s. Then it starts the statement statistics again.
    */
   async settle() {
     const [{ end }] = await this.sql("SELECT clock_timestamp()::text AS end");
     await sleep(contract.settle_ms);
+    await this.sql("ANALYZE");
     let stale;
     await until(async () => (stale = await this.sql(`
       SELECT pid, state FROM pg_stat_activity WHERE backend_type = 'client backend' AND datname = current_database() AND application_name <> 'bench-driver'
@@ -515,10 +516,10 @@ class Cell {
   async warmUp() {
     for (const worker of this.workers.all.keys()) {
       this.workers.active = worker;
-      await this.burst(contract.warmup_runs, () => ({ due: now() + 1000 }), "warm", this.warm.length);
+      await this.burst(this.params.warmup_runs, () => ({ due: now() + 1000 }), "warm", this.warm.length);
       if (this.workload.signal) {
-        await this.parked(contract.warmup_runs);
-        await Promise.all(Array.from({ length: contract.warmup_runs }, (_, i) => this.signal(i, "warm")));
+        await this.parked(this.params.warmup_runs);
+        await Promise.all(Array.from({ length: this.params.warmup_runs }, (_, i) => this.signal(i, "warm")));
       }
       await this.drain();
     }
@@ -785,10 +786,13 @@ function measure(cell, load, runs, handlers) {
   const paced = sent.filter(run => run.due !== undefined);
   const due = [...paced.entries()].filter(([, run]) => run.due >= from && run.due < to);
   const values = due.map(([i, run]) => runs[i].finished - run.due);
+  const onTime = paced.filter(run => run.calledAt - run.due <= 100).length;
+  const open = due.filter(([i]) => runs[i].finished >= to).length;
+  const saturated = isSaturated({ onTime, calls: paced.length, open, due: due.length });
+  if (saturated) console.error(`The arm did not sustain the load: ${onTime} of ${paced.length} start calls began within 100 ms of their due time, and ${open} of ${due.length} runs were open at the end of the window`);
   const result = {
     units: due.length, window_s: seconds, runs_per_s: (runs.slice(0, paced.length).filter(inWindow).length / seconds).toFixed(3),
-    saturated: due.filter(([i]) => runs[i].finished >= to).length > 0.05 * due.length, ...latency(values),
-    work_verified: paced.filter(run => run.calledAt - run.due <= 100).length / paced.length >= 0.99,
+    saturated, ...latency(values), work_verified: true,
   };
   if (cell.cell.entry !== "noisy-neighbor") return result;
   const served = Array(params.quiet_tenants).fill(0);
@@ -798,7 +802,7 @@ function measure(cell, load, runs, handlers) {
   return {
     ...result, ...latency(values, "quiet_"), noisy_per_s: (noisy.filter(inWindow).length / seconds).toFixed(3),
     ...(served.some(n => n > 0) && { jain: (served.reduce((a, b) => a + b, 0) ** 2 / (served.length * served.reduce((a, b) => a + b * b, 0))).toFixed(4) }),
-    work_verified: result.work_verified && backlog >= params.per_tenant_cap,
+    work_verified: backlog >= params.per_tenant_cap,
   };
 }
 

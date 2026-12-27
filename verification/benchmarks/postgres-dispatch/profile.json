@@ -6,7 +6,7 @@
     "max_executing_handlers": 128,
     "http2_max_streams": 1024,
     "client_poll_ms": 10,
-    "warmup_runs": 64,
+    "warmup_runs": 1024,
     "settle_ms": 1200,
     "worker_db_connections": 128,
     "store_memory_gb": 8,
@@ -158,7 +158,8 @@
           "lead_s": 120
         }
       ],
-      "min_window_s": 0
+      "min_window_s": 0,
+      "warmup_runs": 256
     },
     "signal-late": {
       "load": "parked",
@@ -168,7 +169,8 @@
           "release_per_s": 100
         }
       ],
-      "min_window_s": 10
+      "min_window_s": 10,
+      "warmup_runs": 256
     },
     "approval": {
       "load": "parked",
@@ -178,7 +180,8 @@
           "release_per_s": 100
         }
       ],
-      "min_window_s": 10
+      "min_window_s": 10,
+      "warmup_runs": 256
     },
     "signal-early": {
       "load": "closed",
@@ -230,7 +233,8 @@
       "relaxed_stripes": 16,
       "handler_delay_ms": 20,
       "payload_bytes": 64,
-      "payload_kind": "json"
+      "payload_kind": "json",
+      "warmup_runs": 256
     },
     "payload-io-matrix": {
       "load": "closed",
@@ -297,7 +301,8 @@
           "payload_bytes": 32768,
           "handler_delay_ms": 0
         }
-      ]
+      ],
+      "warmup_runs": 256
     },
     "run-search": {
       "load": "fixed",
@@ -339,7 +344,8 @@
       "lease_s": 5,
       "hold_ms": 2000,
       "min_window_s": 0,
-      "min_samples": 5
+      "min_samples": 5,
+      "warmup_runs": 64
     },
     "memo-write": {
       "load": "fixed",
@@ -384,7 +390,8 @@
       "result_bytes": 256,
       "lease_s": 5,
       "min_samples": 64,
-      "min_window_s": 0
+      "min_window_s": 0,
+      "warmup_runs": 64
     },
     "agent-stream": {
       "load": "closed",
@@ -470,7 +477,8 @@
       "lease_s": 5,
       "relay_poll_ms": 250,
       "min_samples": 5,
-      "min_window_s": 0
+      "min_window_s": 0,
+      "warmup_runs": 64
     }
   },
   "overlays": {
@@ -491,7 +499,8 @@
           "ramp_s": 1,
           "window_s": 2,
           "trials": 1,
-          "min_samples": 1
+          "min_samples": 1,
+          "warmup_runs": 4
         },
         "fork4": {
           "cells": [

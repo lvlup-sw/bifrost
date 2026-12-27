@@ -67,7 +67,7 @@ internal static class SuiteCrash
                 workers.Add(await SuiteWorkerProcess.StartAsync(cell.Cell, number, database, checks));
             }
 
-            int warmUps = cell.Profile.Int("contract.warmup_runs");
+            int warmUps = load.WarmUpRuns;
             for (int number = trials; number >= 0; number--)
             {
                 (SuiteWorkerProcess worker, int first, int before) = (workers[number], FirstWarm + (number * warmUps), (trials - number) * warmUps);

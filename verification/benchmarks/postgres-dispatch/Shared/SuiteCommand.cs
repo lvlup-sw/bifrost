@@ -52,7 +52,8 @@ internal sealed class SuiteCell : SuiteSettings
 /// <summary>What a driver needs for one cell or one probe. Each cell gets a new <see cref="Load"/> and a new <see cref="Log"/>.</summary>
 internal sealed record SuiteContext(BenchProfile Profile, SuiteSettings Store, SuiteCell Cell)
 {
-    public SuiteLoad Load { get; } = new(Profile);
+    /// <summary>The load of the cell. Its warm-up has the <c>warmup_runs</c> of the cell, which a workload can set.</summary>
+    public SuiteLoad Load { get; } = new(Profile) { WarmUpRuns = Cell.Int("warmup_runs") };
 
     public HandlerLog Log { get; } = new();
 

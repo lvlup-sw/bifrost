@@ -55,6 +55,11 @@ internal sealed class SuiteRow(int minP99Samples)
             Console.Error.WriteLine($"The load was not real: {load.Basis}.");
         }
 
+        if (load.Saturated == true)
+        {
+            Console.Error.WriteLine($"The arm did not sustain the load: {load.Basis}.");
+        }
+
         Set("units", load.Units).Set("window_s", load.WindowS).Set("runs_per_s", load.RunsPerS).Set("work_verified", load.WorkVerified);
         Set("parked_peak", load.Parked?.Parked).Set("parked_slots", load.Parked?.Slots);
         if (load.Saturated is { } saturated)
