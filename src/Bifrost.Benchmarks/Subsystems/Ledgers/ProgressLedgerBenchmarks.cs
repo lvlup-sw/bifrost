@@ -34,7 +34,7 @@ public class ProgressLedgerBenchmarks
     /// <summary>
     /// Gets or sets the number of entries to pre-populate in the ledger.
     /// </summary>
-    [Params(10, 100, 1000)]
+    [Params(10, 100, 1000, 10000)]
     public int EntryCount { get; set; }
 
     // Pre-populate ledger with entries

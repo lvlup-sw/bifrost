@@ -40,7 +40,7 @@ public class TaskLedgerBenchmarks
     /// <summary>
     /// Gets or sets the number of tasks in the ledger.
     /// </summary>
-    [Params(10, 100, 1000)]
+    [Params(10, 100, 1000, 10000)]
     public int TaskCount { get; set; }
 
     // Create a new task for append benchmarks
