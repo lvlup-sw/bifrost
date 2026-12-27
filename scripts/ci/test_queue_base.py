@@ -1,7 +1,10 @@
 """Test lib.sh's comparison base with real commits. Run: python3 -I scripts/ci/test_queue_base.py"""
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -70,6 +73,54 @@ class QueueBaseTests(unittest.TestCase):
         self.assertEqual(self.check(BUILDKITE_REFSPEC='refs/pull/2/merge'), self.first)
         self.queue['BUILDKITE_COMMIT'] = self.git('rev-parse', 'HEAD')
         self.check(fails=True, **self.queue)
+
+    def run_typescript(self, **overrides):
+        env = dict(self.env, **self.queue, BUILDKITE_PIPELINE_SLUG='bifrost-pr-run', BASE_SHA=self.main)
+        env.update(overrides)
+        return subprocess.run(['bash', LIB.with_name('ts-conventions-queue.sh')], cwd=self.repo,
+                              env=env, capture_output=True, text=True)
+
+    def test_queue_scan_rejects_unverified_revisions_even_with_a_local_base(self):
+        for change in [dict(BUILDKITE_PULL_REQUEST='2'), dict(BUILDKITE_REFSPEC='refs/pull/2/merge'),
+                       dict(BUILDKITE_COMMIT=self.first), dict(BUILDKITE_BRANCH='other')]:
+            with self.subTest(change=change):
+                result = self.run_typescript(**change)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('error:', result.stderr)
+
+    def test_queue_scans_the_tested_commit_read_only_and_preserves_exit_codes(self):
+        snapshot = Path('tools/conventions/typescript')
+        target = self.repo / snapshot
+        target.mkdir(parents=True)
+        shutil.copyfile(LIB.parents[2] / snapshot / 'ci.py', target / 'ci.py')
+        projects = [dict(id=name, root='.', install=[sys.executable, '-c', 'pass']) for name in ('wire', 'sdk')]
+        (target.parent / 'enrollment.json').write_text(json.dumps(dict(revision='1' * 40, projects=projects)))
+        (target / 'run.mjs').write_text("""
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+const option = flag => args[args.indexOf(flag) + 1];
+fs.writeFileSync(option('--report'), JSON.stringify({command: args[0]}));
+if (option('--project') === 'wire') process.exitCode = Number(fs.readFileSync('code', 'utf8'));
+""")
+        self.git('add', 'tools')
+        out = self.repo / '.lvlup/ts-conventions'
+        out.mkdir(parents=True)
+        for code, status in enumerate(('clean', 'findings', 'incomplete')):
+            with self.subTest(code=code):
+                (out / 'fixes.patch').write_text('stale')
+                (self.repo / 'code').write_text(str(code))
+                parent = self.git('rev-parse', 'HEAD')
+                tested = self.commit('code')
+                branch = f'gh-readonly-queue/main/pr-3-{parent}'
+                result = self.run_typescript(BUILDKITE_COMMIT=tested, BUILDKITE_BRANCH=branch,
+                                             BUILDKITE_REFSPEC=f'refs/heads/{branch}')
+                self.assertEqual(result.returncode, code, result.stderr)
+                summary = json.loads((out / 'summary.json').read_text())
+                self.assertEqual((summary['status'], summary['source'], summary['tested']), (status, tested, tested))
+                self.assertEqual([(p['id'], p['check']['report']['command']) for p in summary['projects']],
+                                 [('wire', 'check'), ('sdk', 'check')])
+                self.assertFalse((out / 'fixes.patch').exists())
+                self.assertEqual(self.git('diff', 'HEAD'), '')
 
 
 if __name__ == '__main__':

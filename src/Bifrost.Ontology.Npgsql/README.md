@@ -21,7 +21,7 @@ dotnet add package LevelUp.Bifrost.Ontology.Npgsql
 ```csharp
 services.AddPgVectorObjectSets(options =>
 {
-    options.ConnectionString = configuration.GetConnectionString("Ontology")!;
+    options.ConnectionString = configuration.GetConnectionString("Ontology") ?? throw new InvalidOperationException("Expected non-null value.");
     options.Schema = "ontology";
     options.AutoCreateSchema = true;
     options.IndexType = PgVectorIndexType.Hnsw;

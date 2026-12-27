@@ -36,8 +36,8 @@ internal static class ActionPredicateExpressionTranslator
             UnaryExpression { NodeType: ExpressionType.Not } not =>
                 ActionPredicate.Not(TranslateNode(not.Operand, parameter)),
             BinaryExpression binary when IsComparison(binary.NodeType) => TranslateComparison(binary, parameter),
-            MemberExpression member when TryGetDirectProperty(member, parameter, out var property)
-                && property is { ScalarKind: PredicateScalarKind.Boolean } =>
+            MemberExpression member when DirectProperty(member, parameter) is
+                { Property: { ScalarKind: PredicateScalarKind.Boolean } property } =>
                 ActionPredicate.Property(property, PredicateComparisonOperator.Equal, PredicateLiteral.Boolean(true)),
             ConstantExpression { Value: true } => ActionPredicate.True,
             ConstantExpression { Value: false } => ActionPredicate.False,
@@ -58,25 +58,14 @@ internal static class ActionPredicateExpressionTranslator
             throw Unsupported(expression, "User-defined comparison operators are not supported.");
         }
 
-        var leftIsProperty = TryGetDirectProperty(
-            expression.Left,
-            parameter,
-            out var leftProperty,
-            out var leftType);
-        var rightIsProperty = TryGetDirectProperty(
-            expression.Right,
-            parameter,
-            out var rightProperty,
-            out var rightType);
-
-        if (leftIsProperty == rightIsProperty)
+        var left = DirectProperty(expression.Left, parameter);
+        var right = DirectProperty(expression.Right, parameter);
+        if ((left ?? right) is not { } subject || (left is not null && right is not null))
         {
             throw Unsupported(expression, "Exactly one side of a comparison must be a direct subject property.");
         }
 
-        var property = leftIsProperty ? leftProperty! : rightProperty!;
-        var propertyType = leftIsProperty ? leftType! : rightType!;
-        var literalExpression = leftIsProperty ? expression.Right : expression.Left;
+        var literalExpression = left is not null ? expression.Right : expression.Left;
         if (!TryGetLiteralValue(literalExpression, out var value))
         {
             throw Unsupported(
@@ -85,61 +74,47 @@ internal static class ActionPredicateExpressionTranslator
         }
 
         var comparison = MapComparison(expression.NodeType);
-        if (!leftIsProperty)
+        if (left is null)
         {
             comparison = Reverse(comparison);
         }
 
-        return ActionPredicate.Property(property, comparison, CreateLiteral(propertyType, property, value));
+        return ActionPredicate.Property(subject.Property, comparison, CreateLiteral(subject.Type, subject.Property, value));
     }
 
-    private static bool TryGetDirectProperty(
+    private static (PredicatePropertyReference Property, Type Type)? DirectProperty(
         Expression expression,
-        ParameterExpression parameter,
-        out PredicatePropertyReference? property) =>
-        TryGetDirectProperty(expression, parameter, out property, out _);
-
-    private static bool TryGetDirectProperty(
-        Expression expression,
-        ParameterExpression parameter,
-        out PredicatePropertyReference? property,
-        out Type? propertyType)
+        ParameterExpression parameter)
     {
         if (expression is UnaryExpression conversion
             && conversion.NodeType is ExpressionType.Convert or ExpressionType.ConvertChecked
             && conversion.Method is null
-            && TryGetDirectProperty(
-                conversion.Operand,
-                parameter,
-                out property,
-                out propertyType)
+            && DirectProperty(conversion.Operand, parameter) is { } converted
             && IsRepresentationPreservingPropertyConversion(
-                propertyType!,
+                converted.Type,
                 conversion.Type,
                 conversion.NodeType == ExpressionType.ConvertChecked))
         {
-            return true;
+            return converted;
         }
 
         if (expression is not MemberExpression { Expression: ParameterExpression owner } member
             || owner != parameter
             || member.Member is not PropertyInfo)
         {
-            property = null;
-            propertyType = null;
-            return false;
+            return null;
         }
 
-        propertyType = member.Type;
+        var propertyType = member.Type;
         var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
         var nullable = IsNullable((PropertyInfo)member.Member, propertyType);
         var scalarKind = ScalarKind(underlying);
-        property = new PredicatePropertyReference(
+        var property = new PredicatePropertyReference(
             member.Member.Name,
             scalarKind,
             nullable,
             scalarKind == PredicateScalarKind.Enum ? underlying.Name : null);
-        return true;
+        return (property, propertyType);
     }
 
     private static bool IsEnumUnderlyingConversion(Type source, Type target)

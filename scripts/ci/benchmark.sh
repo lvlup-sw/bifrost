@@ -34,12 +34,22 @@ else
   fi
 fi
 
-mkdir -p "$OUT/benchmark-results"
+results="$OUT/benchmark-results"
+mkdir -p "$results/results"
+run=$(mktemp -d "$results/run.XXXXXXXX")
+# A cold harness build recompiles the product dependencies in its own directory.
+# The job's 30-minute limit still covers compilation and all measurements.
 dotnet run -c Release --project src/Bifrost.Benchmarks -- \
-  --filter "${filters[@]}" --exporters json markdown --artifacts "$OUT/benchmark-results"
+  --filter "${filters[@]}" --buildTimeout 300 --exporters json markdown --artifacts "$run"
 
 node scripts/normalize-benchmarks.mjs \
-  --input "$OUT/benchmark-results" \
-  --out-summary "$OUT/benchmark-results/run-summary.json" \
-  --out-bmf "$OUT/benchmark-results/bencher-bmf.json" \
+  --input "$run" \
+  --out-summary "$results/run-summary.json" \
+  --out-bmf "$results/bencher-bmf.json" \
   --source buildkite
+
+# BenchmarkDotNet can exit zero after a validation or build failure. Only accept
+# measurements from this invocation, even when a local checkout has old reports.
+jq -e '(.benchmarks | length > 0) and all(.benchmarks[]; .meanNs | type == "number")' \
+  "$results/run-summary.json" >/dev/null || die 'BenchmarkDotNet produced missing or incomplete measurements'
+cp "$run"/results/*.md "$results/results/"

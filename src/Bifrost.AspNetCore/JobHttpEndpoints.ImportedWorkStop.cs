@@ -37,8 +37,7 @@ public static partial class JobHttpEndpoints
         }
 
         var tenant = context.Request.Query["tenant"];
-        var pool = context.Request.Query["pool"];
-        if (tenant.Count != 1 || pool.Count != 1 || string.IsNullOrWhiteSpace(pool[0]) || workId == Guid.Empty || decision == Guid.Empty ||
+        if (tenant.Count != 1 || context.Request.Query["pool"] is not [var pool] || string.IsNullOrWhiteSpace(pool) || workId == Guid.Empty || decision == Guid.Empty ||
             sourceRevision is < 1 or > 9_007_199_254_740_991 || nativeRevision is < 0 or >= 9_007_199_254_740_991)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -54,7 +53,7 @@ public static partial class JobHttpEndpoints
         var reason = await ReadStopReasonAsync(context);
         if (reason is null) return;
         var port = context.RequestServices.GetRequiredService<IImportedWorkStop>();
-        var result = await port.RequestStopAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, new(sourceSchema, pool[0]!, workId),
+        var result = await port.RequestStopAsync(new() { TenantId = principal.TenantId, ActorId = principal.ActorId }, new(sourceSchema, pool, workId),
             sourceRevision, nativeRevision, decision, reason, context.RequestAborted);
         if (result.Status != RemoteJobWorkStopStatus.Recorded)
         {
@@ -62,10 +61,10 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var bound = new ImportedWorkStopReceiptV1(1, sourceSchema, principal.TenantId, pool[0]!, workId.ToString("D"), sourceRevision,
+        var bound = new ImportedWorkStopReceiptV1(1, sourceSchema, principal.TenantId, pool, workId.ToString("D"), sourceRevision,
             result.Audit ?? throw new InvalidOperationException("The imported stop returned no native audit."));
         if (bound.Audit.Actor != principal.ActorId ||
-            !WorkActionAuditHttpProtocol.MatchesImported(sourceSchema, principal.TenantId, pool[0]!, workId, sourceRevision, nativeRevision, decision, reason, bound))
+            !WorkActionAuditHttpProtocol.MatchesImported(sourceSchema, principal.TenantId, pool, workId, sourceRevision, nativeRevision, decision, reason, bound))
             throw new InvalidOperationException("The imported stop returned an inconsistent native audit.");
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(bound), context.RequestAborted);
     }

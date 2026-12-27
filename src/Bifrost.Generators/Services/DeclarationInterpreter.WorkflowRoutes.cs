@@ -94,7 +94,7 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var field in declared)
         {
-            if (!seen.ContainsKey(field.ConstantValue!))
+            if (field.ConstantValue is not { } value || !seen.ContainsKey(value))
             {
                 throw RouteError(cases, $"Missing route. Add When for {routeType.Name}.{field.Name}.", field.Locations.FirstOrDefault(l => l.IsInSource));
             }
@@ -181,17 +181,17 @@ internal sealed partial class DeclarationInterpreter
         var declarations = new List<(INamedTypeSymbol Type, WorkflowBuilder<object> Flow, bool IsServiceFlow, IMethodSymbol? DurableBody)>();
         foreach (var type in types)
         {
-            if (this.TryFindDurableBody(type, out var durableBody, out var durableAttr, out var workflowInterface))
+            if (this.FindDurableBody(type) is { } durable)
             {
-                var durableArgs = durableAttr!.ConstructorArguments;
+                var durableArgs = durable.Attribute.ConstructorArguments;
                 var durableFlow = service.Workflow(
                     durableArgs[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
                     durableArgs[1].Value is int durableVersion ? durableVersion : throw Invalid(type, "Workflow version must be an integer."),
                     new Schema<object>(durableArgs[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
                 this.workflowLocations[durableFlow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
                 this.routeWorkflows[type] = durableFlow;
-                this.HandleTypes[("Workflow", durableFlow.Key)] = workflowInterface!.TypeArguments;
-                declarations.Add((type, durableFlow, false, durableBody));
+                this.HandleTypes[("Workflow", durableFlow.Key)] = durable.WorkflowInterface.TypeArguments;
+                declarations.Add((type, durableFlow, false, durable.Body));
                 continue;
             }
 
@@ -233,9 +233,8 @@ internal sealed partial class DeclarationInterpreter
     }
 
     private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type) =>
-        this.TryFindDurableBody(type, out _, out var durableAttr, out _)
-            ? durableAttr!.ConstructorArguments
-            : this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
+        this.FindDurableBody(type)?.Attribute.ConstructorArguments
+            ?? this.Attribute(type, "Bifrost.Services.WorkflowAttribute", 3).ConstructorArguments;
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {

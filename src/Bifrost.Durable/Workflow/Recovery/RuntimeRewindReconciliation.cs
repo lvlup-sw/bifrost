@@ -109,8 +109,8 @@ internal static class RuntimeRewindReconciliation
             if (mutation.OperationId == Guid.Empty || !identities.Add((mutation.OperationId, mutation.PermitId))
                 || mutation.PermitId.HasValue != mutation.Mutation.HasValue
                 || (mutation.PermitId is { } permit && (permit == Guid.Empty
-                    || !(permits ??= new HashSet<Guid>()).Add(permit)
-                    || !Enum.IsDefined(mutation.Mutation!.Value)))
+                    || !(permits ??= new HashSet<Guid>()).Add(permit)))
+                || (mutation.Mutation is { } kind && !Enum.IsDefined(kind))
                 || string.IsNullOrWhiteSpace(mutation.ReceiptId) || !mutation.MatchedInRestoredState
                 || mutation.Disposition is not (RecoveryEvidenceDisposition.Applied or RecoveryEvidenceDisposition.Excluded))
             {
@@ -147,8 +147,8 @@ internal static class RuntimeRewindReconciliation
     private static bool PreservesOriginalHorizon(RecoveryEffectEvidence effect)
     {
         if (effect.FirstSendAt.HasValue != effect.OriginalHorizon.HasValue
-            || (effect.FirstSendAt is { } first && (first.Offset != TimeSpan.Zero || effect.OriginalHorizon!.Value.Offset != TimeSpan.Zero
-                || first > effect.OriginalHorizon.Value)))
+            || (effect.FirstSendAt is { } first && effect.OriginalHorizon is { } horizon
+                && (first.Offset != TimeSpan.Zero || horizon.Offset != TimeSpan.Zero || first > horizon)))
         {
             return false;
         }

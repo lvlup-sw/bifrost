@@ -34,7 +34,7 @@ internal static partial class AssuranceVerification
         await using var viewer = await ViewerProof.OpenAsync(database, snapshot, ct);
         await viewer.ObserveAsync("ApprovalOpened", "authorize-repair", ct);
 
-        var spendCursor = spend.CursorId!.Value;
+        var spendCursor = spend.CursorId.Value;
         await UnauthorizedAsync(() => repair.DecideAsync(snapshot, approver, RepairFinding.ApplyGrant, "approver",
             spendCursor, Guid.NewGuid(), true, ct));
         var spendId = Guid.NewGuid();
@@ -45,7 +45,7 @@ internal static partial class AssuranceVerification
         if (!authorizeSpend)
         {
             var closed = await repair.StatusAsync(snapshot, reader, ct);
-            Require(spent.Receipt!.Outcome == DurableApprovalOutcome.Rejected && spent.NextIntent is null &&
+            Require(spent.Receipt.Outcome == DurableApprovalOutcome.Rejected && spent.NextIntent is null &&
                 closed.NextNode is null && AssuranceJson.Read<RepairState>(closed.State).Candidate is null &&
                 runner.Starts == previousStarts, "Rejected spend launched work or produced a candidate.");
             await VerifyClosureAsync(closed.Run, spendId, spendCursor, RepairFinding.SpendGrant, "budget-owner");
@@ -54,7 +54,7 @@ internal static partial class AssuranceVerification
             return;
         }
 
-        Require(spent.Receipt!.Outcome == DurableApprovalOutcome.Approved && spent.NextIntent?.Node == "prepare-patch",
+        Require(spent.Receipt.Outcome == DurableApprovalOutcome.Approved && spent.NextIntent?.Node == "prepare-patch",
             "The spend gate must release the declared repair job.");
         var patch = await WaitForAsync(async () =>
         {
@@ -76,7 +76,7 @@ internal static partial class AssuranceVerification
             candidate.Proposed == state.Summary.Replace('\t', ' ') && candidate.Proposed != state.Summary &&
             runner.Starts == previousStarts + 1, "The repair worker must produce one verified candidate for this head.");
 
-        var applyCursor = patch.CursorId!.Value;
+        var applyCursor = patch.CursorId ?? throw new InvalidOperationException("The patch approval has no cursor.");
         await UnauthorizedAsync(() => repair.DecideAsync(snapshot, spender, RepairFinding.SpendGrant, "budget-owner",
             applyCursor, Guid.NewGuid(), true, ct));
         var applyId = Guid.NewGuid();

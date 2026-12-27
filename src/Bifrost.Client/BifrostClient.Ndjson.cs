@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Http.Headers;
@@ -315,7 +316,7 @@ public sealed partial class BifrostClient
                     ThrowIfRecordTooLarge(line.Length);
                     if (TryDeserializeNdjsonLine(line, itemTypeInfo, out TItem? item))
                     {
-                        yield return item!;
+                        yield return item;
                     }
                 }
 
@@ -325,7 +326,7 @@ public sealed partial class BifrostClient
                 {
                     if (!buffer.IsEmpty && TryDeserializeNdjsonLine(buffer, itemTypeInfo, out TItem? trailing))
                     {
-                        yield return trailing!;
+                        yield return trailing;
                     }
 
                     reader.AdvanceTo(buffer.End);
@@ -367,7 +368,7 @@ public sealed partial class BifrostClient
     private static bool TryDeserializeNdjsonLine<TItem>(
         ReadOnlySequence<byte> line,
         JsonTypeInfo<TItem> itemTypeInfo,
-        out TItem? item)
+        [NotNullWhen(true)] out TItem? item)
     {
         if (line.IsSingleSegment)
         {

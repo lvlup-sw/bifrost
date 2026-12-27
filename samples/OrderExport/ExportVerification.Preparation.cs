@@ -106,7 +106,7 @@ internal static partial class ExportVerification
             Require(intent.Executable?.Handler == handler, "The dispatcher selected the wrong worker binding.");
             var launch = await supervisor.AdvanceAsync(claim, ct);
             Require(launch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }, "Expected the selected handler to run.");
-            await runner.CompleteAsync(launch.LaunchId!.Value, ct);
+            await runner.CompleteAsync(launch.LaunchId.Value, ct);
             Require((await supervisor.AdvanceAsync(claim, ct)).Disposition == SupervisorDisposition.Committed, "Expected a committed worker result.");
         }
     }

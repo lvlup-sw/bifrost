@@ -1808,6 +1808,7 @@ internal static partial class ActionCalculusProofKernel
         internal int[]? Blockers;
         internal int Count;
 
+        // Crefs and Blockers are allocated and resized together, so a live Crefs always has a matching Blockers array.
         internal void Add(int cref, int blocker)
         {
             if (Crefs is null)

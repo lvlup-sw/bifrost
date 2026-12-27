@@ -713,8 +713,12 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
         CompletedYield? yielded) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, cancellationToken) =>
         {
-            var now = await RenewAsync(context, claim, null, cancellationToken);
-            var launch = now is null ? null : await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
+            if (await RenewAsync(context, claim, null, cancellationToken) is not { } now)
+            {
+                return false;
+            }
+
+            var launch = await this.LoadLaunchForUpdateAsync(context, launchId, cancellationToken);
             if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
@@ -723,7 +727,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             if (yielded is not null && (yielded.Spend < 0 || yielded.Spend > launch.Request.SpendLimit ||
                 launch.Request.HandlerReentryPolicy is null || now >= launch.Request.ExecutionDeadline || launch.YieldedLease.HasValue))
                 return false;
-            var until = yielded is null ? launch.ExternalDeadline ?? now!.Value.Add(limits.ExternalWait) :
+            var until = yielded is null ? launch.ExternalDeadline ?? now.Add(limits.ExternalWait) :
                 launch.Request.DurableProgress?.ExternalDeadline
                     ?? throw new InvalidOperationException("Yielded launch requires DurableProgress.ExternalDeadline.");
             if (yielded is null && until > launch.Request.ExecutionDeadline)
@@ -767,7 +771,7 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                     WaitReason = reason,
                     WaitCount = launch.WaitCount + 1,
                 };
-                waiting = await RecordDependencyTransitionAsync(context, waiting, now!.Value, cancellationToken);
+                waiting = await RecordDependencyTransitionAsync(context, waiting, now, cancellationToken);
                 await RecordSupervisorStateAsync(context.Transaction, waiting, cancellationToken);
                 await SqlSupervisorAndBatchStore.StoreLaunchAsync(context, waiting, cancellationToken);
             }

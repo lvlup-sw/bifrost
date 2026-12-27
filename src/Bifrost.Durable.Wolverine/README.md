@@ -17,7 +17,7 @@ builder.UseWolverine(options =>
         Queues = "app_queues",
     };
 
-    options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher);
+    options.UseBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
     options.AddBifrostWolverineMessaging();
     options.UseBifrostWorkflowSupervisor();
 });

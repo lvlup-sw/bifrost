@@ -27,6 +27,11 @@ public sealed partial class KnowledgeQuery
 
     internal bool UsesGraph(OntologyGraph graph) => ReferenceEquals(_graph, graph);
 
+    [RequiresUnreferencedCode("Runtime ontology descriptors require non-public query methods.")]
+    private static MethodInfo RequireQueryMethod(string name, BindingFlags binding) =>
+        typeof(KnowledgeQuery).GetMethod(name, binding | BindingFlags.NonPublic)
+        ?? throw new MissingMethodException(typeof(KnowledgeQuery).FullName, name);
+
     // Only the MCP metadata boundary binds CLR types dynamically. The storage path is
     // the same typed scoped query used by precompiled Knowledge consumers.
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
@@ -36,7 +41,7 @@ public sealed partial class KnowledgeQuery
         string? interfaceName, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate = null, ReadOnlyMemory<string> remainingLinks = default)
     {
-        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadRootAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
+        var read = RequireQueryMethod(nameof(ReadRootAsync), BindingFlags.Instance)
             .MakeGenericMethod(RequireClrType(descriptor)).CreateDelegate<DescriptorRead>(this);
         return read(scope, descriptor, link, objectId, predicate, interfaceName, limit, offset, cancellationToken, bindTargetPredicate, remainingLinks);
     }
@@ -87,7 +92,7 @@ public sealed partial class KnowledgeQuery
     internal (ObjectTypeDescriptor Target, object Selection) SelectDirectLink(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, LambdaExpression? predicate, string link)
     {
-        var select = typeof(KnowledgeQuery).GetMethod(nameof(SelectDirectLinkCore), BindingFlags.Instance | BindingFlags.NonPublic)!
+        var select = RequireQueryMethod(nameof(SelectDirectLinkCore), BindingFlags.Instance)
             .MakeGenericMethod(RequireClrType(descriptor)).CreateDelegate<LinkedSelection>(this);
         return select(scope, descriptor, predicate, link);
     }
@@ -104,7 +109,7 @@ public sealed partial class KnowledgeQuery
         }
 
         var target = RequireDirectTarget(root, descriptor, link);
-        var select = typeof(KnowledgeQuery).GetMethod(nameof(SelectLinked), BindingFlags.Static | BindingFlags.NonPublic)!
+        var select = RequireQueryMethod(nameof(SelectLinked), BindingFlags.Static)
             .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<CreateLinkedSelection>();
         return (target, select(root, link, target.Name));
     }
@@ -142,7 +147,7 @@ public sealed partial class KnowledgeQuery
         KnowledgeObjectSet<T> root, string link, ObjectTypeDescriptor target, int limit, int offset, CancellationToken cancellationToken,
         Func<ObjectTypeDescriptor, LambdaExpression?>? bindTargetPredicate, ReadOnlyMemory<string> remainingLinks, bool requireDirectJunction) where T : class
     {
-        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedAsync), BindingFlags.Static | BindingFlags.NonPublic)!
+        var read = RequireQueryMethod(nameof(ReadLinkedAsync), BindingFlags.Static)
             .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedRead>();
         return read(root, link, target, limit, offset, cancellationToken, bindTargetPredicate, remainingLinks, requireDirectJunction);
     }

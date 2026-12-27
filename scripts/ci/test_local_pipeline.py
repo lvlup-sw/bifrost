@@ -196,6 +196,21 @@ class RepositoryPipelineTests(unittest.TestCase):
                     self.assertFalse(step['soft_fail'])
                     self.assertIn(command, step['commands'])
 
+    def test_typescript_checks_select_one_job_per_branch(self):
+        text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
+        doc = lp.parse(text, ['contracts/sdk/src/client.ts'])
+        jobs = {step.get('key'): step for step in doc['steps'] if isinstance(step, dict)}
+        pr, queue = jobs['ts-conventions'], jobs['ts-conventions-queue']
+        self.assertEqual(pr['if'], r'build.branch !~ /^gh-readonly-queue\//')
+        self.assertEqual(queue['if'], r'build.branch =~ /^gh-readonly-queue\//')
+        self.assertEqual(pr['if_changed'], queue['if_changed'])
+        self.assertEqual(pr['command'], 'bash tools/conventions/typescript/ci.sh')
+        self.assertEqual(queue['command'], 'bash scripts/ci/ts-conventions-queue.sh')
+        self.assertEqual(queue['artifact_paths'], ['.lvlup/ts-conventions/summary.json'])
+        for options in ({}, {'run_all': True}, {'keys': [pr['key'], queue['key']]}):
+            selected = [s['key'] for s in lp.plan(doc, **options) if s['key'].startswith('ts-conventions') and not s['skip']]
+            self.assertEqual(selected, ['ts-conventions'])
+
     def test_every_step_resolves(self):
         text = (ROOT / '.buildkite/pipeline.yml').read_text(encoding='utf-8')
         steps = lp.plan(lp.parse(text, ['src/Bifrost/Bifrost.csproj']), run_all=True)

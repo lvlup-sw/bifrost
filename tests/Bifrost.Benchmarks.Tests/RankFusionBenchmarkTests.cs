@@ -6,6 +6,9 @@
 
 using System.Diagnostics;
 
+using BenchmarkDotNet.Running;
+using BenchmarkDotNet.Validators;
+
 using Bifrost.Benchmarks.Subsystems.RankFusion;
 
 namespace Bifrost.Benchmarks.Tests;
@@ -26,6 +29,18 @@ public sealed class RankFusionBenchmarkTests
     private static bool RunningOnCi =>
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"))
         || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
+
+    [Test]
+    [Arguments(typeof(ReciprocalBenchmark))]
+    [Arguments(typeof(DistributionBasedBenchmark))]
+    public async Task BenchmarkDotNetCanGenerateTheRankFusionHarness(Type benchmarkType)
+    {
+        using var run = BenchmarkConverter.TypeToBenchmarks(benchmarkType, new BenchmarkConfig());
+        var parameters = new ValidationParameters(run.BenchmarksCases, run.Config);
+
+        await Assert.That(run.BenchmarksCases).IsNotEmpty();
+        await Assert.That(CompilationValidator.FailOnError.Validate(parameters)).IsEmpty();
+    }
 
     [Test]
     public async Task ReciprocalBenchmark_TenInvocations_CompletesWithinWallBudget()

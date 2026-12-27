@@ -48,20 +48,12 @@ internal sealed partial class DeclarationInterpreter
         internal Dictionary<ILocalSymbol, IPropertySymbol> PersistedSlots { get; } = new(SymbolEqualityComparer.Default);
     }
 
-    private bool TryFindDurableBody(
-        INamedTypeSymbol type,
-        out IMethodSymbol? body,
-        out AttributeData? attribute,
-        out INamedTypeSymbol? workflowInterface)
+    private (IMethodSymbol Body, AttributeData Attribute, INamedTypeSymbol WorkflowInterface)? FindDurableBody(INamedTypeSymbol type)
     {
-        body = null;
-        attribute = null;
-        workflowInterface = null;
-
         var marker = AuthoringSymbols.GetAuthoringType(this.compilation, "Bifrost.Services.DurableBodyAttribute");
         if (marker is null)
         {
-            return false;
+            return null;
         }
 
         var candidates = type.GetMembers()
@@ -71,7 +63,7 @@ internal sealed partial class DeclarationInterpreter
 
         if (candidates.Length == 0)
         {
-            return false;
+            return null;
         }
 
         var workflowInterfaceDef = AuthoringSymbols.GetAuthoringType(this.compilation, "Bifrost.Services.IWorkflow`1");
@@ -120,10 +112,7 @@ internal sealed partial class DeclarationInterpreter
                 "Declare one private static async WorkflowTask<TState> method taking (WorkflowContext<TState>, TState) with a valid [DurableBody(key, version, stateSchema)].");
         }
 
-        body = candidate;
-        attribute = attr;
-        workflowInterface = matchingInterface;
-        return true;
+        return (candidate, attr, matchingInterface);
     }
 
     private void ReadImperativeWorkflow(
