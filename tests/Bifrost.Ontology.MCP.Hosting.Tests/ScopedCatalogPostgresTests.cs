@@ -24,7 +24,7 @@ public sealed partial class ProviderBoundDispatchTests
     [SkipIfNoPostgres]
     public async Task ScopedCatalog_UsesTheSamePolicyOnTheSharedPostgresStore()
     {
-        var connection = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionVariable)!;
+        var connection = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var schema = $"mcp_scope_{Guid.NewGuid():N}";
         await using var source = NpgsqlDataSource.Create(connection);
         await using var create = source.CreateCommand($"CREATE SCHEMA \"{schema}\";");
@@ -116,7 +116,7 @@ public sealed partial class ProviderBoundDispatchTests
     private static async Task<Dictionary<string, object?>> VerifyAssociationReadsAsync(McpClient client, RowVisibility visibility)
     {
         var response = await client.CallToolAsync("ontology_traverse", AssociationArgs());
-        var endpoints = response.StructuredContent!.Value.GetProperty("endpoints");
+        var endpoints = (response.StructuredContent ?? throw new InvalidOperationException("Expected non-null value.")).GetProperty("endpoints");
         await Assert.That(endpoints.EnumerateArray().Select(row => $"{row.GetProperty("destinationId").GetString()}:{ReadNote(row)}"))
             .IsEquivalentTo(new[] { "ORDER-ALLOWED:visible-a", "ORDER-WRONG-ROOT:visible-b" });
 

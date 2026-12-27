@@ -127,7 +127,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var reconnect = fixture.OpenEffectScope();
         var fresh = RunClient(reconnect.ServiceProvider, tenant, observation: services.GetRequiredService<IRunObservation>());
         var resumed = await fresh.GetRunAsync(RunHandle(service), run.Id, timeout.Token);
-        var updates = await CollectUpdatesAsync(resumed!.WatchAsync(processed, 2, timeout.Token));
+        var updates = await CollectUpdatesAsync((resumed ?? throw new InvalidOperationException("Expected non-null value.")).WatchAsync(processed, 2, timeout.Token));
         await Assert.That(updates.Select(row => row.Cursor.Sequence).SequenceEqual([2L, 3L, 4L, 5L, 6L])).IsTrue();
         await Assert.That(updates[^2].Kind).IsEqualTo("CancellationRequested");
         await Assert.That(updates[^1].Kind).IsEqualTo("WorkflowCancelled");
@@ -153,7 +153,7 @@ public sealed partial class WorkflowCoordinatorTests
             runId);
         var reader = new WorkflowRunObservation(new WorkflowHistoryReader(fixture.Documents));
         var late = await RunClient(services, tenant, observation: reader).GetRunAsync(handle, accepted.Run.Id);
-        await Assert.ThrowsAsync<NotSupportedException>(() => CollectUpdatesAsync(late!.ReadHistoryAsync()));
+        await Assert.ThrowsAsync<NotSupportedException>(() => CollectUpdatesAsync((late ?? throw new InvalidOperationException("Expected non-null value.")).ReadHistoryAsync()));
         await fixture.ExecuteEffectFixtureSqlAsync(
             """
             INSERT INTO bifrost_server.workflow_history

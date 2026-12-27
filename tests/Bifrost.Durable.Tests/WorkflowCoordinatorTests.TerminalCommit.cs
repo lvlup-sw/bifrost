@@ -23,8 +23,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await StartEmissionFixtureAsync(prefix);
         var run = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
         await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("patch")), Inputs(DateTimeOffset.UtcNow));
-        var open = (await fixture.ReadRunAsync(run))!;
-        var cursor = open.CursorId!.Value;
+        var open = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var cursor = open.CursorId ?? throw new InvalidOperationException("Expected non-null value.");
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
         using var scope = fixture.OpenEffectScope();
         var services = scope.ServiceProvider;
@@ -35,7 +35,7 @@ public sealed partial class WorkflowCoordinatorTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var cut = new DropCommitReply(cursor);
-        var relay = cut.RelayAsync(listener, database.Host!, database.Port, timeout.Token);
+        var relay = cut.RelayAsync(listener, database.Host ?? throw new InvalidOperationException("Expected non-null value."), database.Port, timeout.Token);
         database.Host = IPAddress.Loopback.ToString();
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
@@ -50,12 +50,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(failure!.InvocationId).IsEqualTo(cursor);
 
         await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(2L);
-        await Assert.That((await ReadApprovalAsync(fixture, cursor))!.DecisionId).IsEqualTo(decision.Id);
+        await Assert.That(((await ReadApprovalAsync(fixture, cursor)) ?? throw new InvalidOperationException("Expected non-null value.")).DecisionId).IsEqualTo(decision.Id);
         var recovered = await TerminalEmissionProbe.RecoverPatchAsync(services.GetRequiredService<WorkflowTransactions>(), open.Run, cursor,
             decision.Id, timeout.Token);
         await Assert.That(recovered.Candidate).IsEqualTo(Digest("patch"));
         var retry = await fixture.Coordinator.DecideApprovalAsync(open.Run, cursor, decision);
-        await Assert.That(retry.Receipt!.DecisionId).IsEqualTo(decision.Id);
+        await Assert.That((retry.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).DecisionId).IsEqualTo(decision.Id);
         var saved = (await fixture.ReadRunAsync(run))!;
         await Assert.That(saved.Revision).IsEqualTo(2L);
         var receipt = (await SqlDeliveryAndEmissionStore.ListEmissionsAsync(fixture.Documents)).Single();

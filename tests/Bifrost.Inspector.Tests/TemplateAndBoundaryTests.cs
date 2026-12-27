@@ -140,8 +140,8 @@ public sealed class TemplateAndBoundaryTests
                     continue;
                 }
 
-                string include = projRef.Attribute("Include")!.Value.Replace('\\', Path.DirectorySeparatorChar);
-                string absolute = Path.GetFullPath(include, Path.GetDirectoryName(current)!);
+                string include = (projRef.Attribute("Include") ?? throw new InvalidOperationException("Expected non-null value.")).Value.Replace('\\', Path.DirectorySeparatorChar);
+                string absolute = Path.GetFullPath(include, Path.GetDirectoryName(current) ?? throw new InvalidOperationException("Expected non-null value."));
                 if (projects.Add(Path.GetFileNameWithoutExtension(absolute)))
                 {
                     pending.Enqueue(absolute);

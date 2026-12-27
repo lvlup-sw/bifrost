@@ -609,7 +609,7 @@ public class OntologyGraphBuilderTests
 
         await Assert.That(() => graphBuilder.Build())
             .ThrowsException()
-            .WithMessageContaining(typeof(TrackCSemanticDocument).FullName!);
+            .WithMessageContaining(typeof(TrackCSemanticDocument).FullName ?? throw new InvalidOperationException("Expected non-null value."));
 
         await Assert.That(() => graphBuilder.Build())
             .ThrowsException()
@@ -775,7 +775,7 @@ public class OntologyGraphBuilderTests
 
         await Assert.That(() => graphBuilder.Build())
             .ThrowsException()
-            .WithMessageContaining(typeof(TrackCSemanticDocument).FullName!);
+            .WithMessageContaining(typeof(TrackCSemanticDocument).FullName ?? throw new InvalidOperationException("Expected non-null value."));
 
         await Assert.That(() => graphBuilder.Build())
             .ThrowsException()

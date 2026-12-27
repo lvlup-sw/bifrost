@@ -28,7 +28,7 @@ public sealed class RelationAuthorizationTests
 
         await Assert.That(result.IsSuccess).IsFalse();
         await Assert.That(result.Error).Contains("hard requirements");
-        await Assert.That(result.Violations!.Hard.Single().TruthValue)
+        await Assert.That((result.Violations ?? throw new InvalidOperationException("Expected non-null value.")).Hard.Single().TruthValue)
             .IsEqualTo(PredicateTruthValue.Unsatisfied);
         await inner.DidNotReceive().DispatchAsync(
             Arg.Any<ActionContext>(),
@@ -222,8 +222,8 @@ public sealed class RelationAuthorizationTests
     private static ActionContext Context(OntologyGraph graph) =>
         new(Owner, "authorization", nameof(AuthorizationOrder), "order-1", "update")
         {
-            ActionDescriptor = graph
-                .GetObjectType("authorization", nameof(AuthorizationOrder))!
+            ActionDescriptor = (graph
+                .GetObjectType("authorization", nameof(AuthorizationOrder)) ?? throw new InvalidOperationException("Expected non-null value."))
                 .Actions.Single(action => action.Name == "update"),
         };
 

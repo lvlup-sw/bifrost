@@ -64,7 +64,7 @@ public sealed class FixedCatalogParityTests
     public async Task CoderWorkflowMatchesIndependentPortableDeclarationInAllRoles()
     {
         var actual = CoderCatalog.CompiledService;
-        var expected = ServiceCompiler.Compile(FluentCatalogs.CoderWorkflow().Build()).Service!;
+        var expected = ServiceCompiler.Compile(FluentCatalogs.CoderWorkflow().Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(actual.PortableJson).IsEqualTo(expected.PortableJson);
         await Assert.That(actual.Digest).IsEqualTo(expected.Digest);
         await Assert.That(RoleOutputs(actual)).IsEquivalentTo(RoleOutputs(expected), TUnit.Assertions.Enums.CollectionOrdering.Matching);

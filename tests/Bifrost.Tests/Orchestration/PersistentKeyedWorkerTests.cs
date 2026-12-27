@@ -107,7 +107,7 @@ public class PersistentKeyedWorkerTests
         {
             int keyIndex = i % keys;
             var request = new LocalDispatchRequest<int>("tenant", Guid.NewGuid(), new($"job-{i}"), deadline, i);
-            tasks[i] = pool.Admit<int, int>(new("work", 1), request, $"key-{keyIndex}", Run, default, null, null, default).Ticket!.Completion;
+            tasks[i] = (pool.Admit<int, int>(new("work", 1), request, $"key-{keyIndex}", Run, default, null, null, default).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
         }
 
         pool.SetConcurrencyTarget(workers);

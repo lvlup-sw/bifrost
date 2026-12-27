@@ -37,7 +37,7 @@ collects the mechanical grep and structural patterns per invariant.
   design and review time through [`.exarchos.yml`](../../../.exarchos.yml). Its
   `references` point back here.
 
-U-10 to U-19 take their text from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). Each of them states an owner, the construction, compilation and conformance answers, and its enforcement scope in v4.2.0. Boundaries that v4.2.0 does not convert are listed in [`eng/conventions/exceptions.json`](../../../eng/conventions/exceptions.json) and expire at 4.3.0.
+U-10 to U-19 take their text from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). All analyzer rules (`BFI000`–`BFI018`, `BFT001`–`BFT004`) and SQL gates (`PG001`–`PG007`) are active across Rings 1–3, and [`eng/conventions/exceptions.json`](../../../eng/conventions/exceptions.json) is permanently locked empty (`allowNew: false`).
 
 Change them together. `tests/Bifrost.Architecture.Tests` asserts that every
 `U-N` in the catalog has exactly one `U-N-*.md` here and vice versa, and that

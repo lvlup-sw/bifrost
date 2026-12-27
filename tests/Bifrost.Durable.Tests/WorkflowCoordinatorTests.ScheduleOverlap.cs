@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
             [ScheduleProjection.Create("seed", seed, NullSeedJson.Default.JsonElement, NullSeed)], []);
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await new PostgresWorkflowScheduleJournal(db).InitializeAsync();
         var shared = "park" + Guid.NewGuid().ToString("N");
         Task<Fixture> HostAsync() => Fixture.StartAsync(providerSchema: shared, service: compiled, customBindings: (_, args, _) => args[1],
@@ -51,10 +51,10 @@ public sealed partial class WorkflowCoordinatorTests
         now = wake.DueAt;
         var race = await Task.WhenAll(journal.ReconcileAsync(wake, now).AsTask(), replica.ReconcileAsync(wake, now).AsTask());
         await Assert.That(race.Sum()).IsEqualTo(1);
-        var claim = (await journal.ClaimAsync(calendar.Service, now, TimeSpan.FromMinutes(2)))!;
+        var claim = (await journal.ClaimAsync(calendar.Service, now, TimeSpan.FromMinutes(2))) ?? throw new InvalidOperationException("Expected non-null value.");
         await bindings.DeliverAsync(journal, claim, now, TimeSpan.FromSeconds(1));
         var run = new WorkflowRunIdentity(calendar.Tenant, $"schedule-singleton-{claim.Occurrence.Id}", 1, new("flow", 1), compiled.Digest);
-        var parked = (await fixture.ReadRunAsync(run))!;
+        var parked = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(parked.State.ValueKind).IsEqualTo(JsonValueKind.Null);
         await Assert.That(parked.NextNode).IsEqualTo("park");
         await Assert.That(parked.CurrentInvocation).IsNull();
@@ -62,10 +62,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await replica.ClaimAsync(calendar.Service, now.AddMinutes(1), TimeSpan.FromMinutes(1))).IsNull();
         await peer.Coordinator.DeliverSignalAsync(parked.Run,
             new WorkflowSignal { Name = "release", DeliveryKey = "release-1", PayloadSchema = Schema }, Json(1), actor: "operator");
-        await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsNotNull();
+        await Assert.That(((await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.")).TerminalOutcome).IsNotNull();
         await replica.ReconcileDueAsync(calendar.Service, now.AddMinutes(2), 2);
         var next = await journal.ClaimAsync(calendar.Service, now.AddMinutes(2), TimeSpan.FromMinutes(1));
-        await Assert.That(next!.Occurrence.NominalAt).IsEqualTo(now.AddMinutes(2));
+        await Assert.That((next ?? throw new InvalidOperationException("Expected non-null value.")).Occurrence.NominalAt).IsEqualTo(now.AddMinutes(2));
     }
 
     private static JsonElement NullSeed(ScheduleOccurrence occurrence) => JsonSerializer.SerializeToElement<object?>(null);

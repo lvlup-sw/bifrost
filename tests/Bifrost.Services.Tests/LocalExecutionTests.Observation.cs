@@ -20,7 +20,7 @@ public sealed partial class LocalExecutionTests
             ? ValueTask.FromException<string>(new InvalidOperationException("handler failed"))
             : ValueTask.FromResult(input));
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
-        var observer = local.GetPoolObserver("shared")!;
+        var observer = local.GetPoolObserver("shared") ?? throw new InvalidOperationException("Expected non-null value.");
         using var slow = observer.SubscribeWork("a");
         using var scaling = observer.SubscribeScaling();
         using var foreign = observer.SubscribeWork("b");
@@ -29,7 +29,7 @@ public sealed partial class LocalExecutionTests
         Assert.Throws<InvalidOperationException>(() => observer.SubscribeWork("c"));
 
         local.SetPoolConcurrencyTarget("shared", 0);
-        var ticket = local.TryDispatch(fixture.First, failedRequest).Ticket!;
+        var ticket = local.TryDispatch(fixture.First, failedRequest).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         for (int i = 0; i < 4; ++i)
         {
             var rejected = local.TryDispatch(fixture.First, Request("a", $"rejected-{i}", clock));
@@ -40,7 +40,7 @@ public sealed partial class LocalExecutionTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => ticket.Completion.WaitAsync(Timeout));
         await local.DisposeAsync();
         var observed = await slow.ReadAllAsync(timeout.Token).ToListAsync(timeout.Token);
-        await Assert.That(observed.Cast<LocalWorkNotification>().Select(e => e.State!.Value).ToArray())
+        await Assert.That(observed.Cast<LocalWorkNotification>().Select(e => (e.State ?? throw new InvalidOperationException("Expected non-null value."))).ToArray())
             .IsEquivalentTo([LocalWorkState.Running, LocalWorkState.Failed]);
         await Assert.That(slow.Dropped).IsEqualTo(5L);
         await Assert.That(await foreign.ReadAllAsync(timeout.Token).CountAsync(timeout.Token)).IsEqualTo(0);
@@ -70,7 +70,7 @@ public sealed partial class LocalExecutionTests
         var clock = new FakeTimeProvider(Start);
         var worker = Bind(fixture, (_, input, _) => ValueTask.FromResult(input));
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
-        var observer = local.GetPoolObserver("shared")!;
+        var observer = local.GetPoolObserver("shared") ?? throw new InvalidOperationException("Expected non-null value.");
         using var cancellation = new CancellationTokenSource();
         using var first = observer.SubscribeWork("a");
         await using var reader = first.ReadAllAsync(cancellation.Token).GetAsyncEnumerator();
@@ -83,6 +83,6 @@ public sealed partial class LocalExecutionTests
         local.TryDispatch(fixture.First, Request("a", "private", clock));
         await Assert.That(observer.ReadDeadLetters("a").Single().Payload).IsNull();
         local.SetPoolConcurrencyTarget("shared", 1);
-        await Assert.That(await accepted.Ticket!.Completion.WaitAsync(Timeout)).IsEqualTo("sensitive");
+        await Assert.That(await (accepted.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout)).IsEqualTo("sensitive");
     }
 }

@@ -12,8 +12,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"effect-sends-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(effects: true, recovery: new(gate, epoch));
@@ -26,14 +26,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         var first = await AuthorizeAsync();
         await Assert.That(first.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
-        var original = first.Case!;
+        var original = first.Case ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await AuthorizeAsync()).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Existing);
         var excluded = await ObserveAsync(original, Exclude(original));
         await Assert.That(excluded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
         var retry = await AuthorizeAsync();
         await Assert.That(retry.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
-        var latest = retry.Case!;
+        var latest = retry.Case ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(latest.FirstSendAt).IsEqualTo(original.FirstSendAt);
         await Assert.That(latest.ReplayUntil).IsEqualTo(original.ReplayUntil);
         var applied = await ObserveAsync(latest, Applied(latest));
@@ -50,8 +50,8 @@ public sealed partial class WorkflowCoordinatorTests
         query.Parameters.AddWithValue(workId);
         query.Parameters.AddWithValue(original.FirstSendAt!.Value);
         query.Parameters.AddWithValue(original.ReplayUntil!.Value);
-        var revisions = (long[])(await query.ExecuteScalarAsync())!;
-        await Assert.That(revisions).IsEquivalentTo(new[] { original.LastSendRevision!.Value, latest.LastSendRevision!.Value });
+        var revisions = (long[])((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
+        await Assert.That(revisions).IsEquivalentTo(new[] { original.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value."), latest.LastSendRevision ?? throw new InvalidOperationException("Expected non-null value.") });
 
         await gate.PauseClaimsAsync(epoch);
         const string restorePoint = "protected-effect-restore";
@@ -88,7 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<DateTimeOffset> ReadControlClockAsync()
         {
             await using var clock = control.CreateCommand("SELECT clock_timestamp()");
-            return new((DateTime)(await clock.ExecuteScalarAsync())!);
+            return new((DateTime)((await clock.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")));
         }
 
         async Task<RecoveryScopeReconciliation> ReconcileAsync(string id, RecoveryEffectEvidence? destinationProof)

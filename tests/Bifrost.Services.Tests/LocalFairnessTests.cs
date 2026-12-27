@@ -81,7 +81,7 @@ public sealed partial class LocalFairnessTests
             await Assert.That(Submit("A", 5).Outcome).IsEqualTo(LocalAdmissionOutcome.FairnessKeyFull);
             listener.RecordObservableInstruments();
             await Assert.That(blocked).IsEqualTo(3L);
-            await Assert.That(await Submit("B", 1).Ticket!.Completion.WaitAsync(Timeout)).IsEqualTo(1);
+            await Assert.That(await (Submit("B", 1).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout)).IsEqualTo(1);
             await Assert.That(await Submit("A", 9, tenant: "second-tenant").Ticket!.Completion.WaitAsync(Timeout)).IsEqualTo(9);
             await Assert.That(completed[0].Ticket!.Completion.IsCompleted).IsFalse();
             completed.Add(Submit("B", 2, holds: true));
@@ -246,7 +246,7 @@ public sealed partial class LocalFairnessTests
         var input = new Schema<Turn>("turn.input");
         var pool = definition.Pool("documents").OrderBy(ordering).PendingCapacity(capacity, 1, capacity).PerTenantConcurrency(tenantLimit).FairnessKey("document.key", input, KeyOf);
         var job = definition.Job("turn", 1, input, new Schema<int>("turn.output")).In(pool).Handler("keyed.worker");
-        return (ServiceCompiler.Compile(definition.Build()).Service!, TypedJob<Turn, int>.From(job),
+        return (ServiceCompiler.Compile(definition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value."), TypedJob<Turn, int>.From(job),
             LocalFairnessBinding.Create(pool.Key, "document.key", input, KeyOf));
     }
 

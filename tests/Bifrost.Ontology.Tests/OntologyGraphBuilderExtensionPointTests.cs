@@ -83,7 +83,7 @@ public class OntologyGraphBuilderExtensionPointTests
 
         var graph = graphBuilder.Build();
 
-        var strategy = graph.GetObjectType("trading", "ExtTestStrategy")!;
+        var strategy = graph.GetObjectType("trading", "ExtTestStrategy") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(strategy.ExternalLinkExtensionPoints.Count).IsEqualTo(1);
         await Assert.That(strategy.ExternalLinkExtensionPoints[0].MatchedLinkNames.Count).IsEqualTo(1);
         await Assert.That(strategy.ExternalLinkExtensionPoints[0].MatchedLinkNames[0])

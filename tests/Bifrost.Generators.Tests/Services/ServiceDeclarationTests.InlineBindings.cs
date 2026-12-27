@@ -110,7 +110,7 @@ public sealed partial class ServiceDeclarationTests
             .Replace("static (s, receipt) => s with { Code = receipt.Code }",
                 "static (_, _) => new State(\"x\", default, Factor * 2m == 3m ? \"yes\" : \"no\")", StringComparison.Ordinal);
         var (graph, adapter, _, _) = CompileInline(source);
-        var success = graph.Transitions.Single().FindEdge("send", EdgeKind.Success)!.Function!;
+        var success = (graph.Transitions.Single().FindEdge("send", EdgeKind.Success) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var state = JsonSerializer.SerializeToElement(new { id = "p", deadline = DateTimeOffset.UnixEpoch });
         var receipt = JsonSerializer.SerializeToElement(new { code = "ok" });
         await Assert.That(adapter.Invoke(success, [state, receipt]).GetProperty("code").GetString()).IsEqualTo("yes");
@@ -129,18 +129,20 @@ public sealed partial class ServiceDeclarationTests
 
         var image = stream.ToArray();
         var assembly = System.Reflection.Assembly.Load(image);
-        var graph = (CompiledService)assembly.GetType("Shipping")!.GetProperty("CompiledService")!.GetValue(null)!;
-        var generated = assembly.GetType("ShippingContinuationBindings", true)!;
-        var adapter = (IContinuationBindings)Activator.CreateInstance(generated, JsonSerializerOptions.Web)!;
+        var shippingType = assembly.GetType("Shipping") ?? throw new InvalidOperationException("Expected Shipping type.");
+        var compiledProp = shippingType.GetProperty("CompiledService") ?? throw new InvalidOperationException("Expected CompiledService property.");
+        var graph = (CompiledService)(compiledProp.GetValue(null) ?? throw new InvalidOperationException("Expected CompiledService value."));
+        var generated = assembly.GetType("ShippingContinuationBindings", true) ?? throw new InvalidOperationException("Expected non-null value.");
+        var adapter = (IContinuationBindings)(Activator.CreateInstance(generated, JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Expected non-null value."));
         var digest = Convert.ToHexStringLower(SHA256.HashData(image));
-        var activated = (IActivatedContinuationBindings)generated.GetMethod("Activate")!.Invoke(adapter, [graph.Coordinator, digest])!;
+        var activated = (IActivatedContinuationBindings)((generated.GetMethod("Activate") ?? throw new InvalidOperationException("Expected non-null value.")).Invoke(adapter, [graph.Coordinator, digest]) ?? throw new InvalidOperationException("Expected non-null value."));
         var manifest = ActivationManifest.Create(graph.Coordinator, graph.Worker, digest, activated.Bindings, activated.Readers,
             graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, digest, digest, digest, digest)),
             JsonSerializer.SerializeToElement(new { environment = "test" }));
-        var workflow = assembly.GetType("Domain.Ship")!;
-        var plan = (System.Collections.IEnumerable)workflow.GetProperty("Flow")!.GetValue(Activator.CreateInstance(workflow))!;
+        var workflow = assembly.GetType("Domain.Ship") ?? throw new InvalidOperationException("Expected non-null value.");
+        var plan = (System.Collections.IEnumerable)((workflow.GetProperty("Flow") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(Activator.CreateInstance(workflow)) ?? throw new InvalidOperationException("Expected non-null value."));
         var item = plan.Cast<object>().First();
-        return (graph, adapter, manifest, (string)item.GetType().GetProperty("Key")!.GetValue(item)!);
+        return (graph, adapter, manifest, (string)((item.GetType().GetProperty("Key") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(item) ?? throw new InvalidOperationException("Expected non-null value.")));
     }
 
     [Test]
@@ -285,7 +287,7 @@ public sealed partial class ServiceDeclarationTests
             .Replace("Receipt(string Code)", "Receipt(string? Code, int? Count)", StringComparison.Ordinal)
             .Replace("Code = receipt.Code", "Code = (receipt.Count + 1 ?? 0) > 0 ? receipt.Code ?? s.Id : s.Code", StringComparison.Ordinal);
         var (graph, adapter, _, _) = CompileInline(source);
-        var success = graph.Transitions.Single().FindEdge("send", EdgeKind.Success)!.Function!;
+        var success = (graph.Transitions.Single().FindEdge("send", EdgeKind.Success) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var state = JsonSerializer.SerializeToElement(new { id = "p", deadline = DateTimeOffset.UnixEpoch, code = "original" });
         foreach (var (count, code, expected) in new (int? Count, string? Code, string Expected)[]
             {
@@ -388,7 +390,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var source = InlineService.Replace("Code = receipt.Code", "Code = ((object)receipt as string) ?? s.Id", StringComparison.Ordinal);
         var (graph, adapter, _, _) = CompileInline(source);
-        var success = graph.Transitions.Single().FindEdge("send", EdgeKind.Success)!.Function!;
+        var success = (graph.Transitions.Single().FindEdge("send", EdgeKind.Success) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var state = JsonSerializer.SerializeToElement(new { id = "original", deadline = DateTimeOffset.UnixEpoch });
         var receipt = JsonSerializer.SerializeToElement(new { code = "ignored" });
         await Assert.That(adapter.Invoke(success, [state, receipt]).GetProperty("code").GetString()).IsEqualTo("original");
@@ -471,15 +473,15 @@ public sealed partial class ServiceDeclarationTests
         var (graph, adapter, _, _) = CompileInline(source);
         var flow = graph.Transitions.Single();
         var state = JsonSerializer.SerializeToElement(new { id = "op-42", deadline = DateTimeOffset.UnixEpoch, code = (string?)null });
-        var operationBinding = flow.Nodes["send"].Dispatch!.Operation!;
+        var operationBinding = flow.Nodes["send"].Dispatch!.Operation ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(adapter.Invoke(operationBinding, [state]).GetString()).IsEqualTo("op-42");
-        var failureBinding = flow.FindEdge("send", EdgeKind.Failure)!.Function!;
+        var failureBinding = (flow.FindEdge("send", EdgeKind.Failure) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var failurePayload = JsonSerializer.SerializeToElement(new { code = "declined" });
         await Assert.That(adapter.Invoke(failureBinding, [state, failurePayload]).GetProperty("code").GetString()).IsEqualTo("declined");
-        var cancelledBinding = flow.FindEdge("send", EdgeKind.Cancelled)!.Function!;
+        var cancelledBinding = (flow.FindEdge("send", EdgeKind.Cancelled) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var cancelledPayload = JsonSerializer.SerializeToElement(new { reason = "user-abort" });
         await Assert.That(adapter.Invoke(cancelledBinding, [state, cancelledPayload]).GetProperty("code").GetString()).IsEqualTo("user-abort");
-        var reviewBinding = flow.FindEdge("send", EdgeKind.ReviewRequired)!.Function!;
+        var reviewBinding = (flow.FindEdge("send", EdgeKind.ReviewRequired) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.");
         var reviewPayload = JsonSerializer.SerializeToElement(new { code = "manual-check" });
         await Assert.That(adapter.Invoke(reviewBinding, [state, reviewPayload]).GetProperty("code").GetString()).IsEqualTo("manual-check");
     }

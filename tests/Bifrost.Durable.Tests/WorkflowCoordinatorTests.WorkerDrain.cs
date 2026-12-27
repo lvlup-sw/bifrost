@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
             runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
             var active = await StartSupervisedAsync(host);
             var prefetched = await StartSupervisedAsync(host);
-            var launch = (await supervisor.AdvanceAsync(active)).LaunchId!.Value;
+            var launch = (await supervisor.AdvanceAsync(active)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
             host.Services.GetRequiredService<DurableWorkerDrain>().BeginDrain();
             var returned = await supervisor.AdvanceAsync(prefetched);
             await Assert.That(returned.LaunchId).IsNull();
@@ -88,7 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
                 allocationLimits: new() { Pool = 4, PerTenant = 4 });
             var successor = peer.Supervisor;
             runner.VerifyAuthority = successor.VerifyLaunchAuthorityAsync;
-            var claimed = (await successor.ClaimAsync(prefetched.Address, prefetched.WorkId))!;
+            var claimed = (await successor.ClaimAsync(prefetched.Address, prefetched.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
             var next = (await successor.AdvanceAsync(claimed)).LaunchId!.Value;
             runner.Succeed(next, 27);
             await Assert.That((await successor.AdvanceAsync(claimed)).Disposition).IsEqualTo(SupervisorDisposition.Committed);

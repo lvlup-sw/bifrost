@@ -20,25 +20,25 @@ public sealed partial class WorkflowCoordinatorTests
             var run = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
             var input = JsonSerializer.SerializeToElement(Digest("candidate bytes"));
             await fixture.Coordinator.StartAsync(run, input, Inputs(DateTimeOffset.UtcNow));
-            open = (await fixture.ReadRunAsync(run))!;
+            open = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
             var reader = new WorkflowHistoryReader(fixture.Documents);
-            var first = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id))!;
+            var first = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(first.Entries.Select(row => row.Kind)).IsEquivalentTo(["WorkflowStarted", "ApprovalOpened"], CollectionOrdering.Matching);
             await Assert.That(first.Entries[^1].Node).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(first.NextNode).IsEqualTo(TerminalEmissionProbe.SpendGate);
             await Assert.That(await reader.ReadAsync("another-tenant", run.Scope, open.Id)).IsNull();
             await Assert.That(await reader.ReadAsync(run.Tenant, "another-scope", open.Id)).IsNull();
-            var last = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: long.MaxValue))!;
+            var last = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: long.MaxValue)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(last.Entries).IsEmpty();
             await Assert.That(last.HasMore).IsFalse();
             var spend = new WorkflowApprovalDecision(Guid.NewGuid(), "spender", true, new HashSet<string> { TerminalEmissionProbe.SpendGrant });
-            await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, spend);
+            await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId ?? throw new InvalidOperationException("Expected non-null value."), spend);
             await fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId.Value, spend);
             var patch = (await fixture.ReadRunAsync(run))!;
             var approve = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, PatchGrants);
             fixture.Fault.Cut(ExecutionTransaction.Resume);
-            await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId!.Value, approve));
-            var afterRollback = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: 2))!;
+            await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId ?? throw new InvalidOperationException("Expected non-null value."), approve));
+            var afterRollback = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id, after: 2)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(afterRollback.Entries.Select(row => row.Kind)).IsEquivalentTo(["ApprovalDecided", "ApprovalOpened"], CollectionOrdering.Matching);
             await fixture.Coordinator.DecideApprovalAsync(open.Run, patch.CursorId!.Value, approve);
             var final = (await reader.ReadAsync(run.Tenant, run.Scope, open.Id))!;
@@ -58,7 +58,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool more;
         do
         {
-            var page = (await restored.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id, entries.LastOrDefault()?.Sequence ?? 0, 2))!;
+            var page = (await restored.ReadAsync(open.Run.Tenant, open.Run.Scope, open.Id, entries.LastOrDefault()?.Sequence ?? 0, 2)) ?? throw new InvalidOperationException("Expected non-null value.");
             more = page.HasMore;
             entries.AddRange(page.Entries);
         }

@@ -36,8 +36,8 @@ public sealed partial class LocalFairnessTests
         await Assert.That(starts.ElementAt(1)).IsEqualTo(100);
         await Assert.That(starts.Order().SequenceEqual(Enumerable.Range(200, survivors.Length).Prepend(101).Prepend(100))).IsTrue();
 
-        Task<int> Submit(string key, int id, CancellationToken token = default) => local.TryDispatch(job,
-            new("tenant", Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false)), token).Ticket!.Completion;
+        Task<int> Submit(string key, int id, CancellationToken token = default) => (local.TryDispatch(job,
+            new("tenant", Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false)), token).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
     }
 
     [Test]
@@ -80,8 +80,8 @@ public sealed partial class LocalFairnessTests
         await Assert.That(starts.Order().SequenceEqual(expected)).IsTrue();
 
         Task<int> Submit(string key, int id, CancellationToken token = default) =>
-            local.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{id}"), DateTimeOffset.UtcNow.AddMinutes(1),
-                new Turn(key, id, false)), token).Ticket!.Completion;
+            (local.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{id}"), DateTimeOffset.UtcNow.AddMinutes(1),
+                new Turn(key, id, false)), token).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
     }
 
     [Test]
@@ -101,8 +101,8 @@ public sealed partial class LocalFairnessTests
         await Task.WhenAll(tasks).WaitAsync(Timeout);
         await Assert.That(order.ToArray().SequenceEqual([1, 4, 3, 2])).IsTrue();
 
-        Task<int> Submit(string tenant, string key, int id) => dispatcher.TryDispatch(job,
-            new(tenant, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
+        Task<int> Submit(string tenant, string key, int id) => (dispatcher.TryDispatch(job,
+            new(tenant, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
     }
 
     [Test]
@@ -147,8 +147,8 @@ public sealed partial class LocalFairnessTests
             release.TrySetResult();
         }
 
-        Task<int> Submit(string key, int id) => dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(),
-            new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
+        Task<int> Submit(string key, int id) => (dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(),
+            new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
     }
 
     [Test]
@@ -166,14 +166,14 @@ public sealed partial class LocalFairnessTests
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
             Limits(1), null, null, null, [fairness]);
         dispatcher.SetPoolConcurrencyTarget("documents", 0);
-        var tickets = Enumerable.Range(0, 3).Select(i => dispatcher.TryDispatch(job, Request(i)).Ticket!).ToList();
+        var tickets = Enumerable.Range(0, 3).Select(i => (dispatcher.TryDispatch(job, Request(i)).Ticket ?? throw new InvalidOperationException("Expected non-null value."))).ToList();
         var waiting = dispatcher.DispatchAsync(job, Request(3)).AsTask();
         try
         {
             await Assert.That(waiting.IsCompleted).IsFalse();
             dispatcher.SetPoolConcurrencyTarget("documents", 1);
             await entered.Task.WaitAsync(Timeout);
-            tickets.Add((await waiting.WaitAsync(Timeout)).Ticket!);
+            tickets.Add((await waiting.WaitAsync(Timeout)).Ticket ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(3);
             await Assert.That(dispatcher.TryDispatch(job, Request(4)).Outcome).IsEqualTo(LocalAdmissionOutcome.FairnessKeyFull);
         }

@@ -15,7 +15,7 @@ public sealed partial class LocalExecutionTests
         var service = Service.Create("hosted-dependencies");
         var pool = service.Pool("work");
         var def = service.Job("render", 1, ValueSchema, ValueSchema).In(pool).Handler("render").RequiresDependency("renderer");
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var job = TypedJob<string, string>.From(def);
         var worker = new WorkerBindings(graph.Worker, graph.Digest)
             .Bind(job, "render", (_, input, _) => ValueTask.FromResult($"rendered:{input}")).Build();
@@ -31,7 +31,7 @@ public sealed partial class LocalExecutionTests
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
 
-        var ticket = host.Services.GetRequiredService<LocalDispatcher>().TryDispatch(job, Request("tenant", "page", clock)).Ticket!;
+        var ticket = host.Services.GetRequiredService<LocalDispatcher>().TryDispatch(job, Request("tenant", "page", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await ticket.Completion.WaitAsync(Timeout)).IsEqualTo("rendered:page");
         await host.StopAsync();
     }
@@ -57,7 +57,7 @@ public sealed partial class LocalExecutionTests
         var first = service.Job("first", 1, ValueSchema, ValueSchema).In(a).Handler("first").RequiresDependency("renderer");
         var second = service.Job("second", 1, ValueSchema, ValueSchema).In(b).Handler("second").RequiresDependency("renderer");
         var plain = service.Job("plain", 1, ValueSchema, ValueSchema).In(b).Handler("plain");
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var firstJob = TypedJob<string, string>.From(first);
         var secondJob = TypedJob<string, string>.From(second);
         var plainJob = TypedJob<string, string>.From(plain);
@@ -104,20 +104,20 @@ public sealed partial class LocalExecutionTests
         both["b"] = limits;
         await using var host = Open();
         await using var isolated = Open();
-        var holding = host.TryDispatch(firstJob, Request("tenant", "holding", clock)).Ticket!;
+        var holding = host.TryDispatch(firstJob, Request("tenant", "holding", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await entered.Task.WaitAsync(deadline.Token);
-            var canceled = host.TryDispatch(secondJob, Request("tenant", "canceled", clock), cancellation.Token).Ticket!;
-            var blocked = host.TryDispatch(secondJob, Request("tenant", "blocked", clock)).Ticket!;
+            var canceled = host.TryDispatch(secondJob, Request("tenant", "canceled", clock), cancellation.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
+            var blocked = host.TryDispatch(secondJob, Request("tenant", "blocked", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
             cancellation.Cancel();
             await Assert.That(canceled.Completion.IsCanceled).IsTrue();
-            var free = host.TryDispatch(plainJob, Request("tenant", "plain", clock)).Ticket!;
+            var free = host.TryDispatch(plainJob, Request("tenant", "plain", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(await free.Completion.WaitAsync(deadline.Token)).IsEqualTo("plain");
-            var independent = isolated.TryDispatch(secondJob, Request("tenant", "isolated", clock)).Ticket!;
+            var independent = isolated.TryDispatch(secondJob, Request("tenant", "isolated", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(await independent.Completion.WaitAsync(deadline.Token)).IsEqualTo("isolated");
             await Assert.That(blocked.Completion.IsCompleted).IsFalse();
-            var samePool = host.TryDispatch(firstJob, Request("tenant", "reacquire", clock)).Ticket!;
+            var samePool = host.TryDispatch(firstJob, Request("tenant", "reacquire", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
             release.TrySetResult();
             await Assert.That(await samePool.Completion.WaitAsync(deadline.Token)).IsEqualTo("reacquire");
             await Assert.That(await blocked.Completion.WaitAsync(deadline.Token)).IsEqualTo("blocked");
@@ -143,7 +143,7 @@ public sealed partial class LocalExecutionTests
         }
 
         var def = service.Job("render", 1, ValueSchema, ValueSchema).In(pool).Handler("render").RequiresDependency("renderer");
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var job = TypedJob<string, string>.From(def);
         var twoEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -178,14 +178,14 @@ public sealed partial class LocalExecutionTests
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, null, null,
             keyed ? [LocalFairnessBinding.Create(pool.Key, "group", ValueSchema, Group)] : []);
-        var first = host.TryDispatch(job, Request("a", "first", clock), cancel.Token).Ticket!;
-        var second = host.TryDispatch(job, Request("b", "second", clock)).Ticket!;
+        var first = host.TryDispatch(job, Request("a", "first", clock), cancel.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
+        var second = host.TryDispatch(job, Request("b", "second", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await twoEntered.Task.WaitAsync(Timeout);
             cancel.Cancel();
-            var third = host.TryDispatch(job, Request("c", "third", clock)).Ticket!;
-            var health = host.FindPoolHealth("work")!.Value;
+            var third = host.TryDispatch(job, Request("c", "third", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
+            var health = host.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(health.Pending).IsEqualTo(1);
             await Assert.That(health.Concurrency.Active).IsEqualTo(2);
             release.TrySetResult();

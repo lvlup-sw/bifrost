@@ -42,10 +42,10 @@ public sealed partial class ServiceDeclarationTests
         var emitted = compilation.Emit(binary);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
         var assembly = System.Reflection.Assembly.Load(binary.ToArray());
-        var catalog = assembly.GetType("Assurance", throwOnError: true)!;
-        var reviews = (ImmutableArray<ApprovalReviewContract>)catalog.GetProperty("ApprovalReviews")!.GetValue(null)!;
+        var catalog = assembly.GetType("Assurance", throwOnError: true) ?? throw new InvalidOperationException("Expected non-null value.");
+        var reviews = (ImmutableArray<ApprovalReviewContract>)((catalog.GetProperty("ApprovalReviews") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(null) ?? throw new InvalidOperationException("Expected non-null value."));
         var json = JsonSerializer.Serialize(reviews.Single());
-        var review = JsonSerializer.Deserialize<ApprovalReviewContract>(json)!;
+        var review = JsonSerializer.Deserialize<ApprovalReviewContract>(json) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(review.ServiceKey).IsEqualTo("pr-assurance");
         await Assert.That(review.Workflow).IsEqualTo(new VersionedKey("repair-finding", 1));
         await Assert.That(review.Node).IsEqualTo("approve-patch");
@@ -60,9 +60,9 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(review.DecisionFor("hold")).IsEqualTo(ApprovalDecision.Rejected);
         await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(review.DecisionFor("Hold")));
 
-        var workflowType = assembly.GetType("RepairFinding", throwOnError: true)!;
+        var workflowType = assembly.GetType("RepairFinding", throwOnError: true) ?? throw new InvalidOperationException("Expected non-null value.");
         var workflow = Activator.CreateInstance(workflowType);
-        var gate = (Approval)workflowType.GetProperty("ApprovePatch")!.GetValue(workflow)!;
+        var gate = (Approval)((workflowType.GetProperty("ApprovePatch") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(workflow) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(gate.Review!.ApproverType).IsEqualTo(workflowType);
     }
 
@@ -89,10 +89,10 @@ public sealed partial class ServiceDeclarationTests
         using var binary = new MemoryStream();
         var emitted = compilation.Emit(binary);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
-        var catalog = System.Reflection.Assembly.Load(binary.ToArray()).GetType("Assurance")!;
+        var catalog = System.Reflection.Assembly.Load(binary.ToArray()).GetType("Assurance") ?? throw new InvalidOperationException("Expected non-null value.");
         var anchor = DateTimeOffset.UnixEpoch;
-        var graph = (Bifrost.Services.Compilation.CompiledService)catalog.GetMethod("Compile")!.Invoke(null, [anchor])!;
-        var review = ((ImmutableArray<ApprovalReviewContract>)catalog.GetProperty("ApprovalReviews")!.GetValue(null)!).Single();
+        var graph = (Bifrost.Services.Compilation.CompiledService)((catalog.GetMethod("Compile") ?? throw new InvalidOperationException("Expected non-null value.")).Invoke(null, [anchor]) ?? throw new InvalidOperationException("Expected non-null value."));
+        var review = ((ImmutableArray<ApprovalReviewContract>)((catalog.GetProperty("ApprovalReviews") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(null) ?? throw new InvalidOperationException("Expected non-null value."))).Single();
 
         var gate = graph.Transitions.Single(table => table.Key == review.Workflow).Nodes[review.Node];
         await Assert.That(gate.ApprovalGrant).IsEqualTo(review.RequiredGrant);

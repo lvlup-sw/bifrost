@@ -49,6 +49,7 @@ public class PropKindOntology : DomainOntology
 {
     public override string DomainName => "test";
 
+    /// <summary>Defines test ontology objects; expression-tree property selectors use postfix ! solely for non-null type inference.</summary>
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<PropKindPosition>(obj =>

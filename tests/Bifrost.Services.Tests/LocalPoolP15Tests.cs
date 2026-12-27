@@ -32,12 +32,19 @@ public sealed class LocalPoolP15Tests
     [Test]
     public async Task Net11_LocalPoolAndFastPoolEngine_EmitInternalUnionMetadata()
     {
-        var poolType = typeof(LocalDispatcher).Assembly.GetType("Bifrost.Execution.LocalPool", throwOnError: true)!;
-        var workTurnType = poolType.GetNestedType("WorkTurn", BindingFlags.NonPublic)!;
-        var directType = poolType.GetNestedType("DirectTenantResult", BindingFlags.NonPublic)!;
-        var reserveType = poolType.GetNestedType("TenantReserveResult", BindingFlags.NonPublic)!;
-        var engineType = poolType.GetNestedType("FastPoolEngine", BindingFlags.NonPublic)!;
-        var popType = engineType.GetNestedType("PopAttemptResult", BindingFlags.NonPublic)!;
+        const string poolTypeName = "Bifrost.Execution.LocalPool";
+        var poolType = typeof(LocalDispatcher).Assembly.GetType(poolTypeName)
+            ?? throw new TypeLoadException($"Could not load {poolTypeName}.");
+        var workTurnType = poolType.GetNestedType("WorkTurn", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(poolType.FullName, "WorkTurn");
+        var directType = poolType.GetNestedType("DirectTenantResult", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(poolType.FullName, "DirectTenantResult");
+        var reserveType = poolType.GetNestedType("TenantReserveResult", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(poolType.FullName, "TenantReserveResult");
+        var engineType = poolType.GetNestedType("FastPoolEngine", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(poolType.FullName, "FastPoolEngine");
+        var popType = engineType.GetNestedType("PopAttemptResult", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(engineType.FullName, "PopAttemptResult");
 
         await Assert.That(HasUnionAttribute(workTurnType)).IsTrue();
         await Assert.That(HasUnionAttribute(directType)).IsTrue();
@@ -66,7 +73,7 @@ public sealed class LocalPoolP15Tests
             .PerTenantConcurrency(1);
         var jobDecl = builder.Job("work", 1, intSchema, intSchema).In(pool).Handler("p15.work");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var blockingHandlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

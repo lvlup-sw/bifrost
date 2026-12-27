@@ -168,7 +168,7 @@ public class ActionPredicateTests
 
         await Assert.That(precondition.Expression).IsEqualTo("link(\"Orders\") exists");
         await Assert.That(guarantee.Expression).IsEqualTo(precondition.Expression);
-        await Assert.That(typeof(ActionPrecondition).GetProperty(nameof(ActionPrecondition.Expression))!.CanWrite)
+        await Assert.That((typeof(ActionPrecondition).GetProperty(nameof(ActionPrecondition.Expression)) ?? throw new InvalidOperationException("Expected non-null value.")).CanWrite)
             .IsFalse();
     }
 

@@ -17,7 +17,7 @@ public sealed partial class LocalExecutionTests
         var service = Service.Create("shed");
         var pool = service.Pool("shared").PendingCapacity(100, 1, 100).OrderBy(ordering);
         var declaration = service.Job("one", 1, ValueSchema, ValueSchema).In(pool).Handler("one");
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var job = TypedJob<string, string>.From(declaration);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "one", Echo).Build();
         var clock = new FakeTimeProvider(Start);
@@ -173,7 +173,7 @@ public sealed partial class LocalExecutionTests
         using var host = builder.Build();
         await host.StartAsync();
         var local = host.Services.GetRequiredService<LocalDispatcher>();
-        var ticket = local.TryDispatch(typed, Request("tenant", "attempt", TimeProvider.System)).Ticket!;
+        var ticket = local.TryDispatch(typed, Request("tenant", "attempt", TimeProvider.System)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await entered.Task.WaitAsync(Timeout);

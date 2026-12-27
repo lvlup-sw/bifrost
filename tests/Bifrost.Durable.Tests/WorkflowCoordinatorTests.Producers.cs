@@ -163,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<long> ModuleCountAsync(NpgsqlDataSource source)
     {
         await using var read = source.CreateCommand("SELECT (SELECT count(*) FROM sales) + (SELECT count(*) FROM invoices)");
-        return (long)(await read.ExecuteScalarAsync())!;
+        return (long)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private sealed class Sales(NpgsqlConnection connection) : DbContext(new DbContextOptionsBuilder().UseNpgsql(connection).Options)

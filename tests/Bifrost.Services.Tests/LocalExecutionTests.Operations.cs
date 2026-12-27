@@ -17,7 +17,7 @@ public sealed partial class LocalExecutionTests
         var service = Service.Create("launch-control");
         var pool = service.Pool("shared");
         var definition = service.Job("sync", 1, ValueSchema, ValueSchema).In(pool).Handler("sync").RequiresDependency("supplier");
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var job = TypedJob<string, string>.From(definition);
         var clock = new FakeTimeProvider(Start);
         var sends = new ConcurrentQueue<(Guid Attempt, int Step, DateTimeOffset Sent)>();
@@ -29,8 +29,8 @@ public sealed partial class LocalExecutionTests
         var limits = Limits(4, 4, 2);
         limits["shared"] = limits["shared"] with { DependencyLimits = new Dictionary<string, int> { ["supplier"] = 1 } };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock);
-        var a = host.TryDispatch(job, Request("a", "one", clock)).Ticket!;
-        var b = host.TryDispatch(job, Request("b", "two", clock)).Ticket!;
+        var a = host.TryDispatch(job, Request("a", "one", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
+        var b = host.TryDispatch(job, Request("b", "two", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await Task.WhenAll(a.Completion, b.Completion).WaitAsync(Timeout);
         await Assert.That(sends.GroupBy(send => send.Attempt).Select(group => group.Count()).ToArray()).IsEquivalentTo(new[] { 3, 3 });
         await Assert.That(sends.Select(send => send.Sent).Distinct().Count()).IsEqualTo(1);
@@ -46,7 +46,7 @@ public sealed partial class LocalExecutionTests
         var service = Service.Create("parking");
         var job = TypedJob<string, string>.From(service.Job("sync", 1, ValueSchema, ValueSchema)
             .In(service.Pool("shared").PerTenantConcurrency(1)).Handler("sync").MeterOperations("supplier"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(graph.Worker, graph.Digest, OperationCapabilities)
@@ -73,9 +73,9 @@ public sealed partial class LocalExecutionTests
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
         using var timeout = new CancellationTokenSource(Timeout);
-        var active = host.TryDispatch(job, Request("a", "active", clock), timeout.Token).Ticket!;
+        var active = host.TryDispatch(job, Request("a", "active", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await entered.Task.WaitAsync(timeout.Token);
-        var queued = host.TryDispatch(job, Request("a", "queued", clock), timeout.Token).Ticket!;
+        var queued = host.TryDispatch(job, Request("a", "queued", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         proceed.SetResult();
         await queued.Completion.WaitAsync(timeout.Token);
         await Assert.That(host.FindPoolHealth("shared")?.Pending).IsEqualTo(0);
@@ -92,7 +92,7 @@ public sealed partial class LocalExecutionTests
         var pool = service.Pool("shared").PerTenantConcurrency(1);
         var job = TypedJob<string, string>.From(service.Job("sync", 1, ValueSchema, ValueSchema)
             .In(pool).Handler("sync").MeterOperations("supplier", "other"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sends = new ConcurrentQueue<string>();
         async ValueTask<string> Sync(JobAttemptContext context, string input, CancellationToken token)
@@ -121,7 +121,7 @@ public sealed partial class LocalExecutionTests
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
         using var lifetime = new CancellationTokenSource(Timeout);
-        var pending = host.TryDispatch(job, Request("a", "wait", clock), lifetime.Token).Ticket!;
+        var pending = host.TryDispatch(job, Request("a", "wait", clock), lifetime.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await first.Task.WaitAsync(lifetime.Token);
@@ -158,7 +158,7 @@ public sealed partial class LocalExecutionTests
         var service = Service.Create("cancel-wait");
         var job = TypedJob<string, string>.From(service.Job("sync", 1, ValueSchema, ValueSchema)
             .In(service.Pool("shared")).Handler("sync").MeterOperations("supplier"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var denied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sends = 0;
@@ -196,7 +196,7 @@ public sealed partial class LocalExecutionTests
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
         using var lifetime = new CancellationTokenSource(Timeout);
-        var ticket = host.TryDispatch(job, Request("a", "wait", clock), lifetime.Token).Ticket!;
+        var ticket = host.TryDispatch(job, Request("a", "wait", clock), lifetime.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await denied.Task.WaitAsync(lifetime.Token);
         await Assert.That(host.ReadPoolConcurrency("shared").Active).IsEqualTo(1);
         release.SetResult();
@@ -207,7 +207,7 @@ public sealed partial class LocalExecutionTests
         await host.WaitForIdleAsync(default).WaitAsync(Timeout);
         clock.Advance(TimeSpan.FromSeconds(1));
         await Assert.That(sends).IsEqualTo(1);
-        await Assert.That(host.FindPoolHealth("shared")!.Value.Pending).IsEqualTo(0);
+        await Assert.That((host.FindPoolHealth("shared") ?? throw new InvalidOperationException("Expected non-null value.")).Pending).IsEqualTo(0);
     }
 
     /// <summary>Both jobs share the supplier's rate limit and replay without sending again.</summary>
@@ -225,7 +225,7 @@ public sealed partial class LocalExecutionTests
             .In(pool).Handler("one").MeterOperations("supplier"));
         var second = TypedJob<string, string>.From(service.Job("two", 1, ValueSchema, ValueSchema)
             .In(pool).Handler("two").MeterOperations("supplier"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var sends = System.Threading.Channels.Channel.CreateUnbounded<(Guid Effect, int Step, DateTimeOffset Sent)>();
         async ValueTask<string> Sync(JobAttemptContext context, string input, CancellationToken token)
         {
@@ -290,7 +290,7 @@ public sealed partial class LocalExecutionTests
         var pool = service.Pool("shared").PerTenantConcurrency(4);
         var job = TypedJob<string, string>.From(service.Job("one", 1, ValueSchema, ValueSchema)
             .In(pool).Handler("one").MeterOperations("supplier", "other"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -320,15 +320,15 @@ public sealed partial class LocalExecutionTests
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
         using var cancellation = new CancellationTokenSource();
-        var holding = host.TryDispatch(job, Request("a", "holding", clock), cancellation.Token).Ticket!;
+        var holding = host.TryDispatch(job, Request("a", "holding", clock), cancellation.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await entered.Task.WaitAsync(Timeout);
         cancellation.Cancel();
         using var followers = new CancellationTokenSource(Timeout);
-        var next = host.TryDispatch(job, Request("b", "blocked", clock), followers.Token).Ticket!;
+        var next = host.TryDispatch(job, Request("b", "blocked", clock), followers.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await blocked.Task.WaitAsync(Timeout);
-            await host.TryDispatch(job, Request("b", "other", clock), followers.Token).Ticket!.Completion.WaitAsync(Timeout);
+            await (host.TryDispatch(job, Request("b", "other", clock), followers.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout);
             await Assert.That(sends.ToArray()).IsEquivalentTo(["holding", "other"]);
         }
         finally
@@ -350,7 +350,7 @@ public sealed partial class LocalExecutionTests
         var pool = service.Pool("shared");
         var job = TypedJob<string, string>.From(service.Job("sync", 1, ValueSchema, ValueSchema)
             .In(pool).Handler("sync").MeterOperations("supplier", "other"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         int sends = 0;
         JobAttemptContext? captured = null;
         ValueTask<string> Send(CancellationToken token)
@@ -392,7 +392,7 @@ public sealed partial class LocalExecutionTests
         };
         await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, OperationCapabilities);
         using var timeout = new CancellationTokenSource(Timeout);
-        await host.TryDispatch(job, Request("a", "work", clock), timeout.Token).Ticket!.Completion.WaitAsync(timeout.Token);
+        await (host.TryDispatch(job, Request("a", "work", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(timeout.Token);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => Call(captured!, "stale"));
         await Assert.That(sends).IsEqualTo(1);
     }
@@ -406,7 +406,7 @@ public sealed partial class LocalExecutionTests
             .In(service.Pool("launch")).Handler("a").RequiresDependency("supplier"));
         var second = TypedJob<string, string>.From(service.Job("b", 1, ValueSchema, ValueSchema)
             .In(service.Pool("inline")).Handler("b").MeterOperations("supplier"));
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(graph.Worker, graph.Digest, OperationCapabilities)
             .Bind(first, "a", (_, input, _) => ValueTask.FromResult(input))
@@ -428,16 +428,16 @@ public sealed partial class LocalExecutionTests
         limits["launch"] = basic with { DependencyLimits = new Dictionary<string, int> { ["supplier"] = 2 } };
         await using var host = Open();
         using var timeout = new CancellationTokenSource(Timeout);
-        await host.TryDispatch(first, Request("a", "first", clock), timeout.Token).Ticket!.Completion.WaitAsync(timeout.Token);
-        var inline = host.TryDispatch(second, Request("a", "second", clock), timeout.Token).Ticket!;
+        await (host.TryDispatch(first, Request("a", "first", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(timeout.Token);
+        var inline = host.TryDispatch(second, Request("a", "second", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await entered.Task.WaitAsync(timeout.Token);
         await WaitForParkAsync(host, "inline", timeout.Token);
         await Assert.That(inline.Completion.IsCompleted).IsFalse();
-        var launch = host.TryDispatch(first, Request("a", "third", clock), timeout.Token).Ticket!;
+        var launch = host.TryDispatch(first, Request("a", "third", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         clock.Advance(TimeSpan.FromMilliseconds(500));
         await inline.Completion.WaitAsync(timeout.Token);
         await Assert.That(launch.Completion.IsCompleted).IsFalse();
-        var parked = host.TryDispatch(second, Request("a", "fourth", clock), timeout.Token).Ticket!;
+        var parked = host.TryDispatch(second, Request("a", "fourth", clock), timeout.Token).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await WaitForParkAsync(host, "inline", timeout.Token);
         clock.Advance(TimeSpan.FromMilliseconds(500));
         await launch.Completion.WaitAsync(timeout.Token);

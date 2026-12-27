@@ -90,7 +90,7 @@ public class OntologyGraphBuilderDerivationTests
         graphBuilder.AddDomain(new DerivationDomainOntology());
         var graph = graphBuilder.Build();
 
-        var position = graph.GetObjectType("deriv-test", "DerivTestPosition")!;
+        var position = graph.GetObjectType("deriv-test", "DerivTestPosition") ?? throw new InvalidOperationException("Expected non-null value.");
         var pnl = position.Properties.First(p => p.Name == "UnrealizedPnL");
 
         var localSources = pnl.TransitiveDerivedFrom
@@ -121,7 +121,7 @@ public class OntologyGraphBuilderDerivationTests
         graphBuilder.AddDomain(new DerivationDomainOntology());
         var graph = graphBuilder.Build();
 
-        var position = graph.GetObjectType("deriv-test", "DerivTestPosition")!;
+        var position = graph.GetObjectType("deriv-test", "DerivTestPosition") ?? throw new InvalidOperationException("Expected non-null value.");
         var symbol = position.Properties.First(p => p.Name == "Symbol");
 
         await Assert.That(symbol.DerivedFrom.Count).IsEqualTo(0);

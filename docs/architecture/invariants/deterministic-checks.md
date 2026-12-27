@@ -429,7 +429,7 @@ Expected: no public extension method, the shape every registration and getting-s
 
 ## U-10 to U-19: the engineering convention
 
-U-10 to U-19 come from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). The registration checks below apply to the whole group and are filed under U-10. The per-invariant rules are analyzer diagnostics (`BFI*`, active through `eng/Bifrost.Analyzers/scopes.json`) and conformance suites; a rule that the analyzer does not yet enforce for a project is covered by the exception list.
+U-10 to U-19 come from Part I of [the portable workflows design](../../designs/2026-12-17-portable-workflows-dotnet-runtime.md). The registration checks below apply to the whole group and are filed under U-10. All Roslyn rules (`BFI000`–`BFI018` in `eng/Bifrost.Analyzers/scopes.json`), TypeScript AST rules (`BFT001`–`BFT004` in `tools/conventions/bifrost-ts-rules.mjs`), and SQL protocol gates (`PG001`–`PG007`) are active, and `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`).
 
 ### Check 10.1: Each of U-10 to U-19 states an owner, three answers and a scope
 
@@ -437,49 +437,50 @@ Each prose file `U-10-*.md` to `U-19-*.md` has a non-empty `## Owner` section, a
 
 Expected: no entry lacks any of them. The test also runs the same check on a deliberately incomplete entry held in the test, and requires that entry to fail.
 
-### Check 10.2: Every Npgsql boundary is converted or listed
+### Check 10.2: Every Npgsql boundary is converted and enrolled in BFI001
 
-The test reads the restored reference closure of every project under `src/` (`obj/project.assets.json`). A project has Npgsql when the closure contains the `Npgsql` package, through a direct reference, a project reference or another package. A project without restore output fails the check. Each such project that names Npgsql in its own source, or in a file that it links in, is either in the workflow path (`src/Bifrost`, `src/Bifrost.Durable`, `src/Bifrost.Server`) or has an entry in `eng/conventions/exceptions.json`. A project that only carries the reference and names no Npgsql symbol runs no SQL of its own. It is reported as soon as its source names Npgsql.
+The test reads the restored reference closure of every project under `src/` (`obj/project.assets.json`). A project has Npgsql when the closure contains the `Npgsql` package, through a direct reference, a project reference or another package. A project without restore output fails the check. Every such project that names Npgsql in its own source, or in a file that it links in, is enrolled in `BFI001` inside `eng/Bifrost.Analyzers/scopes.json`. A project that only carries the reference and names no Npgsql symbol runs no SQL of its own and is reported as soon as its source names Npgsql.
 
 ```bash
 grep -lE '"Npgsql/' src/*/obj/project.assets.json
 grep -rlE '\bNpgsql' --include='*.cs' src/<project>
 ```
 
-Expected: each listed project is in the workflow path or in `exceptions.json`. Deliberately incomplete lists held in the test must fail the same check: one without the agent session entry, one without the entry of `src/Bifrost.Quartz`, which has Npgsql only through its reference to `Bifrost.Durable`, and one in which `src/Bifrost.Aspire` starts to use Npgsql.
+Expected: every listed project is enrolled in `BFI001`, and `eng/conventions/exceptions.json` contains zero entries (`{"exceptions": []}`). Deliberately incomplete lists held in the test must fail the same check.
 
 ### Check 10.3: No stale exception
 
-The `boundary` of every exception in `eng/conventions/exceptions.json` is an existing path, and its `module` (the accountable owner) resolves inside that boundary: it is the name of a project file there, or a namespace-qualified type that a source file there declares. Each exception has an id, invariants, rules, a module, a reason, a compensating check and an expiry.
+Any entry in `eng/conventions/exceptions.json` must resolve its `boundary` and `module`; with the zero-exception lock active, the array must remain empty.
 
-Expected: empty. A deliberately stale boundary, a renamed owner type, an owner type in a moved namespace and a project of another boundary, held in the test, must each fail.
+Expected: empty. Deliberately stale fixtures held in the test must fail.
 
 ### Check 10.4: No exception outlives its release
 
-The `expires` version of every exception is greater than the current product version. The current version is the highest `v*` tag, read the way MinVer reads it.
+The `expires` version of every exception must exceed the current product version read via MinVer.
 
 Expected: empty. A deliberately expired entry held in the test must fail.
 
-### Check 10.5: No exception grows
+### Check 10.5: Zero-exception permanent lock (`allowNew: false`)
 
-The test compares `eng/conventions/exceptions.json` with the same file at the base commit (`BASE_SHA`, the first parent of a tested merge, or the merge base with `main`) and at the last release tag. An exception of the baseline grows when its boundary leaves the old boundary, when it gains an invariant or a rule, or when its expiry moves later. Against the last release that has the file, a new id is growth too: the exceptions of a release stay fixed until they expire. A boundary inside the old one, and fewer invariants or rules, are a shrink and pass.
+`NpgsqlBoundaryInventoryTests` asserts that `eng/conventions/exceptions.json` is `{"exceptions": []}` and rejects any newly introduced or grown exception against `BASE_SHA` and the last release tag.
 
-Expected: empty. A deliberately grown list held in the test (wider boundary, new invariant, new rule, later expiry, new id) must fail with one finding for each.
+Expected: empty. Any added or grown exception in test fixtures fails with one finding per violation.
 
 ### Per-invariant rules
 
-| Invariant | Mechanical check in v4.2.0 | Manual until the second stack |
-|---|---|---|
-| U-10 | BFI001 for the workflow path | The agent session store (exception) |
-| U-11 | None | BFI002, BFI003 |
-| U-12 | BFI007 for the workflow path | Positions outside the workflow path |
-| U-13 | BFI004 for the workflow path | Provider identities |
-| U-14 | None | BFI006 |
-| U-15 | None | BFI010 |
-| U-16 | BFI005 for the planner, evaluator and canonical codec | Schedule providers and local timeouts |
-| U-17 | BFI001 and BFI004 for the workflow path | Provider receipts |
-| U-18 | None | BFI008 |
-| U-19 | BFI009 for the workflow path | Outcomes outside the workflow path |
+| Invariant | Active mechanical checks in v4.2.0 |
+|---|---|
+| U-9 | `BFI014` across all 87 Ring 1–3 projects, `BFI000` suppression guard, `lvlup-policy` |
+| U-10 | `BFI001` across all 10 Npgsql projects (0 exceptions), `PG001`–`PG007` |
+| U-11 | `BFI002`, `BFI003`, `PG004` |
+| U-12 | `BFI007` |
+| U-13 | `BFI004` (identities and wire durations), `BFI012`, `BFI017`, `BFI018`, `BFT001`–`BFT004` |
+| U-14 | `BFI006`, `BFI011` (`SlotReservation` / `WorkflowConnectionScope`), `PG003`, `PG005` |
+| U-15 | `BFI010` across 8 provider/runtime projects, `WorkflowCapabilityMatrixTests`, `SerializerAndExpressionDifferentialTests` |
+| U-16 | `BFI005`, `BFI013` across all 37 Ring 2 test projects |
+| U-17 | `BFI016` (`ContentCheckedOperation<T>`), `BFI001`, `BFI004` |
+| U-18 | `BFI008` (`TrackedLoopOwner`, `BatchDrainRunner`, sync-over-async), `BFI000` (`VSTHRD002`/`VSTHRD103` ban) |
+| U-19 | `BFI009`, `BFI015` |
 
 ## U-20: Benchmark parity and durability barrier enforcement
 

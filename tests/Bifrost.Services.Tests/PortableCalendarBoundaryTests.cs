@@ -29,7 +29,7 @@ public sealed class PortableCalendarBoundaryTests
     {
         var calendar = Calendar(TimeSpan.FromMinutes(5));
         var entry = ScheduleOccurrenceCalculator.Initialize(calendar);
-        var due = entry.NextAt!.Value;
+        var due = entry.NextAt ?? throw new InvalidOperationException("Expected non-null value.");
         foreach (var offset in new[] { -1, 0, 1 })
         {
             var plan = ScheduleOccurrenceCalculator.Reconcile(entry, due.AddSeconds(60).AddMicroseconds(offset));

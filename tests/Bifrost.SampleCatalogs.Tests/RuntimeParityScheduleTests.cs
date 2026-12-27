@@ -27,7 +27,7 @@ public sealed class RuntimeParityScheduleTests
         var job = fluent.Job("report", 1, new Schema<string>("report.document"), new Schema<string>("report.digest"))
             .In(pool).Handler("report.run");
         fluent.Schedule("daily-report", 1, job, CadenceDefinition.Once(anchor.AddHours(1))).Input("report.input", Project);
-        var expected = ServiceCompiler.Compile(fluent.Build()).Service!;
+        var expected = ServiceCompiler.Compile(fluent.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(actual.PortableJson).IsEqualTo(expected.PortableJson);
         await Assert.That(actual.Digest).IsEqualTo(digest);
         await Assert.That(actual.Dispatcher.Schedules.Single().Cadence.At).IsEqualTo(anchor.AddHours(1));
@@ -70,7 +70,7 @@ public sealed class RuntimeParityScheduleTests
         await Assert.That(inputs.ToArray()).IsEquivalentTo(new[] { "A one-page document" });
         await harness.AdvanceAsync(TimeSpan.FromDays(2), ct);
         await Assert.That(inputs.Count).IsEqualTo(1);
-        await Assert.That((await journal.ReadScheduleAsync(scope, ct))!.NextAt).IsNull();
+        await Assert.That(((await journal.ReadScheduleAsync(scope, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).NextAt).IsNull();
     }
 
     private static string Project(ScheduleOccurrence _) => "A one-page document";

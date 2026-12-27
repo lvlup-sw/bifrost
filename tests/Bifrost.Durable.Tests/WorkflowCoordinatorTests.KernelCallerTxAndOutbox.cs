@@ -119,7 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
                     await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
                     await rollbackTx.RollbackAsync();
                     await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
-                    long rbLedger = (long)(await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {ledgerTable} WHERE order_key = 'ord-rb'"))!;
+                    long rbLedger = (long)((await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {ledgerTable} WHERE order_key = 'ord-rb'")) ?? throw new InvalidOperationException("Expected non-null value."));
                     await Assert.That(rbLedger).IsEqualTo(0L);
                 }
 
@@ -168,9 +168,9 @@ public sealed partial class WorkflowCoordinatorTests
                     await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
                 }
 
-                long intentCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+                long intentCount = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
                     "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
-                    fixture.PhysicalPool))!;
+                    fixture.PhysicalPool)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(intentCount).IsEqualTo(0L);
 
                 await using (var unnotifiedTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -228,7 +228,7 @@ public sealed partial class WorkflowCoordinatorTests
                 .Request("durable.request", Project)
                 .Deadline("durable.deadline", Deadline)
                 .OnSuccess("durable.reduce", Reduce));
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var handle = new WorkflowHandle<int>("kernel-caller-signal", "await-then-work", 1, Schema);
         string tenant = Guid.NewGuid().ToString("N");
         var principal = new RemoteJobPrincipal { TenantId = tenant, ActorId = "caller" };
@@ -280,9 +280,9 @@ public sealed partial class WorkflowCoordinatorTests
                 await rbTx.RollbackAsync();
             }
 
-            var stillWaiting = (await fixture.ReadRunOrKernelAsync(runIdentity))!;
+            var stillWaiting = (await fixture.ReadRunOrKernelAsync(runIdentity)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(stillWaiting.NextNode).IsEqualTo("wait-sig");
-            long auditCountAfterRb = (long)(await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {auditTable}"))!;
+            long auditCountAfterRb = (long)((await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {auditTable}")) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(auditCountAfterRb).IsEqualTo(0L);
 
             await using (var okTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -336,7 +336,7 @@ public sealed partial class WorkflowCoordinatorTests
             .Approval("gate", TerminalEmissionProbe.Grant, "approved-end", "rejected-end")
             .End("approved-end", "kernel.emit.notice", noticeSchema, 1, ProjectKernelNotice)
             .End("rejected-end");
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var probe = new KernelTerminalInboxProbe();
         string schema = "ko" + Guid.NewGuid().ToString("N")[..16];
@@ -356,7 +356,7 @@ public sealed partial class WorkflowCoordinatorTests
                     "kernel.emit.notice" => JsonSerializer.SerializeToElement(
                         ProjectKernelNotice(
                             args[0].GetInt32(),
-                            args[1].Deserialize(DurableWebJsonContext.Default.CompletionReceipt)!),
+                            args[1].Deserialize(DurableWebJsonContext.Default.CompletionReceipt) ?? throw new InvalidOperationException("Expected non-null value.")),
                         (JsonTypeInfo<KernelTerminalNotice>)JsonSerializerOptions.Web.GetTypeInfo(typeof(KernelTerminalNotice))),
                     "durable.fork.z" => Json(ForkZ(args[0].GetInt32())),
                     "durable.request" => args[0],
@@ -382,24 +382,24 @@ public sealed partial class WorkflowCoordinatorTests
 
             var approvalRun = fixture.NewRun() with { Workflow = new("approve-then-emit", 1) };
             await fixture.Coordinator.StartAsync(approvalRun, Json(10), Inputs(DateTimeOffset.UtcNow));
-            var parked = (await fixture.ReadRunOrKernelAsync(approvalRun))!;
+            var parked = (await fixture.ReadRunOrKernelAsync(approvalRun)) ?? throw new InvalidOperationException("Expected non-null value.");
             var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, PatchGrants);
 
             foreach (string cut in new[] { "BeforeCommit" })
             {
                 fixture.Fault.Cut(ExecutionTransaction.Resume);
                 await Assert.ThrowsAsync<FixtureFault>(() =>
-                    fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision));
+                    fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision));
                 var afterFault = (await fixture.ReadRunOrKernelAsync(approvalRun))!;
                 await Assert.That(afterFault.Revision).IsEqualTo(1L);
                 await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
-                long stagedOutboxRows = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-                    $"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes WHERE message_type LIKE '%KernelTerminalNotice%'"))!;
+                long stagedOutboxRows = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
+                    $"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes WHERE message_type LIKE '%KernelTerminalNotice%'")) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(stagedOutboxRows).IsEqualTo(0L);
             }
 
             var resolved = await fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision);
-            await Assert.That(resolved.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
+            await Assert.That((resolved.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
 
             var dispatchRun = fixture.NewRun() with { Workflow = new("dispatch-then-emit", 1) };
             await fixture.Coordinator.StartAsync(dispatchRun, Json(20), Inputs(DateTimeOffset.UtcNow.AddHours(1)));
@@ -417,9 +417,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(handledByScope[dispatchRun.Scope].LastWorkId).IsNotNull();
 
             await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(2);
-            long relayed = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+            long relayed = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
                 "SELECT count(*) FROM bifrost_server.workflow_emission_receipt WHERE service_schema = $1 AND relay_state = 1",
-                fixture.Documents.Options.DatabaseSchemaName))!;
+                fixture.Documents.Options.DatabaseSchemaName)) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(relayed).IsEqualTo(2L);
             await using var query = fixture.Documents.QuerySession();
             await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);

@@ -24,7 +24,7 @@ public sealed class LocalSchedulerHarnessTests
             null, null, new("report.worker", [schema.Id], schema.Id));
         var scheduleDefinition = new ScheduleDefinition("schedule", 1, job.Key, CadenceDefinition.Every(TimeSpan.FromMinutes(1)),
             "UTC", MissedOccurrencePolicy.Coalesce, null, new("project.request", [PlatformSchemas.Occurrence], schema.Id));
-        var compiled = ServiceCompiler.Compile(new ServiceDefinition("harness-test", 1, [pool], [job], [], [scheduleDefinition], [], [], [])).Service!;
+        var compiled = ServiceCompiler.Compile(new ServiceDefinition("harness-test", 1, [pool], [job], [], [scheduleDefinition], [], [], [])).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int completed = 0;

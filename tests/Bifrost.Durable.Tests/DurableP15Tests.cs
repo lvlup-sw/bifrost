@@ -31,8 +31,10 @@ public sealed class DurableP15Tests
     public async Task Net11_DurableCompletionBatch_EmitsInternalUnionAndClosedMetadata()
     {
         var batchType = typeof(DurableCompletionBatch);
-        var dispositionType = batchType.GetNestedType("SubmitDisposition", BindingFlags.NonPublic)!;
-        var outcomeType = batchType.GetNestedType("FlushOutcome", BindingFlags.NonPublic)!;
+        var dispositionType = batchType.GetNestedType("SubmitDisposition", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(batchType.FullName, "SubmitDisposition");
+        var outcomeType = batchType.GetNestedType("FlushOutcome", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(batchType.FullName, "FlushOutcome");
 
         await Assert.That(dispositionType.GetCustomAttributesData().Any(a => a.AttributeType == typeof(UnionAttribute))).IsTrue();
         await Assert.That(outcomeType.GetCustomAttributesData().Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.IsClosedTypeAttribute")).IsTrue();

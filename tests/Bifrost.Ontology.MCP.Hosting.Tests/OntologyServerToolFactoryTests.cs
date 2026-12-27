@@ -111,7 +111,7 @@ public sealed class OntologyServerToolFactoryTests
         await Assert.That(icons[0].Source).IsEqualTo(icon.Source);
         await Assert.That(icons[0].MimeType).IsEqualTo(icon.MimeType);
         await Assert.That(icons[0].Theme).IsEqualTo(icon.Theme);
-        await Assert.That(icons[0].Sizes).IsEquivalentTo(icon.Sizes!);
+        await Assert.That(icons[0].Sizes).IsEquivalentTo(icon.Sizes ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     // Arrange

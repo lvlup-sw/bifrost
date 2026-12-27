@@ -125,7 +125,7 @@ public sealed class LocalTypedSignalTests
                     signaled: "done", timedOut: null, onTimedOutBinding: "expire", onTimedOut: Expire,
                     policy: static policy => policy.Timeout(TimeSpan.FromDays(1)))
                 .End("done");
-            this.Service = ServiceCompiler.Compile(builder.Build()).Service!;
+            this.Service = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
             var worker = new WorkerBindings(this.Service.Worker, this.Service.Digest)
                 .Bind(new TypedJob<int, int>(job.Key, schema, schema), "billing.send", static (_, value, _) => ValueTask.FromResult(value))
                 .Build();

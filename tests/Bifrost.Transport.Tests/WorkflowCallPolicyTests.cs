@@ -82,7 +82,7 @@ public sealed class WorkflowCallPolicyTests
         var run = await submitted.WaitAsync(TimeSpan.FromSeconds(5));
         var attached = client.AttachWithDeadlineAsync("orders", 1, "a", policy);
         clock.Advance(TimeSpan.FromSeconds(2));
-        await Assert.That((await attached.WaitAsync(TimeSpan.FromSeconds(5)))!.RunId).IsEqualTo(run.RunId);
+        await Assert.That(((await attached.WaitAsync(TimeSpan.FromSeconds(5))) ?? throw new InvalidOperationException("Expected non-null value.")).RunId).IsEqualTo(run.RunId);
         await Assert.ThrowsAsync<HttpRequestException>(() => client.AttachWithDeadlineAsync("orders", 1, "a", policy));
         await Assert.That(transport.Sends).IsEqualTo(5);
         await Assert.ThrowsAsync<HttpRequestException>(() => client.StartWorkflowAsync(start with { OperationKey = null }, policy));

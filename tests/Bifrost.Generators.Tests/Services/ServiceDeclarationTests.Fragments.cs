@@ -127,8 +127,8 @@ public sealed partial class ServiceDeclarationTests
             throw new InvalidOperationException(string.Join("\n", result.Diagnostics));
         }
 
-        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Parent", true)!;
-        return (WorkflowPlan<int>)type.GetProperty("Flow")!.GetValue(Activator.CreateInstance(type))!;
+        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Parent", true) ?? throw new InvalidOperationException("Expected non-null value.");
+        return (WorkflowPlan<int>)((type.GetProperty("Flow") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(Activator.CreateInstance(type)) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     [Test]

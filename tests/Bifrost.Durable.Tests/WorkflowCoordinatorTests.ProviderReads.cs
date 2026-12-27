@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
         var rate = await new BifrostClient(local).ObserveAsync(query);
         await Assert.That(rate.Reason).IsEqualTo("Rate");
         await Assert.That(rate.Pending).IsEqualTo(1);
-        var refill = DateTimeOffset.Parse(rate.EligibleAt!, System.Globalization.CultureInfo.InvariantCulture);
+        var refill = DateTimeOffset.Parse(rate.EligibleAt ?? throw new InvalidOperationException("Expected non-null value."), System.Globalization.CultureInfo.InvariantCulture);
         await Assert.That((refill - waiting.Wait!.At).Duration()).IsLessThan(TimeSpan.FromMilliseconds(1));
         var other = new BifrostClient(remote);
         var unknown = await other.ObserveAsync(query with { Key = "missing" });
@@ -52,7 +52,7 @@ public sealed partial class WorkflowCoordinatorTests
         var stripe = await ReserveLaunchAsync(fixture, token);
         var claim = await StartSupervisedAsync(fixture, token: token, state: 3);
         var operations = fixture.Supervisor.Operations;
-        var gpt = new OperationCall(claim, (await operations.BeginAsync(claim, token)).Launch!.Request, "supplier", "prompt", Schema);
+        var gpt = new OperationCall(claim, ((await operations.BeginAsync(claim, token)).Launch ?? throw new InvalidOperationException("Expected non-null value.")).Request, "supplier", "prompt", Schema);
         await operations.AcquireAsync(stripe, token);
         await operations.AcquireAsync(stripe with { Step = "payment" }, token);
         for (int i = 0; i < 2; i++)
@@ -101,16 +101,16 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var refused = await operations.AcquireAsync(launch with { Step = "fourth" }, token);
-        await Assert.That(refused.Wait!.Reason).IsEqualTo("operation-rate");
+        await Assert.That((refused.Wait ?? throw new InvalidOperationException("Expected non-null value.")).Reason).IsEqualTo("operation-rate");
         var store = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await using var api = await OperationsHostAsync(store, launch.Claim.Address.Tenant);
         using var http = new HttpClient { BaseAddress = new Uri(api.Urls.Single()) };
         var state = await new BifrostClient(http).ObserveAsync(new() { View = "Provider", Key = "provider" });
         await Assert.That(state.Active).IsEqualTo(3);
-        await Assert.That(state.Targets!.Sum(x => x.Count)).IsEqualTo(3);
+        await Assert.That((state.Targets ?? throw new InvalidOperationException("Expected non-null value.")).Sum(x => x.Count)).IsEqualTo(3);
         await Assert.That(state.Targets!.Where(x => x.Count == 1).Select(x => x.Target).ToArray()).IsEquivalentTo(destinations.ToArray());
         var bucket = await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(fixture.Documents, "provider");
-        await Assert.That(bucket!.Tokens).IsLessThan(1m);
+        await Assert.That((bucket ?? throw new InvalidOperationException("Expected non-null value.")).Tokens).IsLessThan(1m);
         var held = await SqlSupervisorAndBatchStore.ListOperationsAsync(fixture.Documents);
         await Assert.That(held.Count(x => x.Holding)).IsEqualTo(3);
     }

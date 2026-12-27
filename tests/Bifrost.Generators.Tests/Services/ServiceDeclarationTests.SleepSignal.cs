@@ -14,7 +14,7 @@ public sealed partial class ServiceDeclarationTests
         var services = await VerifyServiceInputs(role, "SleepSignal", "sleep-signal");
         var promoted = RunForRole(role, PromotedSleepSignalSource);
         await Assert.That(promoted.Diagnostics.ExceptReviewReducers()).IsEmpty();
-        var promotedCompiled = ServiceCompiler.CompileJson(PortableJson(promoted)).Service!;
+        var promotedCompiled = ServiceCompiler.CompileJson(PortableJson(promoted)).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(promotedCompiled.Digest).IsEqualTo(services[0].Digest);
         await Assert.That(RoleArtifact(promoted)).IsEqualTo(
             RoleArtifact(RunForRole(role, Fixture("SleepSignalRoutes.cs.txt"))));
@@ -37,8 +37,8 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That(signal.Kind).IsEqualTo(NodeKind.Signal);
             await Assert.That(signal.Timeout).IsEqualTo(TimeSpan.FromMinutes(15));
             await Assert.That(signal.Signal).IsEqualTo(new SignalDefinition("payment.captured", "payment.webhook.v1"));
-            await Assert.That(flow.FindEdge("await-webhook", EdgeKind.Signaled)!.Target).IsEqualTo("dynamic-backoff");
-            await Assert.That(flow.FindEdge("await-webhook", EdgeKind.TimedOut)!.Target).IsNull();
+            await Assert.That((flow.FindEdge("await-webhook", EdgeKind.Signaled) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsEqualTo("dynamic-backoff");
+            await Assert.That((flow.FindEdge("await-webhook", EdgeKind.TimedOut) ?? throw new InvalidOperationException("Expected non-null value.")).Target).IsNull();
         }
     }
 

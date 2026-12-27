@@ -36,8 +36,12 @@ public class ExpressionTranslatorTests
     public async Task Translate_OntologyIdentifierPredicate_GeneratesMemberComparison()
     {
         var graph = new OntologyGraphBuilder().AddDomain<IdentifierDomain>().Build();
-        var descriptor = graph.GetObjectType("identifier", nameof(TestEntity))!;
-        var predicate = descriptor.IdPredicateFactory!("entity-1")!;
+        var descriptor = graph.GetObjectType("identifier", nameof(TestEntity))
+            ?? throw new InvalidOperationException("Expected TestEntity descriptor.");
+        var factory = descriptor.IdPredicateFactory
+            ?? throw new InvalidOperationException("Expected IdPredicateFactory.");
+        var predicate = factory("entity-1")
+            ?? throw new InvalidOperationException("Expected identifier predicate.");
         var filter = new FilterExpression(
             new RootExpression(typeof(TestEntity), nameof(TestEntity)),
             predicate);
@@ -60,7 +64,7 @@ public class ExpressionTranslatorTests
         await Assert.That(result.WhereClause).IsEqualTo("data->>'Name' != @p0");
 
         var comparison = (BinaryExpression)predicate.Body;
-        var directCall = Expression.Call(comparison.Method!, comparison.Left, comparison.Right);
+        var directCall = Expression.Call(comparison.Method ?? throw new InvalidOperationException("Expected non-null comparison method."), comparison.Left, comparison.Right);
         var callerPredicate = Expression.Lambda<Func<TestEntity, bool>>(directCall, predicate.Parameters);
         var caller = ExpressionTranslator.Translate(new FilterExpression(root, callerPredicate));
         await Assert.That(caller.WhereClause).IsEqualTo("((data->>'Name' = @p0) IS NOT TRUE)");

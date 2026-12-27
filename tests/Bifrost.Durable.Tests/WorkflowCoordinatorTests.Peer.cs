@@ -118,7 +118,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         internal async ValueTask<int> RoundTripAsync(Stream stream, CancellationToken token)
         {
-            var remote = this.active!.GetStream();
+            var remote = (this.active ?? throw new InvalidOperationException("Expected non-null value.")).GetStream();
             var bytes = new byte[1];
             await stream.WriteAsync(new byte[] { 42 }, token);
             await remote.ReadExactlyAsync(bytes, token);

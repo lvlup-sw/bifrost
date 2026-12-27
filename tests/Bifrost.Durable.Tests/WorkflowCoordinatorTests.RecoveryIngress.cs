@@ -12,8 +12,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task AuthenticatedWorkflowIngressCommitsItsExactIndependentReceiptWithTheRun()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"workflow-receipts-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, epoch));
@@ -38,7 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         committed.Parameters.AddWithValue(run.Tenant);
         committed.Parameters.AddWithValue(run.Scope);
         committed.Parameters.AddWithValue(failed.OperationId);
-        var committedPermit = (Guid)(await committed.ExecuteScalarAsync())!;
+        var committedPermit = (Guid)((await committed.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(committedPermit).IsNotEqualTo(failed.PermitId);
         await Assert.That(await CountAsync(committedPermit, failed.OperationId)).IsEqualTo(1L);
 
@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
             receipt.Parameters.AddWithValue(epoch.Value);
             receipt.Parameters.AddWithValue(run.Tenant);
             receipt.Parameters.AddWithValue(run.Scope);
-            return (long)(await receipt.ExecuteScalarAsync())!;
+            return (long)((await receipt.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         }
     }
 }

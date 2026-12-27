@@ -86,9 +86,9 @@ public sealed class BifrostAspireExtensionsTests
         }
 
         await Assert.That(envVars[BifrostAspireExtensions.TelemetryEnabledVariable]).IsEqualTo("true");
-        await Assert.That(envVars[BifrostAspireExtensions.MetersVariable].ToString()!.Split(','))
+        await Assert.That((envVars[BifrostAspireExtensions.MetersVariable].ToString() ?? throw new InvalidOperationException("Expected non-null value.")).Split(','))
             .IsEquivalentTo(["Bifrost.Execution", "Bifrost.Dispatch.PostgreSql", "Bifrost.Durable", "Bifrost.Scheduling", "Bifrost.Steps"]);
-        await Assert.That(envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!.Split(','))
+        await Assert.That((envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString() ?? throw new InvalidOperationException("Expected non-null value.")).Split(','))
             .IsEquivalentTo(["Bifrost.AspNetCore", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Durable.Producer", "Bifrost.Agents.AgentFramework", "Bifrost.Steps", "Bifrost.Server", "Bifrost.Server.Sdk"]);
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EXCEPTION_LOG_ATTRIBUTES"]).IsEqualTo("true");
         await Assert.That(envVars["OTEL_DOTNET_EXPERIMENTAL_OTLP_EMIT_EVENT_LOG_ATTRIBUTES"]).IsEqualTo("true");
@@ -110,9 +110,9 @@ public sealed class BifrostAspireExtensionsTests
             await annotation.Callback(context);
         }
 
-        await Assert.That(envVars[BifrostAspireExtensions.MetersVariable].ToString()!.Split(','))
+        await Assert.That((envVars[BifrostAspireExtensions.MetersVariable].ToString() ?? throw new InvalidOperationException("Expected non-null value.")).Split(','))
             .IsEquivalentTo(Bifrost.Diagnostics.BifrostTelemetry.MeterNames);
-        await Assert.That(envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!.Split(','))
+        await Assert.That((envVars[BifrostAspireExtensions.ActivitySourcesVariable].ToString() ?? throw new InvalidOperationException("Expected non-null value.")).Split(','))
             .IsEquivalentTo(Bifrost.Diagnostics.BifrostTelemetry.ActivitySourceNames);
         await Assert.That(envVars.Keys.Where(key => key.StartsWith("OTEL_DOTNET_EXPERIMENTAL_", StringComparison.Ordinal))).IsEmpty();
     }
@@ -182,7 +182,7 @@ public sealed class BifrostAspireExtensionsTests
             await Assert.That(handlerEnv.ContainsKey(BifrostAspireExtensions.ServerUrlVariable)).IsTrue();
             await Assert.That(handlerEnv.ContainsKey(BifrostAspireExtensions.HandlerAdvertiseUrlVariable)).IsTrue();
             await Assert.That(handlerEnv[BifrostAspireExtensions.DeploymentIdVariable]).IsEqualTo("orders-v1");
-            await Assert.That(handlerEnv[BifrostAspireExtensions.ActivitySourcesVariable].ToString()!)
+            await Assert.That(handlerEnv[BifrostAspireExtensions.ActivitySourcesVariable].ToString() ?? throw new InvalidOperationException("Expected non-null value."))
                 .Contains("Bifrost.Server,Bifrost.Server.Sdk");
 
             using var app = builder.Build();

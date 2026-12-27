@@ -21,7 +21,7 @@ public sealed partial class LocalExecutionTests
             .FairnessKey("fifo.key", ValueSchema, Key);
         var declaration = service.Job("first", 1, ValueSchema, ValueSchema).In(pool).Handler("fifo.first");
         var job = TypedJob<string, string>.From(declaration);
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var order = new ConcurrentQueue<string>();
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -56,7 +56,7 @@ public sealed partial class LocalExecutionTests
             };
             local.SetPoolConcurrencyTarget("shared", 2);
             await Task.WhenAll(eligible.Select(Completion));
-            await Assert.That(blocked.Ticket!.Completion.IsCompleted).IsFalse();
+            await Assert.That((blocked.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.IsCompleted).IsFalse();
             release.SetResult();
             await Completion(blocked);
             await Completion(running);

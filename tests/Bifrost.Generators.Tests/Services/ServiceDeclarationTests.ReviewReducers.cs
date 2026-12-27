@@ -155,16 +155,16 @@ public sealed partial class ServiceDeclarationTests
         ];
         foreach (var item in cases)
         {
-            var edge = table.FindEdge("send", item.Kind)!;
+            var edge = table.FindEdge("send", item.Kind) ?? throw new InvalidOperationException("Expected non-null value.");
             var payload = JsonSerializer.SerializeToElement(item.Payload);
-            var actual = adapter.Invoke(edge.Function!, [state, payload]);
-            var expected = callbacks.Invoke(edge.Function!, [state, payload]);
+            var actual = adapter.Invoke(edge.Function ?? throw new InvalidOperationException("Expected non-null value."), [state, payload]);
+            var expected = callbacks.Invoke(edge.Function ?? throw new InvalidOperationException("Expected non-null value."), [state, payload]);
             await Assert.That(actual.GetRawText()).IsEqualTo(expected.GetRawText());
             await Assert.That(actual.GetProperty("code").GetString()).IsEqualTo(item.Value);
             await Assert.That(edge.Target).IsEqualTo(item.Target);
         }
 
-        var undo = table.Nodes["send"].Compensation!.Function!;
+        var undo = (table.Nodes["send"].Compensation ?? throw new InvalidOperationException("Expected non-null value.")).Function!;
         var context = JsonSerializer.SerializeToElement(new CompensationContext("i", "e"));
         await Assert.That(adapter.Invoke(undo, [state, context]).GetProperty("code").GetString()).IsEqualTo("undone");
     }

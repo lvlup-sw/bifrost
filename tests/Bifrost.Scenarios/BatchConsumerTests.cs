@@ -44,12 +44,12 @@ public sealed class BatchConsumerTests
         var producer = Producer(host);
         var due = clock.GetUtcNow().AddMinutes(1);
         var receipts = new[] { "A1", "A2", "A3", "A4", "B1" }
-            .Select(item => producer.TrySubmit("tenant", "actor", item, item, due)!).ToArray();
+            .Select(item => (producer.TrySubmit("tenant", "actor", item, item, due) ?? throw new InvalidOperationException("Expected non-null value."))).ToArray();
         await Task.WhenAll(receipts.Take(3).Select(item => item.Completion)).WaitAsync(Timeout);
         await Assert.That(log.Single().Members.Select(member => member.Input).SequenceEqual(["A1", "A2", "A3"])).IsTrue();
-        await Assert.That(producer.Find("tenant", "actor", "A1")!.FlushReason).IsEqualTo(BatchFlushReason.Count);
+        await Assert.That((producer.Find("tenant", "actor", "A1") ?? throw new InvalidOperationException("Expected non-null value.")).FlushReason).IsEqualTo(BatchFlushReason.Count);
         clock.Advance(TimeSpan.FromMilliseconds(4999));
-        await Assert.That(producer.Find("tenant", "actor", "A4")!.BatchId).IsNull();
+        await Assert.That((producer.Find("tenant", "actor", "A4") ?? throw new InvalidOperationException("Expected non-null value.")).BatchId).IsNull();
         clock.Advance(TimeSpan.FromMilliseconds(1));
         var results = await Task.WhenAll(receipts.Select(item => item.Completion)).WaitAsync(Timeout);
         await Assert.That(results.Select(item => item.Value).SequenceEqual(["A1", "A2", "A3", "A4", "B1"])).IsTrue();
@@ -57,8 +57,8 @@ public sealed class BatchConsumerTests
         await Assert.That(log.Count).IsEqualTo(3);
         await Assert.That(log.All(batch => batch.Members.All(member => member.Input.StartsWith(batch.Key, StringComparison.Ordinal)))).IsTrue();
         foreach (string item in new[] { "A4", "B1" })
-            await Assert.That(producer.Find("tenant", "actor", item)!.FlushReason).IsEqualTo(BatchFlushReason.Age);
-        await Assert.That(producer.TrySubmit("tenant", "actor", "A1", "A1", due)!.Id).IsEqualTo(receipts[0].Id);
+            await Assert.That((producer.Find("tenant", "actor", item) ?? throw new InvalidOperationException("Expected non-null value.")).FlushReason).IsEqualTo(BatchFlushReason.Age);
+        await Assert.That((producer.TrySubmit("tenant", "actor", "A1", "A1", due) ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo(receipts[0].Id);
         await Assert.That(log.Count).IsEqualTo(3);
     }
 
@@ -76,17 +76,17 @@ public sealed class BatchConsumerTests
         var producer = Producer(host);
         var due = clock.GetUtcNow().AddMinutes(1);
         var duplicates = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
-            producer.TrySubmit("tenant", "actor", "first", "A1", due)!)));
+            (producer.TrySubmit("tenant", "actor", "first", "A1", due) ?? throw new InvalidOperationException("Expected non-null value.")))));
         await Assert.That(duplicates.Select(item => item.Id).Distinct().Count()).IsEqualTo(1);
         await Assert.That(() => producer.TrySubmit("tenant", "actor", "first", "A2", due)).Throws<InvalidOperationException>();
-        var second = producer.TrySubmit("tenant", "actor", "second", "A2", due)!;
-        var third = producer.TrySubmit("tenant", "actor", "third", "A3", due)!;
+        var second = producer.TrySubmit("tenant", "actor", "second", "A2", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var third = producer.TrySubmit("tenant", "actor", "third", "A3", due) ?? throw new InvalidOperationException("Expected non-null value.");
         var outcomes = await Task.WhenAll(duplicates[0].Completion, second.Completion, third.Completion).WaitAsync(Timeout);
         await Assert.That(outcomes.Select(item => item.Value).SequenceEqual(["A1", "A2", "A3"])).IsTrue();
         await Assert.That(requests.Count).IsEqualTo(2);
         await Assert.That(requests.Last().Members.Single().Id).IsEqualTo(second.Id);
         await Assert.That(requests.Last().Id).IsNotEqualTo(requests.First().Id);
-        var replay = producer.Find("tenant", "actor", "second")!;
+        var replay = producer.Find("tenant", "actor", "second") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(replay.Attempts).IsEqualTo(2);
         await Assert.That(replay.FlushReason).IsEqualTo(BatchFlushReason.Retry);
         await Assert.That(producer.Find("other", "actor", "second")).IsNull();
@@ -106,14 +106,14 @@ public sealed class BatchConsumerTests
         var producer = Producer(host);
         var due = clock.GetUtcNow().AddMinutes(1);
         await Assert.That(() => producer.TrySubmit("a", "scope", "oversize", new string('a', 15), due)).Throws<ArgumentException>();
-        var one = producer.TrySubmit("a", "scope", "1", "1234567", due)!;
-        var two = producer.TrySubmit("a", "scope", "2", "1234567", due)!;
-        var foreign = producer.TrySubmit("b", "scope", "2", "12", due)!;
-        var separate = producer.TrySubmit("a", "other", "2", "12", due)!;
-        var cancelled = producer.TrySubmit("a", "scope", "3", "13", due)!;
-        var expired = producer.TrySubmit("a", "scope", "4", "14", clock.GetUtcNow().AddSeconds(1))!;
-        await Assert.That(producer.Cancel("a", "scope", "3")!.CancellationRequested).IsTrue();
-        await Assert.That(producer.Find("a", "scope", "1")!.FlushReason).IsEqualTo(BatchFlushReason.Bytes);
+        var one = producer.TrySubmit("a", "scope", "1", "1234567", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var two = producer.TrySubmit("a", "scope", "2", "1234567", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var foreign = producer.TrySubmit("b", "scope", "2", "12", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var separate = producer.TrySubmit("a", "other", "2", "12", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var cancelled = producer.TrySubmit("a", "scope", "3", "13", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var expired = producer.TrySubmit("a", "scope", "4", "14", clock.GetUtcNow().AddSeconds(1)) ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That((producer.Cancel("a", "scope", "3") ?? throw new InvalidOperationException("Expected non-null value.")).CancellationRequested).IsTrue();
+        await Assert.That((producer.Find("a", "scope", "1") ?? throw new InvalidOperationException("Expected non-null value.")).FlushReason).IsEqualTo(BatchFlushReason.Bytes);
         clock.Advance(TimeSpan.FromSeconds(5));
         var results = await Task.WhenAll(one.Completion, two.Completion, foreign.Completion, separate.Completion, cancelled.Completion,
             expired.Completion).WaitAsync(Timeout);
@@ -137,10 +137,10 @@ public sealed class BatchConsumerTests
         host.SetPoolConcurrencyTarget("work", 0);
         var producer = Producer(host);
         var due = clock.GetUtcNow().AddMinutes(1);
-        var one = producer.TrySubmit("a", "scope", "1", "A1", due)!;
-        var two = producer.TrySubmit("a", "scope", "2", "A2", due)!;
-        var three = producer.TrySubmit("a", "scope", "3", "A3", clock.GetUtcNow().AddSeconds(1))!;
-        var cancelled = producer.Cancel("a", "scope", "2")!;
+        var one = producer.TrySubmit("a", "scope", "1", "A1", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var two = producer.TrySubmit("a", "scope", "2", "A2", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var three = producer.TrySubmit("a", "scope", "3", "A3", clock.GetUtcNow().AddSeconds(1)) ?? throw new InvalidOperationException("Expected non-null value.");
+        var cancelled = producer.Cancel("a", "scope", "2") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(cancelled.BatchId).IsEqualTo(three.BatchId);
         clock.Advance(TimeSpan.FromSeconds(2));
         await host.DisposeAsync().AsTask().WaitAsync(Timeout);
@@ -164,7 +164,7 @@ public sealed class BatchConsumerTests
         var producer = Producer(host);
         var due = clock.GetUtcNow().AddMinutes(1);
         await Assert.That(() => producer.TrySubmit("a", "scope", "bad", null!, due)).Throws<ArgumentNullException>();
-        var item = producer.TrySubmit("a", "scope", "first", "A1", due)!;
+        var item = producer.TrySubmit("a", "scope", "first", "A1", due) ?? throw new InvalidOperationException("Expected non-null value.");
         var drain = host.DisposeAsync().AsTask();
         try
         {
@@ -198,10 +198,10 @@ public sealed class BatchConsumerTests
         var due = clock.GetUtcNow().AddMinutes(5);
         for (int round = 0; round < 12; round++)
         {
-            var first = producer.TrySubmit("a", "scope", $"{round}-1", "A1", due)!;
-            var second = producer.TrySubmit("a", "scope", $"{round}-2", "A2", due)!;
+            var first = producer.TrySubmit("a", "scope", $"{round}-1", "A1", due) ?? throw new InvalidOperationException("Expected non-null value.");
+            var second = producer.TrySubmit("a", "scope", $"{round}-2", "A2", due) ?? throw new InvalidOperationException("Expected non-null value.");
             var race = Task.Run(() => clock.Advance(TimeSpan.FromSeconds(5)));
-            var third = producer.TrySubmit("a", "scope", $"{round}-3", "A3", due)!;
+            var third = producer.TrySubmit("a", "scope", $"{round}-3", "A3", due) ?? throw new InvalidOperationException("Expected non-null value.");
             await race;
             clock.Advance(TimeSpan.FromSeconds(5));
             await Task.WhenAll(first.Completion, second.Completion, third.Completion).WaitAsync(Timeout);
@@ -232,8 +232,8 @@ public sealed class BatchConsumerTests
         });
         var producer = Producer(host, pending: 2);
         var due = clock.GetUtcNow().AddMinutes(1);
-        var first = producer.TrySubmit("a", "scope", "1", "A1", due)!;
-        var second = producer.TrySubmit("a", "scope", "2", "A2", due)!;
+        var first = producer.TrySubmit("a", "scope", "1", "A1", due) ?? throw new InvalidOperationException("Expected non-null value.");
+        var second = producer.TrySubmit("a", "scope", "2", "A2", due) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(producer.TrySubmit("a", "scope", "3", "A3", due)).IsNull();
         clock.Advance(TimeSpan.FromSeconds(5));
         var results = await Task.WhenAll(first.Completion, second.Completion).WaitAsync(Timeout);

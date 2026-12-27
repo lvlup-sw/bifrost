@@ -44,7 +44,7 @@ public sealed partial class LocalFairnessTests
                     int id = tasks.Count;
                     var admitted = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"op-{id}"),
                         DateTimeOffset.UtcNow.AddMinutes(1), new Turn($"k{key}", id, false)));
-                    tasks.Add(admitted.Ticket!.Completion);
+                    tasks.Add((admitted.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion);
                 }
             }
         }
@@ -115,7 +115,7 @@ public sealed partial class LocalFairnessTests
         var results = await Task.WhenAll(tasks).WaitAsync(Timeout);
         await Assert.That(results.SequenceEqual(Enumerable.Range(0, count + 1))).IsTrue();
 
-        Task<int> Submit(string tenant, string key, int id) => dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
-            new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
+        Task<int> Submit(string tenant, string key, int id) => (dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
+            new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
     }
 }

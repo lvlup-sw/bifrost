@@ -124,7 +124,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var restart = await Fixture.StartAsync(effects: true, connectionString: CommandConnection);
         var recovered = await restart.Effects.ReadSharedResultAsync(actor, key.Queue, completed);
-        await Assert.That(result.SequenceEqual(recovered!)).IsTrue();
+        await Assert.That(result.SequenceEqual(recovered ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         await Assert.That(await restart.Effects.ReadSharedResultAsync(actor, key.Queue, uncertain)).IsNull();
         await Assert.That(await receiver.CountAsync(token)).IsEqualTo(2L);
         await Assert.That(receiver.Requests.SequenceEqual(new[] { completed, uncertain })).IsTrue();

@@ -147,7 +147,7 @@ public class OntologyGraphBuilderLifecycleTests
 
         var graph = graphBuilder.Build();
 
-        var objectType = graph.GetObjectType("lifecycle-test", "LifecycleTestPosition")!;
+        var objectType = graph.GetObjectType("lifecycle-test", "LifecycleTestPosition") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(objectType.Lifecycle).IsNotNull();
         await Assert.That(objectType.Lifecycle!.PropertyName).IsEqualTo("Status");
         await Assert.That(objectType.Lifecycle.States.Count).IsEqualTo(3);
@@ -161,7 +161,7 @@ public class OntologyGraphBuilderLifecycleTests
         graphBuilder.AddDomain(new ValidLifecycleDomainOntology());
 
         var graph = graphBuilder.Build();
-        var lifecycle = graph.GetObjectType("lifecycle-test", "LifecycleTestPosition")!.Lifecycle!;
+        var lifecycle = (graph.GetObjectType("lifecycle-test", "LifecycleTestPosition") ?? throw new InvalidOperationException("Expected non-null value.")).Lifecycle ?? throw new InvalidOperationException("Expected non-null value.");
 
         var initial = lifecycle.States.Single(s => s.IsInitial);
         await Assert.That(initial.Name).IsEqualTo("Pending");

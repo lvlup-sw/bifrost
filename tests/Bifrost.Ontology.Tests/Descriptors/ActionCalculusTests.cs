@@ -138,7 +138,7 @@ public sealed class ActionCalculusTests
             .AddDomain<SemanticallyEquivalentCompensationOntology>()
             .Build();
 
-        await Assert.That(graph.GetObjectType("frame", "Document")!.Actions).HasCount(2);
+        await Assert.That((graph.GetObjectType("frame", "Document") ?? throw new InvalidOperationException("Expected non-null value.")).Actions).HasCount(2);
     }
 
     /// <summary>

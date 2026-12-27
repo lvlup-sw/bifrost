@@ -49,13 +49,13 @@ public sealed class ApprovalResolutionTests
         var graph = service.Build();
         var workflow = graph.Workflows.Single();
         var send = workflow.Nodes.Single();
-        var compensation = send.Compensation!;
+        var compensation = send.Compensation ?? throw new InvalidOperationException("Expected non-null value.");
         var budget = new RetryPolicy(attempts, TimeSpan.FromTicks(ticks));
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
         foreach (var node in new[]
         {
             send with { Retry = budget },
-            send with { Compensation = compensation with { Dispatch = compensation.Dispatch! with { Retry = budget } } },
+            send with { Compensation = compensation with { Dispatch = (compensation.Dispatch ?? throw new InvalidOperationException("Expected non-null value.")) with { Retry = budget } } },
         })
         {
             var declaration = graph with { Workflows = [workflow with { Nodes = [node] }] };
@@ -91,7 +91,7 @@ public sealed class ApprovalResolutionTests
         var graph = service.Build();
         var result = ServiceCompiler.Compile(graph);
         await Assert.That(result.IsSuccess).IsTrue();
-        await Assert.That(result.Service!.Dispatcher.Jobs.Single().Recovery).IsEqualTo(JobRecovery.Reconcile);
+        await Assert.That((result.Service ?? throw new InvalidOperationException("Expected non-null value.")).Dispatcher.Jobs.Single().Recovery).IsEqualTo(JobRecovery.Reconcile);
         foreach (var policy in new[] { new RetryPolicy(33, TimeSpan.Zero), new RetryPolicy(2, TimeSpan.FromTicks(42949672940001L)) })
         {
             var invalid = graph with { Jobs = [graph.Jobs.Single() with { StandaloneRetry = policy }] };

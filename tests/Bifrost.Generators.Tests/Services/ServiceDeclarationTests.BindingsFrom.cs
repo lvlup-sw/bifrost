@@ -139,7 +139,7 @@ public sealed partial class ServiceDeclarationTests
     }
 
     private static IEnumerable<MetadataReference> PlatformReferences() =>
-        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+        ((string)(AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? throw new InvalidOperationException("Expected non-null value."))).Split(Path.PathSeparator)
             .Append(typeof(ServiceDefinition).Assembly.Location)
             .Append(typeof(Bifrost.Ontology.DomainOntology).Assembly.Location)
             .Distinct(StringComparer.Ordinal)

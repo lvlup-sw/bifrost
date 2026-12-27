@@ -31,7 +31,7 @@ public sealed class AuthorityAuthorizationTests
 
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(inner.Calls).IsEqualTo(1);
-        await Assert.That(inner.LastContext!.ActionDescriptor!.Name).IsEqualTo("read");
+        await Assert.That(((inner.LastContext ?? throw new InvalidOperationException("Expected non-null value.")).ActionDescriptor ?? throw new InvalidOperationException("Expected non-null value.")).Name).IsEqualTo("read");
     }
 
     [Test]

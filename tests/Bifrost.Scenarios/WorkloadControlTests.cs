@@ -97,8 +97,8 @@ public sealed class WorkloadControlTests
     }
 
     private static Task<string> Submit(LocalDispatcher host, string item, Guid? id = null) =>
-        host.TryDispatch(Job, new LocalDispatchRequest<string>("tenant", id ?? Guid.NewGuid(),
-            new("run"), DateTimeOffset.UtcNow.AddMinutes(1), item)).Ticket!.Completion.WaitAsync(Timeout);
+        (host.TryDispatch(Job, new LocalDispatchRequest<string>("tenant", id ?? Guid.NewGuid(),
+            new("run"), DateTimeOffset.UtcNow.AddMinutes(1), item)).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout);
 
     private static LocalDispatcher Host(Func<string, CancellationToken, ValueTask<string>> handler)
     {

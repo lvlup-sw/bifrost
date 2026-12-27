@@ -327,11 +327,11 @@ invariants:
       claim and samples storage time once. A caller supplies a claim, never an
       expiry, a skip-fence flag or a bare identifier. A stale claim writes
       nothing: no journal entry, counter, cursor, memo, attempt or wake.
-      Enforcement in v4.2.0: The lease suite covers the direct carrier, the kernel
-      run, the agent session lease and the server memo. BFI001 is active for the
-      workflow path: the kernel stores in `Bifrost.Durable` and `Bifrost.Server`.
-      The agent session store is a recorded exception to BFI001 until 4.3.0; the
-      lease cases of task 0.3 are its compensating check.
+      Enforcement in v4.2.0: BFI001 is active across all 10 Npgsql-bearing
+      projects with zero exceptions (`eng/conventions/exceptions.json` is empty
+      and locked with `allowNew: false`). PG001–PG007 check SQL protocol safety,
+      and the lease suite covers carriers, kernel runs, agent sessions, and
+      server memos.
     references:
       - docs/architecture/invariants/U-10-only-a-current-owner-mutates-protected-state.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -367,9 +367,8 @@ invariants:
       owns it. An enlisted participant stages work and never commits, rolls back
       or extracts the transaction. A lost commit acknowledgement is reconciled by
       the original identity, never by minting a replacement. Enforcement in
-      v4.2.0: The transaction suite covers owned, enlisted and batched
-      transactions. BFI002 and BFI003 are not active; the C# type restrictions and
-      the suite carry the invariant for the workflow path.
+      v4.2.0: BFI002, BFI003, and PG004 are active alongside the owned, enlisted,
+      and batched transaction suites.
     references:
       - docs/architecture/invariants/U-11-only-committed-changes-escape.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -441,8 +440,8 @@ invariants:
       reference is not an active command. Identifiers of different kinds are
       different types, so swapping them does not compile, and `default`, empty and
       malformed values are rejected at ingress and on storage reads. Enforcement
-      in v4.2.0: BFI004 is active for the workflow path. The workflow and replay
-      suites check identity across retry, carrier handoff and rerun.
+      in v4.2.0: BFI004 (identities and wire durations), BFI012, BFI017, BFI018,
+      and BFT001–BFT004 are active alongside the workflow and replay suites.
     references:
       - docs/architecture/invariants/U-13-identities-describe-one-lifetime-and-scope.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -477,8 +476,8 @@ invariants:
       disjoint, nonnegative and within the effective limit. Each accepted
       reservation is transferred to active use, durably queued or released exactly
       once, including on cancellation and late callbacks. Enforcement in v4.2.0:
-      The admission suite covers the PostgreSQL allocator and the kernel pools.
-      BFI006 is not active.
+      BFI006, BFI011 (`SlotReservation` and `WorkflowConnectionScope`), PG003,
+      and PG005 are active alongside the allocator and kernel pool suites.
     references:
       - docs/architecture/invariants/U-14-admission-conserves-resources.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -512,9 +511,9 @@ invariants:
       interfaces with required members and named behavioral contracts. A required
       operation has no silent fallback. An unsupported combination is rejected at
       registration or startup. The test oracle is independent of the engines it
-      checks. Enforcement in v4.2.0: The workflow suite compares the local,
-      embedded kernel and server hosts with an independent expected model. BFI010
-      is not active.
+      checks. Enforcement in v4.2.0: BFI010 is active across eight provider and
+      runtime projects alongside `WorkflowCapabilityMatrixTests` and
+      `SerializerAndExpressionDifferentialTests`.
     references:
       - docs/architecture/invariants/U-15-providers-conform-to-advertised-capabilities.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -548,9 +547,9 @@ invariants:
       explicit calendar instant for schedules, a recorded instant for workflow
       replay, an injected `TimeProvider` for local timeouts, and the host clock
       for telemetry only. Deterministic code reads no ambient clock and no ambient
-      entropy. Enforcement in v4.2.0: BFI005 is active for the planner, the
-      evaluator and the canonical codec. The lease and replay suites sample time
-      at the correct decision point.
+      entropy. Enforcement in v4.2.0: BFI005 is active for the planner, evaluator
+      and canonical codec, and BFI013 is active across all 37 Ring 2 test
+      projects (`DeterministicLatch` and `AsyncResourceStack`).
     references:
       - docs/architecture/invariants/U-16-each-time-decision-has-one-source.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -584,9 +583,9 @@ invariants:
       one immutable object that binds scope, key, version, normalized payload and
       fingerprint. An exact replay returns the original decision, a changed
       payload under the same identity is a conflict, and an ambiguous commit is
-      reconciled and never replaced with a new key. Enforcement in v4.2.0: The
-      replay suite covers starts, signals, approvals and HTTP. The terminal relay
-      of the delivery suite applies.
+      reconciled and never replaced with a new key. Enforcement in v4.2.0: BFI016
+      (`ContentCheckedOperation<T>`) is active alongside the replay and terminal
+      delivery suites.
     references:
       - docs/architecture/invariants/U-17-replays-preserve-intent.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -620,8 +619,9 @@ invariants:
       owner revokes the running generation, stops new admissions, starts a bounded
       drain and signals tracked tasks. An old reference or callback cannot act on
       a replacement generation or touch a disposed resource. Enforcement in
-      v4.2.0: The lifecycle suite covers kernel lanes, sweepers, wake listeners
-      and step sessions. BFI008 is not active.
+      v4.2.0: BFI008 (`TrackedLoopOwner`, `BatchDrainRunner`, and sync-over-async
+      checking) is active across 12 projects, and BFI000 bans `VSTHRD002` and
+      `VSTHRD103` suppressions.
     references:
       - docs/architecture/invariants/U-18-lifecycle-owners-control-background-work.md
       - docs/architecture/invariants/deterministic-checks.md
@@ -654,9 +654,9 @@ invariants:
       outcomes is a closed type with a required `Match` or visitor, so adding a
       case breaks every consumer at compile time. Contradictory external values
       are rejected at the adapter and never enter the normalized model.
-      Enforcement in v4.2.0: BFI009 is active for the workflow path. The 15
-      results of the kernel protocol and the decision failures of the planner are
-      closed types with a required match.
+      Enforcement in v4.2.0: BFI009 and BFI015 are active for the workflow path,
+      and BFI014 enforces justified null-forgiving operators across all 87 Ring
+      1–3 projects.
     references:
       - docs/architecture/invariants/U-19-state-determines-available-operations.md
       - docs/architecture/invariants/deterministic-checks.md

@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var claim = await StartSupervisedAsync(fixture, token: token);
         var started = await fixture.Supervisor.Operations.BeginAsync(claim, token);
-        return new OperationCall(claim, started.Launch!.Request, "supplier", "send", Schema);
+        return new OperationCall(claim, (started.Launch ?? throw new InvalidOperationException("Expected non-null value.")).Request, "supplier", "send", Schema);
     }
 
     [Test]
@@ -46,7 +46,7 @@ public sealed partial class WorkflowCoordinatorTests
         }, ct));
 
         await fixture.ExpireLeaseAsync(first.Claim);
-        var claim = (await fixture.Supervisor.ClaimAsync(first.Claim.Address, first.Claim.WorkId, ct))!;
+        var claim = (await fixture.Supervisor.ClaimAsync(first.Claim.Address, first.Claim.WorkId, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var takeover = first with { Claim = claim };
         await Assert.That((await other.AcquireAsync(takeover, ct)).Grant).IsEqualTo(grant);
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.DispatchAsync(first, grant, ct));
@@ -55,12 +55,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => store.CompleteAsync(first, grant, Json(1), ct));
         await other.CompleteAsync(takeover, grant, Json(42), ct);
         var duplicate = await store.CompleteAsync(takeover, grant, Json(42), ct);
-        await Assert.That(duplicate.Result!.Value.GetInt32()).IsEqualTo(42);
+        await Assert.That((duplicate.Result ?? throw new InvalidOperationException("Expected non-null value.")).GetInt32()).IsEqualTo(42);
         await Assert.ThrowsAsync<InvalidOperationException>(() => other.CompleteAsync(takeover, grant, Json(1), ct));
         var replay = await store.AcquireAsync(takeover, ct);
         await Assert.That(replay.Result!.Value.GetInt32()).IsEqualTo(42);
         var status = await fixture.Services.GetBifrostOperationAsync(claim.Address, first.Request.LaunchId, "send", ct);
-        await Assert.That(status!.Ordinal).IsEqualTo(1);
+        await Assert.That((status ?? throw new InvalidOperationException("Expected non-null value.")).Ordinal).IsEqualTo(1);
         await Assert.That(status.Holding).IsFalse();
     }
 
@@ -73,11 +73,11 @@ public sealed partial class WorkflowCoordinatorTests
             supervisedLimits: NewSupervisorLimits(), configureRoute: route => MeteredRoute(service, route, quota),
             operationPolicy: EffectFreeReentryPlan.Policy, inProcessWorker: (input, _, _) => ValueTask.FromResult(input));
         var claim = await StartSupervisedAsync(fixture);
-        var saved = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!;
+        var saved = (await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
         var intent = saved.Visit.Intent;
         var route = new DurableJobRoute(service.Digest, intent.Job, fixture.PhysicalPool, saved.Route.Limits);
         var replacement = new DurableDispatchRoutes([service.Dispatcher], [MeteredRoute(service, route, quota, _ => "other")]);
-        await Assert.That(replacement.CreateVisit(intent).Route.Operations!["supplier"].Key).IsEqualTo("other");
+        await Assert.That((replacement.CreateVisit(intent).Route.Operations ?? throw new InvalidOperationException("Expected non-null value."))["supplier"].Key).IsEqualTo("other");
         await Assert.That(replacement.CreateVisit(intent, replay: saved).Route.Operations!["supplier"].Key).IsEqualTo("provider");
     }
 
@@ -122,14 +122,14 @@ public sealed partial class WorkflowCoordinatorTests
             await inline.Services.ChangeBifrostDependencyQuotaAsync(provider, old, replacement, ct);
             var denied = await store.AcquireAsync(call, ct);
             await Assert.That(denied.Wait?.Reason).IsEqualTo("operation-capacity");
-            runner.Succeed(active.LaunchId!.Value, 2);
+            runner.Succeed(active.LaunchId ?? throw new InvalidOperationException("Expected non-null value."), 2);
             await Assert.That((await launch.Supervisor.AdvanceAsync(consumer, ct)).Disposition)
                 .IsEqualTo(SupervisorDisposition.Committed);
             var admitted = await store.AcquireAsync(call with { Step = "after-release" }, ct);
             await Assert.That(admitted.Grant).IsNotEqualTo(Guid.Empty);
         }
 
-        var bucket = (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(inline.Documents, provider, ct))!;
+        var bucket = (await SqlSupervisorAndBatchStore.LoadDependencyBucketAsync(inline.Documents, provider, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(bucket.PreviousQuota).IsEqualTo(old);
         await Assert.That(bucket.Quota).IsEqualTo(replacement);
         await Assert.That(bucket.Tokens).IsGreaterThanOrEqualTo(1m);

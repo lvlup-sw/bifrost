@@ -93,7 +93,7 @@ public sealed partial class LocalExecutionTests
     public async Task NormalRelaxedHostPreservesTenantEligibilityAndReturnsTheBoundTopology()
     {
         var fixture = Compile(PoolOrdering.TenantRotationRelaxedPriority);
-        var portable = ServiceCompiler.CompileJson(fixture.Service.PortableJson).Service!;
+        var portable = ServiceCompiler.CompileJson(fixture.Service.PortableJson).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(portable.Digest).IsEqualTo(fixture.Service.Digest);
         var clock = new FakeTimeProvider(Start);
         var observed = new ConcurrentQueue<string>();
@@ -122,7 +122,7 @@ public sealed partial class LocalExecutionTests
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
         var local = host.Services.GetRequiredService<LocalDispatcher>();
-        var topology = local.GetRelaxedTopology("shared")!;
+        var topology = local.GetRelaxedTopology("shared") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(topology.StripeCount).IsEqualTo(16);
         await Assert.That(topology.SizingInput).IsEqualTo(Environment.ProcessorCount);
         await Assert.That(topology.ExplicitSizing).IsTrue();
@@ -178,7 +178,7 @@ public sealed partial class LocalExecutionTests
             .FairnessKey("relaxed.key", ValueSchema, SelectKey);
         var declaration = service.Job("first", 1, ValueSchema, ValueSchema).In(pool).Handler("relaxed.first");
         var job = TypedJob<string, string>.From(declaration);
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, "relaxed.first", Echo).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {

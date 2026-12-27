@@ -19,7 +19,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: compiled,
             allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
-        var intent = (await fixture.StageDispatchAsync(run, Json(8), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(8), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var request = ToWire(intent);
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
         var address = new Uri(app.Urls.Single());
@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         await RefusedAsync(producer, request.Job with { Version = request.Job.Version + 1 }, workId);
         await RefusedAsync(producer, request.Job, Guid.NewGuid());
 
-        var lease = (await fixture.ClaimAsync(run.Tenant, workId))!;
+        var lease = (await fixture.ClaimAsync(run.Tenant, workId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(await client.FindStatusByWorkIdAsync(request.Job, workId, ct))
             .IsEqualTo(new JobStatusV1(1, receipt, JobStateV1.Running, 0));
         await fixture.Writer.CompleteAsync(intent.Address, workId, lease.LeaseId,

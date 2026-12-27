@@ -15,7 +15,7 @@ public sealed partial class ServiceDeclarationTests
         var services = await VerifyServiceInputs(role, "CompensationDispatch", "compensation-dispatch");
         var promoted = RunForRole(role, PromotedCompensationDispatchSource);
         await Assert.That(promoted.Diagnostics.ExceptReviewReducers()).IsEmpty();
-        var promotedCompiled = ServiceCompiler.CompileJson(PortableJson(promoted)).Service!;
+        var promotedCompiled = ServiceCompiler.CompileJson(PortableJson(promoted)).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(promotedCompiled.Digest).IsEqualTo(services[0].Digest);
         await Assert.That(RoleArtifact(promoted)).IsEqualTo(
             RoleArtifact(RunForRole(role, Fixture("CompensationDispatchRoutes.cs.txt"))));
@@ -26,11 +26,11 @@ public sealed partial class ServiceDeclarationTests
             var node = flow.Nodes["reserve-step"];
             await Assert.That(node.Action).IsEqualTo(new WorkflowActionReference("orders", "Order", "reserve"));
             var context = new CompensationContext("visit-1", "effect-1", Guid.Empty, 1, "reserve-step");
-            var compensation = flow.FindCompensation("reserve-step", context)!;
+            var compensation = flow.FindCompensation("reserve-step", context) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(compensation.Compensation).IsEqualTo("release-reservation");
             await Assert.That(compensation.Function).IsNull();
-            await Assert.That(compensation.Dispatch!.Job).IsEqualTo(new VersionedKey("release", 1));
-            await Assert.That(compensation.Dispatch.Operation!.Id).IsEqualTo("reserve.comp.operation");
+            await Assert.That((compensation.Dispatch ?? throw new InvalidOperationException("Expected non-null value.")).Job).IsEqualTo(new VersionedKey("release", 1));
+            await Assert.That((compensation.Dispatch.Operation ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo("reserve.comp.operation");
             await Assert.That(compensation.Dispatch.Retry).IsEqualTo(new RetryPolicy(2, TimeSpan.FromSeconds(5)));
             await Assert.That(node.Compensation!.InverseAction)
                 .IsEqualTo(new WorkflowActionReference("orders", "Order", "release"));

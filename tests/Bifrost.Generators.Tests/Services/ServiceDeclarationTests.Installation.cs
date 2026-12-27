@@ -36,12 +36,12 @@ public sealed partial class ServiceDeclarationTests
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
-        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Catalog")!;
+        var type = System.Reflection.Assembly.Load(stream.ToArray()).GetType("Catalog") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(type.GetProperty("CompiledService")).IsNull();
-        var compile = type.GetMethod("Compile")!;
+        var compile = type.GetMethod("Compile") ?? throw new InvalidOperationException("Expected non-null value.");
         var anchor = DateTimeOffset.UnixEpoch.AddDays(2);
-        var first = (CompiledService)compile.Invoke(null, [anchor])!;
-        var next = (CompiledService)compile.Invoke(null, [anchor.AddDays(1)])!;
+        var first = (CompiledService)(compile.Invoke(null, [anchor]) ?? throw new InvalidOperationException("Expected non-null value."));
+        var next = (CompiledService)(compile.Invoke(null, [anchor.AddDays(1)]) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(first.Digest).IsNotEqualTo(next.Digest);
         foreach (var (graph, installation) in new[] { (first, anchor), (next, anchor.AddDays(1)) })
         {

@@ -85,7 +85,7 @@ public class OntologyGraphBuilderInterfaceActionTests
 
         var graph = graphBuilder.Build();
 
-        var objectType = graph.GetObjectType("iface-action-test", "TestSearchablePosition")!;
+        var objectType = graph.GetObjectType("iface-action-test", "TestSearchablePosition") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(objectType.InterfaceActionMappings.Count).IsEqualTo(1);
         await Assert.That(objectType.InterfaceActionMappings[0].InterfaceActionName).IsEqualTo("Search");
         await Assert.That(objectType.InterfaceActionMappings[0].ConcreteActionName).IsEqualTo("SearchPositions");

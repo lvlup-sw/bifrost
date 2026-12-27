@@ -50,7 +50,7 @@ public sealed class AONT218To221GraphFreezeTests
         try
         {
             new OntologyGraphBuilder()
-                .AddDomain((DomainOntology)Activator.CreateInstance(ontologyType)!)
+                .AddDomain((DomainOntology)(Activator.CreateInstance(ontologyType) ?? throw new InvalidOperationException("Expected non-null value.")))
                 .Build();
         }
         catch (OntologyCompositionException exception)
