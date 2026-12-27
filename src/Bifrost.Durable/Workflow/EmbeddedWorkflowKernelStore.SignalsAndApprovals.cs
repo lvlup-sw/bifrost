@@ -922,11 +922,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         }
 
         NpgsqlDataSource? dataSource = kernelService?.WorkloadDataSource ?? fallbackDataSource;
-        bool kernelReady = kernelService is { IsReady: true };
+        var readyService = kernelService is { IsReady: true } ? kernelService : null;
 
         if (applied.TargetPool is { Length: > 0 } targetPool)
         {
-            if (kernelReady && kernelService is not null && kernelService.TryGetPoolKernel(targetPool, out var targetKernel))
+            if (readyService is not null && readyService.TryGetPoolKernel(targetPool, out var targetKernel))
             {
                 if (applied.ScheduledWakeAtUtc is { } dueWake)
                 {
@@ -940,7 +940,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                 else if (applied.QueuedDispatch)
                 {
                     targetKernel.RecordQueuedWaiterAdded();
-                    kernelService.TriggerTimedPoolSweep(targetPool);
+                    readyService.TriggerTimedPoolSweep(targetPool);
                 }
             }
             else if (applied.QueuedDispatch && dataSource is not null)
@@ -958,7 +958,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     continue;
                 }
 
-                if (kernelReady && kernelService!.TryGetPoolKernel(extra.Pool, out var extraKernel))
+                if (readyService is not null && readyService.TryGetPoolKernel(extra.Pool, out var extraKernel))
                 {
                     if (extra.ScheduledWakeAtUtc is { } extraWake)
                     {
@@ -972,7 +972,7 @@ internal static partial class EmbeddedWorkflowKernelStore
                     else if (extra.QueuedDispatch)
                     {
                         extraKernel.RecordQueuedWaiterAdded();
-                        kernelService.TriggerTimedPoolSweep(extra.Pool);
+                        readyService.TriggerTimedPoolSweep(extra.Pool);
                     }
                 }
                 else if (extra.QueuedDispatch && dataSource is not null)

@@ -477,11 +477,12 @@ internal static partial class GraphValidator
         return WrapImmutable(copy);
     }
 
+    // Keep malformed null entries for the validator to diagnose after normalization.
     private static ScheduleDefinition NormalizeSchedule(ScheduleDefinition schedule, int normalization)
     {
         if (schedule is null)
         {
-            return schedule!;
+            return null!;
         }
 
         var normalized = schedule is { TimeZone: null } ? schedule with { TimeZone = "UTC" } : schedule;
@@ -536,7 +537,7 @@ internal static partial class GraphValidator
         {
             var r = source[i];
             copy[i] = r is null
-                ? r!
+                ? null!
                 : r with { RequiredCapabilities = NormalizeSorted(r.RequiredCapabilities, CompareStrings, out _) };
         }
 
@@ -598,7 +599,7 @@ internal static partial class GraphValidator
         if (flow is null)
         {
             changed = false;
-            return flow!;
+            return null!;
         }
 
         if (flow.Nodes.IsDefault)
@@ -649,7 +650,7 @@ internal static partial class GraphValidator
         if (node is null)
         {
             changed = false;
-            return node!;
+            return null!;
         }
 
         var edges = node.Edges;
@@ -1276,7 +1277,7 @@ internal static partial class GraphValidator
 
     private static bool IsDefinedEdgeKind(EdgeKind kind) => (uint)kind <= (uint)EdgeKind.TimedOut;
 
-    internal static string DisplayId(string? id) => IsPortableId(id) ? id! : "<invalid>";
+    internal static string DisplayId(string? id) => id is not null && IsPortableId(id) ? id : "<invalid>";
 
     private static string DiagnosticKey<TKey>(TKey id) => id switch
     {

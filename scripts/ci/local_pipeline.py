@@ -18,6 +18,7 @@ import re
 import sys
 
 SKIP_REASON = 'if_changed pattern did not match'
+QUEUE_ONLY = r'build.branch =~ /^gh-readonly-queue\//'
 
 
 def glob_regex(pattern):
@@ -168,6 +169,10 @@ def plan(document, keys=(), run_all=False):
         commands = commands_of(step)
         if not commands:
             return
+        if step.get('if') == QUEUE_ONLY:
+            skip = 'requires a merge group; local.sh builds a two-parent PR merge'
+        elif run_all or keys:
+            skip = None
         artifacts = step.get('artifact_paths') or []
         if isinstance(artifacts, str):
             artifacts = [part for part in artifacts.split(';') if part]
@@ -178,7 +183,7 @@ def plan(document, keys=(), run_all=False):
             'queue': queue_of(step),
             'timeout': step.get('timeout_in_minutes'),
             'soft_fail': bool(step.get('soft_fail')),
-            'skip': (skip if isinstance(skip, str) else 'skipped') if skip and not run_all else '',
+            'skip': (skip if isinstance(skip, str) else 'skipped') if skip else '',
             'commands': commands,
             'env': env_of(step),
             'artifact_paths': artifacts,
@@ -191,7 +196,7 @@ def plan(document, keys=(), run_all=False):
         missing = [key for key in keys if key not in known]
         if missing:
             raise ValueError(f'no command step with key {", ".join(missing)}; known: {", ".join(sorted(known))}')
-        out = [dict(step, skip='') for step in out if step['key'] in keys]
+        out = [step for step in out if step['key'] in keys]
     for step in out:
         if not step['image']:
             raise ValueError(f'step `{step["key"]}` has no image and the file has no top-level image')

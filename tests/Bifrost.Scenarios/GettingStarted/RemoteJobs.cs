@@ -11,8 +11,8 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Bifrost.Scenarios.GettingStarted;
 
-#region http-policy
 [Bifrost.Conventions.LockWaitTimingControl]
+#region http-policy
 public sealed class TenantJobPolicy : IJobStartPolicy
 {
     public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation,

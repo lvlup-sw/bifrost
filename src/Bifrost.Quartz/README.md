@@ -7,7 +7,7 @@ Register the Bifrost PostgreSQL schedule journal before calling `AddBifrostQuart
 services.AddBifrostQuartzWake(options =>
 {
     options.Service = "documents";
-    options.ConnectionString = configuration.GetConnectionString("Workflows")!;
+    options.ConnectionString = configuration.GetConnectionString("Workflows") ?? throw new InvalidOperationException("Expected non-null value.");
     options.WakeInterval = TimeSpan.FromSeconds(5);
 });
 ```

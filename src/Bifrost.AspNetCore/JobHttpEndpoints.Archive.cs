@@ -33,8 +33,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var pool = context.Request.Query["pool"];
-        if (pool.Count != 1 || string.IsNullOrWhiteSpace(pool[0]) || workId == Guid.Empty || actionId == Guid.Empty ||
+        if (context.Request.Query["pool"] is not [var pool] || string.IsNullOrWhiteSpace(pool) || workId == Guid.Empty || actionId == Guid.Empty ||
             !TryReadHistoryPage(context.Request, out long after, out int limit))
         {
             response.StatusCode = StatusCodes.Status400BadRequest;
@@ -42,7 +41,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRetainedBifrostJournal>();
-        var work = new RetainedBifrostWork(sourceSchema, pool[0]!, workId);
+        var work = new RetainedBifrostWork(sourceSchema, pool, workId);
         var caller = new Bifrost.Execution.RemoteJobPrincipal { TenantId = principal.TenantId, ActorId = principal.ActorId };
         var ct = context.RequestAborted;
         byte[]? bytes = null;

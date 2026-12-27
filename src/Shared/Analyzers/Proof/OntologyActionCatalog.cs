@@ -1794,7 +1794,7 @@ internal sealed class OntologyAuthorityLattice
             return true;
         }
 
-        if (boundAuthority is null)
+        if (bound is null)
         {
             isAtMost = false;
             failureReason = null;
@@ -1817,7 +1817,7 @@ internal sealed class OntologyAuthorityLattice
         foreach (var axis in axes.OrderBy(item => item.Key, StringComparer.Ordinal))
         {
             var candidateRank = candidatesResolved.Max(item => axis.Value.IndexOf(item[axis.Key]));
-            var boundRank = axis.Value.IndexOf(bound![axis.Key]);
+            var boundRank = axis.Value.IndexOf(bound[axis.Key]);
             if (candidateRank > boundRank)
             {
                 isAtMost = false;

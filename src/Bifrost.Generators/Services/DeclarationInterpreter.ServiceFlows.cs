@@ -446,11 +446,12 @@ internal sealed partial class DeclarationInterpreter
             ? this.FlowBinding(ctx, key, "operationKey", op, PlatformSchemas.OperationKey, state)
             : null;
         var deadline = this.FlowBinding(ctx, key, "deadline", ServiceArgByName(call, "deadline") ?? this.RequiredServiceArg(call, "admissionDeadline"), PlatformSchemas.Instant, state);
-        var reduce = ServiceArgByName(call, "reduce");
-        var combined = reduce is null ? null : this.ExhaustiveReducer(reduce);
-        var success = combined is null
-            ? this.FlowBinding(ctx, key, "onSuccess", this.RequiredServiceArg(call, "onSuccess"), state, state, job.Result.Id)
-            : this.OutcomeBinding(combined, reduce!, "Succeeded", "onSuccess", state, job.Result.Id);
+        (IMethodSymbol Method, IOperation Argument)? combined = ServiceArgByName(call, "reduce") is { } reduce
+            ? (this.ExhaustiveReducer(reduce), reduce)
+            : null;
+        var success = combined is { } onSuccess
+            ? this.OutcomeBinding(onSuccess.Method, onSuccess.Argument, "Succeeded", "onSuccess", state, job.Result.Id)
+            : this.FlowBinding(ctx, key, "onSuccess", this.RequiredServiceArg(call, "onSuccess"), state, state, job.Result.Id);
         var dispatch = new DispatchDefinition(job.Key, request, operationKey, deadline);
 
         var successLabel = this.OptionalServiceString(call, "successLabel") ?? "success";
@@ -480,10 +481,10 @@ internal sealed partial class DeclarationInterpreter
                 _ => throw new InvalidOperationException(),
             };
 
-            if (combined is not null)
+            if (combined is { } outcome)
             {
                 var name = edge.Kind == EdgeKind.Failure ? "Failed" : edge.Kind.ToString();
-                return edge with { Function = this.OutcomeBinding(combined, reduce!, name, argName, state, inputSchema) };
+                return edge with { Function = this.OutcomeBinding(outcome.Method, outcome.Argument, name, argName, state, inputSchema) };
             }
 
             return ServiceArgByName(call, argName) is { } reducer

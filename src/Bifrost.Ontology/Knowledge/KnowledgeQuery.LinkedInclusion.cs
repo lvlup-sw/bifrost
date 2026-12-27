@@ -21,7 +21,7 @@ public sealed partial class KnowledgeQuery
     internal Task<ScopedLinkedObjectPage> ReadLinkedInclusionAsync(
         KnowledgeScope scope, ObjectTypeDescriptor source, string objectId, string link, int limit, CancellationToken cancellationToken)
     {
-        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedInclusionRootAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
+        var read = RequireQueryMethod(nameof(ReadLinkedInclusionRootAsync), BindingFlags.Instance)
             .MakeGenericMethod(RequireClrType(source)).CreateDelegate<LinkedInclusion>(this);
         return read(scope, source, objectId, link, limit, cancellationToken);
     }
@@ -34,7 +34,7 @@ public sealed partial class KnowledgeQuery
         var root = this.For<T>(scope, new ActionSubject(source.DomainName, source.Name))
             .Where(RequireIdPredicate<T>(source, objectId));
         var target = RequireDirectTarget(root, source, link);
-        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedInclusionTargetAsync), BindingFlags.Static | BindingFlags.NonPublic)!
+        var read = RequireQueryMethod(nameof(ReadLinkedInclusionTargetAsync), BindingFlags.Static)
             .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedInclusionTarget>();
         return read(root, target, link, limit, cancellationToken);
     }
