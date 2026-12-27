@@ -30,10 +30,11 @@ public sealed class PostgresAllocatorOptimizationTests
     private const string HarnessTag = "t05-opt-harness";
     private const string HarnessSqlPrefix = "/* " + HarnessTag + " */ ";
 
+    /// <summary>Both implementations must agree even for deliberately null inputs, in sequence and in parallel.</summary>
     [Test]
     public async Task DeliveryIdMatchesReferenceAnonymousObjectHashByteForByteAcrossEdgeCases()
     {
-        string?[] tenants =
+        string[] tenants =
         [
             "tenant-alpha",
             "t",
@@ -41,9 +42,9 @@ public sealed class PostgresAllocatorOptimizationTests
             "tenant\"with\\quotes\nand\ttabs\r\0end",
             "tenant+html<tag>&'single'",
             new string('z', 5000),
-            null,
+            null!,
         ];
-        string?[] kinds = ["job", "schedule", "kind-\u001f-control", null];
+        string[] kinds = ["job", "schedule", "kind-\u001f-control", null!];
         JobKeyV1[] jobs =
         [
             new JobKeyV1("svc-1", "job-1", 1),
@@ -53,16 +54,16 @@ public sealed class PostgresAllocatorOptimizationTests
             new JobKeyV1("svc", "job", 0),
             new JobKeyV1(null!, null!, 42),
         ];
-        string?[] deliveryKeys =
+        string[] deliveryKeys =
         [
             "delivery-001",
             "deliv/with\\slash\"quote<>&'+\n",
             "emoji-🔥-key",
             new string('k', 6000),
-            null,
+            null!,
         ];
 
-        var cases = new List<(string? Tenant, string? Kind, JobKeyV1 Job, string? Key)>();
+        var cases = new List<(string Tenant, string Kind, JobKeyV1 Job, string Key)>();
         foreach (var t in tenants)
         {
             foreach (var k in kinds)
@@ -79,8 +80,8 @@ public sealed class PostgresAllocatorOptimizationTests
 
         foreach (var c in cases)
         {
-            Guid expected = ReferenceDeliveryId(c.Tenant ?? throw new InvalidOperationException("Expected non-null value."), c.Kind ?? throw new InvalidOperationException("Expected non-null value."), c.Job, c.Key ?? throw new InvalidOperationException("Expected non-null value."));
-            Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant ?? throw new InvalidOperationException("Expected non-null value."), c.Kind ?? throw new InvalidOperationException("Expected non-null value."), c.Job, c.Key ?? throw new InvalidOperationException("Expected non-null value."));
+            Guid expected = ReferenceDeliveryId(c.Tenant, c.Kind, c.Job, c.Key);
+            Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant, c.Kind, c.Job, c.Key);
             await Assert.That(actual).IsEqualTo(expected);
         }
 
@@ -91,8 +92,8 @@ public sealed class PostgresAllocatorOptimizationTests
                 for (int i = 0; i < cases.Count; i++)
                 {
                     var c = cases[(i + workerIdx) % cases.Count];
-                    Guid expected = ReferenceDeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
-                    Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
+                    Guid expected = ReferenceDeliveryId(c.Tenant, c.Kind, c.Job, c.Key);
+                    Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant, c.Kind, c.Job, c.Key);
                     await Assert.That(actual).IsEqualTo(expected);
                 }
             });
