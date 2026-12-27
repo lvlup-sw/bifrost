@@ -26,7 +26,7 @@ for project in "$quartz"/*.csproj "$durable"/*.csproj; do
     dotnet restore "$project" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
     dotnet build "$project" -c Release --no-restore -p:CandidateVersion="$version"
 done
-for test in 'LegacyAdmissionInventory*' 'LegacyBridgeReports*' 'PortableScheduleDeliveryPages*' 'PortableHandover*'; do
+for test in 'PortableSnapshot*' 'PortableTransfer*' 'PortableScheduleDeliveryPages*' 'PortableHandover*'; do
     dotnet "$quartz/bin/Release/net10.0/Bifrost.Quartz.Tests.dll" --treenode-filter "/*/*/QuartzWakeTests/$test"
 done
 dotnet "$durable/bin/Release/net10.0/Bifrost.Durable.Tests.dll" --treenode-filter '/*/*/WorkflowCoordinatorTests/ArchivedJournalReadsOriginalRevisionsAndSeparatelyGrantedAudit'
