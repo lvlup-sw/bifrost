@@ -1219,17 +1219,19 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 currentTcs = state.ActiveGeneration!;
             }
 
+            Exception? failure = null;
             try
             {
                 await this.SyncTenantOnceFromDatabaseAsync(tenant);
-                currentTcs.TrySetResult(true);
             }
             catch (Exception error)
             {
-                currentTcs.TrySetException(error);
-                _ = currentTcs.Task.Exception;
+                failure = error;
             }
 
+            // Publish the refresh state before waking a resolver. Otherwise its
+            // next cache hit can join a refresh that has already completed.
+            bool repeat;
             lock (this.refreshGate)
             {
                 if (state.NextGeneration is { } nextGen)
@@ -1237,13 +1239,27 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     state.ActiveGeneration = nextGen;
                     state.NextGeneration = null;
                     state.Collecting = true;
-                    continue;
+                    repeat = true;
                 }
-
-                state.Active = false;
-                this.tenantRefreshes.Remove(tenant);
-                return;
+                else
+                {
+                    state.Active = false;
+                    this.tenantRefreshes.Remove(tenant);
+                    repeat = false;
+                }
             }
+
+            if (failure is null)
+            {
+                currentTcs.TrySetResult(true);
+            }
+            else
+            {
+                currentTcs.TrySetException(failure);
+                _ = currentTcs.Task.Exception;
+            }
+
+            if (!repeat) return;
         }
     }
 

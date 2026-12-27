@@ -157,7 +157,13 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var worker = await StartSdkWorkerAsync("relay-worker", builder => builder
             .AddJobContract(PoolContract("add"))
             .AddRawJobHandler("add", 1, static (_, input, _) => ValueTask.FromResult(Bump(input, 1)), PortableSchema, PortableSchema));
-        await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts => opts.AddPool("ts", 2));
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter, configure: static opts =>
+        {
+            opts.AddPool("ts", 2);
+            // The periodic recovery sweep probes both queues on the same data source.
+            // Drive it explicitly outside the handoff window and check its count below.
+            opts.EnableBackgroundRecovery = false;
+        });
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
         await using var shipper = await NodeProcess.StartWorkerAsync(new
@@ -191,6 +197,10 @@ public sealed partial class ServerDeploymentRegistryTests
                 await Assert.That(counter.Count("claim_queued_leases_v2(") - queuedClaims).IsEqualTo(0L);
             }
         }
+
+        long beforeRecovery = counter.Count("claim_queued_leases_v2(");
+        await runtime.RecoverInFlightWorkflowsAsync(CancellationToken.None);
+        await Assert.That(counter.Count("claim_queued_leases_v2(") - beforeRecovery).IsEqualTo(2L);
     }
 
     /// <summary>

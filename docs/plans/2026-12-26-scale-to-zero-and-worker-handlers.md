@@ -315,6 +315,7 @@ Source sections 4 and 5. Conform to one signed handler contract and one platform
         "tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.Conventions.cs",
         "tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.Fetch.cs",
         "tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.Invoice.cs",
+        "tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.Pools.cs",
         "tests/Bifrost.Server.Tests/ServerDeploymentRegistryTests.TypeScriptSdk.cs",
         "tests/Bifrost.Server.Tests/ServerMemoLeaseLockWaitTests.cs",
         "tests/Bifrost.Server.Tests/WorkflowStoreTests.cs",
