@@ -40,6 +40,7 @@ public sealed class TypeScriptEnrollmentInventoryTests
         "src/Bifrost.Platform.Contracts/typecheck/",
         "tools/conventions/bifrost-ts-rules",
         "verification/benchmarks/postgres-dispatch/BifrostServerBench/",
+        "verification/benchmarks/postgres-dispatch/wake-workload.mjs",
     ];
 
     /// <summary>Every tracked JS/TS file is either enrolled in enrollment.json, comment-enrolled authored code, or an exact-pinned exclusion.</summary>
