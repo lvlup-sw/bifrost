@@ -15,6 +15,20 @@ Running without arguments opens the interactive picker. Use the same runtime, ma
 - [Dashboard operations](../../docs/operations/benchmarks-ci.md) explains normalization, build checks and deployment.
 - [Runner source](Program.cs) lists the supported probes and historical rendering commands.
 
+## In-process subsystem cases
+
+These cases use no store and no other engine. The [PostgreSQL dispatch harness](../../verification/benchmarks/postgres-dispatch/README.md) measures the subsystems that need a store: agent streams and vector search.
+
+| Cases | Sizes | Filter |
+| --- | --- | --- |
+| Append, integrity check and recent entries of the task and progress ledgers | 10 to 10,000 entries | `*.Ledgers.*` |
+| Selection of an agent from its beliefs, with and without task features | 100 to 10,000 candidates | `*CandidateSelectionBenchmarks*` |
+| Intent validation against the ontology (the guardrail of the MCP tools), traversal and graph build | One graph | `*OntologyMcpAndTraversalBenchmarks*` |
+
+```sh
+dotnet run -c Release --project src/Bifrost.Benchmarks -- --filter '*.Ledgers.*' '*CandidateSelectionBenchmarks*' '*OntologyMcpAndTraversalBenchmarks*'
+```
+
 ## Summarize a paired queue benchmark
 
 Run the summary against a finished run directory containing `host.txt`, `order.csv` and each process's measurement CSV. The command writes one summary row per configuration and variant. Each process contributes its median, so processes with more repetitions receive the same weight as other processes.
