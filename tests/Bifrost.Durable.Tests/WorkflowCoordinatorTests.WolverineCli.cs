@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);
         var run = fixture.NewRun();
-        var visit = (await fixture.StageDispatchAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var visit = (await fixture.StageDispatchAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         byte[] request = WireJson.Serialize(ToWire(visit));
         var boundary = new ProducerProcessBoundary(afterCommit);
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, boundary.InvokeAsync);
@@ -122,33 +122,41 @@ public sealed partial class WorkflowCoordinatorTests
             var stderr = producer.StandardError.ReadToEndAsync(ct);
             try
             {
-                while (!File.Exists(dbFile))
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    _ => Task.FromResult(File.Exists(dbFile) || producer.HasExited),
+                    TimeSpan.FromMinutes(1),
+                    ct);
+                if (!File.Exists(dbFile) && producer.HasExited)
                 {
-                    if (producer.HasExited)
-                    {
-                        throw new InvalidOperationException($"The producer exited before opening SQLite. {await stdout} {await stderr}");
-                    }
-
-                    await Task.Delay(50, ct);
+                    throw new InvalidOperationException($"The producer exited before opening SQLite. {await stdout} {await stderr}");
                 }
 
-                while (true)
+                bool deadLettered = false;
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token =>
+                    {
+                        if (producer.HasExited)
+                        {
+                            return true;
+                        }
+
+                        var count = await ReadProducerSqliteAsync(sqlite, """
+                            SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'wolverine_dead_letters'
+                            """, token);
+                        if (count is 1L &&
+                            await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_dead_letters", token) is 1L)
+                        {
+                            deadLettered = true;
+                            return true;
+                        }
+
+                        return false;
+                    },
+                    TimeSpan.FromMinutes(1),
+                    ct);
+                if (!deadLettered && producer.HasExited)
                 {
-                    if (producer.HasExited)
-                    {
-                        throw new InvalidOperationException($"The producer exited before dead-lettering. {await stdout} {await stderr}");
-                    }
-
-                    var count = await ReadProducerSqliteAsync(sqlite, """
-                        SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'wolverine_dead_letters'
-                        """, ct);
-                    if (count is 1L &&
-                        await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_dead_letters", ct) is 1L)
-                    {
-                        break;
-                    }
-
-                    await Task.Delay(50, ct);
+                    throw new InvalidOperationException($"The producer exited before dead-lettering. {await stdout} {await stderr}");
                 }
 
                 await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT InvocationId FROM Documents", ct))
@@ -197,7 +205,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         start.Environment["BIFROST_SAMPLE_BEARER_TOKEN"] = bearer;
-        return Process.Start(start) ?? throw new InvalidOperationException("The fixture could not start the producer console.");
+        return Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("The fixture could not start the producer console.");
     }
 
     private static Task DrainProducerOutputAsync(Process child) =>
@@ -258,7 +266,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 this.reached.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(context.RequestAborted);
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {

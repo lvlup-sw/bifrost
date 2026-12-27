@@ -85,7 +85,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         async Task<long> PaymentCountAsync() =>
-            (long)(await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {table}"))!;
+            (long)((await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {table}")) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     [Test]
@@ -101,7 +101,7 @@ public sealed partial class WorkflowCoordinatorTests
         listener.Start();
         var marker = Guid.NewGuid();
         var cut = new DropCommitReply(marker);
-        var relay = cut.RelayAsync(listener, database.Host!, database.Port, timeout.Token);
+        var relay = cut.RelayAsync(listener, database.Host ?? throw new InvalidOperationException("Expected non-null value."), database.Port, timeout.Token);
         database.Host = IPAddress.Loopback.ToString();
         database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         database.Pooling = false;
@@ -134,9 +134,9 @@ public sealed partial class WorkflowCoordinatorTests
         var replay = (WorkflowStartResult.Accepted)await fresh.StartWorkflowAsync(handle, 42, "invoice");
         await Assert.That(replay.Replayed).IsTrue();
         await Assert.That(replay.Receipt).IsEqualTo(staged.Receipt);
-        long runCount = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+        long runCount = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1",
-            fixture.Documents.SchemaName))!;
+            fixture.Documents.SchemaName)) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(runCount).IsEqualTo(1L);
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
     }
@@ -146,7 +146,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         if (Environment.GetEnvironmentVariable(StagedChild) is { } childSchema)
         {
-            await using var producer = await StagedHostAsync(childSchema, Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await using var producer = await StagedHostAsync(childSchema, Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
             var caller = NewProducer(producer.Coordinator, childSchema, new ProducerPolicy());
             await using var connection = await producer.Database.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
@@ -169,7 +169,7 @@ public sealed partial class WorkflowCoordinatorTests
         start.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/StagedAdmissionSurvivesProcessDeathBetweenCommitAndWake");
         start.Environment[StagedChild] = schema;
         start.Environment[ConnectionVariable] = database.ConnectionString;
-        using var child = Process.Start(start)!;
+        using var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         var output = child.StandardOutput.ReadToEndAsync();
         var errors = child.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(90)));
@@ -218,21 +218,21 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task AssertDeliveredOnceAsync(Fixture fixture, WorkflowStartReceipt receipt)
     {
-        var invocation = receipt.FirstInvocation!.Value;
+        var invocation = receipt.FirstInvocation ?? throw new InvalidOperationException("Expected non-null value.");
         var identity = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation, new(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
         await fixture.WaitForAsync("staged admission", async () => (await fixture.ReadRunAsync(identity))?.CurrentInvocation);
-        var run = (await fixture.ReadRunAsync(identity))!;
+        var run = (await fixture.ReadRunAsync(identity)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(run.CurrentInvocation).IsEqualTo(invocation);
         await Assert.That(await SqlDeliveryAndEmissionStore.CountDeliveriesAsync(fixture.Documents)).IsEqualTo(1);
-        long runs = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+        long runs = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
             "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2",
             receipt.Tenant,
-            receipt.Scope))!;
+            receipt.Scope)) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(runs).IsEqualTo(1L);
-        long pending = (long)(await fixture.ExecuteEffectFixtureSqlAsync(
+        long pending = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
             "SELECT (SELECT count(*) FROM bifrost_server.workflow_queue WHERE tenant = $1 AND scope = $2) + (SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1 AND scope = $2)",
             receipt.Tenant,
-            receipt.Scope))!;
+            receipt.Scope)) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(pending).IsEqualTo(1L);
     }
 }

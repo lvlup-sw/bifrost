@@ -6,6 +6,7 @@ using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ScheduleJournalTests
 {
     [Test]
@@ -24,11 +25,11 @@ public sealed partial class ScheduleJournalTests
             var schedule = ScheduleAt(instant);
             await journal.RegisterAsync(schedule, cancellationToken: token);
             var state = await journal.ReadScheduleAsync(schedule.Scope, token);
-            await journal.ReconcileAsync(state!.Wake!, instant, token);
+            await journal.ReconcileAsync((state ?? throw new InvalidOperationException("Expected non-null value.")).Wake ?? throw new InvalidOperationException("Expected non-null value."), instant, token);
             var acquired = await journal.ClaimAsync(schedule.Scope.Service, instant, Lease, token);
             await File.WriteAllTextAsync(barrier + ".tmp", JsonSerializer.Serialize(acquired), token);
             File.Move(barrier + ".tmp", barrier);
-            await Task.Delay(System.Threading.Timeout.Infinite, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
@@ -44,7 +45,7 @@ public sealed partial class ScheduleJournalTests
             },
             Environment = { [variable] = path },
         };
-        using var process = Process.Start(start)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             while (!File.Exists(path))
@@ -56,7 +57,7 @@ public sealed partial class ScheduleJournalTests
             process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync(token);
             await Assert.That(process.ExitCode).IsNotEqualTo(0);
-            var old = JsonSerializer.Deserialize<ScheduleDeliveryClaim>(await File.ReadAllTextAsync(path, token))!;
+            var old = JsonSerializer.Deserialize<ScheduleDeliveryClaim>(await File.ReadAllTextAsync(path, token)) ?? throw new InvalidOperationException("Expected non-null value.");
             var service = old.Occurrence.Scope.Service;
             await using var reopened = DataSource();
             var peer = new PostgresWorkflowScheduleJournal(reopened);
@@ -64,13 +65,13 @@ public sealed partial class ScheduleJournalTests
             var wait = old.ExpiresAt - DateTimeOffset.UtcNow;
             if (wait > TimeSpan.Zero) await Task.Delay(wait + TimeSpan.FromMilliseconds(5), token);
             var now = DateTimeOffset.UtcNow;
-            var next = (await peer.ClaimAsync(service, now, Lease, token))!;
+            var next = (await peer.ClaimAsync(service, now, Lease, token)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(next.Occurrence.Id).IsEqualTo(old.Occurrence.Id);
             await Assert.That(next.Token).IsNotEqualTo(old.Token);
             await Assert.That(await peer.SettleAsync(old, ScheduleSettlement.Delivered, now, cancellationToken: token)).IsFalse();
             await Assert.That(await peer.SettleAsync(next, ScheduleSettlement.Delivered, now, cancellationToken: token)).IsTrue();
             await Assert.That(await peer.ClaimAsync(service, now + Lease, Lease, token)).IsNull();
-            await Assert.That((await peer.ReadOccurrenceAsync(old.Occurrence.Scope, old.Occurrence.Id, token))!.Status)
+            await Assert.That(((await peer.ReadOccurrenceAsync(old.Occurrence.Scope, old.Occurrence.Id, token)) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
                 .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
         }
         finally

@@ -528,13 +528,25 @@ public static class Program
             await MeasureSyncAsync(output, "DurableCoordinator.ReadOutcomeAsync (103 B)", 8_000, () =>
             {
                 var ctx = new WorkflowTransactionContext(null!, this.resultSession103B, null!, ExecutionTransaction.Resume, this.sampleNotice.Address.InvocationId, null, null);
-                return this.readOutcomeInvoker(ctx, this.sampleIntent103B, this.sampleNotice, this.sampleReceipt103B, CancellationToken.None).GetAwaiter().GetResult();
+                var task = this.readOutcomeInvoker(ctx, this.sampleIntent103B, this.sampleNotice, this.sampleReceipt103B, CancellationToken.None);
+                if (!task.IsCompleted)
+                {
+                    throw new InvalidOperationException("In-memory benchmark stub must complete synchronously.");
+                }
+
+                return task.GetAwaiter().GetResult();
             });
 
             await MeasureSyncAsync(output, "DurableCoordinator.ReadOutcomeAsync (4 KiB)", 5_000, () =>
             {
                 var ctx = new WorkflowTransactionContext(null!, this.resultSession4KiB, null!, ExecutionTransaction.Resume, this.sampleNotice.Address.InvocationId, null, null);
-                return this.readOutcomeInvoker(ctx, this.sampleIntent4KiB, this.sampleNotice, this.sampleReceipt4KiB, CancellationToken.None).GetAwaiter().GetResult();
+                var task = this.readOutcomeInvoker(ctx, this.sampleIntent4KiB, this.sampleNotice, this.sampleReceipt4KiB, CancellationToken.None);
+                if (!task.IsCompleted)
+                {
+                    throw new InvalidOperationException("In-memory benchmark stub must complete synchronously.");
+                }
+
+                return task.GetAwaiter().GetResult();
             });
 
             await output.WriteLineAsync();

@@ -145,6 +145,7 @@ public class GeneratedQueueInvariantTests
         }
     }
 
+    /// <summary>Verifies dequeue minimum ordering; successful TryPeek/TryDequeue and live.Remove guarantee non-null priorities.</summary>
     private static void VerifyMinimum<T>(int seed, int buffer, IComparer<T> comparer, Func<int, T> priority)
     {
         var queue = ConcurrentPriorityQueue<Item, T>.Create(new() { StripeCount = 4, BufferCapacity = buffer, Comparer = comparer });

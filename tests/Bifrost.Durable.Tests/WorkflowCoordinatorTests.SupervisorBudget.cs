@@ -32,7 +32,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         AttemptSupervisor[] supervisors = [fixture.Supervisor, .. Enumerable.Range(0, 3).Select(_ => fixture.NewSupervisor(runner, limits))];
         var results = await Task.WhenAll(claims.Select((claim, i) => Task.Run(() => supervisors[i % 4].AdvanceAsync(claim))));
-        var launched = claims.Zip(results).Where(pair => pair.Second.LaunchId is not null).ToList();
+        await Assert.That(claims.Count).IsEqualTo(results.Length);
+        var launched = Enumerable.Range(0, claims.Count).Select(i => (First: claims[i], Second: results[i])).Where(pair => pair.Second.LaunchId is not null).ToList();
         await Assert.That(launched.Count).IsEqualTo(3);
         await Assert.That(results.Count(result => result.Disposition == SupervisorDisposition.Throttled)).IsEqualTo(9);
         await Assert.That(runner.StartCount).IsEqualTo(3);

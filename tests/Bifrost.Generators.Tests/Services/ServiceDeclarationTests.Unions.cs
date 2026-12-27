@@ -179,7 +179,7 @@ public sealed partial class ServiceDeclarationTests
             await File.WriteAllTextAsync(program, PaymentProgram);
             File.Copy(sample, Path.Combine(temp.FullName, "Cases.cs"));
             var repo = "-p:Repo=" + root.FullName;
-            var configuration = typeof(ServiceDeclarationTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+            var configuration = (typeof(ServiceDeclarationTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>() ?? throw new InvalidOperationException("Expected non-null value.")).Configuration;
             var artifacts = "-p:ArtifactsPath=" + Path.Combine(temp.FullName, "artifacts");
             var build = await RunPaymentProbe(root.FullName, "build", project, repo, artifacts, "-c", configuration, "--nologo");
             await Assert.That(build.Exit).IsEqualTo(0).Because(build.Text);
@@ -294,7 +294,7 @@ public sealed partial class ServiceDeclarationTests
     {
         foreach (var name in new[] { "Bifrost", "Bifrost.Contracts", "Bifrost.Platform.Contracts" })
         {
-            var path = Path.Combine(Path.GetDirectoryName(binary)!, name + ".dll");
+            var path = Path.Combine(Path.GetDirectoryName(binary) ?? throw new InvalidOperationException("Expected non-null value."), name + ".dll");
             using var stream = File.OpenRead(path);
             using var image = new PEReader(stream);
             var metadata = image.GetMetadataReader();
@@ -323,7 +323,7 @@ public sealed partial class ServiceDeclarationTests
             start.ArgumentList.Add(arg);
         }
 
-        using var process = Process.Start(start)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         var output = process.StandardOutput.ReadToEndAsync();
         var errors = process.StandardError.ReadToEndAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));

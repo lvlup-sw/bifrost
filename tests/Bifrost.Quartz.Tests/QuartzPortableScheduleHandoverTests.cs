@@ -14,9 +14,9 @@ public sealed partial class QuartzWakeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var database = "portable_handover_" + Guid.NewGuid().ToString("N");
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
@@ -40,7 +40,7 @@ public sealed partial class QuartzWakeTests
 
             var jitter = await reader.CheckAsync(source, originalSettings, target, ct);
             await Assert.That(jitter.Compatibility).IsEqualTo(PortableScheduleCompatibility.Incompatible);
-            await Assert.That(jitter.Source!.Identity).IsEqualTo(source);
+            await Assert.That((jitter.Source ?? throw new InvalidOperationException("Expected non-null value.")).Identity).IsEqualTo(source);
             await Assert.That(jitter.Source.JitterSeed).IsEqualTo(seed);
             await Assert.That(jitter.Source.WakeRevision).IsEqualTo(wake);
             await Assert.That(jitter.Source.Cursor).IsEqualTo(new PortableScheduleCursor(first, first.AddMicroseconds(-909_976), 1));
@@ -132,9 +132,9 @@ public sealed partial class QuartzWakeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var database = "portable_collation_" + Guid.NewGuid().ToString("N");
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
@@ -160,7 +160,7 @@ public sealed partial class QuartzWakeTests
 
             var aliased = await reader.CheckAsync(source, originalSettings, target, ct);
             await Assert.That(aliased.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
-            await Assert.That(aliased.Source!.SourceDefinition).IsNull();
+            await Assert.That((aliased.Source ?? throw new InvalidOperationException("Expected non-null value.")).SourceDefinition).IsNull();
             await Assert.That(aliased.EquivalentNextDueAt).IsNull();
             var exact = await reader.CheckAsync(source with { ScheduleId = "late" }, originalSettings, target, ct);
             await Assert.That(exact.Source!.SourceDefinition).IsNotNull();
@@ -188,9 +188,9 @@ public sealed partial class QuartzWakeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var database = "portable_cron_" + Guid.NewGuid().ToString("N");
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;

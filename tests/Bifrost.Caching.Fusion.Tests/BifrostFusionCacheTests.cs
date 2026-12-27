@@ -32,6 +32,7 @@ using ZiggyCreatures.Caching.Fusion.MicrosoftHybridCache;
 namespace Bifrost.Caching.Fusion.Tests;
 
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class BifrostFusionCacheTests
 {
     [Test]
@@ -168,7 +169,7 @@ public sealed class BifrostFusionCacheTests
         await using var provider = services.BuildServiceProvider();
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
 
-        await Assert.That(Unwrap(await backplane.ConnectionMultiplexerFactory!())).IsSameReferenceAs(backplaneMultiplexer);
+        await Assert.That(Unwrap(await (backplane.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))())).IsSameReferenceAs(backplaneMultiplexer);
         await Assert.That(Unwrap(await backplane.ConnectionMultiplexerFactory!())).IsSameReferenceAs(backplaneMultiplexer);
         await Assert.That(backplaneCalls).IsEqualTo(1);
         await provider.DisposeAsync();
@@ -209,9 +210,9 @@ public sealed class BifrostFusionCacheTests
         var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
         var locker = provider.GetRequiredService<IOptions<RedisDistributedLockerOptions>>().Value;
 
-        var fromCache = await redis.ConnectionMultiplexerFactory!();
-        var fromBackplane = await backplane.ConnectionMultiplexerFactory!();
-        var fromLocker = await locker.ConnectionMultiplexerFactory!();
+        var fromCache = await (redis.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
+        var fromBackplane = await (backplane.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
+        var fromLocker = await (locker.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
 
         await Assert.That(Unwrap(fromCache)).IsSameReferenceAs(multiplexer);
         await Assert.That(Unwrap(fromBackplane)).IsSameReferenceAs(multiplexer);
@@ -276,10 +277,10 @@ public sealed class BifrostFusionCacheTests
         await using var provider = services.BuildServiceProvider();
         var redis = provider.GetRequiredService<IOptions<RedisCacheOptions>>().Value;
 
-        var before = await redis.ConnectionMultiplexerFactory!();
+        var before = await (redis.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
         before.Close();
         await before.DisposeAsync();
-        var after = await redis.ConnectionMultiplexerFactory!();
+        var after = await (redis.ConnectionMultiplexerFactory ?? throw new InvalidOperationException("Expected non-null value."))();
 
         await Assert.That(Unwrap(before)).IsSameReferenceAs(first);
         await Assert.That(Unwrap(after)).IsSameReferenceAs(replacement);
@@ -294,7 +295,7 @@ public sealed class BifrostFusionCacheTests
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
         var connection = new SharedRedisConnection(
             () => Interlocked.Increment(ref calls) == 1
-                ? Task.FromException<IConnectionMultiplexer>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"))
+                ? Task.FromException<IConnectionMultiplexer>(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down", null, CommandStatus.Unknown))
                 : Task.FromResult(multiplexer),
             owned: false);
 

@@ -12,9 +12,9 @@ public sealed partial class QuartzWakeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var database = "portable_delivery_" + Guid.NewGuid().ToString("N");
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
@@ -32,13 +32,13 @@ public sealed partial class QuartzWakeTests
             await Assert.That(first.ObservedAt).IsNotNull();
             await Assert.That(first.Deliveries.Select(row => row.Link)).IsEquivalentTo(
                 [PortableScheduleDeliveryLink.PinnedRejection, PortableScheduleDeliveryLink.PinnedAdmission], CollectionOrdering.Matching);
-            await Assert.That(first.Deliveries[0].Pin!.RejectionCode).IsEqualTo("Full");
+            await Assert.That((first.Deliveries[0].Pin ?? throw new InvalidOperationException("Expected non-null value.")).RejectionCode).IsEqualTo("Full");
             await Assert.That(first.Deliveries[0].Rejection).IsEqualTo(new PortableScheduleRejectionEvidence(PortableScheduleRejectionOutcome.Full, true));
             var admitted = first.Deliveries[1];
             await Assert.That(admitted.State).IsEqualTo(PortableScheduleDeliveryState.Pending);
             await Assert.That(admitted.SettledWorkId).IsNull();
             await Assert.That(admitted.Pin!.WorkId).IsEqualTo(Guid.Parse("926d9030-7359-4a48-ae29-aa1876ab70fe"));
-            await Assert.That(admitted.Inbox!.WorkId).IsEqualTo(admitted.Pin.WorkId!.Value);
+            await Assert.That((admitted.Inbox ?? throw new InvalidOperationException("Expected non-null value.")).WorkId).IsEqualTo(admitted.Pin.WorkId!.Value);
             await Assert.That(admitted.Inbox!.AdmissionDeadline).IsEqualTo(admitted.AdmissionDeadline);
             await Assert.That(admitted.Inbox!.WorkState).IsEqualTo(PortableScheduleInboxWorkState.Waiting);
             await Assert.That(first.Next).IsEqualTo(new PortableScheduleDeliveryCursor(source, admitted.OccurrenceId));

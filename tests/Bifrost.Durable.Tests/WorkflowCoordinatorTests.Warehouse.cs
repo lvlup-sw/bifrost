@@ -50,13 +50,17 @@ public sealed partial class WorkflowCoordinatorTests
         var sameKey = await TryProviderAsync(journal, job with { BusinessKey = "new" });
         await Assert.That(sameKey.WaitReason).IsEqualTo("cooldown");
         var alternativeGrant = await TryProviderAsync(journal, alternative);
-        while (alternativeGrant.Owner is null)
-        {
-            await Task.Delay(25, ct);
-            alternativeGrant = await TryProviderAsync(journal, alternative);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async _ =>
+            {
+                if (alternativeGrant.Owner is not null) return true;
+                alternativeGrant = await TryProviderAsync(journal, alternative);
+                return alternativeGrant.Owner is not null;
+            },
+            TimeSpan.FromSeconds(30),
+            ct);
 
-        await Assert.That((alternativeGrant.GrantedAt!.Value - denied.GrantedAt!.Value).TotalMilliseconds).IsGreaterThanOrEqualTo(500);
+        await Assert.That(((alternativeGrant.GrantedAt ?? throw new InvalidOperationException("Expected non-null value.")) - (denied.GrantedAt ?? throw new InvalidOperationException("Expected non-null value."))).TotalMilliseconds).IsGreaterThanOrEqualTo(500);
         var cooling = await journal.RejectThrottledAsync(actor, job.Queue, alternativeGrant, shared.Resource, TimeSpan.FromSeconds(2), ct);
         var next = alternative with { BusinessKey = "third" };
         var held = await TryProviderAsync(journal, next);
@@ -68,7 +72,7 @@ public sealed partial class WorkflowCoordinatorTests
         var schema = new Schema<int>(Schema);
         var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Recovery(JobRecovery.Idempotent).Handler("durable.execute");
         declaration.Batch = new() { KeySelector = "customer.v1", MaxItems = 2, MaxAge = TimeSpan.FromSeconds(1), MaxBytes = 32, MaxAttempts = 2 };
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var handle = new JobHandle<int, int>(new("warehouse", "execute", 1), Schema, Schema);
         var caller = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
         var binding = DurableBatchBinding.Create(handle, new BatchBinding<int>
@@ -116,15 +120,18 @@ public sealed partial class WorkflowCoordinatorTests
 
         foreach (var id in ids)
         {
-            JobResultV1? result;
-            while ((result = await store.GetResultAsync(caller, handle.Key, id, ct)) is null) await Task.Delay(25, ct);
-            await Assert.That(result.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+            JobResultV1? result = null;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => (result = await store.GetResultAsync(caller, handle.Key, id, token)) is not null,
+                TimeSpan.FromMinutes(1),
+                ct);
+            await Assert.That(result!.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
         }
 
         var times = sends.Select(x => x.At).Order().ToArray();
         await Assert.That(times.Length).IsEqualTo(3);
         await Assert.That(times[0] >= held.EligibleAt && times[0] >= cooling.GrantedAt!.Value.AddSeconds(2)).IsTrue();
-        await Assert.That(times.Zip(times.Skip(1), (a, b) => b - a).All(d => d >= TimeSpan.FromMilliseconds(500))).IsTrue();
+        await Assert.That(Enumerable.Range(0, Math.Max(0, times.Length - 1)).All(i => times[i + 1] - times[i] >= TimeSpan.FromMilliseconds(500))).IsTrue();
         await Assert.That(sends.Sum(x => x.Count)).IsEqualTo(5);
         var groups = await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(host.Documents, ct);
         await Assert.That(groups.Count(g => g.Reason == BatchFlushReason.Count)).IsEqualTo(2);

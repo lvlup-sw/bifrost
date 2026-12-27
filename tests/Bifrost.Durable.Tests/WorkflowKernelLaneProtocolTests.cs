@@ -28,6 +28,7 @@ namespace Bifrost.Durable.Tests;
 /// it has a race of 10 ms against the wake delivery of its host. With one case at a time it passes.
 /// </remarks>
 [NotInParallel]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class WorkflowKernelLaneProtocolTests
 {
     private const string Tenant = "t";
@@ -2094,7 +2095,7 @@ public sealed class WorkflowKernelLaneProtocolTests
             await using (var admin = new NpgsqlConnection(baseConnection))
             {
                 await admin.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
                 await create.ExecuteNonQueryAsync();
             }
 

@@ -169,7 +169,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
         bool idleWoke = await offlineNotifier.WaitForWakeAsync("pool-offline", idleEpoch, TimeSpan.FromMilliseconds(35));
         await Assert.That(idleWoke).IsFalse();
 
-        bus.PublishFault = () => new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Redis unavailable");
+        bus.PublishFault = () => new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Redis unavailable", null, CommandStatus.Unknown);
         var throwingNode = bus.CreateNode(initiallyConnected: true);
         await using var throwingNotifier = new RedisAdvisoryWakeNotifier(
             throwingNode.Multiplexer,
@@ -196,7 +196,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
         var bus = new InMemoryRedisBus
         {
             SubscribeFault = () => Interlocked.Decrement(ref subscribeFailuresRemaining) >= 0
-                ? new RedisTimeoutException("Subscribe timed out", CommandStatus.WaitingToBeSent)
+                ? new RedisTimeoutException(CommandFlags.None, "Subscribe timed out", CommandStatus.WaitingToBeSent)
                 : null,
         };
         var node = bus.CreateNode(initiallyConnected: true);
@@ -250,7 +250,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
                     if (Interlocked.Increment(ref attempts) == 1)
                     {
                         return Task.FromException<IConnectionMultiplexer>(
-                            new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Startup Redis down"));
+                            new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Startup Redis down", null, CommandStatus.Unknown));
                     }
 
 #pragma warning disable VSTHRD003
@@ -278,7 +278,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
     {
         var bus = new InMemoryRedisBus
         {
-            UnsubscribeFault = () => new RedisConnectionException(ConnectionFailureType.SocketClosed, "Socket closed on shutdown"),
+            UnsubscribeFault = () => new RedisConnectionException(ConnectionFailureType.SocketClosed, "Socket closed on shutdown", null, CommandStatus.Unknown),
         };
         var node = bus.CreateNode();
 

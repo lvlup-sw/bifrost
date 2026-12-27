@@ -17,6 +17,7 @@ using Wolverine.Runtime;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ProducerTests
 {
     private const string ProcessVariable = "BIFROST_PRODUCER_CRASH_CHILD";
@@ -30,7 +31,7 @@ public sealed partial class ProducerTests
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(ProcessVariable) is { } child)
         {
-            await RunChildAsync(JsonSerializer.Deserialize<ProducerChild>(child)!, token);
+            await RunChildAsync(JsonSerializer.Deserialize<ProducerChild>(child) ?? throw new InvalidOperationException("Expected non-null value."), token);
             return;
         }
 
@@ -98,7 +99,7 @@ public sealed partial class ProducerTests
             for (var i = 0; i < 2; i++)
             {
                 var message = await receiver.BasicGetAsync(queue, false, token);
-                var delivery = JsonSerializer.Deserialize<ProducerDelivery>(message!.Body.Span)!;
+                var delivery = JsonSerializer.Deserialize<ProducerDelivery>((message ?? throw new InvalidOperationException("Expected non-null value.")).Body.Span) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(delivery.DeliveryId).IsEqualTo(id);
                 var applied = await inbox.ApplyAsync(delivery, async transaction =>
                 {
@@ -136,7 +137,7 @@ public sealed partial class ProducerTests
                 start.Environment["BIFROST_RABBITMQ_TEST_URI"] = new UriBuilder(BrokerAddress) { Port = port.Value }.Uri.AbsoluteUri;
             }
 
-            var process = Process.Start(start)!;
+            var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
             children.Add(process);
             return process;
         }
@@ -213,11 +214,11 @@ public sealed partial class ProducerTests
                 await orders.SaveChangesAsync(token);
                 await session.PublishAsync(orders, new ProducerEvent(child.Queue, "order", "api", entity.Id.ToString(CultureInfo.InvariantCulture)), token);
             }, token));
-            await app.StartAsync(token);
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, token);
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             using var response = await client.PostAsync(new Uri("/orders", UriKind.Relative), null, token);
             response.EnsureSuccessStatusCode();
-            await Task.Delay(Timeout.Infinite, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
@@ -230,7 +231,7 @@ public sealed partial class ProducerTests
             await Task.Delay(50, token);
         }
 
-        await Task.Delay(Timeout.Infinite, token);
+        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
     }
 
     private sealed record ProducerChild(string Role, string Connection, string Queue);

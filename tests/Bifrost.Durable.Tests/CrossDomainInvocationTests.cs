@@ -284,7 +284,7 @@ public sealed class CrossDomainInvocationTests
     {
         await using var admin = new NpgsqlConnection(baseConn);
         await admin.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+        await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

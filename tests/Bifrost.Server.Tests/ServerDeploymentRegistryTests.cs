@@ -60,7 +60,7 @@ public sealed partial class ServerDeploymentRegistryTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "park",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -148,7 +148,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(startRun1.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var run1Snap = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await startRun1.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(run1Snap.DeploymentId).IsEqualTo("dep-v1");
         await Assert.That(run1Snap.Status).IsEqualTo(ServerWorkflowRunStatus.Waiting);
 
@@ -185,7 +185,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(drainStartResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var drainBeforeFinish = (await JsonSerializer.DeserializeAsync<ServerDeploymentStatus>(
             await drainStartResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(drainBeforeFinish.Draining).IsTrue();
         await Assert.That(drainBeforeFinish.ActiveWorkflowRuns).IsEqualTo(1);
         await Assert.That(drainBeforeFinish.IsSafeToRetire).IsFalse();
@@ -214,7 +214,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(startRun2.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var run2Snap = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await startRun2.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(run2Snap.DeploymentId).IsEqualTo("dep-v2");
         await Assert.That(run2Snap.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(v2StartsHandled).IsEqualTo(1);
@@ -233,7 +233,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(sigRun1.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var run1Done = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await sigRun1.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(run1Done.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(run1Done.DeploymentId).IsEqualTo("dep-v1");
         await Assert.That(v1SignalsHandled).IsEqualTo(1);
@@ -242,7 +242,7 @@ public sealed partial class ServerDeploymentRegistryTests
         await Assert.That(drainAfterFinishResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var drainAfterFinish = (await JsonSerializer.DeserializeAsync<ServerDeploymentStatus>(
             await drainAfterFinishResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(drainAfterFinish.ActiveWorkflowRuns).IsEqualTo(0);
         await Assert.That(drainAfterFinish.ActiveLeasedSteps).IsEqualTo(0);
         await Assert.That(drainAfterFinish.IsSafeToRetire).IsTrue();
@@ -280,7 +280,7 @@ public sealed partial class ServerDeploymentRegistryTests
                         Continuation = new SpeculativeContinuationV1
                         {
                             ExpectedRunRevision = 0,
-                            NextState = item.CurrentState!,
+                            NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                             NextNode = null,
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                         },
@@ -483,7 +483,7 @@ public sealed partial class ServerDeploymentRegistryTests
                         Continuation = new SpeculativeContinuationV1
                         {
                             ExpectedRunRevision = 0,
-                            NextState = item.CurrentState!,
+                            NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                             NextNode = null,
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                         },
@@ -733,7 +733,7 @@ public sealed partial class ServerDeploymentRegistryTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.");
         return compiled.PortableJson;
     }
 
@@ -780,7 +780,7 @@ public sealed partial class ServerDeploymentRegistryTests
         builder.Services.AddBifrostHandlerSdk(opts => opts.DeploymentName = deploymentName, configure);
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -800,7 +800,7 @@ public sealed partial class ServerDeploymentRegistryTests
         });
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -875,7 +875,7 @@ public sealed partial class ServerDeploymentRegistryTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

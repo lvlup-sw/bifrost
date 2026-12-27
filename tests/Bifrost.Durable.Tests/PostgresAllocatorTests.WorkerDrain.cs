@@ -13,6 +13,7 @@ using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class PostgresAllocatorTests
 {
     private const string DrainFolder = "BIFROST_TEST_DRAIN_FOLDER";
@@ -94,7 +95,7 @@ public sealed partial class PostgresAllocatorTests
         info.Environment[DrainStore] = db.ConnectionString;
         info.Environment[DrainScenario] = scenario;
         info.Environment[DrainReceiver] = receiver?.Address.AbsoluteUri.TrimEnd('/');
-        using var process = Process.Start(info)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(info)!;
         try
         {
             await MarkerAsync("ready");
@@ -105,7 +106,7 @@ public sealed partial class PostgresAllocatorTests
                 await SetDrainAccessAsync(db.ConnectionString, false, ct);
             }
 
-            using var signal = Process.Start(new ProcessStartInfo("kill")
+            using var signal = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(new ProcessStartInfo("kill")
             {
                 UseShellExecute = false,
                 ArgumentList = { "-TERM", process.Id.ToString(CultureInfo.InvariantCulture) },
@@ -198,20 +199,20 @@ public sealed partial class PostgresAllocatorTests
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DrainStore)!));
+        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DrainStore) ?? throw new InvalidOperationException("Expected non-null value.")));
         builder.Services.AddHealthChecks().AddBifrostDurableHealth();
         builder.Services.AddBifrostWorkerDrain(TimeSpan.FromMilliseconds(scenario == "short" ? 300 : 8000));
         var gate = scenario == "direct" ? new DirectAdmissionGate() : null;
         int starts = 0;
         builder.Services.AddBifrostPostgresWorkDispatcher(DrainPool, DrainLimits, async (_, grant, ct) =>
         {
-            if (grant.Lease!.Payload.Contains("warm", StringComparison.Ordinal)) return Success;
+            if ((grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).Payload.Contains("warm", StringComparison.Ordinal)) return Success;
             var marker = Interlocked.Increment(ref starts) == 1 ? "active" : "extra";
             await File.WriteAllTextAsync(Path.Combine(path, marker), grant.InvocationId.ToString("D"), ct);
             if (scenario == "outage")
             {
                 using var http = new HttpClient();
-                using var response = await http.PostAsync(new Uri(Environment.GetEnvironmentVariable(DrainReceiver)! +
+                using var response = await http.PostAsync(new Uri((Environment.GetEnvironmentVariable(DrainReceiver) ?? throw new InvalidOperationException("Expected non-null value.")) +
                     $"/{grant.InvocationId:D}?action=hold"), null, ct);
             }
 
@@ -278,7 +279,7 @@ public sealed partial class PostgresAllocatorTests
 
     private static async Task SetDrainAccessAsync(string connectionString, bool allow, CancellationToken token)
     {
-        var db = new NpgsqlConnectionStringBuilder(connectionString).Database!;
+        var db = new NpgsqlConnectionStringBuilder(connectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
         await using var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"));
         await admin.OpenAsync(token);
         await using var alter = new NpgsqlCommand($"ALTER DATABASE {new NpgsqlCommandBuilder().QuoteIdentifier(db)} ALLOW_CONNECTIONS {(allow ? "true" : "false")}", admin);

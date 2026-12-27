@@ -447,7 +447,7 @@ public sealed class WorkflowKernelSweeperAndQueueTests
             await using (var conn = new NpgsqlConnection(adminBuilder.ConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

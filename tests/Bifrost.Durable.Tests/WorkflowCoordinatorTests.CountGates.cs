@@ -261,13 +261,35 @@ public sealed partial class WorkflowCoordinatorTests
         {
             if (text.Contains("apply_wait_inputs_v1(", StringComparison.Ordinal) && Interlocked.Exchange(ref won, 1) == 0)
             {
-                var result = Task.Run(() => winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller"))
-                    .WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(30)))
-                    .GetAwaiter()
-                    .GetResult();
-                if (result.Status != DurableSignalDeliveryStatus.Consumed)
+                using var done = new ManualResetEventSlim();
+                Exception? raceFault = null;
+                _ = Task.Run(async () =>
                 {
-                    throw new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);
+                    try
+                    {
+                        var result = await winner.DeliverSignalAsync(raced.Identity, bench.Signal("winner"), JsonSerializer.SerializeToElement(1), "caller");
+                        if (result.Status != DurableSignalDeliveryStatus.Consumed)
+                        {
+                            raceFault = new InvalidOperationException("The winner of the race did not consume its signal: " + result.Status);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        raceFault = ex;
+                    }
+                    finally
+                    {
+                        done.Set();
+                    }
+                });
+                if (!done.Wait(TestTiming.Deadline(TimeSpan.FromSeconds(30))))
+                {
+                    throw new TimeoutException("The competing signal delivery did not finish within the deadline.");
+                }
+
+                if (raceFault is not null)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(raceFault).Throw();
                 }
             }
         });
@@ -532,6 +554,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
     [CountGate("idle-statements", CountHost.Embedded)]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task AnIdleEmbeddedHostSendsNoStatementOfTheNewProtocol()
     {
         await using var bench = await CountBench.StartAsync(pollInterval: TimeSpan.FromMilliseconds(200));
@@ -715,7 +738,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var connection = new NpgsqlConnection(admin))
             {
                 await connection.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", connection);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
 
@@ -957,10 +980,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task WaitForHandOffAsync(long calls)
         {
-            while (this.Exchanges.Count("hand_off_cross_pool_v1(") < calls)
-            {
-                await Task.Delay(10, this.Token);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(this.Exchanges.Count("hand_off_cross_pool_v1(") >= calls),
+                TimeSpan.FromMinutes(1),
+                this.Token);
         }
 
         public async Task MoveRevisionAsync(string runScope)
@@ -993,10 +1016,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task WaitForSucceededAsync(long expected)
         {
-            while (await this.CountAsync("SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'") < expected)
-            {
-                await Task.Delay(20, this.Token);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async _ => await this.CountAsync("SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'") >= expected,
+                TimeSpan.FromMinutes(1),
+                this.Token);
         }
 
         public async Task ExecuteAsync(string sql)
@@ -1023,6 +1046,7 @@ public sealed partial class WorkflowCoordinatorTests
         /// session ends or idles, so the read waits until the update counter has reached <paramref name="minimumUpdates"/>,
         /// which the caller knows from the work that it started.
         /// </summary>
+        [Bifrost.Conventions.LockWaitTimingControl]
         public async Task<TableStats> ReadTableStatsAsync(long minimumUpdates = 0)
         {
             TableStats? previous = null;

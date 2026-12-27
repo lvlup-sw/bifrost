@@ -31,6 +31,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class BifrostServerTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
@@ -66,13 +67,13 @@ public sealed partial class BifrostServerTests
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
                 Interlocked.Increment(ref bindingBatchRequests);
-                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 var results = new List<BindingEvaluateResultV1>(batch.Items.Count);
                 foreach (var item in batch.Items)
                 {
                     if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
                     {
-                        var initState = item.CurrentState!;
+                        var initState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value.");
                         results.Add(new BindingEvaluateResultV1
                         {
                             ItemId = item.ItemId,
@@ -125,7 +126,7 @@ public sealed partial class BifrostServerTests
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
                 Interlocked.Increment(ref stepCalls);
-                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 http.Response.StatusCode = StatusCodes.Status200OK;
                 http.Response.ContentType = "application/x-ndjson";
 
@@ -156,7 +157,7 @@ public sealed partial class BifrostServerTests
                         ResultDigest = ServerStepStore.ComputePrefixedSha256(resVal),
                         SpeculativeContinuation = new SpeculativeContinuationV1
                         {
-                            ExpectedRunRevision = req.ContinuationContext!.ExpectedRunRevision,
+                            ExpectedRunRevision = (req.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                             NextState = MakeStateEnvelope(state2),
                             NextNode = "await-webhook",
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -250,7 +251,7 @@ public sealed partial class BifrostServerTests
         var swsSettled = await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await swsAttach.Content.ReadAsStreamAsync(),
             WireOptions);
-        await Assert.That(swsSettled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That((swsSettled ?? throw new InvalidOperationException("Expected non-null value.")).Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
     }
 
     [Test]
@@ -279,7 +280,7 @@ public sealed partial class BifrostServerTests
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
                 Interlocked.Increment(ref remoteBindingHttpCalls);
-                var req = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 int count = req.Items.Count;
                 int prev;
                 do
@@ -306,7 +307,7 @@ public sealed partial class BifrostServerTests
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
                 observedWorkerTraceParent = http.Request.Headers.TraceParent.ToString();
-                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
 
                 using var callbackClient = CreateHttp2Client(serverBaseUri, req.Tenant);
                 if (!string.IsNullOrWhiteSpace(observedWorkerTraceParent))
@@ -334,7 +335,7 @@ public sealed partial class BifrostServerTests
                 var permit = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
                     await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
                     WireOptions,
-                    http.RequestAborted))!;
+                    http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
 
                 var obsResp = await callbackClient.PostAsync(
                     "/bifrost/v1/effects:observe",
@@ -421,7 +422,7 @@ public sealed partial class BifrostServerTests
         await Assert.That(startJob.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
         var receipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
             await startJob.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
 
         ServerJobStatusReceipt? done = null;
         for (int i = 0; i < 100; i++)
@@ -456,7 +457,7 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
             {
-                var req = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 return Results.Json(
                     new BindingEvaluateBatchResponseV1
                     {
@@ -468,7 +469,7 @@ public sealed partial class BifrostServerTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = i.CurrentState!,
+                                NextState = i.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "park",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                             },
@@ -506,7 +507,7 @@ public sealed partial class BifrostServerTests
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
         });
         await Assert.That(compilation.IsSuccess).IsTrue();
-        var compiled = compilation.Service!;
+        var compiled = compilation.Service ?? throw new InvalidOperationException("Expected non-null value.");
         string serviceJson = compiled.PortableJson;
 
         await using var serverApp = await StartServerHostAsync(db.ConnectionString, workerApp.BaseUri, services =>
@@ -1346,13 +1347,13 @@ public sealed partial class BifrostServerTests
     public async Task StandaloneJobDrainSkipsPerJobReviewCaseProbesCompactsEmptyResultWalBelow900BytesPerJobAndPreservesReceiptReplay()
     {
         await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
-        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
+        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
 
         await using var workerApp = await StartLoopbackHttp2AppAsync(endpoints =>
         {
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
-                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 http.Response.StatusCode = StatusCodes.Status200OK;
                 http.Response.ContentType = "application/x-ndjson";
                 JsonElement resVal = string.Equals(req.JobName, "void-job", StringComparison.Ordinal)
@@ -1394,7 +1395,7 @@ public sealed partial class BifrostServerTests
             await Assert.That(replayResp.StatusCode).IsEqualTo(HttpStatusCode.Accepted);
             var replayReceipt = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                 await replayResp.Content.ReadAsStreamAsync(),
-                WireOptions))!;
+                WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(replayReceipt.Status).IsEqualTo("Succeeded");
             await Assert.That(replayReceipt.Result is JsonElement { ValueKind: JsonValueKind.Object } replayEl && !replayEl.EnumerateObject().MoveNext()).IsTrue();
             voidInvocationId = replayReceipt.InvocationId;
@@ -1424,7 +1425,7 @@ public sealed partial class BifrostServerTests
             await Assert.That(statusHttpResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             var wireStatus = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                 await statusHttpResp.Content.ReadAsStreamAsync(),
-                WireOptions))!;
+                WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(wireStatus.Status).IsEqualTo("Succeeded");
             await Assert.That(wireStatus.Result is JsonElement { ValueKind: JsonValueKind.Object } wireEl && !wireEl.EnumerateObject().MoveNext()).IsTrue();
         }
@@ -1582,7 +1583,7 @@ public sealed partial class BifrostServerTests
 
                 await using (var lsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", prepConn, seedTx))
                 {
-                    startLsn = (string)(await lsnCmd.ExecuteScalarAsync())!;
+                    startLsn = (string)((await lsnCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
                 }
 
                 Interlocked.Exchange(ref serverStatements, 0);
@@ -1606,7 +1607,7 @@ public sealed partial class BifrostServerTests
                 await endConn.OpenAsync();
                 await using var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", endConn);
                 diffCmd.Parameters.AddWithValue(startLsn);
-                walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
+                walDiff = (long)((await diffCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
             isHarness.Value = false;
@@ -1639,7 +1640,7 @@ public sealed partial class BifrostServerTests
     public async Task StandaloneBatchedPermitFenceDowngradesUnconfirmedExternalEffectsWithoutCleanBatchReviewCaseQueries()
     {
         await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
-        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
+        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
         Uri? callbackBaseUri = null;
         using var callbackClient = new HttpClient(new SocketsHttpHandler { EnableMultipleHttp2Connections = true }, disposeHandler: true)
         {
@@ -1651,14 +1652,14 @@ public sealed partial class BifrostServerTests
         {
             endpoints.MapPost("/bifrost/v1/steps:execute", async (HttpContext http) =>
             {
-                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var req = (await JsonSerializer.DeserializeAsync<StepExecuteRequestV1>(http.Request.Body, WireOptions, http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
                 if (string.Equals(req.JobName, "permit-job", StringComparison.Ordinal))
                 {
                     JsonElement inputElement = req.Input is JsonElement el
                         ? el
                         : JsonSerializer.SerializeToElement(req.Input, WireOptions);
                     string mode = inputElement.GetProperty("mode").GetString()!;
-                    Uri serverUri = Volatile.Read(ref callbackBaseUri)!;
+                    Uri serverUri = Volatile.Read(ref callbackBaseUri) ?? throw new InvalidOperationException("Expected non-null value.");
 
                     if (!string.Equals(mode, "none", StringComparison.Ordinal))
                     {
@@ -1683,7 +1684,7 @@ public sealed partial class BifrostServerTests
                         var authBody = (await JsonSerializer.DeserializeAsync<EffectAuthorizeResponseV1>(
                             await authResp.Content.ReadAsStreamAsync(http.RequestAborted),
                             WireOptions,
-                            http.RequestAborted))!;
+                            http.RequestAborted)) ?? throw new InvalidOperationException("Expected non-null value.");
 
                         if (string.Equals(mode, "confirmed", StringComparison.Ordinal))
                         {
@@ -1697,7 +1698,7 @@ public sealed partial class BifrostServerTests
                                     WorkId = req.WorkId,
                                     EffectScope = req.EffectScope,
                                     LeaseToken = req.LeaseToken,
-                                    PermitId = authBody.PermitId!,
+                                    PermitId = authBody.PermitId ?? throw new InvalidOperationException("Expected non-null value."),
                                     EffectKey = "permit:" + req.OperationKey,
                                     Outcome = EffectObservationDispositionV1.Applied,
                                     Observation = new { confirmed = true },
@@ -1766,7 +1767,7 @@ public sealed partial class BifrostServerTests
             await Assert.That(statusResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
             var status = (await JsonSerializer.DeserializeAsync<ServerJobStatusReceipt>(
                 await statusResp.Content.ReadAsStreamAsync(),
-                WireOptions))!;
+                WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
             if (i % 3 == 2)
             {
                 await Assert.That(status.Status).IsEqualTo("ReviewRequired");
@@ -1911,7 +1912,7 @@ public sealed partial class BifrostServerTests
                         ? await ReadPgStatQueryCallsMatchingAsync(baselineConn, databaseName, "%FROM bifrost_effects.review_case%")
                         : 0L;
                     await using var lsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", baselineConn);
-                    startLsn = (string)(await lsnCmd.ExecuteScalarAsync())!;
+                    startLsn = (string)((await lsnCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
                 }
 
                 Interlocked.Exchange(ref reviewCaseProbes, 0);
@@ -1932,7 +1933,7 @@ public sealed partial class BifrostServerTests
             await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", harnessConn))
             {
                 diffCmd.Parameters.AddWithValue(startLsn);
-                walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
+                walDiff = (long)((await diffCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
             long pgStatReviewDelta = hasPgStatStatements
@@ -1966,7 +1967,7 @@ public sealed partial class BifrostServerTests
     public async Task FusedWorkflowExecutionWithPeriodicRecoverySweepsRecordsZeroWorkflowRunSeqScansMaintainsHotRatioAndCachesDeployments()
     {
         await using var db = await PrivateDatabase.CreateAsync(ServerPerformanceDatabase.GetConnectionString());
-        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database!;
+        string databaseName = new NpgsqlConnectionStringBuilder(db.ConnectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
         string harnessConnString = new NpgsqlConnectionStringBuilder(db.ConnectionString)
         {
             ApplicationName = "t05-wf-harness",
@@ -2126,7 +2127,7 @@ public sealed partial class BifrostServerTests
             string startLsn;
             await using (var startLsnCmd = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", statsConn))
             {
-                startLsn = (string)(await startLsnCmd.ExecuteScalarAsync())!;
+                startLsn = (string)((await startLsnCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
             int countingActive = 0;
@@ -2225,7 +2226,7 @@ public sealed partial class BifrostServerTests
             await using (var diffCmd = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", statsConn))
             {
                 diffCmd.Parameters.AddWithValue(startLsn);
-                walDiff = (long)(await diffCmd.ExecuteScalarAsync())!;
+                walDiff = (long)((await diffCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             }
 
             long syncQueriesDelta = registry.DatabaseSyncQueryCount - syncQueriesBefore;
@@ -2274,7 +2275,7 @@ public sealed partial class BifrostServerTests
     private static async Task<bool> TryEnableServerPgStatStatementsAsync(NpgsqlConnection connection)
     {
         await using var preloadCmd = new NpgsqlCommand("SELECT current_setting('shared_preload_libraries')", connection);
-        string preload = (string)(await preloadCmd.ExecuteScalarAsync())!;
+        string preload = (string)((await preloadCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         if (!preload.Contains("pg_stat_statements", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -2308,7 +2309,7 @@ public sealed partial class BifrostServerTests
             connection);
         cmd.Parameters.AddWithValue(databaseName);
         cmd.Parameters.AddWithValue(likePattern);
-        return (long)(await cmd.ExecuteScalarAsync())!;
+        return (long)((await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<string> DescribePgStatQueriesMatchingAsync(NpgsqlConnection connection, string databaseName, string likePattern)
@@ -2367,7 +2368,7 @@ public sealed partial class BifrostServerTests
         await using var cmd = new NpgsqlCommand("SELECT count(*)::int FROM bifrost_server.workflow_slot", connection);
         while (true)
         {
-            int active = (int)(await cmd.ExecuteScalarAsync(cts.Token))!;
+            int active = (int)((await cmd.ExecuteScalarAsync(cts.Token)) ?? throw new InvalidOperationException("Expected non-null value."));
             if (active == 0)
             {
                 return;
@@ -2407,7 +2408,7 @@ public sealed partial class BifrostServerTests
                                 Continuation = new SpeculativeContinuationV1
                                 {
                                     ExpectedRunRevision = 0,
-                                    NextState = item.CurrentState!,
+                                    NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                     NextNode = "s1",
                                     LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                     NextDispatch = new StagedDispatchIntentV1
@@ -2432,12 +2433,12 @@ public sealed partial class BifrostServerTests
             });
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
     private static string BuildDr5PortableServiceJson() =>
-        ServiceCompiler.Compile(new ServiceDefinition(
+        (ServiceCompiler.Compile(new ServiceDefinition(
             ServiceKey: "dr5-server-svc",
             FormatVersion: ServiceCompiler.FormatVersion,
             Pools: [new PoolDefinition("default", PoolOrdering.FirstInFirstOut, 128, 128, 1, 128)],
@@ -2473,7 +2474,7 @@ public sealed partial class BifrostServerTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!.PortableJson;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.")).PortableJson;
 
     private static async Task WaitForDispatcherCompletedCountAsync(PostgresWorkDispatcher dispatcher, long targetCount, TimeSpan timeout)
     {
@@ -2658,7 +2659,7 @@ public sealed partial class BifrostServerTests
 
         var app = builder.Build();
         mapRoutes(app);
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         string address = app.Urls.First();
         return new RunningApp(app, new Uri(address));
     }
@@ -2690,7 +2691,7 @@ public sealed partial class BifrostServerTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -2723,7 +2724,7 @@ public sealed partial class BifrostServerTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 
@@ -2745,7 +2746,7 @@ public sealed partial class BifrostServerTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\" TEMPLATE \"{source.dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName, source.dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

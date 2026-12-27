@@ -20,7 +20,7 @@ public sealed partial class ProducerTests
         {
             await using var child = NpgsqlDataSource.Create(connection);
             await MaterializeAsync(child, "restart", 743, token);
-            await Task.Delay(Timeout.Infinite, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
@@ -47,11 +47,11 @@ public sealed partial class ProducerTests
             },
             Environment = { [variable] = pooled },
         };
-        using var process = Process.Start(start)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             await using var count = source.CreateCommand("SELECT count(*) FROM assets WHERE run='restart'");
-            await WaitForAsync(process, async () => (long)(await count.ExecuteScalarAsync(token))! == 743, token);
+            await WaitForAsync(process, async () => (long)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value.")) == 743, token);
         }
         finally
         {

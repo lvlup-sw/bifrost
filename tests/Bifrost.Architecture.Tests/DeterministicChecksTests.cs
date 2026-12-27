@@ -907,7 +907,15 @@ public class DeterministicChecksTests
             }
         }
 
-        return types.Zip(types.Skip(1)).Any(pair => pair.First == pair.Second && PrimitiveParameterType.IsMatch(pair.First));
+        for (int i = 0; i + 1 < types.Count; i++)
+        {
+            if (types[i] == types[i + 1] && PrimitiveParameterType.IsMatch(types[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

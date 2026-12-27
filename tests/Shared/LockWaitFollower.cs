@@ -15,6 +15,7 @@ namespace Bifrost.Tests.Shared;
 /// so the case can read other tables before the next owner continues.
 /// </remarks>
 /// <param name="sql">The SQL that locks the row and returns the columns to check.</param>
+[Bifrost.Conventions.LockWaitTimingControl]
 internal sealed class LockWaitFollower(string sql) : IAsyncDisposable
 {
     private readonly TaskCompletionSource<IReadOnlyList<IReadOnlyList<object?>>> rows =

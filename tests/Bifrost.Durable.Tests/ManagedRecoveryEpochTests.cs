@@ -361,7 +361,7 @@ public sealed class ManagedRecoveryEpochTests
         {
             var database = new NpgsqlConnectionStringBuilder(connection).Database;
             await ScalarAsync(connection, $"""
-                CREATE ROLE {role} LOGIN PASSWORD 'managed';
+                {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql(role, "LOGIN PASSWORD 'managed'")};
                 REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC;
                 GRANT CONNECT ON DATABASE {database} TO {role};
                 GRANT USAGE ON SCHEMA bifrost_allocation TO {role};

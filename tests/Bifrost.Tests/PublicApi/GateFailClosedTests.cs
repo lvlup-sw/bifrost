@@ -543,7 +543,7 @@ public sealed class GateFailClosedTests
             }
         }
 
-        using var proc = Process.Start(psi)!;
+        using var proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi)!;
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
 
@@ -713,7 +713,7 @@ public sealed class GateFailClosedTests
             psi.Environment["GIT_COMMITTER_NAME"] = "Bifrost Tests";
             psi.Environment["GIT_COMMITTER_EMAIL"] = "tests@bifrost.invalid";
 
-            using var proc = Process.Start(psi)!;
+            using var proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi)!;
             var stdoutTask = proc.StandardOutput.ReadToEndAsync();
             var stderrTask = proc.StandardError.ReadToEndAsync();
             await proc.WaitForExitAsync();

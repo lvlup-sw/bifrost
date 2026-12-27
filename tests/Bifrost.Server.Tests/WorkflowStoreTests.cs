@@ -14,6 +14,7 @@ namespace Bifrost.Server.Tests;
 /// The server's tables and lane functions are the versioned <c>workflow</c> store (#533 DR-1): the server applies it
 /// through the migrator, adopts an unversioned schema of the same shape, and stops on any other shape.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class WorkflowStoreTests
 {
     [Test]
@@ -191,7 +192,7 @@ public sealed class WorkflowStoreTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

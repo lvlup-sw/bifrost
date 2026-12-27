@@ -5,6 +5,7 @@ using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Quartz.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class QuartzWakeTests
 {
     [Test]
@@ -14,9 +15,9 @@ public sealed partial class QuartzWakeTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = timeout.Token;
         var database = "portable_snapshot_" + Guid.NewGuid().ToString("N");
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
-        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        await RunFixtureSqlAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database), ct);
         try
         {
             settings.Database = database;
@@ -77,8 +78,8 @@ public sealed partial class QuartzWakeTests
             var before = await capture;
             await Assert.That(before.Coverage).IsEqualTo(PortableScheduleSnapshotCoverage.RetainedCurrentRevision);
             await Assert.That(before.Timing.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
-            await Assert.That(before.Timing.Source!.Cursor!.Ordinal).IsEqualTo(3L);
-            await Assert.That(before.Deliveries!.Deliveries).IsEmpty();
+            await Assert.That(((before.Timing.Source ?? throw new InvalidOperationException("Expected non-null value.")).Cursor ?? throw new InvalidOperationException("Expected non-null value.")).Ordinal).IsEqualTo(3L);
+            await Assert.That((before.Deliveries ?? throw new InvalidOperationException("Expected non-null value.")).Deliveries).IsEmpty();
             await Assert.That(before.Revisions[0].Identity.Version).IsEqualTo(6L);
             await Assert.That(before.Revisions[1].Identity).IsEqualTo(identity);
 

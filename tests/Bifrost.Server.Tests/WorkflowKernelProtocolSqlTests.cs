@@ -18,6 +18,7 @@ namespace Bifrost.Server.Tests;
 /// stale result and no write. The deep cases (the lock-wait harness, broken copies, forced interleavings and counts)
 /// belong to the tasks that move the hosts.
 /// </remarks>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class WorkflowKernelProtocolSqlTests
 {
     /// <summary>
@@ -1372,7 +1373,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             await using (var admin = new NpgsqlConnection(baseConnection))
             {
                 await admin.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), admin);
                 await create.ExecuteNonQueryAsync();
             }
 

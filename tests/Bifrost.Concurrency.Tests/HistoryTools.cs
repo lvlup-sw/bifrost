@@ -227,7 +227,7 @@ internal static class ReplayCapture
 
     private static string Git(string arguments)
     {
-        using var process = Process.Start(new ProcessStartInfo("git", arguments) { RedirectStandardOutput = true, UseShellExecute = false })!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(new ProcessStartInfo("git", arguments) { RedirectStandardOutput = true, UseShellExecute = false }) ?? throw new InvalidOperationException("Expected non-null value.");
         var output = process.StandardOutput.ReadToEnd().Trim();
         process.WaitForExit();
         if (process.ExitCode != 0) throw new InvalidOperationException("Cannot establish source provenance.");

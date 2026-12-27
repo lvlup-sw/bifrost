@@ -21,6 +21,7 @@ namespace Bifrost.Durable.Tests;
 /// come from the driver, which logs each command that it sends, and not from the kernel. A test that needs another
 /// session to move first waits until PostgreSQL shows the lock wait, and never for a fixed time.
 /// </remarks>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class WorkflowKernelWaitInputTests
 {
     /// <summary>
@@ -1090,7 +1091,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             await using (var connection = new NpgsqlConnection(admin))
             {
                 await connection.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", connection);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name), connection);
                 await create.ExecuteNonQueryAsync();
             }
 

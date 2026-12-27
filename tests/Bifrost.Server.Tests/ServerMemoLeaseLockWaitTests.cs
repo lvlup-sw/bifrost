@@ -620,7 +620,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             string baseConnectionString = LockWaitHarness.RequireConnectionString();
             string databaseName = "memo_lease_" + Guid.NewGuid().ToString("N");
             string admin = new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString;
-            await ExecuteAsync(admin, $"CREATE DATABASE \"{databaseName}\"");
+            await ExecuteAsync(admin, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName));
             string owner = new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = databaseName }.ConnectionString;
             byte[] leaseKey = RandomNumberGenerator.GetBytes(32);
             byte[] transportKey = RandomNumberGenerator.GetBytes(32);
@@ -894,7 +894,7 @@ public sealed class ServerMemoLeaseLockWaitTests
                     }));
             var app = builder.Build();
             app.MapBifrostHandlerSdk();
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
 
@@ -923,7 +923,7 @@ public sealed class ServerMemoLeaseLockWaitTests
             app.UseAuthentication();
             app.UseAuthorization();
             app.MapBifrostServer();
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
             return new RunningApp(app, new Uri(app.Urls.First()));
         }
 

@@ -20,6 +20,14 @@ internal static class RepoTree
 {
     private static readonly string[] ExcludedDirectories = ["bin", "obj", "node_modules"];
 
+    /// <summary>Skip links during traversal because the SDK's npm dependency points back to the contracts directory.</summary>
+    private static readonly EnumerationOptions SourceSearch = new()
+    {
+        RecurseSubdirectories = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false,
+    };
+
     private static readonly Lazy<IReadOnlyList<string>> LazyTrackedFiles = new(ListTrackedFiles);
 
     /// <summary>Gets the repository root (directory containing <c>bifrost.slnx</c>).</summary>
@@ -91,7 +99,7 @@ internal static class RepoTree
             foreach (var pattern in searchPatterns)
             {
                 result.AddRange(
-                    Directory.EnumerateFiles(directory, pattern, SearchOption.AllDirectories)
+                    Directory.EnumerateFiles(directory, pattern, SourceSearch)
                         .Where(file => !IsExcluded(file)));
             }
         }
@@ -193,7 +201,7 @@ internal static class RepoTree
         startInfo.ArgumentList.Add("ls-files");
         startInfo.ArgumentList.Add("-z");
 
-        using var process = Process.Start(startInfo)
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(startInfo)
             ?? throw new InvalidOperationException($"Failed to launch 'git ls-files' in {Root}.");
         var stdout = process.StandardOutput.ReadToEnd();
         var stderr = process.StandardError.ReadToEnd();

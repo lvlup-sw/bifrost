@@ -559,7 +559,7 @@ public sealed partial class WorkflowCoordinatorTests
                         if (input == 11)
                         {
                             host1Entered.TrySetResult(ctx.EffectId);
-                            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                         }
 
                         return input + 10;
@@ -641,7 +641,7 @@ public sealed partial class WorkflowCoordinatorTests
                             }
 
                             enteredFinalAttempt.TrySetResult(true);
-                            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                         }
 
                         Interlocked.Increment(ref fallbackInvocations);
@@ -1165,25 +1165,24 @@ public sealed partial class WorkflowCoordinatorTests
             var statusByWorkId = scope.ServiceProvider.GetRequiredService<IRemoteJobStatusByWorkId>();
 
             JobStatusV1? status = null;
-            while (status?.State != JobStateV1.ReviewRequired)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (Volatile.Read(ref invocations) >= 1)
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token =>
                 {
-                    Guid lookupWorkId = useWorkflowKernel
-                        ? await TryResolveKernelWorkIdOrEmptyAsync(source, tenant, started.Receipt, ct)
-                        : capturedWorkId;
-                    if (lookupWorkId != Guid.Empty)
+                    if (Volatile.Read(ref invocations) >= 1)
                     {
-                        status = await statusByWorkId.FindStatusByWorkIdAsync(principal, jobKey, lookupWorkId, ct);
+                        Guid lookupWorkId = useWorkflowKernel
+                            ? await TryResolveKernelWorkIdOrEmptyAsync(source, tenant, started.Receipt, token)
+                            : capturedWorkId;
+                        if (lookupWorkId != Guid.Empty)
+                        {
+                            status = await statusByWorkId.FindStatusByWorkIdAsync(principal, jobKey, lookupWorkId, token);
+                        }
                     }
-                }
 
-                if (status?.State != JobStateV1.ReviewRequired)
-                {
-                    await Task.Delay(15, ct);
-                }
-            }
+                    return status?.State == JobStateV1.ReviewRequired;
+                },
+                TimeSpan.FromMinutes(1),
+                ct);
 
             var snapshot = await started.Run.GetSnapshotAsync(ct);
             string historyTailKind = string.Empty;
@@ -1198,10 +1197,11 @@ public sealed partial class WorkflowCoordinatorTests
 
             await host.StopAsync(ct);
 
+            var finalStatus = status ?? throw new InvalidOperationException("Job status did not reach ReviewRequired.");
             return new ReviewArmObservation(
                 invocations,
                 snapshot,
-                status.State,
+                finalStatus.State,
                 historyTailKind,
                 martenDocs,
                 intentRows);
@@ -1444,7 +1444,7 @@ public sealed partial class WorkflowCoordinatorTests
         CancellationToken ct)
     {
         string dbName = $"bench575_{failureRatePercent}_{cellIndex}_{Guid.NewGuid().ToString("N")[..8]}";
-        await ExecuteAsync(adminConn, $"CREATE DATABASE \"{dbName}\"");
+        await ExecuteAsync(adminConn, Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName));
         string cellConn = new NpgsqlConnectionStringBuilder(adminConn)
         {
             Database = dbName,

@@ -76,7 +76,7 @@ public sealed class DispatchBehaviorTests
             start.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"Could not run {sampleType.Assembly.GetName().Name}.");
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException($"Could not run {sampleType.Assembly.GetName().Name}.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var errors = process.StandardError.ReadToEndAsync(timeout.Token);

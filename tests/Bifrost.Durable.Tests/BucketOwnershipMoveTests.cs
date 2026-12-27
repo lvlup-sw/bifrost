@@ -13,6 +13,7 @@ using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class BucketOwnershipMoveTests
 {
     [Test]
@@ -453,7 +454,7 @@ public sealed class BucketOwnershipMoveTests
             {
                 await WorkflowKernel.CopyVerifiedBucketSnapshotAsync(tx, tx, "cell-b", snap, ct);
                 var (_, _, _, receipt) = await WorkflowKernel.DecideBucketMoveCasAsync(tx, bucketId, 1, "cell-b", snap.SnapshotDigest, ct);
-                await WorkflowKernel.EnableBucketTargetAsync(tx, tx, receipt!.Value, ct);
+                await WorkflowKernel.EnableBucketTargetAsync(tx, tx, receipt ?? throw new InvalidOperationException("Expected non-null value."), ct);
                 await tx.CommitAsync(ct);
             }
 
@@ -617,7 +618,7 @@ public sealed class BucketOwnershipMoveTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            using Process? proc = Process.Start(psi);
+            using Process? proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi);
             if (proc is null)
             {
                 return false;
@@ -643,7 +644,7 @@ public sealed class BucketOwnershipMoveTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        using Process proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start docker.");
+        using Process proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi) ?? throw new InvalidOperationException("Failed to start docker.");
         string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
         string stderr = await proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct);
@@ -663,7 +664,7 @@ public sealed class BucketOwnershipMoveTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            using Process? proc = Process.Start(psi);
+            using Process? proc = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(psi);
             if (proc is null)
             {
                 failures.Add($"docker {args}: failed to start process");
@@ -710,7 +711,7 @@ public sealed class BucketOwnershipMoveTests
     {
         await using var admin = new NpgsqlConnection(baseConn);
         await admin.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+        await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

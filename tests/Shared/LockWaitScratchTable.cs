@@ -8,6 +8,7 @@ namespace Bifrost.Tests.Shared;
 /// A small scratch table with one lease row, for the self-tests of <see cref="LockWaitHarness"/>.
 /// Each instance has its own schema, which <see cref="DisposeAsync"/> drops.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 internal sealed class LockWaitScratchTable : IAsyncDisposable
 {
     private readonly string schema;

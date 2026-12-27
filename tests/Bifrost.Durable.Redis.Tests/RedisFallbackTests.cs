@@ -10,6 +10,7 @@ using StackExchange.Redis;
 
 namespace Bifrost.Durable.Redis.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class RedisFallbackTests
 {
     // Suppress publication while the Redis listener stays connected.

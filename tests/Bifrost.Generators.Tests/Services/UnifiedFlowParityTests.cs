@@ -254,8 +254,10 @@ public sealed class UnifiedFlowParityTests
         await Assert.That(flow.Entry).IsEqualTo(invoice ? "grace-period" : "first");
         await Assert.That(flow.Nodes.Count).IsEqualTo(invoice ? 6 : 4);
         var path = invoice ? new[] { "send-reminder", "await-payment" } : ["first", "second", "third", "done"];
-        foreach (var (current, next) in path.Zip(path.Skip(1)))
+        for (int index = 0; index + 1 < path.Length; index++)
         {
+            var current = path[index];
+            var next = path[index + 1];
             await Assert.That(flow.Nodes[current].Kind).IsEqualTo(NodeKind.Dispatch);
             await Assert.That(flow.FindEdge(current, EdgeKind.Success)!.Target).IsEqualTo(next);
             foreach (var kind in new[] { EdgeKind.Failure, EdgeKind.Cancelled, EdgeKind.Superseded, EdgeKind.ReviewRequired })

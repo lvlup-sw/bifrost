@@ -40,7 +40,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(perTenantConcurrency);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("stress.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         int currentActive = 0;
         var activeByTenant = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
@@ -121,7 +121,7 @@ public sealed partial class LocalExecutionTests
                 {
                     var admission = dispatcher.TryDispatch(job, req);
                     await Assert.That(admission.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    await Assert.That(admission.Ticket!.WorkId).IsNotEqualTo(Guid.Empty);
+                    await Assert.That((admission.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId).IsNotEqualTo(Guid.Empty);
                     int value = await admission.Ticket.Completion.WaitAsync(ct);
                     await Assert.That(value).IsEqualTo(id * 3 + 7);
                 }
@@ -134,7 +134,7 @@ public sealed partial class LocalExecutionTests
 
         await Assert.That(executedCounts.All(c => c == 1)).IsTrue();
         await Assert.That(workIds.Distinct().Count()).IsEqualTo(totalOps);
-        var health = dispatcher.FindPoolHealth("work")!.Value;
+        var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(health.Pending).IsEqualTo(0);
         await Assert.That(health.Concurrency.Active).IsEqualTo(0);
         for (int t = 0; t < tenantCount; t++)
@@ -162,7 +162,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("race.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         for (int round = 0; round < rounds; round++)
@@ -210,7 +210,7 @@ public sealed partial class LocalExecutionTests
                     var adm = dispatcher.TryDispatch(job, req);
                     if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                     {
-                        completions.Add(adm.Ticket!.Completion);
+                        completions.Add((adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion);
                     }
                 }
             }, ct)).ToArray();
@@ -221,7 +221,7 @@ public sealed partial class LocalExecutionTests
             {
                 dispatcher.SetPoolConcurrencyTarget("work", 2);
                 await dispatcher.WaitForIdleAsync(ct);
-                var midHealth = dispatcher.FindPoolHealth("work")!.Value;
+                var midHealth = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(midHealth.Pending).IsEqualTo(0);
                 await Assert.That(midHealth.Concurrency.Active).IsEqualTo(0);
             }
@@ -256,7 +256,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("abort.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
         for (int round = 0; round < rounds; round++)
@@ -299,7 +299,7 @@ public sealed partial class LocalExecutionTests
                         var adm = dispatcher.TryDispatch(job, req, callerToken);
                         if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                         {
-                            admitted.Add((id, adm.Ticket!.Completion));
+                            admitted.Add((id, (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion));
                         }
                     }
 
@@ -335,7 +335,7 @@ public sealed partial class LocalExecutionTests
                     }
                 }
 
-                var health = dispatcher.FindPoolHealth("work")!.Value;
+                var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(health.Pending).IsEqualTo(0);
                 await Assert.That(health.Concurrency.Active).IsEqualTo(0);
                 await dispatcher.DisposeAsync().AsTask().WaitAsync(ct);
@@ -362,7 +362,7 @@ public sealed partial class LocalExecutionTests
         var schema = new Schema<int>("clock.int");
         var pool = service.Pool("work").OrderBy(failTimestamp ? PoolOrdering.TenantRotationRelaxedPriority : PoolOrdering.FirstInFirstOut);
         var job = TypedJob<int, int>.From(service.Job("compute", 1, schema, schema).In(pool).Handler("clock.compute"));
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(job, "clock.compute", (_, value, _) => ValueTask.FromResult(value))
             .Build();
@@ -419,7 +419,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(2);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("slab.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         TaskCompletionSource? gateHold = null;
         TaskCompletionSource? gateEntered = null;
@@ -546,7 +546,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(2);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("slab.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         TaskCompletionSource? runHold = null;
         TaskCompletionSource? runEntered = null;
@@ -571,7 +571,7 @@ public sealed partial class LocalExecutionTests
 
         dispatcher.SetPoolConcurrencyTarget("work", 0);
         var queuedTicket = dispatcher.TryDispatchValue(job, new("tenant", Guid.NewGuid(), new("op-q"), deadline, 7)).Ticket;
-        await Assert.That(() => queuedTicket.Completion.GetAwaiter().GetResult()).Throws<InvalidOperationException>();
+        await Assert.That(() => InvokePrematureGetResult(queuedTicket.Completion)).Throws<InvalidOperationException>();
         var secondQueued = dispatcher.TryDispatchValue(job, new("tenant", Guid.NewGuid(), new("op-q2"), deadline, 8)).Ticket;
         dispatcher.SetPoolConcurrencyTarget("work", 1);
         await Assert.That(await queuedTicket.Completion).IsEqualTo(73);
@@ -586,7 +586,7 @@ public sealed partial class LocalExecutionTests
         {
             var runningTicket = dispatcher.TryDispatchValue(job, new("tenant", Guid.NewGuid(), new("op-run"), deadline, 9)).Ticket;
             await enteredTcs.Task.WaitAsync(ct);
-            await Assert.That(() => runningTicket.Completion.GetAwaiter().GetResult()).Throws<InvalidOperationException>();
+            await Assert.That(() => InvokePrematureGetResult(runningTicket.Completion)).Throws<InvalidOperationException>();
             var waitingBehind = dispatcher.TryDispatchValue(job, new("tenant", Guid.NewGuid(), new("op-behind"), deadline, 11)).Ticket;
             holdTcs.TrySetResult();
             await Assert.That(await runningTicket.Completion).IsEqualTo(93);
@@ -616,7 +616,13 @@ public sealed partial class LocalExecutionTests
                 gate.Wait(ct);
                 try
                 {
-                    int val = sharedTicket.Completion.GetAwaiter().GetResult();
+                    var completion = sharedTicket.Completion;
+                    if (!completion.IsCompleted)
+                    {
+                        throw new InvalidOperationException("Expected completed ticket.");
+                    }
+
+                    int val = completion.GetAwaiter().GetResult();
                     Interlocked.Exchange(ref observedValue, val);
                     Interlocked.Increment(ref winners);
                 }
@@ -640,6 +646,25 @@ public sealed partial class LocalExecutionTests
         }
     }
 
+    private static int InvokePrematureGetResult(ValueTask<int> completion)
+    {
+        var property = typeof(ValueTask<int>).GetProperty(nameof(ValueTask<int>.Result))
+            ?? throw new MissingMemberException(typeof(ValueTask<int>).FullName, nameof(ValueTask<int>.Result));
+        var getter = property.GetMethod
+            ?? throw new MissingMemberException(typeof(ValueTask<int>).FullName, "get_" + nameof(ValueTask<int>.Result));
+        try
+        {
+            return getter.Invoke(completion, null) is int value
+                ? value
+                : throw new MissingMemberException(typeof(ValueTask<int>).FullName, nameof(ValueTask<int>.Result));
+        }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
     [Test]
     [NotInParallel]
     [Arguments(PoolOrdering.FirstInFirstOut)]
@@ -657,7 +682,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(1);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("rb.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(job, "rb.compute", static (_, id, _) => ValueTask.FromResult(id + 5))
@@ -687,7 +712,7 @@ public sealed partial class LocalExecutionTests
                         var adm = dispatcher.TryDispatch(job, req);
                         if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                         {
-                            acceptedTasks.Add((id, adm.Ticket!.Completion));
+                            acceptedTasks.Add((id, (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion));
                         }
                     }
                     else
@@ -735,7 +760,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(perTenantConcurrency);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("fifo.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var executionOrder = new List<int>(count);
         var orderGate = new Lock();
@@ -770,7 +795,7 @@ public sealed partial class LocalExecutionTests
             };
             var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"op-{i}"), deadline, i, kind));
             await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-            completions[i] = adm.Ticket!.Completion;
+            completions[i] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
         }
 
         dispatcher.SetPoolConcurrencyTarget("work", 1);
@@ -799,7 +824,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("relay.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(job, "relay.compute", static (_, id, token) =>
@@ -833,7 +858,7 @@ public sealed partial class LocalExecutionTests
                     var adm = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"op-{round}-{id}"), deadline, id), sharedToken);
                     if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                     {
-                        accepted.Add(adm.Ticket!.Completion);
+                        accepted.Add((adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion);
                     }
                 }
             }, ct)).ToArray();
@@ -852,7 +877,7 @@ public sealed partial class LocalExecutionTests
                 await Assert.That(completion.IsCanceled).IsTrue();
             }
 
-            await Assert.That(dispatcher.FindPoolHealth("work")!.Value.Pending).IsEqualTo(0);
+            await Assert.That((dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.")).Pending).IsEqualTo(0);
             dispatcher.SetPoolConcurrencyTarget("work", 4);
             await dispatcher.WaitForIdleAsync(ct);
         }
@@ -873,7 +898,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("iso.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(job, "iso.compute", static (_, id, _) => ValueTask.FromResult(id)).Build();
@@ -965,7 +990,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(1);
         var jobDecl = serviceBuilder.Job("compute", 1, strSchema, strSchema).In(pool).Handler("tel.compute");
         var job = TypedJob<string, string>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1023,7 +1048,7 @@ public sealed partial class LocalExecutionTests
         await Assert.That(Last("bifrost.orchestrator.queue.ready")).IsEqualTo(1d);
 
         release.TrySetResult();
-        await Assert.That(await running.Ticket!.Completion.WaitAsync(ct)).IsEqualTo("hold");
+        await Assert.That(await (running.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct)).IsEqualTo("hold");
         await Assert.That(await ready.Ticket!.Completion.WaitAsync(ct)).IsEqualTo("ready");
         await Assert.That(blocked.Ticket!.Completion.IsCanceled).IsTrue();
         await dispatcher.WaitForIdleAsync(ct);
@@ -1066,7 +1091,7 @@ public sealed partial class LocalExecutionTests
             .PendingCapacity(4, 1, 4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("wr.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var j0Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseJ0 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1139,7 +1164,7 @@ public sealed partial class LocalExecutionTests
         await Assert.That(a4.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
 
         releaseJ0.TrySetResult();
-        await a0.Ticket!.Completion.WaitAsync(ct);
+        await (a0.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct);
         await threeQueuedDone.Task.WaitAsync(ct);
         await j4Started.Task.WaitAsync(ct);
 
@@ -1156,8 +1181,8 @@ public sealed partial class LocalExecutionTests
         await Assert.That(a8.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
 
         releaseJ4.TrySetResult();
-        await Task.WhenAll(a1.Ticket!.Completion, a2.Ticket!.Completion, a3.Ticket!.Completion, a4.Ticket!.Completion).WaitAsync(ct);
-        await Assert.That(await a5.Ticket!.Completion.WaitAsync(ct)).IsEqualTo(5);
+        await Task.WhenAll((a1.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion, (a2.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion, (a3.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion, (a4.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion).WaitAsync(ct);
+        await Assert.That(await (a5.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct)).IsEqualTo(5);
         await Assert.That(await a6.Ticket.Completion).IsEqualTo(6);
         await Assert.That(await a7.Ticket!.Completion.WaitAsync(ct)).IsEqualTo(7);
         await Assert.That(await a8.Ticket.Completion).IsEqualTo(8);
@@ -1180,7 +1205,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("hot.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         int heldStarted = 0;
         var allHeldRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1260,7 +1285,7 @@ public sealed partial class LocalExecutionTests
                         var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"t-{t}-{i}"), deadline, payload));
                         if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                         {
-                            int res = await adm.Ticket!.Completion.WaitAsync(ct);
+                            int res = await (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct);
                             if (res != payload + 1)
                             {
                                 throw new InvalidOperationException("Unexpected task result.");
@@ -1289,7 +1314,7 @@ public sealed partial class LocalExecutionTests
         {
             var adm = dispatcher.TryDispatch(job, new("hot-tenant", Guid.NewGuid(), new($"hold-{h}"), deadline, -(h + 1)));
             await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-            heldTasks[h] = adm.Ticket!.Completion;
+            heldTasks[h] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
         }
 
         await allHeldRunning.Task.WaitAsync(ct);
@@ -1340,7 +1365,7 @@ public sealed partial class LocalExecutionTests
 
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("fifo.rt.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         var observedOrder = new int[totalItems];
         int observedCount = 0;
@@ -1411,7 +1436,7 @@ public sealed partial class LocalExecutionTests
                         throw new InvalidOperationException($"Expected Accepted for {next}, got {adm.Outcome}.");
                     }
 
-                    taskTickets[next] = adm.Ticket!.Completion;
+                    taskTickets[next] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
                 }
 
                 Volatile.Write(ref currentTurn, next + 1);
@@ -1426,7 +1451,7 @@ public sealed partial class LocalExecutionTests
         {
             int res = (i & 1) == 0
                 ? await valueTickets[i].Completion
-                : await taskTickets[i]!.WaitAsync(ct);
+                : await (taskTickets[i] ?? throw new InvalidOperationException("Expected non-null value.")).WaitAsync(ct);
             await Assert.That(res).IsEqualTo(i);
         }
 
@@ -1462,7 +1487,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(perTenantConcurrency);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("cdso.compute");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
         for (int round = 0; round < rounds; round++)
@@ -1496,7 +1521,7 @@ public sealed partial class LocalExecutionTests
                 {
                     var adm = dispatcher.TryDispatch(job, new($"t-{i & 3}", Guid.NewGuid(), new($"idle-{round}-{i}"), deadline, i), idleSources[i].Token);
                     await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    idleTickets[i] = adm.Ticket!.Completion;
+                    idleTickets[i] = (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
                 }
 
                 var preArmedIdle = dispatcher.WaitForIdleAsync(ct);
@@ -1620,7 +1645,7 @@ public sealed partial class LocalExecutionTests
             .Handler("slab.dep.compute")
             .RequiresDependency("ext-dep");
         var depJob = TypedJob<int, int>.From(depJobDecl);
-        var depCompiled = ServiceCompiler.Compile(depServiceBuilder.Build()).Service!;
+        var depCompiled = ServiceCompiler.Compile(depServiceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         int activeDep = 0;
         var depWorker = new WorkerBindings(depCompiled.Worker, depCompiled.Digest).Bind(depJob, "slab.dep.compute", async (_, id, _) =>
@@ -1708,7 +1733,7 @@ public sealed partial class LocalExecutionTests
             await Task.WhenAll(depTasks).WaitAsync(ct);
             await depDispatcher.WaitForIdleAsync(ct);
             await Assert.That(Volatile.Read(ref activeDep)).IsEqualTo(0);
-            var depHealth = depDispatcher.FindPoolHealth("work")!.Value;
+            var depHealth = depDispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(depHealth.Pending).IsEqualTo(0);
             await Assert.That(depHealth.Concurrency.Active).IsEqualTo(0);
         }
@@ -1804,7 +1829,7 @@ public sealed partial class LocalExecutionTests
 
             await Task.WhenAll(pairTasks).WaitAsync(ct);
             await fastDispatcher.WaitForIdleAsync(ct);
-            var fastHealth = fastDispatcher.FindPoolHealth("work")!.Value;
+            var fastHealth = fastDispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(fastHealth.Pending).IsEqualTo(0);
             await Assert.That(fastHealth.Concurrency.Active).IsEqualTo(0);
         }
@@ -1827,7 +1852,7 @@ public sealed partial class LocalExecutionTests
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("slab.cancellable");
         var job = TypedJob<int, int>.From(jobDecl);
-        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         TaskCompletionSource? midRunEntered = null;
         TaskCompletionSource? midRunHold = null;
@@ -2004,7 +2029,7 @@ public sealed partial class LocalExecutionTests
 
         await Task.WhenAll(stressTasks).WaitAsync(ct);
         await dispatcher.WaitForIdleAsync(ct);
-        var health = dispatcher.FindPoolHealth("work")!.Value;
+        var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(health.Pending).IsEqualTo(0);
         await Assert.That(health.Concurrency.Active).IsEqualTo(0);
     }

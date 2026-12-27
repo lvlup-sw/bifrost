@@ -852,7 +852,7 @@ public sealed class DurableAgentFrameworkTests
             if (latest == HangPrompt)
             {
                 this.hangStarted.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
             }
 
             string count = users.Length.ToString(CultureInfo.InvariantCulture);

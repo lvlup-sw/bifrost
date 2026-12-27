@@ -131,7 +131,7 @@ public sealed class VirtualPrioritySchemaUpgradeTests
         apply.ArgumentList.Add("allocator");
         apply.ArgumentList.Add(target);
         apply.Environment["BIFROST_SCHEMA_CONNECTION"] = connectionString;
-        using var tool = Process.Start(apply) ?? throw new InvalidOperationException("The installed schema tool must start.");
+        using var tool = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(apply) ?? throw new InvalidOperationException("The installed schema tool must start.");
         await tool.WaitForExitAsync(ct);
         return tool.ExitCode;
     }

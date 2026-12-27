@@ -25,11 +25,11 @@ public sealed partial class WorkflowCoordinatorTests
     {
         if (Environment.GetEnvironmentVariable(ChildOperationHost) is { } settings)
         {
-            await RunWorkerProcessAsync(JsonSerializer.Deserialize<OperationHostSettings>(settings)!);
+            await RunWorkerProcessAsync(JsonSerializer.Deserialize<OperationHostSettings>(settings) ?? throw new InvalidOperationException("Expected non-null value."));
             return;
         }
 
-        var database = await ManagedRecoveryFixture.CreateDatabaseAsync(Environment.GetEnvironmentVariable(ConnectionVariable)!, effects: true);
+        var database = await ManagedRecoveryFixture.CreateDatabaseAsync(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."), effects: true);
         try
         {
             foreach (string cut in new[] { "acquire", "provider", "complete" })
@@ -69,10 +69,10 @@ public sealed partial class WorkflowCoordinatorTests
                 }, Schema, token)));
         await using var worker = sdk.Build();
         worker.MapBifrostHandlerSdk();
-        await worker.StartAsync(timeout.Token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(worker, timeout.Token);
         using var ready = await http.PostAsync("ready/" + new Uri(worker.Urls.Single()).Port, null, timeout.Token);
         ready.EnsureSuccessStatusCode();
-        await Task.Delay(Timeout.Infinite, timeout.Token);
+        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(timeout.Token);
     }
 
     private static async Task KillRemoteOperationWorkerAsync(string cut, string connection)
@@ -148,7 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
             return Results.Ok();
         });
         server.MapBifrostServer();
-        await server.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(server, token);
         var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         start.ArgumentList.Add(typeof(WorkflowCoordinatorTests).Assembly.Location);
         start.ArgumentList.Add("--treenode-filter");
@@ -170,14 +170,14 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(sends.ToArray()).IsEquivalentTo([operation.EffectId.ToString("N")]);
             await Assert.That(operation.Ordinal).IsEqualTo(cut == "acquire" ? 2 : 1);
             await Assert.That(operation.Holding).IsEqualTo(cut == "provider");
-            var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind;
+            var outcome = ((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind;
             await Assert.That(outcome).IsEqualTo(cut == "provider" ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
             if (cut == "provider")
             {
                 await fixture.Services.ReconcileBifrostOperationAsync(claim.Address, operation.LaunchId, "first", operation.Grant,
                     "provider-log", Json(3), token);
                 var status = await fixture.Services.GetBifrostOperationAsync(claim.Address, operation.LaunchId, "first", token);
-                await Assert.That(status!.Holding).IsFalse();
+                await Assert.That((status ?? throw new InvalidOperationException("Expected non-null value.")).Holding).IsFalse();
             }
         }
         finally
@@ -192,7 +192,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<(Process Child, Uri Endpoint)> StartWorkerAsync()
         {
-            var child = Process.Start(start)!;
+            var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
             children.Add(child);
             var output = child.StandardOutput.ReadToEndAsync();
             var errors = child.StandardError.ReadToEndAsync();

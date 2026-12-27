@@ -302,7 +302,7 @@ public sealed class CapacityEscrowTests
 
             var (replayStatus, replayCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer1, "cell-a", "cell-b", localReserveFloor: 0, ct);
             await Assert.That(replayStatus).IsEqualTo(EscrowDebitStatus.IdempotentReplay);
-            await Assert.That(replayCert!.UnitId).IsEqualTo(firstCert!.UnitId);
+            await Assert.That((replayCert ?? throw new InvalidOperationException("Expected non-null value.")).UnitId).IsEqualTo(firstCert!.UnitId);
 
             Guid transfer2 = Guid.CreateVersion7();
             var (floorProtectedStatus, floorProtectedCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer2, "cell-a", "cell-b", localReserveFloor: 0, ct);
@@ -514,7 +514,7 @@ public sealed class CapacityEscrowTests
     {
         await using var admin = new NpgsqlConnection(baseConn);
         await admin.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+        await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

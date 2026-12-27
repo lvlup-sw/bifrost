@@ -28,7 +28,7 @@ public sealed class ServerStartupTests
         });
         await using var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, token);
         var runtime = app.Services.GetRequiredService<ServerWorkflowRuntime>();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.InitializeAsync(token));
         await Assert.That(error!.Message).Contains("identity mismatch");
@@ -37,7 +37,7 @@ public sealed class ServerStartupTests
         await Assert.That(check.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
         await using var source = NpgsqlDataSource.Create(db.ConnectionString);
         await using var query = source.CreateCommand("SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'bifrost_%'");
-        await Assert.That((long)(await query.ExecuteScalarAsync(token))!).IsEqualTo(0L);
+        await Assert.That((long)((await query.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0L);
         await app.StopAsync(token);
     }
 
@@ -51,9 +51,9 @@ public sealed class ServerStartupTests
         await using var admin = new NpgsqlConnection(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"));
         await admin.OpenAsync(token);
         await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_control_system()", admin);
-        var expected = (string)(await identity.ExecuteScalarAsync(token))!;
+        var expected = (string)((await identity.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
         var settings = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true, MaxPoolSize = 12 };
-        var name = new NpgsqlCommandBuilder().QuoteIdentifier(settings.Database!);
+        var name = new NpgsqlCommandBuilder().QuoteIdentifier(settings.Database ?? throw new InvalidOperationException("Expected non-null value."));
         await using var offline = new NpgsqlCommand($"ALTER DATABASE {name} ALLOW_CONNECTIONS false", admin);
         await using var online = new NpgsqlCommand($"ALTER DATABASE {name} ALLOW_CONNECTIONS true", admin);
         await offline.ExecuteNonQueryAsync(token);
@@ -69,7 +69,7 @@ public sealed class ServerStartupTests
         await using var app = builder.Build();
         app.MapBifrostServer();
         using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await app.StartAsync(startup.Token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, startup.Token);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         http.DefaultRequestHeaders.Add("X-Bifrost-Tenant", "startup");
         using var live = await http.GetAsync(new Uri("/bifrost/v1/health/live", UriKind.Relative), startup.Token);
@@ -77,7 +77,10 @@ public sealed class ServerStartupTests
         await Assert.That(await ReadyAsync(startup.Token)).IsEqualTo(HttpStatusCode.ServiceUnavailable);
         await Assert.That(await WriteAsync(startup.Token)).IsEqualTo(HttpStatusCode.ServiceUnavailable);
         await online.ExecuteNonQueryAsync(token);
-        while (await ReadyAsync(token) == HttpStatusCode.ServiceUnavailable) await Task.Delay(50, token);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async ct => await ReadyAsync(ct) != HttpStatusCode.ServiceUnavailable,
+            TimeSpan.FromMinutes(1),
+            token);
         await Assert.That(await ReadyAsync(token)).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(await WriteAsync(token)).IsEqualTo(HttpStatusCode.Accepted);
         await app.StopAsync(token);

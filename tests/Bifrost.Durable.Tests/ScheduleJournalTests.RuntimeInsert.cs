@@ -13,6 +13,7 @@ using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ScheduleJournalTests
 {
     private const string ScheduleChild = "BIFROST_RUNTIME_INSERT_CHILD";
@@ -25,10 +26,10 @@ public sealed partial class ScheduleJournalTests
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(ScheduleChild) is { } child)
         {
-            var args = JsonSerializer.Deserialize<InsertSettings>(child)!;
+            var args = JsonSerializer.Deserialize<InsertSettings>(child) ?? throw new InvalidOperationException("Expected non-null value.");
             await using var workerSource = NpgsqlDataSource.Create(args.Connection);
             await ScheduleOrderAsync(workerSource, args, false, token);
-            await Task.Delay(System.Threading.Timeout.Infinite, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
@@ -54,7 +55,7 @@ public sealed partial class ScheduleJournalTests
         start.ArgumentList.Add("--treenode-filter");
         start.ArgumentList.Add("/*/*/ScheduleJournalTests/" + nameof(ScheduledInsertFollowsCommit));
         start.Environment[ScheduleChild] = JsonSerializer.Serialize(settings);
-        using var writer = Process.Start(start)!;
+        using var writer = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             while (await journal.ReadScheduleAsync(scope, token) is null)
@@ -83,7 +84,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await restarted.ReadDueAsync(settings.Service, due.AddSeconds(-1), 1, token)).IsEmpty();
         var wake = (await restarted.ReadDueAsync(settings.Service, due, 1, token)).Single();
         await Assert.That(await restarted.ReconcileAsync(wake, due, token)).IsEqualTo(1);
-        var claim = (await restarted.ClaimCompatibleAsync(settings.Service, [fixture.Route.GraphDigest], due, Lease, token))!;
+        var claim = (await restarted.ClaimCompatibleAsync(settings.Service, [fixture.Route.GraphDigest], due, Lease, token)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(claim.Occurrence.RuntimeInput).IsEqualTo(JsonSerializer.Serialize(orderId.ToString(CultureInfo.InvariantCulture)));
         var result = await fixture.Bindings.DeliverAsync(restarted, claim, due, Lease, token);
         await Assert.That(result?.Status).IsEqualTo(AdmissionStatus.Accepted);

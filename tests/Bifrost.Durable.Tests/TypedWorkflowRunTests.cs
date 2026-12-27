@@ -64,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var fresh = replacement.OpenEffectScope();
             var reconnected = RunClient(fresh.ServiceProvider, tenant);
             var run = await reconnected.GetRunAsync(handle, id);
-            await Assert.That((await run!.GetSnapshotAsync()).State).IsEqualTo(42);
+            await Assert.That((await (run ?? throw new InvalidOperationException("Expected non-null value.")).GetSnapshotAsync()).State).IsEqualTo(42);
             var replay = (WorkflowStartResult<int>.Accepted)await reconnected.StartAsync(handle, 42, "delivery");
             await Assert.That(replay.Replayed).IsTrue();
             await Assert.That(replay.Run.Id).IsEqualTo(id);
@@ -127,7 +127,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");
-        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var service = CompileThreeStepWorkflow();
         var handle = RunHandle(service);
         var routes = new DurableDispatchRoutes([service.Dispatcher],
@@ -172,7 +172,7 @@ public sealed partial class WorkflowCoordinatorTests
                             cancelRunStep2Reached.TrySetResult();
                             try
                             {
-                                await Task.Delay(Timeout.InfiniteTimeSpan, stepCt);
+                                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(stepCt);
                             }
                             catch (OperationCanceledException) when (stepCt.IsCancellationRequested)
                             {
@@ -234,7 +234,7 @@ public sealed partial class WorkflowCoordinatorTests
                         "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = 'different-scope-for-run-1'",
                         checkConn);
                     orphanCmd.Parameters.AddWithValue(tenant);
-                    await Assert.That((long)(await orphanCmd.ExecuteScalarAsync(ct))!).IsEqualTo(0L);
+                    await Assert.That((long)((await orphanCmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0L);
                 }
 
                 WorkflowCursor step2Cursor;
@@ -331,7 +331,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");
-        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var service = CompileThreeStepWorkflow();
         var handle = RunHandle(service);
         var deployment = Deployment(service);
@@ -460,7 +460,7 @@ public sealed partial class WorkflowCoordinatorTests
         var ct = timeout.Token;
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");
-        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var service = CompileThreeStepWorkflow();
         var handle = RunHandle(service);
         var deployment = Deployment(service);

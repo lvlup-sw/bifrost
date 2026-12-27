@@ -670,7 +670,7 @@ public sealed partial class BifrostServerTests
         }
 
         start.Environment["BIFROST_SCHEMA_CONNECTION"] = connectionString;
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("The schema tool did not start.");
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("The schema tool did not start.");
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
@@ -830,7 +830,7 @@ public sealed partial class BifrostServerTests
         beforeStart?.Invoke(runtime);
         try
         {
-            await app.StartAsync();
+            await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         }
         catch
         {

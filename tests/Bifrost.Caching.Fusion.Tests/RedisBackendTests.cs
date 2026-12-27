@@ -28,6 +28,7 @@ namespace Bifrost.Caching.Fusion.Tests;
 /// </remarks>
 [Property("Category", "Integration")]
 [NotInParallel(nameof(RedisBackendTests))]
+[Bifrost.Conventions.LockWaitTimingControl]
 public abstract class RedisBackendTests
 {
     private static readonly TimeSpan Eventually = TimeSpan.FromSeconds(15);

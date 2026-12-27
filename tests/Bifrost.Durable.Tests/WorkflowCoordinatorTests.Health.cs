@@ -26,10 +26,10 @@ public sealed partial class WorkflowCoordinatorTests
         await using var scope = notifier.AcquireScope();
         await notifier.WaitForWakeAsync("health", notifier.ReadEpoch("health"), TimeSpan.FromMilliseconds(1));
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(15)));
-        while (!notifier.IsListening)
-        {
-            await Task.Delay(20, timeout.Token);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            _ => Task.FromResult(notifier.IsListening),
+            TestTiming.Deadline(TimeSpan.FromSeconds(15)),
+            timeout.Token);
 
         var listening = await check.CheckHealthAsync(new HealthCheckContext());
         await Assert.That(listening.Status).IsEqualTo(HealthStatus.Healthy);
@@ -41,9 +41,9 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task DurableHealthIsUnhealthyForPendingMigrationsAndUnreachableStorage()
     {
         await using var fixture = await Fixture.StartAsync();
-        var server = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
+        var server = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value.");
         var name = "health_" + Guid.NewGuid().ToString("N");
-        await using (var create = fixture.Database.CreateCommand($"CREATE DATABASE {name}"))
+        await using (var create = fixture.Database.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(name)))
         {
             await create.ExecuteNonQueryAsync();
         }

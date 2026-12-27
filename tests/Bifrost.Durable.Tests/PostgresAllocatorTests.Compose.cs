@@ -4,6 +4,7 @@ using Npgsql;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class PostgresAllocatorTests
 {
     [Test]
@@ -69,8 +70,8 @@ public sealed partial class PostgresAllocatorTests
         {
             await ComposeAsync(ct, "up", "-d");
             await PodmanAsync(ct, "exec", name + "-store", "sh", "-ec", "until pg_isready -h 127.0.0.1 -U postgres; do sleep .2; done");
-            await SqlAsync("""
-                CREATE ROLE writer LOGIN;
+            await SqlAsync($"""
+                {Bifrost.Tests.Shared.AsyncResourceStack.CreateRoleSql("writer", "LOGIN")};
                 GRANT CREATE ON DATABASE postgres TO writer;
                 CREATE TABLE release_replica(name text PRIMARY KEY);
                 GRANT SELECT ON release_replica TO writer;
@@ -101,13 +102,13 @@ public sealed partial class PostgresAllocatorTests
 
     private static async Task RunReplicaAsync(string label, CancellationToken ct)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var store = new ProducerStore("red", source, typeof(ReplicaContext));
         using var admission = new ProducerAdmission(source, 1, 0);
         await store.InstallAsync(ct);
         await using var reserve = await source.OpenConnectionAsync(ct);
         await using var read = new NpgsqlCommand("SELECT current_setting('max_connections')::int", reserve);
-        int max = (int)(await read.ExecuteScalarAsync(ct))!;
+        int max = (int)((await read.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
         admission.ValidateDeployment(3, 4, max);
         Assert.Throws<InvalidOperationException>(() => admission.ValidateDeployment(4, 4, max));
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

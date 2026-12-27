@@ -257,7 +257,7 @@ public sealed partial class WorkflowCoordinatorTests
                     .Request("ss.req", ProjectSleepSignalRequest)
                     .Deadline("ss.dl", SelectSleepSignalDeadline)
                     .OnSuccess("ss.add", ApplySleepSignalDelta));
-        return ServiceCompiler.Compile(service.Build()).Service!;
+        return ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
     }
 
     private static CompiledService CompileDurableSleepAndSignalWorkflow(bool includeSignal, string? timedOutTarget = null)
@@ -313,7 +313,7 @@ public sealed partial class WorkflowCoordinatorTests
                     .OnSuccess("ss.add", ApplySleepSignalDelta));
         }
 
-        return ServiceCompiler.Compile(service.Build()).Service!;
+        return ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
     }
 
     private static int ProjectSleepSignalRequest(int state) => state;
@@ -365,9 +365,9 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<LeasedVisit> LeaseNewVisitAsync(Fixture fixture, int input, TimeSpan? duration = null)
     {
-        var intent = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(input), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
-        var lease = (await fixture.ClaimAsync(intent.Address.Tenant, receipt.WorkId, duration))!;
+        var intent = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(input), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+        var lease = (await fixture.ClaimAsync(intent.Address.Tenant, receipt.WorkId, duration)) ?? throw new InvalidOperationException("Expected non-null value.");
         return new(intent.Address, receipt.WorkId, lease.LeaseId);
     }
 
@@ -377,8 +377,8 @@ public sealed partial class WorkflowCoordinatorTests
         bool succeeded,
         int resultValue)
     {
-        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
-        var lease = (await fixture.ClaimAsync(intent.Run.Tenant, receipt.WorkId))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+        var lease = (await fixture.ClaimAsync(intent.Run.Tenant, receipt.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         var outcome = succeeded
             ? new AllocationOutcome(AllocationOutcomeKind.Succeeded)
             : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "simulated failure");
@@ -457,7 +457,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<(int Exit, string Text)> ToolAsync(bool authorized, params string[] arguments)
     {
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_TOOL")!)
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_TOOL") ?? throw new InvalidOperationException("Expected non-null value."))
         {
             RedirectStandardOutput = true, UseShellExecute = false, StandardOutputEncoding = Encoding.UTF8,
         };
@@ -467,7 +467,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         start.Environment["BIFROST_OPERATOR_TOKEN"] = authorized ? "diagnostic-test" : "reader";
-        using var process = Process.Start(start)!;
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         try
         {

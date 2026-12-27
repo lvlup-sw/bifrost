@@ -24,6 +24,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class ServerOperatorVerbsAndAwakeablesTests
 {
     private static readonly JsonSerializerOptions WireOptions = new(ContractsJson.Options)
@@ -63,7 +64,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "work",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                 NextDispatch = new StagedDispatchIntentV1
@@ -115,14 +116,14 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "work",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                 NextDispatch = new StagedDispatchIntentV1
                                 {
                                     JobName = "long-work",
                                     JobVersion = 1,
-                                    Request = item.CurrentState!.Payload,
+                                    Request = (item.CurrentState ?? throw new InvalidOperationException("Expected non-null value.")).Payload,
                                     RequestSchemaId = "migrate.req.v2",
                                     OperationKey = "op-migrate-work-1",
                                     DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
@@ -155,7 +156,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                 })
                 .AddRawJobHandler("long-work", 1, (ctx, input, _) =>
                 {
-                    v2ObservedSchemaVersion = ctx.ContinuationContext!.CurrentState.SchemaVersion;
+                    v2ObservedSchemaVersion = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).CurrentState.SchemaVersion;
                     v2ObservedCurrency = input.GetProperty("currency").GetString();
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
@@ -247,7 +248,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         await Assert.That(bufferedSigResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var stillPaused = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await bufferedSigResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(stillPaused.Status).IsEqualTo(ServerWorkflowRunStatus.Paused);
 
         var resumed = await bifrostClient.ResumeWorkflowAsync(
@@ -268,7 +269,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         var settledResp = await http.GetAsync("/bifrost/v1/workflows/migrate-flow/1:attach?scope=run-op-1");
         var settled = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await settledResp.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
         await Assert.That(v2ObservedSchemaVersion).IsEqualTo(2);
         await Assert.That(v2ObservedCurrency).IsEqualTo("EUR");
@@ -306,7 +307,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                             Continuation = new SpeculativeContinuationV1
                             {
                                 ExpectedRunRevision = 0,
-                                NextState = item.CurrentState!,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                                 NextNode = "step-1",
                                 LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                                 NextDispatch = new StagedDispatchIntentV1
@@ -392,7 +393,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                     var s1State = MakeEnvelope("four.state", 1, JsonSerializer.SerializeToElement(new { step1 = true, managerApproved = false }, WireOptions));
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
-                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                         NextState = s1State,
                         NextNode = "approval-2",
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -425,7 +426,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
                         JsonSerializer.SerializeToElement(new { step1 = true, managerApproved = true, draft = llmSummary }, WireOptions));
                     ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
                     {
-                        ExpectedRunRevision = ctx.ContinuationContext!.ExpectedRunRevision,
+                        ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
                         NextState = s3State,
                         NextNode = "await-awakeable",
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
@@ -493,7 +494,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         var failedAttach = await http.GetAsync("/bifrost/v1/workflows/four-step-flow/1:attach?scope=run-restart-1");
         var failedSnap = (await JsonSerializer.DeserializeAsync<ServerWorkflowSnapshot>(
             await failedAttach.Content.ReadAsStreamAsync(),
-            WireOptions))!;
+            WireOptions)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(failedSnap.Status).IsEqualTo(ServerWorkflowRunStatus.Failed);
         await Assert.That(step3LlmMemoSubstepRuns).IsEqualTo(1);
 
@@ -613,7 +614,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
             Imports: [])
         {
             NormalizationVersion = ServiceCompiler.CurrentNormalizationVersion,
-        }).Service!;
+        }).Service ?? throw new InvalidOperationException("Expected non-null value.");
         return compiled.PortableJson;
     }
 
@@ -660,7 +661,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         builder.Services.AddBifrostHandlerSdk(opts => opts.DeploymentName = deploymentName, configure);
         var app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -680,7 +681,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
         });
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -733,7 +734,7 @@ public sealed class ServerOperatorVerbsAndAwakeablesTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

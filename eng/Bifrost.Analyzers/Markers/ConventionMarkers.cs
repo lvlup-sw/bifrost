@@ -121,7 +121,7 @@ internal sealed class ReplayBoundaryAttribute : System.Attribute
 /// <summary>
 /// Marks a test helper method or class that intentionally controls lock-wait timing probes (DR-31, BFI013).
 /// </summary>
-[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Method, Inherited = false)]
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Method, AllowMultiple = true, Inherited = false)]
 internal sealed class LockWaitTimingControlAttribute : System.Attribute
 {
 }

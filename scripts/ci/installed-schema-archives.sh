@@ -11,11 +11,14 @@ for role in Quartz Durable; do
     name="Bifrost.$role.Tests"
     mkdir "$scratch/$name"
     cp "$root/tests/installed-schema/Archive.csproj.in" "$scratch/$name/$name.csproj"
+    cp "$root/tests/Shared/AsyncResourceStack.cs" "$scratch/$name/"
 done
 quartz="$scratch/Bifrost.Quartz.Tests"
 durable="$scratch/Bifrost.Durable.Tests"
+cp "$root/eng/Bifrost.Analyzers/Markers/TestConventionMarkers.cs" "$quartz/"
 cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$quartz/"
 cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$quartz/"
+cp "$root/tests/Shared/AsyncResourceStack.WebApp.cs" "$durable/"
 cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Archive{,Support,Native}.cs "$durable/"
 cp "$root/tests/Bifrost.Durable.Tests/Fixtures/ArchivedPortableJournal.sql" "$quartz/Fixtures/BifrostInboxRetention.sql" "$durable/"
 # Use fixed source names in the config and pass source locations as environment substitutions.

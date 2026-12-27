@@ -27,7 +27,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
         {
             await admin.OpenAsync(ct);
-            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 
@@ -297,7 +297,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
         await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
         {
             await admin.OpenAsync(ct);
-            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+            await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
             await create.ExecuteNonQueryAsync(ct);
         }
 
@@ -499,7 +499,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
             await using (var admin = new NpgsqlConnection(adminBuilder.ConnectionString))
             {
                 await admin.OpenAsync(ct);
-                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", admin);
+                await using var create = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), admin);
                 await create.ExecuteNonQueryAsync(ct);
                 created = true;
             }
@@ -621,7 +621,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                     conn,
                     tx);
                 claimAtPoolCap.Parameters.AddWithValue(pool);
-                long poolCappedCount = (long)(await claimAtPoolCap.ExecuteScalarAsync(ct))!;
+                long poolCappedCount = (long)((await claimAtPoolCap.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(poolCappedCount).IsEqualTo(0L);
 
                 await using var claimAtTenantCap = new NpgsqlCommand(
@@ -688,7 +688,7 @@ public sealed class PostgresAllocatorRecoveryFloorTests
                 admitCmd.Parameters.AddWithValue(pool);
                 admitCmd.Parameters.AddWithValue(qInv);
                 admitCmd.Parameters.AddWithValue(carrierJson);
-                short code = (short)(await admitCmd.ExecuteScalarAsync(ct))!;
+                short code = (short)((await admitCmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
                 await Assert.That(code).IsEqualTo((short)1);
                 await tx.CommitAsync(ct);
             }

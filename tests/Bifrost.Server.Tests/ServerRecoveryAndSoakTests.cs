@@ -30,6 +30,7 @@ namespace Bifrost.Server.Tests;
 /// End-to-end fault-injection, zombie-lease fencing, and heap/B-tree page-stability soak verification
 /// for <c>LevelUp.Bifrost.Server</c> (<c>I-1</c> through <c>I-5</c>, <c>#489</c>).
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class ServerRecoveryAndSoakTests
 {
     /// <summary>
@@ -2160,7 +2161,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         app = builder.Build();
         app.MapBifrostHandlerSdk();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -2184,7 +2185,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -3313,7 +3314,7 @@ public sealed class ServerRecoveryAndSoakTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 
@@ -3355,7 +3356,7 @@ public sealed class ServerRecoveryAndSoakTests
             await using (var conn = new NpgsqlConnection(baseConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
+                await using var cmd = new NpgsqlCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(dbName), conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 

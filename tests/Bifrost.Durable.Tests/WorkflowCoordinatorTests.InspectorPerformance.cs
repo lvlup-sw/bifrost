@@ -40,10 +40,10 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task UpgradeKeepsInspectorResponsive()
     {
         const string baseline = "59a77dda88ace8598725d3982db8a4a3fe16f641";
-        var control = Environment.GetEnvironmentVariable("BIFROST_BROWSER_CONTROL")!;
+        var control = Environment.GetEnvironmentVariable("BIFROST_BROWSER_CONTROL") ?? throw new InvalidOperationException("Expected non-null value.");
         var capture = Environment.GetEnvironmentVariable("BIFROST_COMPARE_DIAGNOSTICS") == "1";
         var revision = Environment.GetEnvironmentVariable("BIFROST_REVISION");
-        var evidence = Environment.GetEnvironmentVariable("BIFROST_EVIDENCE")!;
+        var evidence = Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") ?? throw new InvalidOperationException("Expected non-null value.");
         var directory = Directory.CreateTempSubdirectory("bifrost-perf-");
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
         var token = timeout.Token;
@@ -51,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
         var dll = typeof(WorkflowCoordinatorTests).Assembly.Location;
         var original = Path.Combine(control, "tests/Bifrost.Durable.Tests/bin/Release/net10.0/Bifrost.Durable.Tests.dll");
         await Assert.That((await File.ReadAllTextAsync(Path.Combine(control, "revision.txt"), token)).Trim()).IsEqualTo(baseline);
-        var arm = Path.Combine(Path.GetDirectoryName(CurrentFile())!, "WorkflowCoordinatorTests.BenchmarkArm.cs");
+        var arm = Path.Combine(Path.GetDirectoryName(CurrentFile()) ?? throw new InvalidOperationException("Expected non-null value."), "WorkflowCoordinatorTests.BenchmarkArm.cs");
         var hash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(arm, token)));
         await Assert.That((await File.ReadAllTextAsync(Path.Combine(control, "arm.txt"), token)).Trim()).IsEqualTo(hash);
         foreach (int scale in new[] { 70, 700 })
@@ -81,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
                         var dispatch = await WaitFileAsync(prefix + ".dispatch", key == 'A' ? before : after);
                         var stats = JsonSerializer.Deserialize<JsonElement>(dispatch);
                         await Assert.That(stats.GetProperty("captured").GetBoolean()).IsEqualTo(capture && key == 'B');
-                        var measurements = JsonSerializer.Deserialize<double[][]>(report.Split("### Result")[1].Trim())!;
+                        var measurements = JsonSerializer.Deserialize<double[][]>(report.Split("### Result")[1].Trim()) ?? throw new InvalidOperationException("Expected non-null value.");
                         var sample = new BrowserSample(scale, pair, order, key.ToString(), measurements[0], measurements[1],
                             measurements[2], stats.GetProperty("completed").GetInt32(), stats.GetProperty("seconds").GetDouble());
                         results.Add(sample);
@@ -136,17 +136,27 @@ public sealed partial class WorkflowCoordinatorTests
             start.Environment["BIFROST_BROWSER_ARM"] = folder;
             start.Environment["BIFROST_ALLOCATION_TEST_CONN"] = connection;
             start.Environment["BIFROST_INSPECTION_SCALE"] = scale.ToString(CultureInfo.InvariantCulture);
-            return Process.Start(start)!;
+            return Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         async Task<string> WaitFileAsync(string file, Process child)
         {
-            while (true)
-            {
-                if (File.Exists(file) && new FileInfo(file).Length > 0) return await File.ReadAllTextAsync(file, token);
-                if (child.HasExited) throw new InvalidOperationException("Benchmark child exited early.");
-                await Task.Delay(50, token);
-            }
+            string? contents = null;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async ct =>
+                {
+                    if (File.Exists(file) && new FileInfo(file).Length > 0)
+                    {
+                        contents = await File.ReadAllTextAsync(file, ct);
+                        return true;
+                    }
+
+                    if (child.HasExited) throw new InvalidOperationException("Benchmark child exited early.");
+                    return false;
+                },
+                TimeSpan.FromMinutes(2),
+                token);
+            return contents!;
         }
     }
 

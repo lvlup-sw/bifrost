@@ -33,7 +33,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(retry.Owner).IsNull();
         await Assert.That(retry.Status).IsEqualTo(SharedCommandStatus.Succeeded);
         var bytes = await v2.Effects.ReadSharedResultAsync(principal, key.Queue, id, token);
-        await Assert.That(System.Text.Encoding.UTF8.GetString(bytes!)).IsEqualTo("accepted:" + id.ToString("N"));
+        await Assert.That(System.Text.Encoding.UTF8.GetString(bytes ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo("accepted:" + id.ToString("N"));
         await Assert.That(receiver.Requests.Length).IsEqualTo(1);
         await Assert.That(await receiver.CountAsync(token)).IsEqualTo(1L);
     }
@@ -67,7 +67,7 @@ public sealed partial class WorkflowCoordinatorTests
             info.ArgumentList.Add("--treenode-filter");
             info.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/" + nameof(ShutdownAfterExternalCommit));
             info.Environment[variable] = new Uri(receiver.Address, $"/{effect.Id:D}?action={mode}").AbsoluteUri;
-            using var sender = Process.Start(info)!;
+            using var sender = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(info)!;
             try
             {
                 await receiver.Committed.WaitAsync(token);

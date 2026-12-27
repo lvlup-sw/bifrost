@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         authority.Scope = run.Scope;
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var intent = (await fixture.StageDispatchAsync(run, Json(27), inputs))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(27), inputs)) ?? throw new InvalidOperationException("Expected non-null value.");
         var request = ToWire(intent);
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -47,7 +47,7 @@ public sealed partial class WorkflowCoordinatorTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
 
         using var http = Client("producer");
         var client = new BifrostClient(http);
@@ -57,7 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
         var receipt = await client.SubmitAsync(request);
         await ExpectAsync(JobStateV1.Pending, 0);
         var work = Guid.ParseExact(receipt.WorkId, "N");
-        var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
+        var lease = (await fixture.ClaimAsync(run.Tenant, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         await ExpectAsync(JobStateV1.Running, 0);
         await fixture.ExecuteEffectFixtureSqlAsync("""
             UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second'
@@ -65,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
             """, run.Tenant, work, lease.LeaseId);
         await ExpectAsync(JobStateV1.Pending, 0);
 
-        var replacement = (await fixture.ClaimAsync(run.Tenant, work))!;
+        var replacement = (await fixture.ClaimAsync(run.Tenant, work)) ?? throw new InvalidOperationException("Expected non-null value.");
         await ExpectAsync(JobStateV1.Running, 0);
         var review = await fixture.Writer.CompleteAsync(intent.Address, work, replacement.LeaseId,
             new(AllocationOutcomeKind.ReviewRequired, Reason: "operator confirmation required"));
@@ -90,7 +90,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(denied!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         await Assert.That(await new BifrostClient(otherTenant).FindStatusAsync(request with { TenantId = "other-tenant" })).IsNull();
 
-        var otherScope = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(10), inputs))!;
+        var otherScope = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(10), inputs)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(otherScope.Address))).Receipt).IsNotNull();
         await Assert.That(await client.FindStatusAsync(ToWire(otherScope))).IsNull();
         await ExpectAsync(JobStateV1.Succeeded, 2);
@@ -104,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task ExpectAsync(JobStateV1 expected, long revision)
         {
             var status = await client.FindStatusAsync(request);
-            await Assert.That(status!.Receipt).IsEqualTo(receipt);
+            await Assert.That((status ?? throw new InvalidOperationException("Expected non-null value.")).Receipt).IsEqualTo(receipt);
             await Assert.That(status.State).IsEqualTo(expected);
             await Assert.That(status.Revision).IsEqualTo(revision);
         }

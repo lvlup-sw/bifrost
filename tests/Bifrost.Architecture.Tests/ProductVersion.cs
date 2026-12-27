@@ -140,7 +140,7 @@ internal sealed record ProductVersion(int Major, int Minor, int Patch, string Pr
             startInfo.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(startInfo)
+        using var process = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(startInfo)
             ?? throw new InvalidOperationException("Failed to launch 'git'.");
         var stdout = process.StandardOutput.ReadToEnd();
         var stderr = process.StandardError.ReadToEnd();

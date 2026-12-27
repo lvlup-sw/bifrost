@@ -22,14 +22,14 @@ public sealed partial class WorkflowCoordinatorTests
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(SearchReplica) is { } setting)
         {
-            var config = JsonSerializer.Deserialize<SearchHost>(setting)!;
-            await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            var config = JsonSerializer.Deserialize<SearchHost>(setting) ?? throw new InvalidOperationException("Expected non-null value.");
+            await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
             var replica = new OperationsStore(db, config.Schema, config.Key);
             await using var server = await OperationsHostAsync(replica, config.Tenant);
             await using var ready = new StreamWriter(Console.OpenStandardOutput());
             await ready.WriteLineAsync("READY " + server.Urls.Single());
             await ready.FlushAsync(token);
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
         }
 
@@ -49,7 +49,7 @@ public sealed partial class WorkflowCoordinatorTests
         start.ArgumentList.Add("--treenode-filter");
         start.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/" + nameof(ReplicasShareReadState));
         start.Environment[SearchReplica] = JsonSerializer.Serialize(shared);
-        using var child = Process.Start(start)!;
+        using var child = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(start) ?? throw new InvalidOperationException("Expected non-null value.");
         try
         {
             string? address = null;
@@ -85,7 +85,10 @@ public sealed partial class WorkflowCoordinatorTests
             var interrupted = client.SearchRunsAsync(resume, token);
             await using var blocked = source.CreateCommand("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))");
             blocked.Parameters.AddWithValue(connection.ProcessID);
-            while (await blocked.ExecuteScalarAsync(token) is not true) await Task.Delay(10, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async ct => await blocked.ExecuteScalarAsync(ct) is true,
+                TimeSpan.FromSeconds(30),
+                token);
             child.Kill(entireProcessTree: true);
             await child.WaitForExitAsync(token);
             handler.RemoveReplica();
@@ -131,7 +134,7 @@ public sealed partial class WorkflowCoordinatorTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var target = this.removed || Interlocked.Increment(ref this.counter) % 2 == 1 ? first : second;
-            request.RequestUri = new Uri(target, request.RequestUri!.PathAndQuery);
+            request.RequestUri = new Uri(target, (request.RequestUri ?? throw new InvalidOperationException("Expected non-null value.")).PathAndQuery);
             return base.SendAsync(request, cancellationToken);
         }
     }

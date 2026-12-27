@@ -213,6 +213,7 @@ internal sealed record LockInterleavingResult
 /// (<c>clock_timestamp()</c>) is past the lease expiry, and only then releases the holder. Each wait ends on an
 /// observed event. The deadline only stops a hang: a case that reaches it fails, and it never skips or passes.
 /// </remarks>
+[Bifrost.Conventions.LockWaitTimingControl]
 internal static class LockWaitHarness
 {
     /// <summary>The environment variable that names a file where each finished case adds one line.</summary>

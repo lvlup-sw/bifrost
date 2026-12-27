@@ -196,8 +196,10 @@ public static class TracePortableProgram
                 throw new InvalidOperationException("The portable form of '" + document.Name + "' does not have the function positions of the legacy form.");
             }
 
-            foreach (var (was, now) in legacyFunctions.Zip(portableFunctions))
+            for (int fnIndex = 0; fnIndex < legacyFunctions.Length; fnIndex++)
             {
+                var was = legacyFunctions[fnIndex];
+                var now = portableFunctions[fnIndex];
                 if ((was is null) != (now is null))
                 {
                     throw new InvalidOperationException("The portable form of '" + document.Name + "' does not have the function positions of the legacy form.");

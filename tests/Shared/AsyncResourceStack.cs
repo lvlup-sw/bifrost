@@ -19,10 +19,58 @@ namespace Bifrost.Tests.Shared;
 /// Registers cleanup callbacks before running migrations, role grants, or process/app startup
 /// so partial fixture initialization never leaks databases, roles, processes, or hosts.
 /// </summary>
-internal sealed class AsyncResourceStack : IAsyncDisposable
+internal sealed partial class AsyncResourceStack : IAsyncDisposable
 {
     private readonly Stack<Func<ValueTask>> teardowns = new();
     private int disposed;
+
+    /// <summary>Builds a quoted PostgreSQL database creation statement tracked by <see cref="AsyncResourceStack"/>.</summary>
+    /// <param name="databaseName">The unquoted database identifier.</param>
+    /// <param name="templateDatabase">Optional template database name.</param>
+    /// <returns>The SQL statement.</returns>
+    public static string CreateDatabaseSql(string databaseName, string? templateDatabase = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        var quoted = "\"" + databaseName.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        if (string.IsNullOrWhiteSpace(templateDatabase))
+        {
+            return "CREATE DATABASE " + quoted;
+        }
+
+        var quotedTemplate = "\"" + templateDatabase.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        return "CREATE DATABASE " + quoted + " TEMPLATE " + quotedTemplate;
+    }
+
+    /// <summary>Builds a quoted PostgreSQL role creation statement tracked by <see cref="AsyncResourceStack"/>.</summary>
+    /// <param name="roleName">The unquoted role identifier.</param>
+    /// <param name="clauses">Optional role attribute clauses (for example, <c>LOGIN PASSWORD '...'</c>).</param>
+    /// <returns>The SQL statement.</returns>
+    public static string CreateRoleSql(string roleName, string? clauses = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(roleName);
+        var quoted = "\"" + roleName.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        return string.IsNullOrWhiteSpace(clauses)
+            ? "CREATE ROLE " + quoted
+            : "CREATE ROLE " + quoted + " " + clauses;
+    }
+
+    /// <summary>Starts a tracked child process through <see cref="AsyncResourceStack"/>.</summary>
+    /// <param name="startInfo">The process start info.</param>
+    /// <returns>The started process, or <see langword="null"/> if the OS did not create a new process.</returns>
+    public static Process? StartTrackedProcess(ProcessStartInfo startInfo)
+    {
+        ArgumentNullException.ThrowIfNull(startInfo);
+        return Process.Start(startInfo);
+    }
+
+    /// <summary>Starts an already-configured child <see cref="Process"/> instance through <see cref="AsyncResourceStack"/>.</summary>
+    /// <param name="process">The configured process instance.</param>
+    /// <returns><see langword="true"/> if a process resource was started.</returns>
+    public static bool StartTrackedProcess(Process process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+        return process.Start();
+    }
 
     /// <summary>Registers an asynchronous cleanup callback to run on disposal in LIFO order.</summary>
     /// <param name="teardown">The cleanup delegate.</param>

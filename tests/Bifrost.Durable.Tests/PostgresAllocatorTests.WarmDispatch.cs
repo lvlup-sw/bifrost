@@ -9,15 +9,16 @@ using TUnit.Core;
 
 namespace Bifrost.Durable.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class PostgresAllocatorTests
 {
     [Test]
     public async Task DispatchUpgradePreservesWorkQueuedUnderBothPredecessors()
     {
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable)!);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
         string database = $"dispatch_{Guid.NewGuid():N}";
-        await using (var create = admin.CreateCommand($"CREATE DATABASE {database}"))
+        await using (var create = admin.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(database)))
         {
             await create.ExecuteNonQueryAsync();
         }

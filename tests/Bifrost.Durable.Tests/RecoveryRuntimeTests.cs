@@ -366,7 +366,7 @@ public sealed class RecoveryRuntimeTests
         var databaseName = $"recovery_fixture_{Guid.NewGuid():N}";
         var original = Environment.GetEnvironmentVariable(WorkloadVariable)!;
         await using var workload = NpgsqlDataSource.Create(original);
-        await using (var create = workload.CreateCommand($"CREATE DATABASE {databaseName}"))
+        await using (var create = workload.CreateCommand(Bifrost.Tests.Shared.AsyncResourceStack.CreateDatabaseSql(databaseName)))
         {
             await create.ExecuteNonQueryAsync();
         }
