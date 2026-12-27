@@ -276,13 +276,20 @@ internal static partial class EmbeddedWorkflowKernelStore
         wr.stop_decision_id
         """;
 
-    private const string ReadKernelRunByKeySql =
+    /// <summary>
+    /// Reads one run by its key. A start in the transaction of the caller reads it before each insert. The scope range,
+    /// the order and the limit pin <c>workflow_run_pkey</c> on a store without statistics, as the kernel functions do.
+    /// </summary>
+    internal const string ReadKernelRunByKeySql =
         "SELECT " + KernelRunProjectionColumns + """
          FROM bifrost_server.workflow_run AS wr
         WHERE wr.tenant = $1
           AND wr.workflow_name = $2
           AND wr.workflow_version = $3
-          AND wr.scope = $4
+          AND wr.scope >= $4
+          AND wr.scope <= $4
+        ORDER BY wr.tenant COLLATE "C", wr.workflow_name COLLATE "C", wr.workflow_version, wr.scope COLLATE "C"
+        LIMIT 1
         """;
 
     private const string ReadKernelRunByRunIdSql =
@@ -294,14 +301,22 @@ internal static partial class EmbeddedWorkflowKernelStore
           AND wr.run_id = $4
         """;
 
-    private const string ReadKernelRunByDeliveryIdSql =
+    /// <summary>
+    /// Reads the run of a delivery id through <c>workflow_run_delivery_idx</c>. The subquery holds only the delivery id,
+    /// and <c>OFFSET 0</c> keeps the other conditions out of it. Without the fence, a store without statistics gives
+    /// <c>workflow_run_by_workflow_idx</c> the same estimated cost, and the read then visits each run of the workflow.
+    /// </summary>
+    internal const string ReadKernelRunByDeliveryIdSql =
         "SELECT " + KernelRunProjectionColumns + """
-         FROM bifrost_server.workflow_run AS wr
+         FROM (
+            SELECT delivered.*
+            FROM bifrost_server.workflow_run AS delivered
+            WHERE (delivered.run_origin->>'d') COLLATE "C" = $5
+            OFFSET 0) AS wr
         WHERE wr.service_schema = $1
           AND wr.tenant = $2
           AND wr.workflow_name = $3
           AND wr.workflow_version = $4
-          AND wr.run_origin->>'d' = $5
         LIMIT 1
         """;
 

@@ -209,6 +209,71 @@ public sealed partial class WorkflowCoordinatorTests
         await AssertDeliveredOnceAsync(fixture, start.Receipt);
     }
 
+    /// <summary>
+    /// A start in the transaction of the caller reads a bounded part of <c>workflow_run</c> on a store with many runs of the
+    /// same workflow and no statistics (#657). The first start plans on the empty store, as on a new host.
+    /// </summary>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    public async Task StagedAdmissionReadsFewRunsOnAStoreWithManyRunsAndNoStatistics()
+    {
+        const string Counts = """
+            SELECT COALESCE(sum(pg_stat_get_xact_numscans(c.oid)) FILTER (WHERE c.relkind = 'r' OR c.relname = 'workflow_run_by_workflow_idx'), 0)::bigint,
+                   COALESCE(sum(pg_stat_get_xact_blocks_fetched(c.oid)), 0)::bigint
+            FROM pg_class AS c
+            WHERE c.oid = 'bifrost_server.workflow_run'::regclass
+               OR c.oid IN (SELECT i.indexrelid FROM pg_index AS i WHERE i.indrelid = 'bifrost_server.workflow_run'::regclass)
+            """;
+        await using var database = await CountDatabase.CreateAsync();
+        await using var fixture = await Fixture.StartAsync(connectionString: database.ConnectionString);
+        var handle = RunHandle(Compile());
+        await using var connection = await fixture.Database.OpenConnectionAsync();
+        await using (var settings = new NpgsqlCommand("ALTER TABLE bifrost_server.workflow_run SET (autovacuum_enabled = false)", connection))
+        {
+            await settings.ExecuteNonQueryAsync();
+        }
+
+        await StageAsync("tenant-one");
+        await using (var load = new NpgsqlCommand(
+            """
+            INSERT INTO bifrost_server.workflow_run
+                (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, service_schema, run_origin)
+            SELECT r.tenant, r.workflow_name, r.workflow_version, 'load-' || g, gen_random_uuid(), r.deployment_id, r.graph_digest, 1, 1, 'Completed',
+                   r.service_schema, r.run_origin || jsonb_build_object('d', gen_random_uuid())
+            FROM (SELECT * FROM bifrost_server.workflow_run LIMIT 1) AS r
+            CROSS JOIN generate_series(1, 5000) AS g
+            """,
+            connection))
+        {
+            await Assert.That(await load.ExecuteNonQueryAsync()).IsEqualTo(5000);
+        }
+
+        (long scans, long blocks) = await StageAsync("tenant-two");
+
+        await Assert.That(scans).IsEqualTo(0L).Because("a start scans neither the table nor the index of the workflow version");
+        await Assert.That(blocks).IsLessThanOrEqualTo(60L);
+
+        async Task<(long Scans, long Blocks)> StageAsync(string tenant)
+        {
+            var client = NewProducer(fixture.Coordinator, tenant, new ProducerPolicy());
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            (long scansBefore, long blocksBefore) = await ReadCountsAsync(transaction);
+            var staged = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 42, "invoice", transaction);
+            await Assert.That(staged.Replayed).IsFalse();
+            (long scansAfter, long blocksAfter) = await ReadCountsAsync(transaction);
+            await transaction.CommitAsync();
+            return (scansAfter - scansBefore, blocksAfter - blocksBefore);
+        }
+
+        async Task<(long Scans, long Blocks)> ReadCountsAsync(NpgsqlTransaction transaction)
+        {
+            await using var command = new NpgsqlCommand(Counts, connection, transaction);
+            await using var reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            return (reader.GetInt64(0), reader.GetInt64(1));
+        }
+    }
+
     private static Task<Fixture> StagedHostAsync(string schema, string connection) =>
         Fixture.StartAsync(listen: true, providerSchema: schema, connectionString: connection,
             configureHost: options => options.Durability.Mode = DurabilityMode.Solo);
