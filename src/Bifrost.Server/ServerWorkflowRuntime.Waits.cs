@@ -1184,7 +1184,8 @@ public sealed partial class ServerWorkflowRuntime
     /// <remarks>
     /// The granted steps of a call start first, and a busy run gets its next call after the other runs of the call. A timer
     /// that starts children, arms or a rollback needs its own transaction for the input and the start, so it commits alone,
-    /// after the calls of the pools.
+    /// after the calls of the pools. The run-ready rows come last, in pages: one read gives the snapshots of a page, and the
+    /// parents that go on after their children or their join share one commit. Each other row is served alone.
     /// </remarks>
     /// <param name="page">The claimed rows.</param>
     /// <param name="reportUnserved">The report of an item that stays for a later sweep. The other items continue.</param>
@@ -1229,10 +1230,7 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        foreach (var decided in offers)
-        {
-            await ServeAloneAsync(() => OfferAsync(decided.Tenant, decided.Run));
-        }
+        await OfferDecidedAsync();
 
         for (int index = 0; index < timers.Length; index++)
         {
@@ -1244,9 +1242,9 @@ public sealed partial class ServerWorkflowRuntime
             }
         }
 
-        foreach (var due in page)
+        foreach (var ready in page.Where(static due => due.QueueKind == WorkflowKernel.QueueKindRunReady).Chunk(Durable.Workflow.EmbeddedWorkflowKernelStore.ParentWakePageSize))
         {
-            if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
+            foreach (var due in ready.Length > 1 ? await ApplyParentWakesAsync(ready) : ready)
             {
                 await ServeAloneAsync(async () =>
                 {
@@ -1257,6 +1255,68 @@ public sealed partial class ServerWorkflowRuntime
                     }
                 });
             }
+        }
+
+        async Task<IReadOnlyList<WorkflowKernel.DueSleepCursor>> ApplyParentWakesAsync(WorkflowKernel.DueSleepCursor[] ready)
+        {
+            WorkflowKernel.RunSnapshot?[] views;
+            try
+            {
+                views = await this.kernel.ReadRunSnapshotsAsync(
+                    [.. ready.Select(static due => KeyOf(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope))], callerTransaction: null, cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                return ready;
+            }
+
+            var alone = new List<WorkflowKernel.DueSleepCursor>(ready.Length);
+            var wakes = new List<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)>(ready.Length);
+            try
+            {
+                for (int index = 0; index < ready.Length; index++)
+                {
+                    try
+                    {
+                        if (views[index] is { } view && await this.DecidePageableParentWakeAsync(ready[index], view, cancellationToken) is { } wake)
+                        {
+                            wakes.Add(wake);
+                            continue;
+                        }
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                    }
+
+                    alone.Add(ready[index]);
+                }
+
+                foreach (var group in wakes.GroupBy(static wake => wake.Decided.Lane))
+                {
+                    await ApplyGroupAsync([.. group], group.Key);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+            }
+            finally
+            {
+                foreach (var (_, decided) in wakes)
+                {
+                    _ = await this.CompleteDecisionAsync(decided, null, CancellationToken.None);
+                }
+            }
+
+            await OfferDecidedAsync();
+            return alone;
+        }
+
+        async Task OfferDecidedAsync()
+        {
+            foreach (var decided in offers)
+            {
+                await ServeAloneAsync(() => OfferAsync(decided.Tenant, decided.Run));
+            }
+
+            offers.Clear();
         }
 
         async Task ApplyGroupAsync(List<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)> group, ServerPoolLane lane)

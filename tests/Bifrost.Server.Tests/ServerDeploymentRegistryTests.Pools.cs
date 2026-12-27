@@ -398,14 +398,17 @@ public sealed partial class ServerDeploymentRegistryTests
     /// signal wait with a timeout of one hour, then add or tick) and <c>relay-flow</c> (add, then ship). A workflow is in the program
     /// only when the program has its jobs.
     /// </summary>
-    private static CompiledService PoolProgram(params (string Job, string Pool)[] jobs)
+    private static CompiledService PoolProgram(params (string Job, string Pool)[] jobs) => PoolProgram([], jobs);
+
+    /// <summary>The program of <see cref="PoolProgram((string Job, string Pool)[])"/> with more workflows.</summary>
+    private static CompiledService PoolProgram(string[] more, params (string Job, string Pool)[] jobs)
     {
         string pools = string.Join(',', jobs.Select(static job => job.Pool).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(static pool =>
             $$"""{"key":"{{pool}}","ordering":"FirstInFirstOut","capacity":8,"perTenantConcurrency":8,"minimumCapacity":1,"maximumCapacity":8}"""));
         string jobDefinitions = string.Join(',', jobs.Select(static job =>
             $$"""{"key":{"name":"{{job.Job}}","version":1},"pool":"{{job.Pool}}","inputSchema":"{{PortableSchema}}","resultSchema":"{{PortableSchema}}","recovery":"Idempotent","receiptRetention":"PT86400S","handler":"accounts.{{job.Job}}"}"""));
         var names = jobs.Select(static job => job.Job).ToHashSet(StringComparer.Ordinal);
-        var workflows = new List<string>();
+        var workflows = new List<string>(more);
         if (names.Contains("add") && names.Contains("slow"))
         {
             workflows.Add(TwoStepFlow("narrow-flow", "add", "slow"));

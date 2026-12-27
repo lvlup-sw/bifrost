@@ -19,6 +19,7 @@ using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -612,7 +613,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     /// <summary>A host with timed runs of one tenant, whose timers become due only when the test says so.</summary>
-    private sealed class TimedPage : IAsyncDisposable
+    private sealed partial class TimedPage : IAsyncDisposable
     {
         private const int Input = 7;
         private readonly string schema = "ktp" + Guid.NewGuid().ToString("N")[..16];
@@ -661,11 +662,18 @@ public sealed partial class WorkflowCoordinatorTests
             useWorkflowKernel: true,
             bindEveryJob: true,
             configureRoute: static route => route.Job.Name == "late" ? route with { Pool = route.Pool + "-late" } : route,
-            customBindings: WaitProtocolBinding,
-            inProcessWorker: (value, _, _) =>
+            configureHost: static options => options.Services.RemoveAll<IDurableCompensationEvidence>(),
+            customBindings: ParentWakePageBinding,
+            inProcessWorker: async (value, _, token) =>
             {
+                if (value == ArmWork)
+                {
+                    await this.armsMayEnd.Task.WaitAsync(token);
+                    return value;
+                }
+
                 this.works.Enqueue(value);
-                return ValueTask.FromResult(value * 2);
+                return value == FailingWork ? throw new InvalidOperationException("The work of a failing child.") : value * 2;
             });
 
         /// <summary>Replaces a host that stopped by a fresh one with the same store.</summary>
@@ -856,6 +864,7 @@ public sealed partial class WorkflowCoordinatorTests
                 .Approval("gate", WaitProtocolGrant, "approved", "work", policy => policy.Timeout(hour))
                 .End("approved")
                 .Dispatch("work", job, Work);
+            AddParentWakeWorkflows(builder, number, job, hour, Work);
             var compiled = ServiceCompiler.Compile(builder.Build());
             return compiled.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiled.Diagnostics));
 
