@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 pattern='(create[[:space:]]+(or[[:space:]]+replace[[:space:]]+|unique[[:space:]]+)?(schema|table|index|trigger|function)|alter[[:space:]]+(table|index|schema)|drop[[:space:]]+(table|index|trigger|function|schema))[[:space:]]'
-sources=(':(glob)src/**/*.cs' ':(glob)src/**/*.sql' ':(glob)contracts/**/*.cs' ':(glob)contracts/**/*.sql' ':!src/Bifrost.Schema/**')
+sources=(':(glob)src/**/*.cs' ':(glob)src/**/*.sql' ':(glob)contracts/**/*.sql' ':!src/Bifrost.Schema/**')
 
 # Deployment-specific objects include ontology tables, cursor and operations schemas,
 # writer fences and the producer and receiver adapters on application databases.

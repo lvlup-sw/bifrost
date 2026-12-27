@@ -467,7 +467,7 @@ public sealed partial class ServiceDefinitionV4FixtureTests
         try
         {
             var pack = await Cli.RunAsync(
-                "dotnet", $"pack \"{Path.Combine(contractsDir, "Bifrost.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
+                "dotnet", $"pack \"{Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts", "Bifrost.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
             await Assert.That(pack.ExitCode).IsEqualTo(0).Because(pack.Output);
 
             var nupkg = Directory.GetFiles(outputDir, "LevelUp.Bifrost.Contracts.*.nupkg")

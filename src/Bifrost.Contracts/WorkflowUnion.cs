@@ -123,6 +123,7 @@ public abstract class WorkflowUnionConverter<TUnion> : JsonConverter<TUnion>, IW
     /// <inheritdoc/>
     public sealed override void Write(Utf8JsonWriter writer, TUnion value, JsonSerializerOptions options)
     {
+        ArgumentNullException.ThrowIfNull(writer);
         if (unwrap(value) is not { } active || !byType.TryGetValue(active.GetType(), out var item))
         {
             throw new JsonException("An uninitialized or unregistered union case cannot be persisted.");

@@ -1139,7 +1139,7 @@ public class SchemaDiffTests
     // -------------------------------------------------------------------------
     // Breaking-change allowlist. A pre-1.0 minor bump permits EVERY narrowing, so
     // the version increment on its own makes the gate unfailable: a PR that
-    // narrows the wire contract sails through as long as ContractsVersion is
+    // narrows the wire contract sails through as long as the package version is
     // already ahead of the published baseline. The increment is therefore
     // necessary but not sufficient — each BREAKING change must also be named by
     // an allowlist entry.
@@ -1374,7 +1374,7 @@ public class SchemaDiffTests
     }
 
     /// <summary>
-    /// The merge-base arm compares a base and head <c>ContractsVersion</c> that are
+    /// The merge-base arm compares a base and head package version that are
     /// usually equal. <c>--allow-equal-versions</c> lets that comparison run rather
     /// than short-circuiting on "must be greater"; it does NOT relax the breaking
     /// rule — with equal versions no increment permits a narrowing, so a BREAKING

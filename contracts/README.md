@@ -1,6 +1,8 @@
 # Bifrost wire contracts
 
-`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the repository root, run `npm --prefix src/Bifrost.Platform.Contracts ci` to install the platform generator. Then run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records, JSON Schema documents, and TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Bifrost.Contracts.Tests` to check the shared fixtures.
+This folder holds the *wire* contracts, which cross HTTP: their TypeSpec, the JSON Schema documents, the npm package and the TypeScript SDK. The C# project is in `src/Bifrost.Contracts`. The *platform* contracts are the workflow IR, the SDLC events and the diagnostics. They have their own TypeSpec in `src/Bifrost.Platform.Contracts`, and both packages ship them too.
+
+`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the repository root, run `npm --prefix src/Bifrost.Platform.Contracts ci` to install the platform generator. Then run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records in `src/Bifrost.Contracts/Generated`, the JSON Schema documents, and the TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Bifrost.Contracts.Tests` to check the shared fixtures.
 
 ## Read and write contracts
 

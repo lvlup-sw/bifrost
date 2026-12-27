@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <ProjectReference Include="../../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="../../../src/Bifrost/Bifrost.csproj" />
     <ProjectReference Include="../../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
     <ProjectReference Include="../../../src/Bifrost.Agents.Mcp/Bifrost.Agents.Mcp.csproj" />

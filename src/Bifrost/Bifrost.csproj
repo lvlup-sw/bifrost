@@ -59,7 +59,7 @@
 
   <ItemGroup>
     <PackageReference Include="MemoryPack" />
-    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost.Platform.Contracts\Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
   </ItemGroup>
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Classify the candidate Contracts schemas against the latest stable package on
-# nuget.org and against the base. Breaking changes need a ContractsVersion bump
-# and an entry in the breaking-changes allowlist.
+# nuget.org and against the base. Breaking changes need a higher version in
+# contracts/package.json and an entry in the breaking-changes allowlist.
 source "$(dirname "$0")/lib.sh"
 
 PROJECT=src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj
@@ -11,7 +11,8 @@ PACKAGE=levelup.bifrost.contracts
 FEED=https://api.nuget.org/v3-flatcontainer/$PACKAGE
 STABLE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
-contracts_version() {
+# Read the version of a base commit from before the platform merge, when the project held it.
+legacy_version() {
   local version
   version=$(sed -n 's:.*<ContractsVersion>\(.*\)</ContractsVersion>.*:\1:p')
   version=${version%%$'\n'*}
@@ -43,7 +44,7 @@ if [[ "$PACKAGE" == levelup.bifrost.contracts ]]; then
 fi
 if [[ "$latest" == "$candidate" ]]; then
   diff -qr --no-dereference "$published_schemas" "$SCHEMAS" \
-    || die "Contracts $candidate differs from the published schema files. Increase ContractsVersion."
+    || die "Contracts $candidate differs from the published schema files. Increase the version in contracts/package.json."
   echo "Contracts $candidate schema files match the published package."
 else
   node scripts/contracts-schema-diff.mjs "$published_schemas" "$SCHEMAS" \
@@ -60,10 +61,11 @@ for project in "$PROJECT" "${PROJECT%/*}/Strategos.Contracts.csproj" src/Strateg
 done
 [[ -n "$base_project" ]] || die "Contracts project is missing from base $base"
 base_directory=${base_project%/*}
-baseline=$(git show "$base:$base_project" | contracts_version)
 base_schemas="$base_directory/schemas"
 
-if git show "$base:eng/release/roster.json" | jq -e 'has("strategos-contracts") | not' >/dev/null; then
+if git show "$base:eng/release/roster.json" | jq -e 'has("strategos-contracts")' >/dev/null; then
+  baseline=$(git show "$base:$base_project" | legacy_version)
+else
   baseline=$(git show "$base:contracts/package.json" | jq -r .version)
 fi
 mkdir "$work/base"

@@ -317,6 +317,7 @@ steps:
     cancel_on_build_failing: true
     if_changed:
       - "contracts/**"
+      - "src/Bifrost.Contracts/**"
       - "tests/Bifrost.Contracts.Tests/**"
       - "src/Bifrost.Platform.Contracts/**"
       - "src/Bifrost.Contracts.Codegen/**"

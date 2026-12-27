@@ -52,9 +52,9 @@ public sealed class RepositoryEnrollmentInventoryTests
             .Because("every .csproj must belong to Ring 1, 2, 3, or exact-pinned Ring 4:\n" + string.Join("\n", report.Unclassified));
         await Assert.That(report.StaleExclusions).IsEmpty()
             .Because("stale Ring 4 exclusions must be removed immediately:\n" + string.Join("\n", report.StaleExclusions));
-        await Assert.That(report.Ring1.Count).IsEqualTo(35);
+        await Assert.That(report.Ring1.Count).IsEqualTo(36);
         await Assert.That(report.Ring2.Count).IsEqualTo(42);
-        await Assert.That(report.Ring3.Count).IsEqualTo(32);
+        await Assert.That(report.Ring3.Count).IsEqualTo(31);
         await Assert.That(report.Ring4.Count).IsEqualTo(21);
         await Assert.That(tracked.Count).IsEqualTo(130);
     }

@@ -911,6 +911,7 @@
         "Bifrost.Caching.Fusion.Tests",
         "Bifrost.Client",
         "Bifrost.Concurrency.Tests",
+        "Bifrost.Contracts",
         "Bifrost.Contracts.Codegen",
         "Bifrost.Contracts.Tests",
         "Bifrost.Durable",

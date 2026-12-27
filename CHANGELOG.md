@@ -37,6 +37,12 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - **Breaking: `LevelUp.Bifrost.Agents` no longer ships `Bifrost.Rag.dll`.** The obsolete `IVectorSearchAdapter` and `VectorSearchResult`, `IVectorSearchAdapter<TCollection>`, `IRagCollection`, `AddRagCollection` and both in-memory adapters are removed with no replacement shim.
   Implement `IObjectSetProvider.ExecuteSimilarityAsync` and return `ScoredObjectSetResult<T>`. See the [migration page](docs/src/content/docs/reference/api/rag.md).
 
+### Contracts package
+
+- `LevelUp.Bifrost.Contracts` tracks its whole public C# API in PublicAPI baselines, generated records included. The package ID, the namespaces and the packed files do not change.
+- `RemoteJobInput.Accepts`, `ArchivedWorkDiscovery.IsValid`, `EffectReviewCommand.IsValid`, `ScheduleOperatorRules.IsValid`, `ScheduleOperatorRules.IsValidDiscovery` and `WorkflowUnionConverter<TUnion>.Write` throw `ArgumentNullException` for a null argument. Before, they threw `NullReferenceException`.
+- The bundled `Bifrost.Platform.Contracts.dll` now has the version of the package. It was `0.20.0`.
+
 ### Diagnostic ids
 
 - **Breaking: `BF120` has one meaning.** It reports a direct call of a `[DurableBody]` method only. Invalid or cyclic launch and operation dependencies now report `BF127`, a `[DurableBody]` class or method with the wrong signature reports `BF128`, and a construct in a durable body that is not an explicit workflow operation reports `BF129` (it was `BF121`, which keeps its batch meaning). `eng/diagnostics/bf-catalog.json` lists each `BF` id with its one meaning.

@@ -827,7 +827,7 @@ async function main() {
     console.error(
       `\nschema-diff: ${breaking.length} BREAKING change(s) detected — a breaking ` +
         `schema change from ${previousVersion.text} requires a ${requiredIncrement} Contracts ` +
-        `version bump; candidate is ${candidateVersion.text}. Bump ContractsVersion, then ` +
+        `version bump; candidate is ${candidateVersion.text}. Increase the version in contracts/package.json, then ` +
         `add an entry to ${allowlistLabel} and a Contracts CHANGELOG line.`,
     );
     process.exitCode = 1;

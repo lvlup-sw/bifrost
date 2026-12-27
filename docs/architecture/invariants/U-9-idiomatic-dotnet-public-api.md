@@ -2,7 +2,7 @@
 
 Every public member of a packable `src/` project follows the Framework Design Guidelines and the Microsoft.Extensions patterns for dependency injection, options, hosting and logging. A .NET developer who has never seen Bifrost should be able to guess how to register, configure and call it.
 
-That rule is only checkable if the public surface is known. So every packable project tracks its whole public surface in `PublicAPI/<tfm>/PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` with nullable annotations, and generated code stays out of that surface. A public change without a baseline line fails the build (RS0016/RS0017).
+That rule is only checkable if the public surface is known. So every packable project tracks its whole public surface in `PublicAPI/<tfm>/PublicAPI.Shipped.txt` and `PublicAPI.Unshipped.txt` with nullable annotations, and source-generated code stays out of that surface. A public change without a baseline line fails the build (RS0016/RS0017). The records that `Bifrost.Contracts` generates from TypeSpec are public API, so its baselines list them: the schema diff does not see a break that is only in C#, such as a renamed record parameter.
 
 Bifrost has no external consumers yet, so a convention fix is a clean break: change the shape, update the baseline and the CHANGELOG, and do not keep the old member behind `[Obsolete]`.
 
@@ -33,7 +33,7 @@ The [shared vocabulary](../../../eng/api/workflow-vocabulary.yml) connects each 
 
 ## Repo-grounded checks
 
-- `17` packable `src/` libraries, each with `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and the analyzer reference (check 9.1). The exemptions are dotnet tools (`Bifrost.Schema.Tool`) and `contracts/`, whose records are generated from TypeSpec and gated by `contracts-schema-diff.mjs`
+- `27` packable `src/` libraries, each with `PublicAPI/net10.0` and `PublicAPI/net11.0` baselines and the analyzer reference (check 9.1). Dotnet tools (`Bifrost.Schema.Tool`) are the only exemption
 - No `src/` project silences a PublicAPI tracking rule (check 9.2)
 - `src/Bifrost` tracks its whole public surface (about 3,300 lines). The allowlist scoping (`PublicApi.globalconfig` plus `src/Bifrost/.editorconfig`) was removed
 - `src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs`: `ScheduleJsonContext` is `internal`; `src/Bifrost.Durable/Workflow/Supervisor/HttpIsolatedWorkerLauncher.cs`: `SupervisorWireContext` is `internal` (check 9.3)

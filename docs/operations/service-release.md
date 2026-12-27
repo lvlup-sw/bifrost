@@ -53,7 +53,7 @@ When the `release` job makes the GitHub release public, the `notify-consumers` j
 | `publish-bifrost-contracts.yml` | `bifrost-contracts-released` | `{"version": "x.y.z"}` | `lvlup-sw/remit` |
 | `publish.yml` | `bifrost-released` | `{"version": "x.y.z", "contracts": "x.y.z"}` | `lvlup-sw/basileus`, `lvlup-sw/valkyrie`, `lvlup-sw/dynatoi` |
 
-`version` is the tag without its prefix. `contracts` is the `LevelUp.Bifrost.Contracts` version in `contracts/Bifrost.Contracts.csproj` at the product tag. Each consumer turns the event into one pin-bump PR. No consumer polls the registries on a schedule.
+`version` is the tag without its prefix. `contracts` is the `LevelUp.Bifrost.Contracts` version in `src/Bifrost.Contracts/Bifrost.Contracts.csproj` at the product tag. Each consumer turns the event into one pin-bump PR. No consumer polls the registries on a schedule.
 
 The job runs only on the tag ref, and only when `publish` and `release` pass. A rerun after the release is already public sends nothing, because `finish` reports `released=false`. A failed dispatch to one consumer does not stop the others, but it fails the job. To send an event again, run the consumer's own bump workflow by hand with `workflow_dispatch`.
 

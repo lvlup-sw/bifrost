@@ -1,5 +1,5 @@
 <Project>
-  <!-- DR-18 / DR-20: every Ring 1 (src/), Ring 2 (tests/, samples/*.Tests) and Ring 3 (eng/, samples/, contracts/,
+  <!-- DR-18 / DR-20: every Ring 1 (src/), Ring 2 (tests/, samples/*.Tests) and Ring 3 (eng/, samples/,
        scripts/, verification/) project loads the internal BFI analyzer (eng/Bifrost.Analyzers). Only exact-pinned
        Ring 4 structural exclusions are omitted (verified by RepositoryEnrollmentInventoryTests). -->
   <PropertyGroup>
