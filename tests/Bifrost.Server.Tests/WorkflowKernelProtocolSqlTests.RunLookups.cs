@@ -129,6 +129,11 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             "SELECT o_code::text FROM bifrost_server.park_carrier_v1('t', 'flow', 1, 'x', 1, 1, kt.u(102), kt.u(103), interval '1 hour')",
             "1"),
         new(
+            "read_wake_plan_v1",
+            StartRunForAnHour + "; UPDATE bifrost_server.workflow_run SET service_schema = 'svc' WHERE scope = 'x'",
+            "SELECT (wake_at > observed_at)::text FROM bifrost_server.read_wake_plan_v1('svc', ARRAY['p1'], ARRAY[8], ARRAY[8], ARRAY[]::text[])",
+            "true"),
+        new(
             "read_workflow_snapshots_v1",
             StartRunForAnHour,
             "SELECT count(*)::text FROM bifrost_server.read_workflow_snapshots_v1(ARRAY['t'], ARRAY['flow'], ARRAY[1], ARRAY['x']) WHERE o_kind = 1",
