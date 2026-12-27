@@ -8,14 +8,13 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- One garbage collector mode for all .NET drivers: see "Garbage collector" in README.md. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="../Shared/BenchCpu.cs" Link="Shared/BenchCpu.cs" />
-    <Compile Include="../Shared/BenchLatency.cs" Link="Shared/BenchLatency.cs" />
-  </ItemGroup>
+  <Import Project="../Shared/Suite.props" />
   <ItemGroup>
     <PackageReference Include="TickerQ" Version="10.3.0" />
     <PackageReference Include="TickerQ.EntityFrameworkCore" Version="10.3.0" />

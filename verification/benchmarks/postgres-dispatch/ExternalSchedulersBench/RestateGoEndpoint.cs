@@ -74,15 +74,20 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
     /// <summary>Total bytes emitted by restategobench on stdout/stderr during steady-state execution.</summary>
     public long SteadyStateLogBytes => Volatile.Read(ref this.steadyStateLogBytes);
 
+    public int ProcessId => this.process.Id;
+
+    /// <summary>The control listener, for the routes of a suite worker.</summary>
+    public HttpClient Control => this.control;
+
     /// <summary>The running endpoint's process ID, so worker CPU can include the SDK endpoint as well as the driver.</summary>
     public static int? ActiveProcessId { get; private set; }
 
-    public static async Task<RestateGoEndpoint> StartAsync(int http2MaxStreams)
+    public static async Task<RestateGoEndpoint> StartAsync(int http2MaxStreams, params string[] suiteArguments)
     {
         string binary = Environment.GetEnvironmentVariable("RESTATE_GO_BENCH_BIN")
             ?? throw new InvalidOperationException("RESTATE_GO_BENCH_BIN must point at the restategobench binary.");
-        int servicePort = FreePort();
-        int controlPort = FreePort();
+        int[] ports = FreePorts(2);
+        (int servicePort, int controlPort) = (ports[0], ports[1]);
         var psi = new ProcessStartInfo(binary)
         {
             UseShellExecute = false,
@@ -91,6 +96,11 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         };
         psi.ArgumentList.Add(servicePort.ToString(CultureInfo.InvariantCulture));
         psi.ArgumentList.Add(controlPort.ToString(CultureInfo.InvariantCulture));
+        foreach (string argument in suiteArguments)
+        {
+            psi.ArgumentList.Add(argument);
+        }
+
         psi.Environment["GOMAXPROCS"] = Environment.GetEnvironmentVariable("DOTNET_PROCESSOR_COUNT") ?? "4";
         psi.Environment["BENCH_HTTP2_MAX_STREAMS"] = http2MaxStreams.ToString(CultureInfo.InvariantCulture);
         var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start restategobench.");
@@ -116,25 +126,6 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         using var resp = await this.control.GetAsync("preflight", ct);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadAsStringAsync(ct);
-    }
-
-    public async Task ResetSuiteBAsync(CancellationToken ct = default)
-    {
-        using var resp = await this.control.PostAsync("suite-b-reset", null, ct);
-        resp.EnsureSuccessStatusCode();
-    }
-
-    public async Task<string> ReadSuiteBStatsJsonAsync(CancellationToken ct = default)
-    {
-        using var resp = await this.control.GetAsync("suite-b-stats", ct);
-        resp.EnsureSuccessStatusCode();
-        return await resp.Content.ReadAsStringAsync(ct);
-    }
-
-    public async Task MarkSuiteBSentAsync(string awakeableId, CancellationToken ct = default)
-    {
-        using var resp = await this.control.PostAsync($"suite-b-mark-sent?id={Uri.EscapeDataString(awakeableId)}", null, ct);
-        resp.EnsureSuccessStatusCode();
     }
 
     private void CountLogLine(string? line)
@@ -183,6 +174,18 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         return (handler, firstToLast);
     }
 
+    /// <summary>Sends SIGKILL and checks that the process ended by it.</summary>
+    public async Task KillAsync()
+    {
+        const int killed = 128 + 9;
+        this.process.Kill();
+        await this.process.WaitForExitAsync();
+        if (this.process.ExitCode != killed)
+        {
+            throw new InvalidOperationException($"The worker process ended with {this.process.ExitCode} and not by SIGKILL.");
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         ActiveProcessId = null;
@@ -196,11 +199,25 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         this.process.Dispose();
     }
 
-    private static int FreePort()
+    /// <summary>Different free ports of 127.0.0.1.</summary>
+    internal static int[] FreePorts(int count)
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        TcpListener[] listeners = [.. Enumerable.Range(0, count).Select(_ => new TcpListener(IPAddress.Loopback, 0))];
+        try
+        {
+            return [.. listeners.Select(listener =>
+            {
+                listener.Start();
+                return ((IPEndPoint)listener.LocalEndpoint).Port;
+            })];
+        }
+        finally
+        {
+            foreach (TcpListener listener in listeners)
+            {
+                listener.Dispose();
+            }
+        }
     }
 
     private async Task WaitReadyAsync(TimeSpan timeout)
@@ -210,7 +227,7 @@ internal sealed class RestateGoEndpoint : IRestateGates, IAsyncDisposable
         {
             try
             {
-                using var resp = await this.control.GetAsync("times");
+                using var resp = await this.control.GetAsync("preflight");
                 if (resp.IsSuccessStatusCode)
                 {
                     return;

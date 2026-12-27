@@ -51,7 +51,7 @@ internal static partial class Program
     private const string PortableShape =
         """{"closed":true,"properties":{"count":{"maximum":9007199254740991,"minimum":0,"type":"integer"},"tags":{"items":{"maximum":100,"minimum":0,"type":"integer"},"maxItems":4,"type":"array"}},"required":["count","tags"],"type":"object"}""";
 
-    private const string PortableAuthScheme = "bench-bearer";
+    internal const string PortableAuthScheme = "bench-bearer";
     private const string PortableProgramPolicy = "bench-programs";
     private const string PortableApproveGrant = "bench.approve";
     private const int PortableWarmupRuns = 32;
@@ -184,6 +184,7 @@ internal static partial class Program
     }
 
     /// <summary>Starts <paramref name="count"/> runs, does what the arm asks of the client, and waits until <paramref name="expectedTotal"/> runs have succeeded.</summary>
+    /// <remarks>The server refuses a signal while another transaction holds the run, so the client sends it again.</remarks>
     private static async Task DrivePortableRunsAsync(
         ServerWorkflowRuntime runtime, string harnessConn, string workflow, string arm, string prefix, int count, int expectedTotal)
     {
@@ -200,14 +201,22 @@ internal static partial class Program
                     Scope = scope,
                     InitialState = PortableState(0),
                 });
-                if (arm == "signal")
+                for (bool sent = arm != "signal"; !sent;)
                 {
-                    await runtime.SignalWorkflowAsync(
-                        BenchTenant,
-                        workflow,
-                        1,
-                        scope,
-                        new ServerWorkflowSignalRequest { SignalName = "go", DeduplicationId = "go-" + scope, Payload = new { count = 1, tags = Array.Empty<int>() } });
+                    try
+                    {
+                        await runtime.SignalWorkflowAsync(
+                            BenchTenant,
+                            workflow,
+                            1,
+                            scope,
+                            new ServerWorkflowSignalRequest { SignalName = "go", DeduplicationId = "go-" + scope, Payload = new { count = 1, tags = Array.Empty<int>() } });
+                        sent = true;
+                    }
+                    catch (InvalidOperationException refused) when (refused.Message.Contains(SuiteClient.Busy, StringComparison.Ordinal))
+                    {
+                        await Task.Delay(10);
+                    }
                 }
             }
         })));
@@ -602,7 +611,10 @@ internal static partial class Program
         }
     }
 
-    private static X509Certificate2 CreateLoopbackCertificate(string subject)
+    private static X509Certificate2 CreateLoopbackCertificate(string subject) => X509CertificateLoader.LoadPkcs12(CreateLoopbackPkcs12(subject), password: null);
+
+    /// <summary>A new certificate for the loopback address with its private key.</summary>
+    internal static byte[] CreateLoopbackPkcs12(string subject)
     {
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest(subject, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -615,11 +627,11 @@ internal static partial class Program
         request.CertificateExtensions.Add(names.Build());
         var now = DateTimeOffset.UtcNow;
         using var ephemeral = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(2));
-        return X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), password: null);
+        return ephemeral.Export(X509ContentType.Pfx);
     }
 
     /// <summary>Reads a bearer token <c>tenant|actor|grants</c>. The harness runs on loopback with no real identity provider.</summary>
-    private sealed class PortableBearerHandler(
+    internal sealed class PortableBearerHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)

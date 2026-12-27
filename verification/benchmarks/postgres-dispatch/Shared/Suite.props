@@ -1,0 +1,7 @@
+<Project>
+  <!-- The shared library of the suite drivers. Import it in place of single links to the Bench*.cs files. The project needs Npgsql. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Bench*.cs;$(MSBuildThisFileDirectory)Suite*.cs;$(MSBuildThisFileDirectory)HandlerLog.cs" LinkBase="Shared" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../testdata/payloads.json" LogicalName="payloads.json" Link="Shared/payloads.json" />
+  </ItemGroup>
+</Project>
