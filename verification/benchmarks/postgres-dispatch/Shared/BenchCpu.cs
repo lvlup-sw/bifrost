@@ -25,12 +25,35 @@ internal static class BenchCpu
             '')
         """;
 
+    // For disposable Docker stores sharing the host cgroup. Count the postmaster,
+    // its live children and reaped CPU. Linux /proc/stat fields 14..17 are in USER_HZ.
+    private const string ProcessCpuSql = """
+        /* comparison-harness */
+        WITH processes AS MATERIALIZED (
+            SELECT string_to_array(pg_read_file('/proc/' || pid || '/stat', 0, 4096, true), ' ') AS fields
+            FROM pg_ls_dir('/proc') AS pid WHERE pid ~ '^[0-9]+$'
+        )
+        SELECT CASE WHEN count(*) FILTER (WHERE fields[1] = '1') = 1 AND count(*) > 1
+            THEN sum(fields[14]::bigint + fields[15]::bigint + fields[16]::bigint + fields[17]::bigint)::bigint
+            END
+        FROM processes WHERE fields[2] = '(postgres)' AND (fields[1] = '1' OR fields[4] = '1')
+        """;
+
     /// <summary>Reads the store container's CPU and this process's CPU, in nanoseconds; the store reads -1 when unknown.</summary>
     public static async Task<CpuSnapshot> SnapshotAsync(string monitorConn)
     {
         long worker = ProcessCpuNs();
         await using var conn = new NpgsqlConnection(monitorConn);
         await conn.OpenAsync();
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_PG_PROCESSES") == "1")
+        {
+            await using var sample = new NpgsqlCommand(ProcessCpuSql, conn);
+            if (await sample.ExecuteScalarAsync() is not long ticks)
+                throw new InvalidOperationException("Expected an isolated postgres container with PID 1 as postmaster.");
+            Console.WriteLine("PLACEMENT_STORE_TICKS " + ticks.ToString(CultureInfo.InvariantCulture));
+            return new CpuSnapshot(checked(ticks * 10_000_000), worker);
+        }
+
         await using var cmd = new NpgsqlCommand(StoreCpuSql, conn);
         string text = (string?)await cmd.ExecuteScalarAsync() ?? string.Empty;
         return new CpuSnapshot(ParseCgroupNs(text), worker);

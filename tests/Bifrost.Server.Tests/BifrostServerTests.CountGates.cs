@@ -7,6 +7,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.DependencyInjection;
@@ -108,6 +109,8 @@ public sealed partial class BifrostServerTests
     /// <summary>
     /// A same-pool run of three steps takes four lane calls: the start, two hand-offs and the finish. It reads no snapshot
     /// and writes no allocator row.
+    /// Attach can read the terminal commit before Npgsql logs its completion. Wait for all three dispatched steps
+    /// before taking either counter sample so the last exchange is charged to the run that sent it.
     /// </summary>
     /// <returns>A task that completes when the test ends.</returns>
     [Test]
@@ -119,12 +122,14 @@ public sealed partial class BifrostServerTests
         var counter = new ExchangeCounter();
         await using var server = await StartLoggedServerHostAsync(db.ConnectionString, workerApp.BaseUri, counter, 64);
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var dispatcher = server.App.Services.GetRequiredKeyedService<PostgresWorkDispatcher>("default");
         await runtime.InitializeAsync();
         runtime.RegisterWorkflowRoute("dep-hot-wf", ServerWorkflowRuntime.EmptyGraphDigest, "hot-three-step", 1);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         async Task RunAsync(string scope)
         {
+            long target = dispatcher.CompletedCount + 3;
             await runtime.StartWorkflowAsync("tenant-count", new ServerWorkflowStartRequest
             {
                 WorkflowName = "hot-three-step",
@@ -135,6 +140,7 @@ public sealed partial class BifrostServerTests
             });
             var settled = await runtime.AttachWorkflowAsync("tenant-count", "hot-three-step", 1, scope, deadline.Token);
             await Assert.That(settled?.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            _ = await ServerWorkflowRuntime.WaitForDispatcherCompletedCountAsync(dispatcher, target, deadline.Token);
         }
 
         await RunAsync("warm");

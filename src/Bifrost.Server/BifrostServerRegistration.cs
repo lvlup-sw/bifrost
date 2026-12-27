@@ -42,7 +42,7 @@ namespace Bifrost.Server;
 /// <summary>
 /// Dependency-injection and ASP.NET Core endpoint registration extensions for <c>LevelUp.Bifrost.Server</c>.
 /// </summary>
-public static class BifrostServerRegistration
+public static partial class BifrostServerRegistration
 {
     /// <summary>The claim type of the grants that an approver holds. The approval grant of a node must be one of them.</summary>
     private const string ApprovalGrantClaimType = "grant";
@@ -162,9 +162,16 @@ public static class BifrostServerRegistration
             root.MapExplicitlyPublicHealth("/health/live", () => Results.Ok());
             root.MapExplicitlyPublicHealth("/health/ready", () => Ready() ? Results.Ok() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
             group = root.MapGroup("");
-            group.AddEndpointFilter((context, next) => Ready()
-                ? next(context)
-                : ValueTask.FromResult<object?>(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
+            group.AddEndpointFilter(async (context, next) =>
+            {
+                using var activity = drain?.TryBeginActivity();
+                if ((drain is not null && activity is null) || !Ready())
+                {
+                    return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+                }
+
+                return await next(context);
+            });
         }
 
         group.MapOperatorRoute("/jobs:start", async (HttpContext http, ServerWorkflowRuntime runtime, IBifrostTenantContextAccessor tenants, CancellationToken cancellationToken) =>
@@ -877,35 +884,7 @@ public static class BifrostServerRegistration
             };
         });
 
-        group.MapWorkerAuthenticatedPost("/memos:write", async (
-            HttpContext http,
-            BifrostServerOptions serverOptions,
-            ServerStepStore stepStore,
-            CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.memo_write");
-            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
-            if (transportFailure is not null)
-            {
-                return transportFailure;
-            }
-
-            var request = await ReadRequiredJsonBodyAsync<ServerMemoWriteRequest>(http, cancellationToken);
-            if (request is null)
-            {
-                return Results.BadRequest();
-            }
-
-            var (status, stored, storedSchemaId) = await stepStore.WriteFencedMemoAsync(request, cancellationToken);
-            return status switch
-            {
-                LeaseFenceStatus.Applied => Results.Json(new { value = stored, schemaId = storedSchemaId }, WireOptions),
-                LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
-                LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
-                LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
-                _ => throw new System.Diagnostics.UnreachableException(),
-            };
-        });
+        MapAttemptCallbacks(group);
 
         group.MapOperatorRoute("/operations:advance", async (
             HttpContext http, BifrostServerOptions serverOptions, ServerStepStore stepStore, CancellationToken cancellationToken) =>
@@ -920,66 +899,6 @@ public static class BifrostServerRegistration
             activity?.SetTag("bifrost.operation.transition", request.Transition);
             activity?.SetTag("bifrost.operation.grant", request.GrantId);
             return await stepStore.AdvanceOperationAsync(http.RequestServices, request, cancellationToken);
-        });
-
-        group.MapWorkerAuthenticatedPost("/effects:authorize", async (
-            HttpContext http,
-            BifrostServerOptions serverOptions,
-            ServerStepStore stepStore,
-            CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.effect_authorize");
-            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
-            if (transportFailure is not null)
-            {
-                return transportFailure;
-            }
-
-            var request = await ReadRequiredJsonBodyAsync<EffectAuthorizeRequestV1>(http, cancellationToken);
-            if (request is null)
-            {
-                return Results.BadRequest();
-            }
-
-            var (status, response) = await stepStore.AuthorizeEffectAsync(request, cancellationToken);
-            return status switch
-            {
-                LeaseFenceStatus.Applied => Results.Json(response, WireOptions),
-                LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
-                LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
-                LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
-                _ => throw new System.Diagnostics.UnreachableException(),
-            };
-        });
-
-        group.MapWorkerAuthenticatedPost("/effects:observe", async (
-            HttpContext http,
-            BifrostServerOptions serverOptions,
-            ServerStepStore stepStore,
-            CancellationToken cancellationToken) =>
-        {
-            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.effect_observe");
-            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
-            if (transportFailure is not null)
-            {
-                return transportFailure;
-            }
-
-            var request = await ReadRequiredJsonBodyAsync<EffectObserveRequestV1>(http, cancellationToken);
-            if (request is null)
-            {
-                return Results.BadRequest();
-            }
-
-            var (status, response) = await stepStore.ObserveEffectAsync(request, cancellationToken);
-            return status switch
-            {
-                LeaseFenceStatus.Applied => Results.Json(response, WireOptions),
-                LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
-                LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
-                LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
-                _ => throw new System.Diagnostics.UnreachableException(),
-            };
         });
 
         group.MapOperatorRoute("/deployments", async (
@@ -1428,7 +1347,7 @@ public static class BifrostServerRegistration
         services.AddSingleton(provider =>
         {
             var clock = provider.GetService<TimeProvider>();
-            var clients = CreateStripedHttp2Clients(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>());
+            var clients = CreateStripedHandlerClients(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>());
             bool allowDuplexSessions = options.HandlerTransportSigningKey.IsEmpty &&
                 options.HandlerHttpMessageHandlerFactory is null;
             return new HttpStepExecutor(
@@ -1439,6 +1358,8 @@ public static class BifrostServerRegistration
                 provider.GetRequiredService<ServerLeaseTokenCodec>(),
                 allowDuplexSessions)
             {
+                FetchHandler = options.FetchHandler,
+                FetchTimeout = options.HandlerUnaryTimeout,
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<HttpStepExecutor>() ?? (ILogger)NullLogger.Instance,
                 SessionClock = clock ?? TimeProvider.System,
                 StepSessionMaxAge = options.StepSessionMaxAge,
@@ -1449,7 +1370,7 @@ public static class BifrostServerRegistration
         services.AddSingleton(provider =>
         {
             var clock = provider.GetService<TimeProvider>();
-            var clients = CreateStripedHttp2Clients(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>());
+            var clients = CreateStripedHandlerClients(options, clock, provider.GetRequiredService<HandlerAddressAllowlist>());
             return new HttpRemoteContinuationBindings(
                 clients,
                 ownsHttpClient: true,
@@ -1460,7 +1381,7 @@ public static class BifrostServerRegistration
 
         services.AddSingleton(provider =>
         {
-            var client = CreateHttp2Client(
+            var client = CreateHandlerClient(
                 options,
                 provider.GetService<TimeProvider>(),
                 provider.GetRequiredService<HandlerAddressAllowlist>());
@@ -1472,6 +1393,8 @@ public static class BifrostServerRegistration
                 ownsClient: true,
                 options.HandlerUnaryTimeout)
             {
+                FetchHandler = options.FetchHandler,
+                DiscoveryClock = provider.GetService<TimeProvider>() ?? TimeProvider.System,
                 Logger = provider.GetService<ILoggerFactory>()?.CreateLogger<ServerDeploymentRegistry>() ?? (ILogger)NullLogger.Instance,
                 Programs = provider.GetRequiredService<ServerProgramPlanner>(),
             };
@@ -1523,6 +1446,24 @@ public static class BifrostServerRegistration
 
         string[] additionalPools = RegisterAdditionalPoolDispatchers(services, options, dataSourceResolver);
 
+        services.AddSingleton(provider =>
+        {
+            if (!options.EnableBackgroundRecovery)
+            {
+                throw new InvalidOperationException("On-demand hosting needs server background recovery.");
+            }
+
+            if (options.PeerDomainEndpoints.Count != 0)
+            {
+                throw new InvalidOperationException("On-demand hosting requires one database. Keep cross-domain relay hosts resident.");
+            }
+
+            var startup = provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool);
+            var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
+            return new WorkflowWakeScope(dataSourceResolver(provider), string.Empty,
+                runtime.WakePools, [],
+                () => startup is not { Ready: false } && !runtime.HasActiveRecovery);
+        });
         services.AddSingleton(provider => new ServerWorkflowStore.DirectClaimSession(dataSourceResolver(provider)));
 
         services.TryAddSingleton<Bifrost.Durable.Workflow.Kernel.BucketEpochDirectoryCache>();
@@ -1549,6 +1490,7 @@ public static class BifrostServerRegistration
                 provider.GetRequiredService<ServerWorkflowRuntime>(),
                 options,
                 provider.GetKeyedService<DeferredPoolStartup>(options.DefaultPool),
+                provider.GetService<DurableWorkerDrain>(),
                 provider.GetService<ILoggerFactory>()?.CreateLogger("Bifrost.Server.Recovery") ?? NullLogger.Instance));
 
         services.TryAddSingleton(provider =>
@@ -1872,6 +1814,111 @@ public static class BifrostServerRegistration
         bufferWriter.Advance(suffix.Length);
     }
 
+    private static void MapAttemptCallbacks(RouteGroupBuilder group)
+    {
+        group.MapWorkerAuthenticatedPost("/memos:write", async (
+            HttpContext http,
+            BifrostServerOptions serverOptions,
+            ServerStepStore stepStore,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.memo_write");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
+            var request = await ReadRequiredJsonBodyAsync<ServerMemoWriteRequest>(http, cancellationToken);
+            if (request is null)
+            {
+                return Results.BadRequest();
+            }
+
+            if (!stepStore.AdmitsCallback(http.Request.QueryString.Value, http.Request.Query.ContainsKey("binding"),
+                request.Tenant, request.LeaseToken))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+            var (status, stored, storedSchemaId) = await stepStore.WriteFencedMemoAsync(request, cancellationToken);
+            return status switch
+            {
+                LeaseFenceStatus.Applied => Results.Json(new { value = stored, schemaId = storedSchemaId }, WireOptions),
+                LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
+                LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+                LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
+                _ => throw new System.Diagnostics.UnreachableException(),
+            };
+        });
+
+        group.MapWorkerAuthenticatedPost("/effects:authorize", async (
+            HttpContext http,
+            BifrostServerOptions serverOptions,
+            ServerStepStore stepStore,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.effect_authorize");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
+            var request = await ReadRequiredJsonBodyAsync<EffectAuthorizeRequestV1>(http, cancellationToken);
+            if (request is null)
+            {
+                return Results.BadRequest();
+            }
+
+            if (!stepStore.AdmitsCallback(http.Request.QueryString.Value, http.Request.Query.ContainsKey("binding"),
+                request.Tenant, request.LeaseToken))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+            var (status, response) = await stepStore.AuthorizeEffectAsync(request, cancellationToken);
+            return status switch
+            {
+                LeaseFenceStatus.Applied => Results.Json(response, WireOptions),
+                LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
+                LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+                LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
+                _ => throw new System.Diagnostics.UnreachableException(),
+            };
+        });
+
+        group.MapWorkerAuthenticatedPost("/effects:observe", async (
+            HttpContext http,
+            BifrostServerOptions serverOptions,
+            ServerStepStore stepStore,
+            CancellationToken cancellationToken) =>
+        {
+            using var activity = BifrostServerTelemetry.StartIngressActivity(http, "bifrost.server.callback.effect_observe");
+            var transportFailure = await VerifyHandlerCallbackTransportAsync(http, serverOptions);
+            if (transportFailure is not null)
+            {
+                return transportFailure;
+            }
+
+            var request = await ReadRequiredJsonBodyAsync<EffectObserveRequestV1>(http, cancellationToken);
+            if (request is null)
+            {
+                return Results.BadRequest();
+            }
+
+            if (!stepStore.AdmitsCallback(http.Request.QueryString.Value, http.Request.Query.ContainsKey("binding"),
+                request.Tenant, request.LeaseToken))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+            var (status, response) = await stepStore.ObserveEffectAsync(request, cancellationToken);
+            return status switch
+            {
+                LeaseFenceStatus.Applied => Results.Json(response, WireOptions),
+                LeaseFenceStatus.Unauthorized => Results.StatusCode(StatusCodes.Status401Unauthorized),
+                LeaseFenceStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+                LeaseFenceStatus.StaleLease => Results.StatusCode(StatusCodes.Status409Conflict),
+                _ => throw new System.Diagnostics.UnreachableException(),
+            };
+        });
+    }
+
     private static async ValueTask<IResult?> VerifyHandlerCallbackTransportAsync(
         HttpContext http,
         BifrostServerOptions options)
@@ -1904,7 +1951,22 @@ public static class BifrostServerRegistration
             byte[] bodyBytes;
             using (var ms = new MemoryStream())
             {
-                await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
+                if (options.FetchHandler is not null)
+                {
+                    var buffer = new byte[16_384];
+                    int count;
+                    while ((count = await http.Request.Body.ReadAsync(buffer.AsMemory(), http.RequestAborted)) > 0)
+                    {
+                        if (ms.Length + count > FetchHandlerBinding.MaxBytes)
+                            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                        await ms.WriteAsync(buffer.AsMemory(0, count), http.RequestAborted);
+                    }
+                }
+                else
+                {
+                    await http.Request.Body.CopyToAsync(ms, http.RequestAborted);
+                }
+
                 bodyBytes = ms.ToArray();
             }
 
@@ -1942,18 +2004,18 @@ public static class BifrostServerRegistration
         return null;
     }
 
-    private static HttpClient[] CreateStripedHttp2Clients(
+    private static HttpClient[] CreateStripedHandlerClients(
         BifrostServerOptions options,
         TimeProvider? timeProvider,
         HandlerAddressAllowlist allowlist) =>
-        [CreateHttp2Client(options, timeProvider, allowlist)];
+        [CreateHandlerClient(options, timeProvider, allowlist)];
 
     /// <summary>
     /// Builds a server-to-worker HTTP/2 client. Redirects are off, so a worker cannot send the server to another address.
     /// Mutual TLS uses the same handler as plain HTTP/2, so step sessions stay available with it. When the allowlist is
     /// restricted, the outermost handler refuses an address outside it before any connection opens.
     /// </summary>
-    private static HttpClient CreateHttp2Client(
+    private static HttpClient CreateHandlerClient(
         BifrostServerOptions options,
         TimeProvider? timeProvider,
         HandlerAddressAllowlist allowlist)
@@ -2383,7 +2445,14 @@ public static class BifrostServerRegistration
         var failures = new List<string>();
         try
         {
-            _ = HandlerAddressAllowlist.Create(options, isDevelopment: true);
+            var addresses = HandlerAddressAllowlist.Create(options, isDevelopment: true);
+            if (options.FetchHandler is { } binding &&
+                (options.HandlerTransportSigningKey.IsEmpty || !addresses.Allows(binding.Address) ||
+                 options.SingleTenant is not null && options.SingleTenant != binding.Tenant ||
+                 options.RequireHandlerClientCertificate || options.HandlerClientCertificate is not null))
+            {
+                failures.Add("Fetch requires an allowed private origin, a matching tenant and signed HTTP transport without mutual TLS.");
+            }
         }
         catch (ArgumentException ex)
         {
@@ -2540,7 +2609,8 @@ public static class BifrostServerRegistration
                 pendingCap,
                 effectiveLimits,
                 options.DeferredStartupSystemIdentifier,
-                additionalPools);
+                additionalPools,
+                requireCurrent: provider.GetService<IWorkflowHostController>() is not null);
             await deploymentRegistry.HydrateFromDatabaseAsync(cancellationToken);
             var runtime = provider.GetRequiredService<ServerWorkflowRuntime>();
             var adopted = await runtime.AdoptReleasedRunsAsync(cancellationToken);
@@ -2582,6 +2652,7 @@ public static class BifrostServerRegistration
         ServerWorkflowRuntime runtime,
         BifrostServerOptions options,
         DeferredPoolStartup? startup,
+        DurableWorkerDrain? drain,
         ILogger logger) : BackgroundService
     {
         private static readonly Action<ILogger, Exception?> SweepFailed = LoggerMessage.Define(
@@ -2604,7 +2675,8 @@ public static class BifrostServerRegistration
                 {
                     try
                     {
-                        if (startup is null || startup.Ready)
+                        using var maintenance = drain?.TryBeginMaintenance();
+                        if ((drain is null || (maintenance is not null && drain.IsAccepting)) && (startup is null || startup.Ready))
                             await runtime.RecoverInFlightWorkflowsAsync(stoppingToken);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

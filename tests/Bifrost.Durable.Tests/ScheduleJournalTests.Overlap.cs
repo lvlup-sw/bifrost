@@ -1,4 +1,5 @@
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
@@ -62,6 +63,46 @@ public sealed partial class ScheduleJournalTests
         }
 
         await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, now, Lease)).IsNull();
+    }
+
+    // No allocator pool or worker in this scope can wake the calendar on its behalf.
+    [Test]
+    public async Task TerminalOwnerWakesTheHeldSuccessorBeforeTheNextTick()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(default);
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
+        await OnDemandHostingTests.MigrateAsync(source);
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var fixture = KeyedScheduleFixture.Create(now, "poll");
+        var spec = Recurring(fixture, "poll", ScheduleOverlapPolicy.KeepOnePending, TimeSpan.FromHours(1));
+        await journal.RegisterAsync(spec);
+        var first = (await journal.ReadDueAsync(fixture.ServiceKey, now.AddHours(2), 1)).Single();
+        await journal.ReconcileAsync(first, first.DueAt);
+        var owner = (await journal.ClaimAsync(fixture.ServiceKey, first.DueAt, Lease))!;
+        var admitted = await fixture.Bindings.DeliverAsync(journal, owner, first.DueAt, Lease);
+        await Assert.That(admitted?.Status).IsEqualTo(AdmissionStatus.Accepted);
+        var second = first.DueAt.AddHours(1);
+        await journal.ReconcileDueAsync(fixture.ServiceKey, second, 5);
+        await Assert.That(await journal.ClaimAsync(fixture.ServiceKey, second, Lease)).IsNull();
+        var held = (await journal.ReadHistoryAsync(spec.Scope)).Occurrences.Single(x => x.Reason == "OverlapPending");
+
+        var scope = new WorkflowWakeScope(source, "calendar", () => [new("elsewhere", 1, 1)], [], () => true);
+        var plan = await WorkflowWakePlan.ReadAsync(scope, fixture.ServiceKey, default);
+        await Assert.That(plan).IsTypeOf<WorkflowWakePlan.Scheduled>();
+        var scheduled = (WorkflowWakePlan.Scheduled)plan;
+        var next = (await journal.ReadDueAsync(fixture.ServiceKey, second.AddHours(2), 1)).Single();
+        await Assert.That(scheduled.ObservedAt + scheduled.Delay).IsEqualTo(next.DueAt.UtcDateTime);
+        await CancelPollAsync(source, fixture, admitted!.Value.Receipt!.WorkId);
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, "unrelated", default)).IsTypeOf<WorkflowWakePlan.Idle>();
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, fixture.ServiceKey, default)).IsTypeOf<WorkflowWakePlan.Ready>();
+
+        var fresh = new PostgresWorkflowScheduleJournal(source);
+        await fresh.ReconcileDueAsync(fixture.ServiceKey, second, 5);
+        var promoted = await fresh.ClaimAsync(fixture.ServiceKey, second, Lease);
+        await Assert.That(promoted!.Occurrence.Id).IsEqualTo(held.Occurrence.Id);
+        await Assert.That(await fresh.ClaimAsync(fixture.ServiceKey, second, Lease)).IsNull();
     }
 
     [Test]

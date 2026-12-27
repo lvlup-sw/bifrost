@@ -478,6 +478,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// revision. A watcher that read the run up to its end then reads each arm once after its cursor, and no entry that it
     /// saw moves. The broken control (<see cref="WorkflowPendingDeadlineSweeper.SettlementsLeftUnstamped"/>) leaves the
     /// arms unstamped: after the same pass the four outcomes exist and the history still hides them, and the case sees it.
+    /// The stamp scans the whole database. A private database keeps another host from completing the broken control.
     /// </summary>
     /// <param name="broken">True to run the broken control.</param>
     /// <returns>A task that completes when the test ends.</returns>
@@ -489,14 +490,14 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = timeout.Token;
         var service = CompileKernelFourArmForkJoinService();
-        string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
         string prefix = "khs" + Guid.NewGuid().ToString("N")[..12];
         string tenant = "tenant-" + prefix;
         string poolName = "khs-pool-" + prefix;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allArmsRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int running = 0;
-        await using var source = NpgsqlDataSource.Create(baseConn);
+        await using var source = NpgsqlDataSource.Create(database.ConnectionString);
         using var host = BuildKernelCompositionHost(
             source, service, prefix, tenant, poolName, true, InvokeFourArmForkBindings,
             [
@@ -515,9 +516,9 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
-            await host.StartAsync(ct);
             var sweeper = host.Services.GetServices<IHostedService>().OfType<WorkflowPendingDeadlineSweeper>().Single();
             sweeper.SettlementsLeftUnstamped = broken;
+            await host.StartAsync(ct);
             await using var scope = host.Services.CreateAsyncScope();
             var runs = scope.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
             var handle = new WorkflowHandle<int>("kernel-forkjoin-proof", "four-arm-flow", 1, Schema);
@@ -584,12 +585,11 @@ public sealed partial class WorkflowCoordinatorTests
                 whole.Select(static entry => (entry.Sequence, entry.Kind, entry.Occurrence)), TUnit.Assertions.Enums.CollectionOrdering.Matching);
             await Assert.That(whole.Select(static entry => entry.Sequence)).IsEquivalentTo(
                 Enumerable.Range(1, whole.Count).Select(static n => (long)n), TUnit.Assertions.Enums.CollectionOrdering.Matching);
-            await host.StopAsync(ct);
         }
         finally
         {
             gate.TrySetResult();
-            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+            await host.StopAsync(ct);
         }
     }
 

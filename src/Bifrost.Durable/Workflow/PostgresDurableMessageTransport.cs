@@ -94,6 +94,10 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         this.KeepAfterHandling = keepAfterHandling ?? TimeSpan.FromMinutes(5);
     }
 
+    internal Hosting.DurableWorkerDrain? Drain { private get; init; }
+
+    internal string[] WakeQueues => [.. this.subscribedQueues];
+
     internal bool IsRunning => this.workerLoop is { IsCompleted: false };
 
     /// <inheritdoc />
@@ -179,6 +183,9 @@ public sealed partial class PostgresDurableMessageTransport : IDurableTransactio
         {
             return 0;
         }
+
+        using var maintenance = this.Drain?.TryBeginMaintenance();
+        if (this.Drain is not null && (maintenance is null || !this.Drain.IsAccepting)) return 0;
 
         await this.MaybePurgeExpiredHandledMessagesAsync(cancellationToken);
 

@@ -12,6 +12,7 @@ using Microsoft.Extensions.Hosting;
 using Npgsql;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Effects;
 using Bifrost.Durable.Workflow.Recovery;
@@ -290,6 +291,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool));
     }
 
+    // Isolate the retirement duty from the replacement's own allocator and transport clocks.
     [Test]
     public async Task SupersessionReclaimsTheRetiredLaunchOnlyAfterTheRunnerStopsIt()
     {
@@ -311,7 +313,14 @@ public sealed partial class WorkflowCoordinatorTests
         var nextClaim = await ClaimSupervisedAsync(fixture, replacement);
         await Assert.That((await supervisor.AdvanceAsync(nextClaim)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
         await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(started.LaunchId ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
+        var scope = new WorkflowWakeScope(fixture.Database, fixture.OwnedSchema + "doc", () => [new("elsewhere", 1, 1)], [], () => true, limits.Budget);
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope with { SupervisorBudget = "unrelated" }, null, default))
+            .IsTypeOf<WorkflowWakePlan.Idle>();
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope with { ServiceSchema = "unrelated" }, null, default))
+            .IsTypeOf<WorkflowWakePlan.Idle>();
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Ready>();
         await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(1);
+        await Assert.That(await WorkflowWakePlan.ReadAsync(scope, null, default)).IsTypeOf<WorkflowWakePlan.Idle>();
         await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
         await Assert.That((await supervisor.AdvanceAsync(nextClaim)).LaunchId).IsNotEqualTo(started.LaunchId);
         await Assert.That(runner.StartCount).IsEqualTo(2);

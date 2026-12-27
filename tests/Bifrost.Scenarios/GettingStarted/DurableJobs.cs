@@ -2,11 +2,15 @@
 // documents job over PostgreSQL. It compiles here; tests/Bifrost.Durable.Tests runs the same registration against a
 // database. src/Bifrost.Durable/README.md quotes the snippet below.
 using System.Text.Json;
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Wolverine;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Bifrost.Services.Compilation;
 using Microsoft.Extensions.Hosting;
+using Npgsql;
 using Wolverine;
 
 namespace Bifrost.Scenarios.GettingStarted;
@@ -30,6 +34,26 @@ internal static class DurableJobs
         builder.Services.AddBifrostDurableWorkflow(connectionString, schemas, coordinator, dispatcher, worker);
         builder.Services.AddBifrostWorkflowSupervisor();
         #endregion
+    }
+
+    // Register after the workflow, with the deployment's private controller adapter.
+    internal static void SuspendWhenIdle<TController>(HostApplicationBuilder builder)
+        where TController : class, IWorkflowHostController =>
+        builder.Services.AddBifrostOnDemandHosting<TController>(options =>
+        {
+            options.IdleTimeout = TimeSpan.FromSeconds(30);
+            options.KeepWarmFor = TimeSpan.FromSeconds(5);
+        });
+
+    // The application writes its delivery receipt in the same open transaction.
+    internal static async Task<DurableSignalDeliveryResult> DeliverAsync<T>(
+        DurableWorkflowClient client, WorkflowRunIdentity run, WorkflowSignal signal,
+        T payload, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        var (result, commit) = await client.SendSignalAsync(run, signal, payload, transaction, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await commit.AfterCommitAsync();
+        return result;
     }
 
     internal static void RegisterWithWolverine(

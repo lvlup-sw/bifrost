@@ -15,6 +15,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Hosting;
 using Bifrost.Server;
 using Bifrost.Server.Sdk;
 using Bifrost.Services.Compilation;
@@ -34,9 +35,10 @@ namespace BifrostServerBench;
 /// <summary>
 /// The portable arms of the harness (DR-12, DR-13, task 5.14). Each arm publishes one format 4 program through the
 /// publication routes, serves its jobs from a worker, and times the runs from the first start to the last durable
-/// success. The arms are <c>portable</c> (three dispatches), <c>approval</c> (a dispatch, an approval, a dispatch),
+/// success. The arms are <c>localjobs</c> (in-process, with no HTTP hop), <c>portable</c> (three dispatches), <c>approval</c> (a dispatch, an approval, a dispatch),
 /// <c>signal</c> (a dispatch, a signal wait, a dispatch), <c>crosspool</c> (a dispatch in the default pool and one in the
 /// pool <c>alt</c>), <c>tsworker</c> (the program of <c>portable</c> with its jobs on a worker of the TypeScript SDK) and
+/// <c>signednode</c> and <c>fetchworker</c> (typed handlers over signed HTTP/2 and private Fetch respectively), and
 /// <c>mtls</c> (the program of <c>portable</c> with a client certificate in both directions). The first run of each arm
 /// is a warm-up, and the CSV has the columns of the other server arms.
 /// </summary>
@@ -57,10 +59,16 @@ internal static partial class Program
 
     private static readonly string[] PortableArmNames = ["portable", "approval", "signal", "crosspool", "tsworker", "mtls"];
 
+    // The placement experiment has its own matched runner. Keep portable-all's published cohort stable.
+    private static readonly string[] PlacementArmNames = ["localjobs", "signednode", "fetchworker"];
+
     private static readonly string PortableShapeDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(PortableShape)));
 
-    private static bool IsPortableArm(string mode) => PortableArmNames.Contains(mode, StringComparer.OrdinalIgnoreCase);
+    private static bool IsPortableArm(string mode) =>
+        PortableArmNames.Contains(mode, StringComparer.OrdinalIgnoreCase) ||
+        PlacementArmNames.Contains(mode, StringComparer.OrdinalIgnoreCase);
 
+    // Prepare both new warm arms outside the timed window.
     private static async Task<string> RunPortableCellAsync(string host, string monitorConn, string arm, int runs)
     {
         int seq = Interlocked.Increment(ref databaseSequence);
@@ -81,17 +89,38 @@ internal static partial class Program
             using var workerCertificate = mutual ? CreateLoopbackCertificate("CN=localhost") : null;
             using var serverCertificate = mutual ? CreateLoopbackCertificate("CN=bifrost-server-client") : null;
 
-            await using var csharpWorker = arm == "tsworker" ? null : await StartPortableWorkerAsync(workerCertificate, serverCertificate);
-            await using var server = await StartPortableServerAsync(serverConn, csharpWorker?.BaseUri, workerCertificate, serverCertificate);
-            await using var nodeWorker = arm == "tsworker" ? await StartNodeWorkerAsync(server.BaseUri) : null;
-            Uri workerUri = csharpWorker?.BaseUri ?? nodeWorker!.Url;
+            if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WARM_MODE") is "resident" or "on-demand")
+            {
+                await using var source = NpgsqlDataSource.Create(harnessConn);
+                await ServerWorkflowRuntime.InitializeStorageAsync(source);
+            }
+
+            var setup = Stopwatch.StartNew();
+            await using var csharpWorker = arm is "tsworker" or "signednode" or "fetchworker"
+                ? null
+                : await StartPortableWorkerAsync(workerCertificate, serverCertificate);
+            await using var fetchWorker = arm == "fetchworker" ? await NodeWorker.StartAsync(null, arm) : null;
+            await using var server = await StartPortableServerAsync(serverConn, csharpWorker?.BaseUri ?? fetchWorker?.Url, workerCertificate, serverCertificate, arm);
+            await using var nodeWorker = arm is "tsworker" or "signednode" ? await NodeWorker.StartAsync(server.BaseUri, arm) : null;
+            var child = fetchWorker ?? nodeWorker;
+            Uri workerUri = csharpWorker?.BaseUri ?? child!.Url;
 
             var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
             var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
             await registry.RegisterDeploymentAsync(BenchTenant, new ServerRegisterDeploymentRequest { DeploymentId = "bench-portable-worker", BaseUri = workerUri });
+            if (arm == "localjobs")
+            {
+                server.App.Services.GetRequiredService<HttpStepExecutor>().InProcessHandler = static (request, _, input) =>
+                {
+                    int count = input!.Value.GetProperty("count").GetInt32();
+                    return (PortableResult(request.Executable.Job.Name == "add" ? count + 1 : count * 2), null);
+                };
+            }
+
             await PublishPortableProgramAsync(server.BaseUri);
             await ApplyWhatIfAsync(harnessConn);
 
+            setup.Stop();
             await DrivePortableRunsAsync(runtime, harnessConn, workflow, arm, "warm", PortableWarmupRuns, PortableWarmupRuns);
             await VacuumAnalyzeAsync(harnessConn);
             await Task.Delay(TimeSpan.FromMilliseconds(1200));
@@ -100,9 +129,11 @@ internal static partial class Program
             var walStart = await BenchWal.PositionAsync(harnessConn);
             var cpuBefore = await BenchCpu.SnapshotAsync(monitorConn);
 
+            long childBefore = child?.CpuNs ?? 0;
             long startTick = Stopwatch.GetTimestamp();
             await DrivePortableRunsAsync(runtime, harnessConn, workflow, arm, "run", runs, PortableWarmupRuns + runs);
             double seconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
+            long childAfter = child?.CpuNs ?? 0;
             var cpuAfter = await BenchCpu.SnapshotAsync(monitorConn);
             var walEnd = await BenchWal.PositionAsync(harnessConn);
 
@@ -113,6 +144,25 @@ internal static partial class Program
             if (unsettled != 0)
             {
                 throw new InvalidOperationException($"{unsettled} runs of the arm {arm} did not succeed.");
+            }
+
+            if (server.App.Services.GetService<IWorkflowHostController>() is WarmController { Requested: true })
+            {
+                throw new InvalidOperationException("Host became idle. Exclude this trial.");
+            }
+
+            if (Environment.GetEnvironmentVariable("BIFROST_BENCH_PLACEMENT") == "1")
+            {
+                using var self = Process.GetCurrentProcess();
+                var metrics = new
+                {
+                    setupMs = setup.Elapsed.TotalMilliseconds,
+                    hostPeak = self.PeakWorkingSet64,
+                    childPeak = child?.PeakBytes ?? 0,
+                    childCpuMs = (childAfter - childBefore) / 1e6,
+                    bundleBytes = child?.BundleBytes,
+                };
+                await Console.Error.WriteLineAsync("PLACEMENT " + JsonSerializer.Serialize(metrics, WireOptions));
             }
 
             await BenchWal.ReportAsync(harnessConn, walStart, walEnd, runs, after.WalBytes - before.WalBytes);
@@ -290,7 +340,7 @@ internal static partial class Program
     private static JsonElement PortableResult(int count) => JsonSerializer.SerializeToElement(new { count, tags = Array.Empty<int>() }, WireOptions);
 
     private static async Task<RunningApp> StartPortableServerAsync(
-        string connectionString, Uri? workerOrigin, X509Certificate2? workerCertificate, X509Certificate2? serverClientCertificate)
+        string connectionString, Uri? workerOrigin, X509Certificate2? workerCertificate, X509Certificate2? serverClientCertificate, string arm)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
@@ -311,6 +361,18 @@ internal static partial class Program
             opts.ProgramAuthorizationPolicy = PortableProgramPolicy;
             opts.DefaultPoolCapacity = PortablePoolCapacity;
             opts.AddPool("alt", PortablePoolCapacity);
+            if (arm is "fetchworker" or "signednode")
+            {
+                opts.HandlerTransportSigningKey = Enumerable.Repeat((byte)19, 32).ToArray();
+                opts.HandlerTransportSigningKeyId = "bench";
+            }
+
+            if (arm == "fetchworker")
+            {
+                opts.AllowedHandlerAddresses.Add(workerOrigin!.GetLeftPart(UriPartial.Authority));
+                opts.FetchHandler = new FetchHandlerBinding(workerOrigin, BenchTenant, "bench-fetch", [PortableContract("add"), PortableContract("twice")]);
+            }
+
             if (workerCertificate is not null && serverClientCertificate is not null && workerOrigin is not null)
             {
                 opts.AllowedHandlerAddresses.Add(workerOrigin.GetLeftPart(UriPartial.Authority));
@@ -318,12 +380,32 @@ internal static partial class Program
                 opts.HandlerTrustedRootCertificates.Add(X509CertificateLoader.LoadCertificate(workerCertificate.RawData));
             }
         });
+        if (Environment.GetEnvironmentVariable("BIFROST_BENCH_WARM_MODE") == "on-demand")
+        {
+            builder.Services.AddBifrostOnDemandHosting<WarmController>();
+        }
+
         var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostServer();
         await app.StartAsync();
         return new RunningApp(app, new Uri(app.Urls.First()));
+    }
+
+    // A warm comparison is invalid if the host went idle during the cell.
+    private sealed class WarmController : IWorkflowHostController
+    {
+        internal bool Requested { get; private set; }
+
+        public ValueTask<string?> GetSuspensionTicketAsync(CancellationToken cancellationToken = default)
+        {
+            this.Requested = true;
+            return ValueTask.FromResult<string?>(null);
+        }
+
+        public ValueTask<bool> TryCommitSuspensionAsync(string ticket, TimeSpan? wakeAfter, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("A warm trial cannot stop.");
     }
 
     private static async Task PublishPortableProgramAsync(Uri serverUri)
@@ -421,17 +503,34 @@ internal static partial class Program
     {
         private readonly Process process;
 
-        private NodeWorker(Process process, Uri url)
+        private readonly int pid;
+
+        private NodeWorker(Process process, Uri url, int pid, int? bundleBytes)
         {
             this.process = process;
+            this.pid = pid;
+            this.BundleBytes = bundleBytes;
             this.Url = url;
         }
 
         public Uri Url { get; }
 
-        public static async Task<NodeWorker> StartAsync(Uri serverUri)
+        public int? BundleBytes { get; }
+
+        public long CpuNs => Environment.GetEnvironmentVariable("BIFROST_BENCH_PLACEMENT") == "1" ? BenchCpu.ProcessCpuNs(this.pid) : 0;
+
+        public long PeakBytes
         {
-            string script = FindScript();
+            get
+            {
+                using var child = Process.GetProcessById(this.pid);
+                return child.PeakWorkingSet64;
+            }
+        }
+
+        public static async Task<NodeWorker> StartAsync(Uri? serverUri, string arm)
+        {
+            string script = arm == "fetchworker" ? Path.Combine(Path.GetDirectoryName(FindScript())!, "fetch-arm.mjs") : FindScript();
             var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("BIFROST_BENCH_NODE") ?? "node")
             {
                 RedirectStandardInput = true,
@@ -440,7 +539,7 @@ internal static partial class Program
                 UseShellExecute = false,
             };
             start.ArgumentList.Add(script);
-            start.ArgumentList.Add(JsonSerializer.Serialize(new { serverUrl = serverUri.ToString(), contracts = new[] { PortableContract("add"), PortableContract("twice") } }, WireOptions));
+            start.ArgumentList.Add(JsonSerializer.Serialize(new { serverUrl = serverUri?.ToString(), tenant = BenchTenant, signed = arm == "signednode", contracts = new[] { PortableContract("add"), PortableContract("twice") } }, WireOptions));
             var process = Process.Start(start) ?? throw new InvalidOperationException("Node did not start.");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             string? line = await process.StandardOutput.ReadLineAsync(timeout.Token);
@@ -450,7 +549,19 @@ internal static partial class Program
             }
 
             using var json = JsonDocument.Parse(line);
-            return new NodeWorker(process, new Uri(json.RootElement.GetProperty("url").GetString()!));
+            process.ErrorDataReceived += static (_, e) =>
+            {
+                if (e.Data is not null)
+                {
+                    Console.Error.WriteLine(e.Data);
+                }
+            };
+            process.BeginErrorReadLine();
+            return new NodeWorker(
+                process,
+                new Uri(json.RootElement.GetProperty("url").GetString()!),
+                json.RootElement.TryGetProperty("pid", out var child) ? child.GetInt32() : process.Id,
+                json.RootElement.TryGetProperty("bytes", out var bytes) ? bytes.GetInt32() : null);
         }
 
         /// <summary>Finds <c>portable-arms.mjs</c> in the source tree above the binaries, or at the path in BIFROST_BENCH_ARMS_SCRIPT. The script imports the built SDK by a path in the tree.</summary>
@@ -488,8 +599,6 @@ internal static partial class Program
             this.process.Dispose();
         }
     }
-
-    private static Task<NodeWorker> StartNodeWorkerAsync(Uri serverUri) => NodeWorker.StartAsync(serverUri);
 
     private static X509Certificate2 CreateLoopbackCertificate(string subject)
     {

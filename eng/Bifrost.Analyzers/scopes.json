@@ -154,6 +154,7 @@
               "bifrost_server.migrate_run_v1",
               "bifrost_server.park_carrier_v1",
               "bifrost_server.park_timed_wait_v1",
+              "bifrost_server.read_wake_plan_v1",
               "bifrost_server.read_workflow_snapshots_v1",
               "bifrost_server.register_wait_v1",
               "bifrost_server.release_carriers_v1",

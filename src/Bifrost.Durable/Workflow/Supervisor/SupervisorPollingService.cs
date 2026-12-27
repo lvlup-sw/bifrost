@@ -68,35 +68,62 @@ internal sealed partial class SupervisorPollingService(
     private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // A fault must never end the supervisor: the host would stop, or keep running without supervision.
+    // A worker or callback can outlive the poll that launched it.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(policy.Interval, clock);
-        do
+        IDisposable? ownership = null;
+        try
         {
-            try
+            do
             {
-                await this.TickAsync(stoppingToken);
-                progress?.Completed();
-                if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
+                try
                 {
-                    this.drained.TrySetResult();
-                    return;
+                    using var maintenance = drain?.TryBeginMaintenance();
+                    if (drain is not null && maintenance is null) continue;
+                    try
+                    {
+                        await this.TickAsync(stoppingToken);
+                    }
+                    finally
+                    {
+                        if (this.claims.Count > 0)
+                        {
+                            ownership ??= drain?.TryBeginMaintenance();
+                        }
+                        else
+                        {
+                            ownership?.Dispose();
+                            ownership = null;
+                        }
+                    }
+
+                    progress?.Completed();
+                    if (drain is { Stopping.IsCancellationRequested: true } && this.claims.Count == 0)
+                    {
+                        this.drained.TrySetResult();
+                        return;
+                    }
+                }
+                catch (WorkflowCommitUncertainException error)
+                {
+                    LogPollFailure(logger, error);
+                }
+                catch (NpgsqlException error) when (error.IsTransient)
+                {
+                    LogPollFailure(logger, error);
+                }
+                catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                {
+                    LogTickFailure(logger, error);
                 }
             }
-            catch (WorkflowCommitUncertainException error)
-            {
-                LogPollFailure(logger, error);
-            }
-            catch (NpgsqlException error) when (error.IsTransient)
-            {
-                LogPollFailure(logger, error);
-            }
-            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-            {
-                LogTickFailure(logger, error);
-            }
+            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
+        finally
+        {
+            ownership?.Dispose();
+        }
     }
 
     // A graceful stop gives the owned claims back, so another replica reclaims them on its next poll instead of after the

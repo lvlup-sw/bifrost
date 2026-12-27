@@ -339,11 +339,16 @@ public static partial class PostgresScheduleRegistration
     private sealed partial class DeliveryHost(
         PostgresWorkflowScheduleJournal journal, PostgresScheduleDeliveryOptions options,
         IReadOnlyDictionary<string, PostgresScheduleBindings> bindings, ILogger<DeliveryHost> logger,
-        IServiceProviderIsService services, TimeProvider? timeProvider = null)
+        IServiceProviderIsService services, TimeProvider? timeProvider = null, Hosting.DurableWorkerDrain? drain = null)
         : BackgroundService
     {
         private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
         private readonly string[] graphs = [.. bindings.Keys];
+        private readonly bool onDemand = services.IsService(typeof(Hosting.IWorkflowHostController));
+
+        private ValueTask<DateTimeOffset> NowAsync(CancellationToken cancellationToken) => this.onDemand
+            ? Kernel.WorkflowKernel.ReadPrimaryTimeAsync(journal.Database, cancellationToken)
+            : ValueTask.FromResult(this.clock.GetUtcNow());
 
         // A workflow schedule starts its runs through this host's coordinator; fail before the first claim without one.
         public override Task StartAsync(CancellationToken cancellationToken)
@@ -359,14 +364,16 @@ public static partial class PostgresScheduleRegistration
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            using var timer = new PeriodicTimer(options.PollInterval);
+            using var timer = new PeriodicTimer(options.PollInterval, this.clock);
             do
             {
                 try
                 {
-                    for (int index = 0; index < options.BatchSize; index++)
+                    using var maintenance = drain?.TryBeginMaintenance();
+                    if (drain is not null && (maintenance is null || !drain.IsAccepting)) continue;
+                    for (int index = 0; index < options.BatchSize && drain is not { IsAccepting: false }; index++)
                     {
-                        var claim = await journal.ClaimCompatibleAsync(options.Service, this.graphs, this.clock.GetUtcNow(), options.ClaimLease,
+                        var claim = await journal.ClaimCompatibleAsync(options.Service, this.graphs, await this.NowAsync(stoppingToken), options.ClaimLease,
                             stoppingToken);
                         if (claim is null)
                         {
@@ -376,11 +383,11 @@ public static partial class PostgresScheduleRegistration
                         var occurrence = claim.Occurrence;
                         if (bindings.TryGetValue(occurrence.GraphDigest, out var binding))
                         {
-                            await binding.DeliverAsync(journal, claim, this.clock.GetUtcNow(), options.RetryDelay, stoppingToken);
+                            await binding.DeliverAsync(journal, claim, await this.NowAsync(stoppingToken), options.RetryDelay, stoppingToken);
                         }
                         else
                         {
-                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: stoppingToken);
+                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, await this.NowAsync(stoppingToken), cancellationToken: stoppingToken);
                         }
                     }
                 }

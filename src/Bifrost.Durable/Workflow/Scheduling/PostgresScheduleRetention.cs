@@ -55,6 +55,8 @@ public static partial class PostgresScheduleRegistration
         }
 
         var settings = new RetentionSettings(Array.AsReadOnly(configured), sweepInterval, batchSize);
+        Hosting.OnDemandHostingRegistration.RequireResident(services,
+            "Automatic schedule retention needs a resident host. Run archive sweeps separately from the on-demand deployment.");
         services.AddSingleton(settings);
         services.AddHostedService(provider =>
         {

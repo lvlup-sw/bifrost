@@ -50,6 +50,20 @@
       "expect": { "status": 400 }
     },
     {
+      "name": "a truncated request is rejected before dispatch",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "raw": "{",
+      "expect": { "status": 400 }
+    },
+    {
+      "name": "an incomplete job envelope is rejected before dispatch",
+      "method": "POST",
+      "path": "/bifrost/v1/steps:execute",
+      "raw": "{}",
+      "expect": { "status": 400 }
+    },
+    {
       "name": "a metered operation policy is a conflict",
       "method": "POST",
       "path": "/bifrost/v1/steps:execute",

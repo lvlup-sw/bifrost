@@ -15,6 +15,28 @@ var app = builder.Build();
 app.MapBifrostServer();
 ```
 
+## Private Fetch handlers
+
+A `FetchHandlerBinding` pins the origin, tenant, deployment, capabilities and typed contracts. For a server, set `options.FetchHandler` in `AddBifrostServer`, allow that origin and configure one tenant and a transport key. Register the signed deployment before publishing jobs to it. For an embedded host, add the following after durable storage and any local jobs. Supply a contract from the same compiled service and independent lease and transport keys of at least 32 bytes each.
+
+<!-- snippet: embedded-fetch-binding -->
+```csharp
+var binding = new FetchHandlerBinding(
+    new Uri("http://lookup.internal"), "orders", "order-status", [lookup]);
+builder.Services.AddBifrostFetchHandlers(binding, options =>
+{
+    options.LeaseSigningKey = leaseKey;
+    options.HandlerTransportSigningKey = transportKey;
+    options.HandlerTransportSigningKeyId = "status-v1";
+});
+```
+
+Use HTTP only with a private, intercepted origin. Use HTTPS over a network. Use a separate direct pool for embedded, idempotent jobs. Startup checks every matching physical route, including retained versions and supervision required by siblings. A recovery session, a supervised pool or a callback binding disqualifies that route. Keep external writes in supervised .NET handlers. Signed memo and effect callbacks require Bifrost Server with `callbacks: true` and a private binding to the same host that owns the current stream. The embedded kernel has a different lease and recovery protocol.
+
+Standalone jobs and batches use the request and result schemas of the Fetch deployment selected at admission. An explicit Fetch deployment must serve the requested job version. An unknown deployment, a quarantined registration or a mismatched version rejects the batch before any job is stored. The grant records the signed binding digest. If a fresh server cannot recover the same registration and contract, it sends the job to review and never invokes a fallback handler.
+
+A Fetch attempt ends at the earlier of the execution deadline and `HandlerUnaryTimeout` (30 seconds by default), including the final end of stream. Set this timeout to fit the job and platform limit. Discovery uses the same duration. Cancellation propagates to the transport. The server checks for unconfirmed effects before retry. Fetch rejects sessions, metered operations, unknown deployments and incompatible job schemas.
+
 ## Capabilities
 
 - Stateless HTTP/2 ingress and admin endpoints (`start`, durable `attach`, `signal`, `signal-with-start`, and direct PostgreSQL `query` of committed `U-7` state snapshots).

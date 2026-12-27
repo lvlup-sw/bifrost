@@ -171,6 +171,80 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// Hold the run until PostgreSQL reports the signal waiting for its writer. Cancellation leaves
+    /// no receipt, and a retry after release takes effect once.
+    /// </summary>
+    [Test]
+    public async Task AContendedServerSignalWaitsForTheWriterAndHonorsCancellation()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var server = await StartClientHostAsync(db.ConnectionString);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(GateFlow()));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        const string scope = "writer";
+        await runtime.StartWorkflowAsync(RaceTenant, GateStart(scope, "op", count: 1), ct);
+        await WaitForRaceRunAsync(runtime, static run => run.CurrentNode == "gate" && run.Status == ServerWorkflowRunStatus.Waiting, scope);
+        Guid approval = await PendingApprovalAsync(db.ConnectionString, RaceTenant, scope);
+        await runtime.DecideTenantApprovalAsync(
+            RaceTenant, approval, Guid.NewGuid(), "approver", approved: true, new HashSet<string>(StringComparer.Ordinal) { "acct.approve" }, ct);
+        await WaitForRaceRunAsync(runtime, static run => run.CurrentNode == "wait" && run.Status == ServerWorkflowRunStatus.Waiting, scope);
+
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await using var holder = await source.OpenConnectionAsync(ct);
+        await using var tx = await holder.BeginTransactionAsync(ct);
+        await using var hold = new NpgsqlCommand(
+            "SELECT 1 FROM bifrost_server.workflow_run WHERE tenant=$1 AND scope=$2 FOR NO KEY UPDATE", holder, tx);
+        hold.Parameters.AddWithValue(RaceTenant);
+        hold.Parameters.AddWithValue(scope);
+        await Assert.That(await hold.ExecuteScalarAsync(ct)).IsEqualTo(1);
+
+        var input = new ServerWorkflowSignalRequest
+        {
+            SignalName = "go",
+            DeduplicationId = "one",
+            Payload = new { count = 5, tags = Array.Empty<int>() },
+        };
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            var canceled = SendAsync(cancel.Token);
+            await WaitForWriterAsync(canceled);
+            await cancel.CancelAsync();
+            await canceled;
+        });
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant=$1", RaceTenant)).IsEqualTo(0L);
+
+        var pending = SendAsync(ct);
+        await WaitForWriterAsync(pending);
+        await tx.CommitAsync(ct);
+        var first = await pending;
+        var replay = await SendAsync(ct);
+        await Assert.That(replay.RunId).IsEqualTo(first.RunId);
+        await Assert.That(replay.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(StateCount(replay)).IsEqualTo(6);
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.workflow_signal WHERE tenant=$1", RaceTenant)).IsEqualTo(1L);
+
+        Task<ServerWorkflowSnapshot> SendAsync(CancellationToken token) =>
+            runtime.SignalWorkflowAsync(RaceTenant, "gate-flow", 1, scope, input, token).AsTask();
+
+        async Task WaitForWriterAsync(Task request)
+        {
+            await using var blocked = source.CreateCommand("""
+                SELECT EXISTS (
+                    SELECT FROM pg_stat_activity WHERE datname=current_database()
+                    AND query LIKE '%apply_wait_inputs_v1%' AND $1=ANY(pg_blocking_pids(pid)))
+                """);
+            blocked.Parameters.AddWithValue(holder.ProcessID);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => request.IsCompleted || await blocked.ExecuteScalarAsync(token) is true,
+                TimeSpan.FromSeconds(30),
+                ct);
+        }
+    }
+
+    /// <summary>
     /// Checks one race. Each identical request that carries the content of the winner must succeed with the same receipt
     /// as the others of that content, and each request with other content must get 409. There must be at least one
     /// conflict, because both contents ran.

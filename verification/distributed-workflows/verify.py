@@ -182,10 +182,57 @@ def check_tlc(work, jar, logs, suite, history=None, capture=None, arms=None):
                 require(f" {states} distinct states found," in text, result)
             print(f"{name}: {summary.group()}", flush=True)
 
+    if suite in ("all", "models", "controls", "suspension"):
+        for module in ("Contract", "Suspension", "SuspensionResources", "SuspensionCapacity"):
+            shutil.copyfile(ROOT / f"{module}.tla", work / f"{module}.tla")
+        life = (ROOT / "Suspension.cfg").read_text()
+        service = (ROOT / "SuspensionProgress.cfg").read_text()
+        effects = life.replace("SPECIFICATION Spec", "SPECIFICATION Effects").replace(
+            "INVARIANTS Coverage Handoff Retention", "INVARIANT Fenced")
+        resources = life.replace("SPECIFICATION Spec", "SPECIFICATION Resources").replace(
+            "INVARIANTS Coverage Handoff Retention", "INVARIANTS Discovery ControllerFresh")
+        capacity = life.replace("    MaxCrashes = 2", "").replace(
+            "INVARIANTS Coverage Handoff Retention", "INVARIANTS Admission Cleanup Ownership")
+        if suite != "controls":
+            check("SuspensionCapacity", capacity, module="SuspensionCapacity")
+            check("SuspensionLargerPool", capacity.replace("Last = 2", "Last = 3"), module="SuspensionCapacity")
+            check("SuspensionResources", resources, module="SuspensionResources")
+            check("Suspension", life, module="Suspension")
+            check("SuspensionEffects", effects, module="Suspension")
+            check("SuspensionProgress", service, module="Suspension")
+            check("SuspensionMoreTime", service.replace("Last = 2", "Last = 3"), module="Suspension")
+            check("SuspensionMoreCrashes", service.replace("MaxCrashes = 1", "MaxCrashes = 2"), module="Suspension")
+            check("SuspensionWideProgress", service.replace("Last = 2", "Last = 3")
+                  .replace("MaxCrashes = 1", "MaxCrashes = 2"), module="Suspension")
+        if suite != "models":
+            for cfg, module, cases in (
+                (capacity, "SuspensionCapacity", {"Admission": ("PendingPool", "PendingTenant"),
+                                                 "Cleanup": ("SkipCleanup",),
+                                                 "Ownership": ("StealLease", "MixOwners")}),
+                (life, "Suspension", {"Coverage": ("IgnoreReady", "OwnLease"),
+                        "Handoff": ("Overwrite", "StaleAck", "LateAdmit", "SkipDrain", "Missing", "ResumeUnknown"),
+                        "Retention": ("EarlyClear", "Double", "DropDuringStop")}),
+                (effects, "Suspension", {"Fenced": ("Repeat", "Stale", "OldHead", "Disabled")}),
+                (resources, "SuspensionResources", {"Discovery": ("OmitCarrier", "EarlyCarrier", "OmitOrphan", "ForeignOwner"), "ControllerFresh": ("OldController",)}),
+                (service, "Suspension", {"Progress": ("NoProbe",)}),
+            ):
+                for expected, faults in cases.items():
+                    for fault in faults:
+                        check("Suspension" + fault, cfg.replace('"None"', f'"{fault}"'),
+                              expected, module)
+            check("SuspensionReclaimedRoom", capacity + "\nINVARIANT NoReclaimedRoom\n",
+                  "NoReclaimedRoom", "SuspensionCapacity")
+            for cfg, goals in ((life, ("NoStop", "NoRecovery", "NoAlarmRepair", "NoDisabled", "NoReplay")),
+                               (effects, ("NoReconciliation",))):
+                for goal in goals:
+                    check("Suspension" + goal, cfg + f"\nINVARIANT {goal}\n", goal, "Suspension")
+        if suite == "suspension":
+            return
+
     if suite == "runtime":
         frames = runtime_replay.capture(work, logs)
         compile_lean(work, {"Escrow", "Composition", "Fleet", "Unified", "Multi", "Shared",
-                            "Continuity", "Adaptive", "Locality", "Kernel", "Runtime"})
+                            "Continuity", "Adaptive", "Locality", "Kernel", "Suspension", "Runtime"})
         for module in ("Runtime", "Continuity", "Contract", "Adaptive"):
             shutil.copyfile(ROOT / f"{module}.tla", work / f"{module}.tla")
         for name, data in runtime_replay.samples(frames):
@@ -429,7 +476,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, default=os.environ.get("TLA2TOOLS_JAR"))
     parser.add_argument("--logs", type=Path, help="retain TLC traces and configurations")
-    parser.add_argument("--suite", choices=["all", "runtime", "models", "controls", "proofs", "fleet",
+    parser.add_argument("--suite", choices=["all", "runtime", "models", "controls", "proofs", "suspension", "fleet",
                                              "unified", "multi", "shared", "continuity", "adaptive", "foundations", "assurance", "five"], default="all")
     parser.add_argument("--history", type=Path, help="foundation_probe.py observations to replay")
     parser.add_argument("--capture", type=Path, help="assurance_probe.py output for SQL replay")
@@ -463,6 +510,9 @@ def main():
         history = json.loads(args.history.read_text()) if args.history else None
         if args.suite in ("all", "proofs", "unified", "multi", "shared", "continuity", "adaptive", "foundations", "assurance", "five"):
             check_lean_and_z3(work, history, args.capture, args.arms)
+        if args.suite == "suspension":
+            compile_lean(work, {"Escrow", "Composition", "Fleet", "Unified", "Multi", "Shared",
+                                "Continuity", "Locality", "Kernel", "Suspension"})
         if args.suite != "proofs":
             check_tlc(work, args.jar.resolve(), args.logs, args.suite, history, args.capture, args.arms)
 

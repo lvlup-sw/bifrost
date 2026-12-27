@@ -187,6 +187,8 @@ public static class QuartzWakeRegistration
             provider.GetRequiredService<IWorkflowScheduleJournal>(),
             options.CalendarClock ?? provider.GetService<TimeProvider>())));
         services.AddTransient<WorkflowQuartzWakeJob>();
+        Bifrost.Durable.Hosting.OnDemandHostingRegistration.RequireResident(services,
+            "Quartz wake needs a resident scheduler. Use the PostgreSQL journal directly for on-demand reconciliation.");
         services.AddHostedService<WorkflowQuartzPollRegistration>();
         services.AddQuartzHostedService(static hosted =>
         {

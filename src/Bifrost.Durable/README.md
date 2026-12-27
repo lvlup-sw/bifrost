@@ -56,6 +56,16 @@ To use a data source that is built elsewhere, such as one from `AddNpgsqlDataSou
 
 The defaults are `No Reset On Close=true` and auto-prepare of 64 statements after 2 uses. A value that the connection string sets is kept. Since 4.2.0, an explicit `No Reset On Close=true` does not turn auto-prepare off. The callback runs once. The wake listener gets its own unpooled connection from the same configured builder.
 
+### On-demand hosting
+
+Use `services.AddBifrostOnDemandHosting<TController>()` for a single deployment with a PostgreSQL inbox, outbox and independent wake probe. The controller implements `IWorkflowHostController`. It issues a generation ticket before a primary read, then persists a matching stop and alarm before acknowledging it. A null delay means the deployment can wait for new input. An unavailable primary keeps the host running.
+
+Serve every routed pool in the deployment that wakes. A coordinator that only submits work and a supervisor that waits for manual claims cannot drain a queue on startup. Install the probe with each pool’s execution limits, including the embedded control pool. Reinstall it whenever those limits change.
+
+Apply workflow storage version 12 at deployment time. Keep a scheduled probe outside the process, including when there is no stored alarm. The default host waits for 30 seconds of quiet and stays warm for deadlines within five seconds. Quartz polling, automatic retention, external inboxes and cross-domain relays require resident owners. Scheduled deployments use the PostgreSQL journal and delivery bindings directly.
+
+Wrap custom ingress in `using var activity = drain.TryBeginActivity()`. When it returns null, leave the delivery pending and retry on a ready generation. To signal inside a caller-owned transaction, write an idempotent delivery receipt and call `DurableWorkflowClient.SendSignalAsync(run, signal, payload, transaction, cancellationToken)`. Commit, then call `AfterCommitAsync` on the returned `Commit`. A lost post-commit hint is recoverable. Do not acknowledge an ambiguous commit without checking the receipt.
+
 ### Direct PostgreSQL session requirement
 
 Durable Bifrost hosts require a **direct PostgreSQL session connection** (typically port 5432). Do **not** point a durable host at a transaction pooler such as Cloudflare Hyperdrive, PgBouncer in transaction mode, or PlanetScale's pooled PgBouncer port (6432):
@@ -135,6 +145,12 @@ Work that waits in review with no effect case can be ended by an operator. Regis
 The same issuer accepts cancellation before the first worker lease. Allocation migration 14 records whether an intent ever held a lease, including expired and released leases. Earlier rows have unknown lease history and require review. The stop retains the exact cursor state under the generation lock. A replacement uses the source visit’s input, executable, route, fairness key, effect identity and deadline. Its decision commits cancellation revision two and parent/root lineage with the new admission. A live cursor moves to the replacement. When the original cancellation has already ended its root run, the issuer creates a separate reserved scope from the captured cursor and leaves the original run terminal.
 
 An authored cancellation successor owns its transition. A reviewed fork arm, including one stopped while running, can be rerun while its fork has not joined: the replacement takes over the arm and reaches the join in its place. Fork arms cancelled before their first lease, completed child calls, advanced cursors, superseded generations and historical cancellations without a retained stop cursor cannot use this path. A caller can inspect the work status, attempt history, cancellation audit and rerun lineage under its current grants.
+
+Use `WorkflowEffectClaim.FromAttempt(context)` inside a supervised in-process job. It binds the
+journal to the issued visit, work and lease. The journal rechecks the live owner and database time.
+For single-attempt writes, reserve the per-launch budget with `DurableJobRoute.LaunchSpend`.
+A custom `IWorkerEffectReconciler` alone leaves direct jobs on their original executor. Reserve each external write with `AuthorizeExternalAsync`, send once only on `SendAuthorized`
+and record evidence with `ObserveAsync`. Keep ambiguous cases in review.
 
 The worker effect journal gives each tenant, occurrence ID and item key one original visit owner. Claims from a different visit receive a conflict before the journal grants a send or starts a transactional effect. An exact original visit retry keeps the original effect case, first-send time and replay deadline. Historical competing cases remain available for evidence review and prevent further grants for their key. Workflow-terminal publication uses its own original anchor and prior-publication gate.
 

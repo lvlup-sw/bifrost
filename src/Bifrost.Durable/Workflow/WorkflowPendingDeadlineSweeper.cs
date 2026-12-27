@@ -171,6 +171,7 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             return;
         }
 
+        var drain = rootServices.GetService<Hosting.DurableWorkerDrain>();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
         try
         {
@@ -178,6 +179,8 @@ internal sealed partial class WorkflowPendingDeadlineSweeper(
             {
                 try
                 {
+                    using var maintenance = drain?.TryBeginMaintenance();
+                    if (drain is not null && (maintenance is null || !drain.IsAccepting)) continue;
                     await this.SweepOverdueAsync(dataSource, documents, stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

@@ -111,6 +111,15 @@ internal sealed partial class EmbeddedWorkflowKernelService(
 
     internal NpgsqlDataSource? WorkloadDataSource => this.dataSource;
 
+    internal Hosting.WorkflowWakePool[] WakePools() =>
+        [.. this.poolKernels.Values.OrderBy(static pool => pool.PoolName, StringComparer.Ordinal)
+            .Select(static pool => Hosting.WorkflowWakePool.From(pool.PoolName, pool.ConfiguredAllocationLimits))];
+
+    internal bool Quiescent() =>
+        this.isReady && this.startupSweepDone.Task.IsCompletedSuccessfully &&
+        this.sweepGate.CurrentCount == 1 && this.pendingResweepPools.IsEmpty &&
+        this.runningTasks.IsEmpty && this.activeLeases.IsEmpty;
+
     internal TimeProvider Clock => clock;
 
     internal string? FallbackPoolName => this.controlPoolName ?? this.poolKernels.Values
@@ -357,12 +366,19 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     /// <remarks>A polling supervisor without a local executor owns every pool, as in SupervisorPollingService.</remarks>
     private async Task InitializeKernelAsync(CancellationToken cancellationToken)
     {
+        bool onDemand = rootServices.GetService<IServiceProviderIsService>()?.IsService(typeof(Hosting.IWorkflowHostController)) == true;
         if ((this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
             (rootServices.GetService<RecoveryRuntimeSession>() is { } unsupported && !KernelRecoveryFence.Supports(unsupported)) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
             (this.coordinatorRoles.Length == 0 && !HasWorkflows(resolvedActivations)) ||
             rootServices.GetService<VisitAndResultStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
         {
+            if (onDemand)
+            {
+                throw new InvalidOperationException(
+                    "On-demand hosting requires an active PostgreSQL workflow kernel, a workflow role and a supported recovery fence.");
+            }
+
             return;
         }
 
@@ -627,7 +643,87 @@ internal sealed partial class EmbeddedWorkflowKernelService(
             }
         }
 
+        if (onDemand)
+        {
+            this.RequireWakeOwners(resolvedActivations, resolvedRoutes, pollingPolicy);
+        }
+
+        await this.PrepareCarrierOwnershipAsync(conn, serviceSchema, cancellationToken);
         this.isReady = !this.poolKernels.IsEmpty;
+    }
+
+    // A shared pool can have an owner that cannot serve the activation of
+    // a parked run. Include every retained executable and apply the same
+    // dispatch predicate as GrantSupervisedStepAsync before accepting work.
+    private void RequireWakeOwners(
+        WorkflowActivationCatalog catalog, DurableDispatchRoutes? routes, SupervisorPollingPolicy? polling)
+    {
+        if (this.controlPoolName is null)
+        {
+            throw new InvalidOperationException("On-demand hosting requires the workflow control pool.");
+        }
+
+        var graphs = this.coordinatorRoles.Concat(this.dispatcherRoles)
+            .Select(static role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+        foreach (string pool in routes?.PoolsFor(graphs) ?? [])
+        {
+            RequireDispatcher(pool);
+        }
+
+        foreach (var activation in catalog.Activations)
+        {
+            var pin = activation.Manifest;
+            foreach (var worker in pin.Workers)
+            {
+                if (routes?.Find(pin.GraphDigest, worker.Job) is not { } route)
+                {
+                    throw new InvalidOperationException(
+                        $"On-demand hosting requires a route for job '{worker.Job}' in activation '{pin.Identity}'.");
+                }
+
+                if (RequireDispatcher(route.Pool).Supervised && !ServesRun(this.dispatcherRoles, pin.Identity, pin.GraphDigest))
+                {
+                    throw new InvalidOperationException(
+                        $"No dispatcher serves activation '{pin.Identity}' of graph '{pin.GraphDigest}' on supervised pool '{route.Pool}'.");
+                }
+            }
+        }
+
+        EmbeddedPoolKernel RequireDispatcher(string pool)
+        {
+            if (!this.poolKernels.TryGetValue(pool, out var kernel) || kernel.SubmitOnly)
+            {
+                throw new InvalidOperationException(
+                    $"On-demand hosting requires a local dispatcher for pool '{pool}'. A submitting host alone cannot drain it.");
+            }
+
+            if (kernel.Supervised && polling is null)
+            {
+                throw new InvalidOperationException(
+                    $"On-demand hosting requires supervisor polling for pool '{pool}'. Manual claims cannot resume from zero.");
+            }
+
+            return kernel;
+        }
+    }
+
+    // Check once on cold start, before any carrier can compete for a previous owner's slot.
+    // A reconfigured pool can keep the same pending policy while its execution mode changes.
+    private async Task PrepareCarrierOwnershipAsync(NpgsqlConnection connection, string service, CancellationToken cancellationToken)
+    {
+        string[] pools = [.. this.poolKernels.Values
+            .Where(static kernel => !kernel.SubmitOnly && (kernel.Supervised || kernel.NeedsCarrier))
+            .Select(static kernel => kernel.PoolName)];
+        if (pools.Length == 0)
+        {
+            return;
+        }
+
+        var orphaned = await WorkflowKernel.CheckCarrierSlotsAsync(connection, pools, service, cancellationToken);
+        foreach (string pool in orphaned)
+        {
+            await this.poolKernels[pool].ReleaseOrphanedSlotsAsync(connection, cancellationToken);
+        }
     }
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -1327,7 +1423,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         CancellationToken cancellationToken,
         bool refreshTimedHorizon = false)
     {
-        if (!this.isReady)
+        if (!this.isReady || this.drain is { Paused: true })
         {
             return;
         }
@@ -2402,6 +2498,7 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                         var attemptId = Guid.CreateVersion7();
                         var request = new StepExecutionRequest
                         {
+                            AttemptNumber = Math.Max(1, payload.Attempt),
                             Address = payload.Intent.Address,
                             WorkId = currentGrant.WorkId,
                             LeaseId = currentLease.LeaseId,

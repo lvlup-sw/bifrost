@@ -14,6 +14,9 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Microsoft.Extensions.Time.Testing;
 using Bifrost.Server.Sdk;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -116,6 +119,36 @@ public sealed class ServerMemoLeaseLockWaitTests
         await Assert.That(after.Memos.Count).IsEqualTo(before.Memos.Count + 1);
         await Assert.That(after.Memos).Contains("during-the-wait={\"ok\": true}");
         await Assert.That(after.Lease).IsEqualTo(before.Lease);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task OnlyTheLiveFetchHostCanUseTheSignedCallbackLease(bool carrierLease)
+    {
+        await using MemoBench bench = await MemoBench.StartAsync(carrierLease, LongLease);
+        string digest = new('a', 64);
+        var job = new HandlerJobContractV1
+        {
+            JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = digest,
+            ResultSchemaId = "out", ResultSchemaDigest = digest,
+        };
+        var binding = new FetchHandlerBinding(new Uri("https://worker.internal"), bench.Claims.Tenant, "test", [job], callbacks: true);
+        var signed = bench.Codec.Mint(bench.Claims with { FetchAttempt = binding.Digest + "." + Guid.NewGuid().ToString("N") });
+        var memo = bench.Request("fetch") with { LeaseToken = signed };
+        var replacement = bench.NewStore();
+        using (bench.Store.TrackFetch(signed, binding))
+        {
+            await Assert.That(bench.Store.AdmitsCallback(binding.Query, true, memo.Tenant, signed)).IsTrue();
+            await Assert.That(bench.Store.AdmitsCallback(binding.Query, true, "another", signed)).IsFalse();
+            await Assert.That(bench.Store.AdmitsCallback(null, false, memo.Tenant, signed)).IsFalse();
+            await Assert.That(bench.Store.AdmitsCallback(null, false, memo.Tenant, bench.Request("ordinary").LeaseToken)).IsTrue();
+            await Assert.That((await replacement.WriteFencedMemoAsync(memo)).Status).IsEqualTo(LeaseFenceStatus.Forbidden);
+            await Assert.That((await bench.Store.WriteFencedMemoAsync(memo)).Status).IsEqualTo(LeaseFenceStatus.Applied);
+        }
+
+        await Assert.That((await bench.Store.WriteFencedMemoAsync(memo)).Status).IsEqualTo(LeaseFenceStatus.Forbidden);
+        await Assert.That((await bench.Store.WriteFencedMemoAsync(bench.Request("ordinary"))).Status).IsEqualTo(LeaseFenceStatus.Applied);
     }
 
     [Test]
@@ -326,6 +359,191 @@ public sealed class ServerMemoLeaseLockWaitTests
         await AssertEffectBlockedUntilTheExpiryPassedAsync(result, EffectLockStatementFromBeforeTheFix, bench);
         await Assert.That(result.RequireOutcome()).IsEqualTo(LeaseFenceStatus.Applied)
             .Because("the old text passes each earlier check and then accepts a lease that expired during the wait");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FetchUsesTheEarlierClockDeadlineThroughHeadersAndTerminalEof(bool stalledEof)
+    {
+        await using var bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var claims = bench.Claims;
+        var stall = new StalledFetch(stalledEof);
+        var contract = new HandlerJobContractV1
+        {
+            JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = new string('a', 64),
+            ResultSchemaId = "out", ResultSchemaDigest = new string('b', 64),
+        };
+        var binding = new FetchHandlerBinding(new Uri("https://private.invalid"), Tenant, "pinned", [contract], callbacks: true);
+        using var client = new HttpClient(stall) { Timeout = Timeout.InfiniteTimeSpan };
+        using var executor = new HttpStepExecutor(client, false, new ServerHandlerEndpointRegistry(binding.Address),
+            bench.Store, bench.Codec, allowDuplexSessions: false)
+        {
+            FetchHandler = binding, SessionClock = clock, FetchTimeout = TimeSpan.FromMinutes(stalledEof ? 3 : 1),
+        };
+        string digest = new('d', 64);
+        var request = new StepExecutionRequest
+        {
+            Address = new(Tenant, claims.Scope, claims.Generation, claims.InvocationId),
+            WorkId = claims.WorkId, LeaseId = claims.LeaseId, AttemptId = Guid.NewGuid(), EffectId = Guid.NewGuid(),
+            ActivationId = "pinned", GraphDigest = digest,
+            Executable = new ActivatedJobExecutable(new VersionedKey("echo", 1), "echo", digest, digest, digest, digest),
+            OperationKey = "wake", InputSchema = "in", InputUtf8 = "{}"u8.ToArray(), ResultSchema = "out",
+            ExecutionDeadline = clock.GetUtcNow().AddMinutes(stalledEof ? 1 : 3),
+        };
+        var expired = await executor.ExecuteAsync(request with { ExecutionDeadline = clock.GetUtcNow() });
+        await Assert.That(expired.Outcome.Reason).IsEqualTo("FetchDeadlineExceeded");
+        await Assert.That(stall.Entered.Task.IsCompleted).IsFalse();
+        if (stalledEof)
+        {
+            var permit = await bench.Store.AuthorizeEffectAsync(bench.AuthorizeRequest("unknown"));
+            await Assert.That(permit.Response!.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+        }
+
+        var running = executor.ExecuteAsync(request).AsTask();
+        await stall.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(59));
+        await Assert.That(running.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var outcome = await running.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(outcome.Outcome.Kind).IsEqualTo(stalledEof ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Failed);
+        await Assert.That(outcome.Outcome.Reason).IsEqualTo(stalledEof ? "UnconfirmedExternalEffectPermit" : "FetchDeadlineExceeded");
+    }
+
+    private sealed class StalledFetch(bool eof) : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (!eof)
+            {
+                this.Entered.TrySetResult();
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
+            }
+
+            var body = new StreamContent(new MissingEof(this.Entered));
+            body.Headers.ContentType = new MediaTypeHeaderValue("application/x-ndjson");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
+        }
+    }
+
+    private sealed class MissingEof(TaskCompletionSource entered) : MemoryStream(
+        "{\"kind\":\"completed\",\"outcome\":\"succeeded\",\"resultSchemaId\":\"out\",\"result\":{}}\n"u8.ToArray())
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (this.Position < this.Length) return await base.ReadAsync(buffer, cancellationToken);
+            entered.TrySetResult();
+            await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
+            return 0;
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SignedFetchCallbacksFenceTheDestinationSendRevisionAndRecordedEvidence(bool carrierLease)
+    {
+        await using var bench = await MemoBench.StartAsync(carrierLease, LongLease);
+        using var client = bench.CallbackClient();
+        var contract = new HandlerJobContractV1
+        {
+            JobName = "echo", JobVersion = 1, RequestSchemaId = "in", RequestSchemaDigest = new string('a', 64),
+            ResultSchemaId = "out", ResultSchemaDigest = new string('b', 64),
+        };
+        var binding = new FetchHandlerBinding(new Uri("https://private.invalid"), Tenant, "pinned", [contract], callbacks: true);
+        var token = bench.Codec.Mint(bench.Claims with { FetchAttempt = binding.Digest + "." + Guid.NewGuid().ToString("N") });
+        using var live = bench.CallbackStore.TrackFetch(token, binding);
+        using var memo = await SendAsync("memos:write", bench.Request("signed-read") with { LeaseToken = token });
+        await Assert.That(memo.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var request = bench.AuthorizeRequest("send") with { LeaseToken = token };
+        var original = await AuthorizeAsync(request);
+        await Assert.That(original.Disposition).IsEqualTo(EffectPermitDispositionV1.Granted);
+        var aborted = bench.ObserveRequest("send", original.PermitId) with
+        {
+            LeaseToken = token, Outcome = EffectObservationDispositionV1.Aborted, Observation = new { sent = false },
+        };
+        await Assert.That((await ObserveAsync(aborted)).RecordedRevision).IsEqualTo(2);
+        var second = await AuthorizeAsync(request);
+        await Assert.That(second.PermitId).IsNotEqualTo(original.PermitId);
+        await Assert.That(second.FenceRevision).IsEqualTo(3);
+        using var delayed = await SendAsync("effects:observe", aborted);
+        await Assert.That(delayed.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        var observed = bench.ObserveRequest("send", second.PermitId) with { LeaseToken = token };
+        using var wrongScope = await SendAsync("effects:observe", observed with { EffectScope = "other" });
+        await Assert.That(wrongScope.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        var replies = await Task.WhenAll(ObserveAsync(observed), ObserveAsync(observed));
+        await Assert.That(replies.All(r => r.Acknowledged && r.RecordedRevision == 4)).IsTrue();
+        var recorded = await bench.ReadEffectsAsync();
+        await Assert.That(recorded).IsEqualTo(new StoredEffects(1, 4, "send:4:3"));
+        using var contradictory = await SendAsync("effects:observe", observed with { Observation = new { ok = false } });
+        await Assert.That(contradictory.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        using var different = await SendAsync("effects:observe", aborted with { PermitId = second.PermitId });
+        await Assert.That(different.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        var replay = await AuthorizeAsync(request);
+        await Assert.That(replay.Disposition).IsEqualTo(EffectPermitDispositionV1.AlreadyObserved);
+        await Assert.That(replay.RecordedObservation).IsNotNull();
+        await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(recorded);
+
+        var another = request with { Resource = "unrelated.account" };
+        for (int i = 0; i < 2; i++)
+        {
+            var conflict = await AuthorizeAsync(another);
+            await Assert.That(conflict.Disposition).IsEqualTo(EffectPermitDispositionV1.QuarantinedReviewRequired);
+            await Assert.That(conflict.RecordedObservation).IsNull();
+        }
+
+        var held = await bench.ReadEffectsAsync();
+        await Assert.That(held.Cases).IsEqualTo(2L);
+        await Assert.That(held.Events).IsEqualTo(5L);
+        live.Dispose();
+        using var afterStop = await SendAsync("effects:observe", observed);
+        await Assert.That(afterStop.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(held);
+
+        async Task<HttpResponseMessage> SendAsync<T>(string path, T body)
+        {
+            using var content = JsonContent(body);
+            return await client.PostAsync("/bifrost/v1/" + path + binding.Query, content);
+        }
+
+        async Task<EffectAuthorizeResponseV1> AuthorizeAsync(EffectAuthorizeRequestV1 input)
+        {
+            using var reply = await SendAsync("effects:authorize", input);
+            reply.EnsureSuccessStatusCode();
+            return JsonSerializer.Deserialize<EffectAuthorizeResponseV1>(await reply.Content.ReadAsByteArrayAsync(), WireOptions)!;
+        }
+
+        async Task<EffectObserveResponseV1> ObserveAsync(EffectObserveRequestV1 input)
+        {
+            using var reply = await SendAsync("effects:observe", input);
+            reply.EnsureSuccessStatusCode();
+            return JsonSerializer.Deserialize<EffectObserveResponseV1>(await reply.Content.ReadAsByteArrayAsync(), WireOptions)!;
+        }
+    }
+
+    /// <summary>An abort left without matching evidence during recovery cannot authorize a second send.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReopeningAnAbortedPermitRequiresProofForThatSend(bool staleProof)
+    {
+        await using var bench = await MemoBench.StartAsync(carrierLease: true, LongLease);
+        var request = bench.AuthorizeRequest("abort");
+        var permit = await bench.Store.AuthorizeEffectAsync(request);
+        var aborted = await bench.Store.ObserveEffectAsync(bench.ObserveRequest("abort", permit.Response!.PermitId) with
+        {
+            Outcome = EffectObservationDispositionV1.Aborted,
+            Observation = new { sent = false },
+        });
+        await Assert.That(aborted.Status).IsEqualTo(LeaseFenceStatus.Applied);
+        await bench.InvalidateProofAsync(staleProof);
+        var before = await bench.ReadEffectsAsync();
+        var replay = await bench.Store.AuthorizeEffectAsync(request);
+        await Assert.That(replay.Response!.Disposition).IsEqualTo(EffectPermitDispositionV1.QuarantinedReviewRequired);
+        await Assert.That(await bench.ReadEffectsAsync()).IsEqualTo(before);
     }
 
     /// <summary>An effect permit and its observation under a live carrier lease are applied, as the ordinary control.</summary>
@@ -607,6 +825,22 @@ public sealed class ServerMemoLeaseLockWaitTests
 
         public ServerStepStore Store { get; }
 
+        public ServerStepStore CallbackStore => this.server.App.Services.GetRequiredService<ServerStepStore>();
+
+        public HttpClient CallbackClient()
+        {
+            var options = this.server.App.Services.GetRequiredService<BifrostServerOptions>();
+            var signer = new BifrostTransportSigningHandler(new SocketsHttpHandler(), options.HandlerTransportSigningKey);
+            return new HttpClient(signer)
+            {
+                BaseAddress = this.server.BaseUri,
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+        }
+
+        public ServerStepStore NewStore() => new(this.workload, this.Codec);
+
         public ServerLeaseTokenCodec Codec { get; }
 
         public ScopedLeaseTokenClaims Claims { get; }
@@ -809,6 +1043,10 @@ public sealed class ServerMemoLeaseLockWaitTests
                 await leaseReader.IsDBNullAsync(0) ? null : leaseReader.GetGuid(0),
                 await leaseReader.IsDBNullAsync(1) ? null : leaseReader.GetFieldValue<DateTimeOffset>(1)));
         }
+
+        public Task InvalidateProofAsync(bool staleProof) => ExecuteAsync(
+            this.ownerConnectionString,
+            $"UPDATE bifrost_effects.review_case SET proof_revision = {(staleProof ? "revision" : "NULL")} WHERE tenant = '{Tenant}' AND item_key = 'abort'");
 
         /// <summary>Moves the expiry of the lease into the past, as when the owner stopped renewing it.</summary>
         public Task ExpireLeaseAsync() => ExecuteAsync(

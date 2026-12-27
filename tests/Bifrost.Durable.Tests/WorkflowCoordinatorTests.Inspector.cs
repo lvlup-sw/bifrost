@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 
 using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 using Bifrost.Inspector;
 using Bifrost.Server;
 
@@ -42,6 +43,12 @@ public sealed partial class WorkflowCoordinatorTests
         var store = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await store.InstallAsync(token);
         await store.InstallJobsAsync(token);
+        // StageDispatchAsync records allocator visits only. Search the real runs on the other
+        // conversation key so the queued and running counts for the tracked jobs stay independent.
+        var older = fixture.NewRun(tenant);
+        var newer = fixture.NewRun(tenant);
+        await fixture.Coordinator.StartAsync(older, Json(1), window, token);
+        await fixture.Coordinator.StartAsync(newer, Json(3), window, token);
         await using (var db = await fixture.Database.OpenConnectionAsync(token))
         await using (var tx = await db.BeginTransactionAsync(token))
         {
@@ -78,7 +85,8 @@ public sealed partial class WorkflowCoordinatorTests
                   await page.locator('#bf-track button[type=submit]').click();
                   await page.locator('.bf-run-search summary').click();
                   await page.locator('#bf-search button').click();
-                  await page.locator('#bf-matches tr').nth(1).waitFor({timeout: 10000});
+                  await page.locator('#bf-matches tr').filter({hasText: '{{WorkflowRunDocument.Key(older):D}}'}).waitFor({timeout: 10000});
+                  await page.locator('#bf-matches tr').filter({hasText: '{{WorkflowRunDocument.Key(newer):D}}'}).waitFor({timeout: 10000});
                   await page.locator('#bf-search select[name=collection]').selectOption('jobs');
                   await page.locator('#bf-search input[name=tag]').fill('sys:definition=consumer-import');
                   await page.locator('#bf-search button').click();

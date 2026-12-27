@@ -4,14 +4,18 @@
 // </copyright>
 // =============================================================================
 
+using System.Diagnostics;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.Extensions.Options;
 
 using Npgsql;
 using Quartz;
 
+using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Scheduling;
 using Bifrost.Execution.Scheduling;
@@ -25,6 +29,129 @@ public sealed partial class QuartzWakeTests
     private static readonly JobKey WakeJob = new("reconcile", "bifrost-workflow-wake");
 
     private static readonly TriggerKey PollTrigger = new("poll", "bifrost-workflow-wake");
+
+    /// <summary>A Quartz poll trigger would have no scheduler to fire it after a shutdown.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task QuartzPollAndSuspensionCannotShareAHost(bool controllerFirst)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IWorkflowScheduleJournal>(new InMemoryWorkflowScheduleJournal());
+        if (controllerFirst) services.AddSingleton<IWorkflowHostController>(_ => throw new InvalidOperationException());
+        services.AddBifrostQuartzWake(options =>
+        {
+            options.Service = "scheduled";
+            options.ConnectionString = "Host=127.0.0.1";
+        });
+        if (!controllerFirst) services.AddSingleton<IWorkflowHostController>(_ => throw new InvalidOperationException());
+        await using var provider = services.BuildServiceProvider();
+        await Assert.That(() => provider.GetRequiredService<IOptions<OnDemandHostingOptions>>().Value)
+            .Throws<OptionsValidationException>();
+    }
+
+    /// <summary>Two PostgreSQL journals catch up the same missed calendar across the 64-schedule batch boundary.</summary>
+    /// <returns>A task that completes after both sets of occurrence IDs and deadlines have been checked.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    [QuartzPasswordAuthentication.Required]
+    public async Task ClusteredPollAndPrimaryWakeAgreeAfterFiveMissedTicks(bool primaryFirst)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        const string Service = "catchup";
+        const int Limit = 64;
+        var anchor = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var sample = anchor.AddSeconds(5);
+        var expected = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var inputs = new List<WorkflowSchedule>();
+        for (var tenant = 0; tenant < 22; tenant++)
+        {
+            Add(tenant, MissedOccurrencePolicy.Skip, [5]);
+            Add(tenant, MissedOccurrencePolicy.Coalesce, [4, 5]);
+            Add(tenant, MissedOccurrencePolicy.Replay, [1, 2, 5]);
+        }
+
+        await CatchUpAsync(primaryFirst);
+        await CatchUpAsync(!primaryFirst);
+
+        void Add(int tenant, MissedOccurrencePolicy policy, int[] ticks)
+        {
+            var scope = new ScheduleScope(Service, $"tenant-{tenant}-{policy}", "report");
+            inputs.Add(new WorkflowSchedule(scope,
+                new("report", 1, new("report", 1), CadenceDefinition.Every(TimeSpan.FromSeconds(1)), "UTC", policy,
+                    policy == MissedOccurrencePolicy.Replay ? 2 : null, new("report.request", [PlatformSchemas.Occurrence], "report.input")),
+                new('a', 64), anchor, TimeSpan.Zero, TimeSpan.FromMinutes(10)));
+            foreach (int tick in ticks)
+            {
+                var nominal = anchor.AddSeconds(tick);
+                expected.Add(ScheduleOccurrenceCalculator.OccurrenceId(scope, 1, nominal), nominal);
+            }
+        }
+
+        async Task CatchUpAsync(bool primary)
+        {
+            await using var database = await QuartzPasswordAuthentication.CreateDatabaseAsync(token);
+            var connection = new NpgsqlConnectionStringBuilder(database.ConnectionString) { Pooling = true };
+            await using var source = NpgsqlDataSource.Create(connection.ConnectionString);
+            var journal = new PostgresWorkflowScheduleJournal(source);
+            await journal.InitializeAsync(token);
+            foreach (var schedule in inputs) await journal.RegisterAsync(schedule, token);
+            var clock = new FakeTimeProvider(anchor);
+            var runner = new WorkflowScheduleRunner(journal, clock);
+            var interval = TimeSpan.FromMilliseconds(100);
+            TimeSpan elapsed;
+            if (primary)
+            {
+                var timer = Stopwatch.StartNew();
+                int first = await runner.WakeDueAtAsync(Service, Limit, sample, token);
+                int backlog = (await journal.ReadDueAsync(Service, sample, Limit, token)).Count;
+                await Task.Delay(interval, TimeProvider.System, token);
+                int second = await runner.WakeDueAtAsync(Service, Limit, sample, token);
+                elapsed = timer.Elapsed;
+                await Assert.That(backlog).IsEqualTo(2);
+                await Assert.That(first + second).IsEqualTo(expected.Count);
+            }
+            else
+            {
+                var host = CreateHost(journal, new QuartzWakeOptions
+                {
+                    Service = Service,
+                    DataSourceFactory = _ => source,
+                    ProvisionQuartzSchema = true,
+                    WakeInterval = interval,
+                    IdleWaitTime = TimeSpan.FromSeconds(1),
+                    CalendarClock = clock,
+                    WakeLimit = Limit,
+                });
+                await using var owner = (IAsyncDisposable)host;
+                await host.StartAsync(token);
+                var timer = Stopwatch.StartNew();
+                clock.SetUtcNow(sample);
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async ct => (await journal.ReadDueAsync(Service, sample, 1, ct)).Count == 0,
+                    TimeSpan.FromSeconds(60),
+                    token);
+                elapsed = timer.Elapsed;
+                await host.StopAsync(token);
+            }
+
+            await Assert.That(await runner.WakeDueAtAsync(Service, Limit, sample, token)).IsEqualTo(0);
+            var remaining = new Dictionary<string, DateTimeOffset>(expected, StringComparer.Ordinal);
+            while (await journal.ClaimAsync(Service, sample, TimeSpan.FromSeconds(30), token) is { } claim)
+            {
+                await Assert.That(remaining.Remove(claim.Occurrence.Id, out var nominal)).IsTrue();
+                await Assert.That(claim.Occurrence.NominalAt).IsEqualTo(nominal);
+                await Assert.That(claim.Occurrence.AdmissionDeadline).IsEqualTo(sample.AddMinutes(10));
+                await Assert.That(await journal.SettleAsync(claim, ScheduleSettlement.Delivered, sample, cancellationToken: token)).IsTrue();
+            }
+
+            await Assert.That(remaining).IsEmpty();
+            Console.WriteLine(FormattableString.Invariant(
+                $"Calendar primary={primary} first={primaryFirst} schedules={inputs.Count} occurrences={expected.Count} elapsed_ms={elapsed.TotalMilliseconds:F3}"));
+        }
+    }
 
     /// <summary>A data source factory supplies every Quartz connection, so the host sets no connection string.</summary>
     /// <returns>A task that completes after the wake claims a due occurrence.</returns>

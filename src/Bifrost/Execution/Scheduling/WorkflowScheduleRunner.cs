@@ -35,9 +35,11 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
     /// <param name="limit">The maximum number of schedules to reconcile.</param>
     /// <param name="cancellationToken">Cancellation for this wake pass.</param>
     /// <returns>The number of new immutable delivery obligations.</returns>
-    public async ValueTask<int> WakeDueAsync(string service, int limit, CancellationToken cancellationToken = default)
+    public ValueTask<int> WakeDueAsync(string service, int limit, CancellationToken cancellationToken = default) =>
+        this.WakeDueAtAsync(service, limit, this.clock.GetUtcNow(), cancellationToken);
+
+    internal async ValueTask<int> WakeDueAtAsync(string service, int limit, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var now = this.clock.GetUtcNow();
         if (this.journal is IBatchedWorkflowScheduleJournal batched)
         {
             int count = await batched.ReconcileDueAsync(service, now, limit, cancellationToken);

@@ -1,3 +1,4 @@
+using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 
 namespace Bifrost.Durable.Workflow.Effects;
@@ -14,7 +15,25 @@ public sealed record WorkflowEffectIntent(
     WorkflowEffectKey Key, WorkflowEffectDestination Destination, string PayloadDigest, TimeSpan ReplayWindow);
 
 /// <summary>The admitted visit and live worker fence.</summary>
-public sealed record WorkflowEffectClaim(DispatchAddress Address, Guid WorkId, Guid LeaseId);
+public sealed record WorkflowEffectClaim(DispatchAddress Address, Guid WorkId, Guid LeaseId)
+{
+    /// <summary>Gets the issued allocation fence for a supervised in-process handler.</summary>
+    /// <remarks>The journal checks ownership and expiry again for each operation. Never send the lease to a handler service.</remarks>
+    /// <returns>The claim for the handler's visit, work and lease.</returns>
+    /// <exception cref="InvalidOperationException">The attempt has no matching supervised allocation fence.</exception>
+    public static WorkflowEffectClaim FromAttempt(JobAttemptContext attempt)
+    {
+        ArgumentNullException.ThrowIfNull(attempt);
+        if (attempt.Fence is not { } fence || fence.Address.Tenant != attempt.Tenant ||
+            fence.Address.InvocationId != attempt.InvocationId || fence.WorkId != attempt.WorkId ||
+            fence.LaunchId != attempt.AttemptId || fence.EffectId != attempt.EffectId)
+        {
+            throw new InvalidOperationException("This attempt has no matching supervised lease.");
+        }
+
+        return new(fence.Address, fence.WorkId, fence.LeaseId);
+    }
+}
 
 /// <summary>The exact successful terminal workflow and committed typed dispatch outcome that owns a publication.</summary>
 public sealed record WorkflowPublicationAnchor(WorkflowRunIdentity Run, long WorkflowRevision, OutcomeNotification Outcome);

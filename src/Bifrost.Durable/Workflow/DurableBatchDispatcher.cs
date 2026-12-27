@@ -7,7 +7,7 @@ using Npgsql;
 namespace Bifrost.Durable.Workflow;
 
 internal sealed partial class DurableBatchDispatcher(IServiceScopeFactory scopes, DurableDispatchRoutes routes,
-    ILogger<DurableBatchDispatcher>? logger = null) : BackgroundService
+    ILogger<DurableBatchDispatcher>? logger = null, Hosting.DurableWorkerDrain? drain = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -17,6 +17,8 @@ internal sealed partial class DurableBatchDispatcher(IServiceScopeFactory scopes
         {
             try
             {
+                using var maintenance = drain?.TryBeginMaintenance();
+                if (drain is not null && (maintenance is null || !drain.IsAccepting)) continue;
                 await using var scope = scopes.CreateAsyncScope();
                 var store = scope.ServiceProvider.GetRequiredService<DurableStandaloneJobStore>();
                 await store.FlushBatchesAsync(32, stoppingToken);

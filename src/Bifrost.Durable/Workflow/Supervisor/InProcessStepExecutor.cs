@@ -52,7 +52,8 @@ internal sealed partial class InProcessStepExecutor(
         var attempt = new CancellationTokenSource();
         var running = Task.Run(async () =>
         {
-            if (!drain.IsAccepting || attempt.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+            using var activity = drain.TryBeginActivity();
+            if (activity is null || attempt.IsCancellationRequested || cancellationToken.IsCancellationRequested)
             {
                 return new StepExecutionOutcome
                 {

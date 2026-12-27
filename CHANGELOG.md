@@ -47,7 +47,14 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 - Operators can resolve a run in `ReviewRequired` with `workflows:migrate` and `workflows:abandon`, on the server and on the embedded host.
 - `BifrostServerOptions.AddPool` serves more pools. The recovery sweep of a server now covers every served pool. Before this change, a step that a crashed server held in an extra pool was not recovered.
 - Seven alert rules for portable workflows are in `docs/operations/portable-alerts.json`: queue age, overdue timers, missing programs, open reviews, relay lag, stale results and cache evictions.
-- The benchmark harness has six portable arms: `portable`, `approval`, `signal`, `crosspool`, `tsworker` and `mtls`.
+- The original portable benchmark controls are `portable`, `approval`, `signal`, `crosspool`, `tsworker` and `mtls`.
+
+### On-demand hosts and typed handlers
+
+- `LevelUp.Bifrost.Durable` and `LevelUp.Bifrost.Server` can pause admission and hand off an idle host to an external controller. Workflow storage version 12 adds a primary-only wake query. Apply migrations before starting these hosts. Resident hosting remains the default.
+- `WorkflowEffectClaim.FromAttempt` binds a supervised in-process job to its current lease. Enroll the physical pool in supervision before using this claim.
+- `DurableWorkflowClient.SendSignalAsync` accepts a caller-owned PostgreSQL transaction. Commit the application receipt and workflow signal together, then call `AfterCommitAsync`.
+- `@lvlup-sw/bifrost/fetch` serves signed, typed single attempts. `FetchHandlerBinding` pins the deployment and job contracts. The SDK's `/controller` and `/cloudflare` exports coordinate ingress, alarms and recovery. See the [deployment guide](docs/operations/on-demand-hosting.md).
 
 ### Pure-SQL workflow kernel and Wolverine extraction (#575, #593)
 

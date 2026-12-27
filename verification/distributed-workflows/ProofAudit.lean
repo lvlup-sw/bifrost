@@ -26,6 +26,7 @@ import Five
 import History
 import FiveWitness
 import ArmCheck
+import Suspension
 import Runtime
 
 /- Audit the kernel's dependencies, including private lemmas. Require
@@ -34,6 +35,14 @@ open Lean in
 run_cmd do
   let env ← getEnv
   let roots := #[
+    `Bifrost.Suspension.successor, `Bifrost.Suspension.committed, `Bifrost.Suspension.minimum,
+    `Bifrost.Suspension.orphanWakes, `Bifrost.Suspension.liveSlot,
+    `Bifrost.Suspension.executionRoom, `Bifrost.Suspension.keepDirect, `Bifrost.Suspension.freeLastSlot,
+    `Bifrost.Suspension.noFalseIdle, `Bifrost.Suspension.noLateAlarm,
+    `Bifrost.Suspension.retained, `Bifrost.Suspension.handoff, `Bifrost.Suspension.earlierHint,
+    `Bifrost.Suspension.retryAfterLoss, `Bifrost.Suspension.rejectedStop,
+    `Bifrost.Suspension.sampledExit, `Bifrost.Suspension.prerequisites,
+    `Bifrost.Suspension.fenced, `Bifrost.Suspension.recoveryTurn, `Bifrost.Suspension.service,
     `Bifrost.Adaptive.admission, `Bifrost.Adaptive.atomic, `Bifrost.Adaptive.compareGuard,
     `Bifrost.Adaptive.finiteFill, `Bifrost.Adaptive.flush, `Bifrost.Adaptive.history,
     `Bifrost.Adaptive.nextDrain, `Bifrost.Adaptive.oneReceipt, `Bifrost.Adaptive.reconcileOnce,

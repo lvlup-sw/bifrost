@@ -574,7 +574,8 @@ public sealed partial class ServerWorkflowRuntime
 
     /// <summary>
     /// Delivers one signal through the kernel. The signal is acknowledged only after the function stored it or applied
-    /// it. For a run that waits for this signal the worker decides between the two exchanges, with no lock held.
+    /// it. Only one run uses each exchange, so wait for its current writer before checking the delivery ID.
+    /// The worker decides between exchanges with no lock held. Shared batches still skip locked rows.
     /// </summary>
     private async ValueTask<ServerWorkflowSnapshot> DeliverServerSignalAsync(
         string tenant,
@@ -641,9 +642,9 @@ public sealed partial class ServerWorkflowRuntime
                         last = await this.DecideSuccessorAsync(tenant, run, snapshot.Revision.Value, continuation, token);
                         return last.Proposal;
                     },
-                    this.WaitInputOptions(),
+                    this.WaitInputOptions(waitForLock: true),
                     cancellationToken,
-                    proposalOptions: () => last?.Lane.WaitInputOptions());
+                    proposalOptions: () => last?.Lane.WaitInputOptions(waitForLock: true));
             }
             catch (InvalidOperationException) when (notTaken)
             {

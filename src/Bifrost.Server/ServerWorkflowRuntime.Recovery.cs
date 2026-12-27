@@ -29,6 +29,8 @@ public sealed partial class ServerWorkflowRuntime
     private static readonly TimeSpan PeriodicUnadmittedSafetyScanInterval = TimeSpan.FromMinutes(5);
 
     private readonly ConcurrentDictionary<Guid, Task> activeRecoveredTasks = new();
+    internal bool HasActiveRecovery => !this.activeRecoveredTasks.IsEmpty;
+
     private long nonFusedCheckpointWriteEpoch = 1;
     private long scannedNonFusedCheckpointEpoch;
     private long lastUnadmittedScanTicks = Stopwatch.GetTimestamp();

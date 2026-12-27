@@ -1,0 +1,147 @@
+// =============================================================================
+// <copyright file="FetchHandlerBinding.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Frozen;
+using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Bifrost.Contracts.Generated;
+using Bifrost.Durable.Workflow;
+
+namespace Bifrost.Server;
+
+/// <summary>
+/// Pins one private Fetch origin to a tenant, deployment and immutable set of typed jobs.
+/// Both discovery and dispatch sign the binding digest as part of the request target.
+/// </summary>
+public sealed class FetchHandlerBinding
+{
+    internal const int MaxBytes = 16 * 1024 * 1024;
+    private const string Capability = "fetch-step.v1";
+    private const string CallbackCapability = "attempt-callbacks.v1";
+    private readonly FrozenDictionary<string, HandlerJobContractV1> jobs;
+    private readonly string[] capabilities;
+
+    /// <summary>Creates a binding. The address is an origin with no path, credentials, query or fragment.</summary>
+    public FetchHandlerBinding(Uri address, string tenant, string deploymentName,
+        IReadOnlyList<HandlerJobContractV1> jobs, bool callbacks = false)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deploymentName);
+        ArgumentNullException.ThrowIfNull(jobs);
+        if (!address.IsAbsoluteUri || address.Scheme is not ("http" or "https") ||
+            address.UserInfo.Length != 0 || address.PathAndQuery != "/" || address.Fragment.Length != 0)
+            throw new ArgumentException("A Fetch handler needs an HTTP or HTTPS origin.", nameof(address));
+        if (jobs.Count == 0) throw new ArgumentException("A Fetch handler needs at least one typed job.", nameof(jobs));
+
+        this.Address = address;
+        this.Tenant = tenant;
+        this.DeploymentName = deploymentName;
+        this.Callbacks = callbacks;
+        this.capabilities = callbacks ? ["portable-jobs.v1", Capability, CallbackCapability] : ["portable-jobs.v1", Capability];
+        this.jobs = jobs.ToDictionary(Key, StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal);
+        this.Digest = Fingerprint(tenant, deploymentName, callbacks, jobs);
+    }
+
+    /// <summary>Gets the private service origin.</summary>
+    public Uri Address { get; }
+
+    /// <summary>Gets the authorized tenant.</summary>
+    public string Tenant { get; }
+
+    /// <summary>Gets the registered deployment name.</summary>
+    public string DeploymentName { get; }
+
+    /// <summary>Gets a value indicating whether signed memo and effect callbacks are required.</summary>
+    public bool Callbacks { get; }
+
+    /// <summary>Gets the fingerprint shared with the Fetch listener.</summary>
+    public string Digest { get; }
+
+    internal IEnumerable<HandlerJobContractV1> Contracts => this.jobs.Values;
+
+    internal string Query => "?binding=" + this.Digest;
+
+    internal bool Matches(Uri address) =>
+        address.IsAbsoluteUri && address.GetLeftPart(UriPartial.Authority) == this.Address.GetLeftPart(UriPartial.Authority);
+
+    internal bool Contains(StepExecutionRequest request) =>
+        this.jobs.ContainsKey(string.Create(CultureInfo.InvariantCulture, $"{request.Executable.Job.Name}@{request.Executable.Job.Version}"));
+
+    internal void CheckAttempt(StepExecutionRequest request, string jobKey, string? operationPolicy)
+    {
+        if (request.Address.Tenant != this.Tenant || operationPolicy is not null ||
+            !this.jobs.TryGetValue(jobKey, out var job) ||
+            job.RequestSchemaId != request.InputSchema || job.ResultSchemaId != request.ResultSchema)
+            throw new DeploymentPreflightException("The Fetch binding does not admit this tenant, operation or job contract.");
+    }
+
+    internal static void Validate(FetchHandlerBinding? binding, string tenant, Uri origin, HandlerDiscoveryManifestV1 manifest)
+    {
+        if (binding is null || !binding.Matches(origin))
+        {
+            if (manifest.Capabilities?.Contains(Capability) == true)
+                throw new DeploymentPreflightException("The Fetch origin has no pinned binding.");
+            return;
+        }
+
+        if (tenant != binding.Tenant || origin != binding.Address ||
+            manifest.DeploymentName != binding.DeploymentName || manifest.ProtocolVersion != "1.0" ||
+            manifest.ServiceDefinitionsJson is not { Count: 0 } || manifest.Bindings is not { Count: 0 } ||
+            manifest.Upcasters is not { Count: 0 } || manifest.WorkflowStarts is { Count: > 0 } ||
+            manifest.Capabilities is not { } offered || offered.Count != binding.capabilities.Length ||
+            !binding.capabilities.All(offered.Contains) || manifest.Jobs.Count != binding.jobs.Count ||
+            !binding.jobs.Keys.All(manifest.Jobs.Contains) || manifest.JobContracts is not { } contracts ||
+            Fingerprint(tenant, manifest.DeploymentName, binding.Callbacks, contracts) != binding.Digest)
+            throw new DeploymentPreflightException("Fetch discovery differs from the pinned tenant, capabilities or typed job contracts.");
+    }
+
+    internal void Bind(HttpRequestMessage request)
+    {
+        var uri = request.RequestUri ?? throw new InvalidOperationException("A signed Fetch request needs a route.");
+        request.RequestUri = new Uri(this.Address, uri.AbsolutePath + this.Query);
+        request.Version = HttpVersion.Version11;
+        request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+    }
+
+    internal async Task<HandlerDiscoveryManifestV1> DiscoverAsync(HttpClient client, JsonSerializerOptions json, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(this.Address, "/bifrost/v1/discovery"));
+        this.Bind(request);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(MaxBytes, token);
+        var manifest = JsonSerializer.Deserialize<HandlerDiscoveryManifestV1>(await response.Content.ReadAsByteArrayAsync(token), json)
+            ?? throw new DeploymentPreflightException("Empty Fetch discovery manifest.");
+        Validate(this, this.Tenant, this.Address, manifest);
+        return manifest;
+    }
+
+    private static string Key(HandlerJobContractV1 job) =>
+        string.Create(CultureInfo.InvariantCulture, $"{job.JobName}@{job.JobVersion}");
+
+    private static string Fingerprint(string tenant, string deploymentName, bool callbacks, IReadOnlyList<HandlerJobContractV1> jobs)
+    {
+        List<string> fields = [Capability, tenant, deploymentName, callbacks ? CallbackCapability : ""];
+        foreach (var job in jobs.OrderBy(x => x.JobName, StringComparer.Ordinal).ThenBy(x => x.JobVersion))
+        {
+            if (job.JobVersion < 1 || !IsDigest(job.RequestSchemaDigest) || !IsDigest(job.ResultSchemaDigest) ||
+                string.IsNullOrWhiteSpace(job.JobName) || string.IsNullOrWhiteSpace(job.RequestSchemaId) || string.IsNullOrWhiteSpace(job.ResultSchemaId))
+                throw new DeploymentPreflightException("A Fetch job needs a versioned key, schema ids and two SHA-256 digests.");
+            fields.AddRange([job.JobName, job.JobVersion.ToString(CultureInfo.InvariantCulture), job.RequestSchemaId,
+                job.RequestSchemaDigest, job.ResultSchemaId, job.ResultSchemaDigest]);
+        }
+
+        if (fields.Any(value => value.Contains('\0', StringComparison.Ordinal)))
+            throw new DeploymentPreflightException("Binding fields cannot contain NUL.");
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', fields))));
+
+        static bool IsDigest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+    }
+}

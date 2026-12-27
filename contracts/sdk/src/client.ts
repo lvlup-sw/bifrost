@@ -40,7 +40,8 @@ import {
   type WorkflowStartRequestV1,
 } from "@lvlup-sw/bifrost-contracts/platform";
 import type { CanonicalProgram } from "./canonical.js";
-import { Http2Peer, routePath, transportHeaders, type TransportReply } from "./transport.js";
+import { Http2Peer } from "./transport.js";
+import { routePath, transportHeaders, type TransportReply } from "./wire.js";
 
 /** Options of a client. */
 export interface ClientOptions {

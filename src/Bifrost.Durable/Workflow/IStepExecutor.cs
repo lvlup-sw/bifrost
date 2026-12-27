@@ -28,6 +28,8 @@ public interface IStepExecutor
 /// <summary>Describes one leased workflow step or standalone visit dispatched to an <see cref="IStepExecutor"/>.</summary>
 public sealed record StepExecutionRequest
 {
+    internal int AttemptNumber { get; init; } = 1;
+
     /// <summary>Gets the canonical dispatch address for the visit.</summary>
     public required DispatchAddress Address { get; init; }
 

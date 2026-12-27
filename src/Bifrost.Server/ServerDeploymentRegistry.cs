@@ -254,9 +254,13 @@ public sealed class ServerDeploymentRegistry : IDisposable
     private readonly NpgsqlDataSource dataSource;
     private readonly ServerHandlerEndpointRegistry endpointRegistry;
     private readonly HttpRemoteContinuationBindings remoteBindings;
+    internal FetchHandlerBinding? FetchHandler { get; init; }
+
     private readonly HttpClient discoveryClient;
     private readonly bool ownsClient;
     private readonly TimeSpan unaryTimeout;
+
+    internal TimeProvider DiscoveryClock { get; init; } = TimeProvider.System;
     private readonly bool canRetainSyncConnection;
     private readonly PostgresWakeNotifier? wakeNotifier;
     private readonly object routingGate = new();
@@ -397,11 +401,12 @@ public sealed class ServerDeploymentRegistry : IDisposable
         ArgumentNullException.ThrowIfNull(request.BaseUri);
         if (!request.BaseUri.IsAbsoluteUri)
         {
-            throw new DeploymentPreflightException("Deployment BaseUri must be an absolute HTTP/2 URI.");
+            throw new DeploymentPreflightException("Deployment BaseUri must be an absolute handler URI.");
         }
 
         HandlerDiscoveryManifestV1 manifest = await this.FetchDiscoveryManifestAsync(request.BaseUri, cancellationToken);
         ValidateProtocolVersion(manifest);
+        FetchHandlerBinding.Validate(this.FetchHandler, tenant, request.BaseUri, manifest);
 
         var jobContracts = ReadJobContracts(manifest);
         bool hasServices = manifest.ServiceDefinitionsJson is { Count: > 0 };
@@ -872,6 +877,36 @@ public sealed class ServerDeploymentRegistry : IDisposable
         }
 
         return this.TryResolveJobDeploymentForNewStart(tenant, jobName, jobVersion, deploymentOverride);
+    }
+
+    /// <summary>Persist the selected binding with the grant so losing its registry row cannot enable fallback.</summary>
+    internal string? FetchDigestFor(string tenant, string? deploymentId)
+    {
+        if (this.FetchHandler is not { } binding || binding.Tenant != tenant || deploymentId is null) return null;
+        lock (this.routingGate)
+        {
+            return this.byId.TryGetValue((tenant, deploymentId), out var deployment) && binding.Matches(deployment.BaseUri)
+                ? binding.Digest
+                : null;
+        }
+    }
+
+    /// <summary>Read the routed deployment's verified contract even while that deployment drains.</summary>
+    internal (string RequestSchemaId, string RequestSchemaDigest, string ResultSchemaId, string ResultSchemaDigest)?
+        FetchJobContract(string tenant, string deploymentId, string jobName, int jobVersion)
+    {
+        if (this.FetchHandler is not { } binding || binding.Tenant != tenant) return null;
+        lock (this.routingGate)
+        {
+            if (!this.byId.TryGetValue((tenant, deploymentId), out var deployment) ||
+                !binding.Matches(deployment.BaseUri) ||
+                !deployment.Contracts.TryGetValue(FormatVersionedKey(jobName, jobVersion), out var contract))
+            {
+                return null;
+            }
+
+            return (contract.RequestSchemaId, contract.RequestSchemaDigest, contract.ResultSchemaId, contract.ResultSchemaDigest);
+        }
     }
 
     /// <summary>
@@ -1463,10 +1498,30 @@ public sealed class ServerDeploymentRegistry : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(deploymentOverride))
             {
-                if (this.byId.TryGetValue((tenant, deploymentOverride), out var explicitDep) && explicitDep.Draining)
+                if (this.quarantined.ContainsKey((tenant, deploymentOverride)))
                 {
                     throw new DeploymentConflictException(
-                        $"Deployment '{deploymentOverride}' is draining and does not accept new job admissions.");
+                        $"Deployment '{deploymentOverride}' is quarantined and does not accept new job admissions.");
+                }
+
+                if (this.byId.TryGetValue((tenant, deploymentOverride), out var explicitDep))
+                {
+                    if (explicitDep.Draining)
+                    {
+                        throw new DeploymentConflictException(
+                            $"Deployment '{deploymentOverride}' is draining and does not accept new job admissions.");
+                    }
+
+                    if (this.FetchHandler?.Matches(explicitDep.BaseUri) == true && !explicitDep.Contracts.ContainsKey(jobKey))
+                    {
+                        throw new DeploymentConflictException(
+                            $"Fetch deployment '{deploymentOverride}' does not serve job '{jobKey}'.");
+                    }
+                }
+                else if (this.FetchHandler?.Tenant == tenant)
+                {
+                    throw new DeploymentConflictException(
+                        $"Deployment '{deploymentOverride}' is not registered for tenant '{tenant}'.");
                 }
 
                 return deploymentOverride;
@@ -2194,13 +2249,15 @@ public sealed class ServerDeploymentRegistry : IDisposable
         using var req = Http2RelayClient.CreateRequest(HttpMethod.Get, discoveryUri);
         BifrostServerTelemetry.InjectTraceContext(req, activity, out _, out _);
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(this.unaryTimeout);
+        using var deadline = new CancellationTokenSource(this.unaryTimeout, this.DiscoveryClock);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         var effectiveToken = timeoutCts.Token;
 
         try
         {
-            using var resp = await this.discoveryClient.SendAsync(req, effectiveToken);
+            if (this.FetchHandler is { } binding && binding.Matches(baseUri))
+                return await binding.DiscoverAsync(this.discoveryClient, WireOptions, effectiveToken);
+            using var resp = await this.discoveryClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, effectiveToken);
             if (!resp.IsSuccessStatusCode)
             {
                 throw new DeploymentPreflightException(
@@ -2334,6 +2391,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 ?? throw new DeploymentPreflightException("The stored discovery manifest is null.");
             schemaVersions = JsonSerializer.Deserialize<Dictionary<string, int>>(schemasJson, WireOptions)
                 ?? new Dictionary<string, int>(StringComparer.Ordinal);
+            FetchHandlerBinding.Validate(this.FetchHandler, tenant, baseUri, manifest);
             compiled = CompileAllServices(manifest.ServiceDefinitionsJson ?? [], out _);
             _ = ReadJobContracts(manifest);
         }

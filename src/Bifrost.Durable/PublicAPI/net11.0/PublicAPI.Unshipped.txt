@@ -204,6 +204,7 @@ static Bifrost.Durable.Workflow.DurableWorkflowRegistration.AddBifrostStepExecut
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.AddBifrostWorkflowPostgresql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Func<System.IServiceProvider!, Npgsql.NpgsqlDataSource!>! dataSourceFactory, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.AddBifrostWorkflowPostgresql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! connectionString, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.DurableWorkflowRegistration.AddBifrostWorkflowPostgresql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! connectionString, System.Action<System.IServiceProvider!, Npgsql.NpgsqlDataSourceBuilder!>! configureDataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Durable.Workflow.Effects.WorkflowEffectClaim.FromAttempt(Bifrost.Execution.JobAttemptContext! attempt) -> Bifrost.Durable.Workflow.Effects.WorkflowEffectClaim!
 static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.AddBifrostWorkflowSupervisor(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.Supervisor.SupervisorRegistration.AddBifrostWorkflowSupervisor(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Bifrost.Durable.Workflow.Supervisor.SupervisorPollingPolicy! polling) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Bifrost.Durable.Workflow.WorkflowApplicationRegistration.UsePostgres(this Bifrost.Execution.BifrostServiceBuilder! builder, Npgsql.NpgsqlDataSource! dataSource, Bifrost.Durable.Workflow.DurableWorkflowSchemas! schemas) -> Bifrost.Durable.Workflow.PostgresWorkflowBuilder!
@@ -789,3 +790,18 @@ Bifrost.Durable.Workflow.WorkflowVisitDocument.WorkflowVisitDocument(System.Guid
 *REMOVED*static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurableLegacyWorkRerunAudit<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 *REMOVED*static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurableLegacyWorkStatus(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 *REMOVED*static Bifrost.Durable.Workflow.DurableRemoteJobRegistration.AddBifrostDurableLegacyWorkStopAudit<TAccess>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Durable.Hosting.DurableWorkerDrain.TryBeginActivity() -> System.IDisposable?
+Bifrost.Durable.Hosting.IWorkflowHostController
+Bifrost.Durable.Hosting.IWorkflowHostController.GetSuspensionTicketAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string?>
+Bifrost.Durable.Hosting.IWorkflowHostController.TryCommitSuspensionAsync(string! ticket, System.TimeSpan? wakeAfter, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Durable.Hosting.OnDemandHostingOptions
+Bifrost.Durable.Hosting.OnDemandHostingOptions.HandoffTimeout.get -> System.TimeSpan
+Bifrost.Durable.Hosting.OnDemandHostingOptions.HandoffTimeout.set -> void
+Bifrost.Durable.Hosting.OnDemandHostingOptions.IdleTimeout.get -> System.TimeSpan
+Bifrost.Durable.Hosting.OnDemandHostingOptions.IdleTimeout.set -> void
+Bifrost.Durable.Hosting.OnDemandHostingOptions.KeepWarmFor.get -> System.TimeSpan
+Bifrost.Durable.Hosting.OnDemandHostingOptions.KeepWarmFor.set -> void
+Bifrost.Durable.Hosting.OnDemandHostingOptions.OnDemandHostingOptions() -> void
+Bifrost.Durable.Hosting.OnDemandHostingRegistration
+static Bifrost.Durable.Hosting.OnDemandHostingRegistration.AddBifrostOnDemandHosting<TController>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Durable.Hosting.OnDemandHostingOptions!>? configure = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Durable.Workflow.DurableWorkflowClient.SendSignalAsync<TPayload>(Bifrost.Execution.Continuation.WorkflowRunIdentity! run, Bifrost.Execution.WorkflowSignal! signal, TPayload payload, Npgsql.NpgsqlTransaction! transaction, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<(Bifrost.Durable.Workflow.DurableSignalDeliveryResult! Result, Bifrost.Durable.Workflow.CallerTransactionCommit! Commit)>

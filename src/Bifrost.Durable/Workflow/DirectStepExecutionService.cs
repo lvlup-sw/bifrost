@@ -661,6 +661,9 @@ internal sealed partial class DirectStepExecutionService(
         long claimAttempt,
         CancellationToken cancellationToken)
     {
+        using var maintenance = this.drain?.TryBeginMaintenance();
+        if (this.drain is not null && (maintenance is null || !this.drain.IsAccepting)) return [];
+
         if (claimAttempt % ReclaimShareUnderLoad == 0)
         {
             var reclaimedUnderLoad = await this.TryReclaimExpiredVisitAsync(pool, dataSource, scopedServices, leaseDuration, cancellationToken);
@@ -705,6 +708,9 @@ internal sealed partial class DirectStepExecutionService(
         TimeSpan leaseDuration,
         CancellationToken cancellationToken)
     {
+        using var maintenance = this.drain?.TryBeginMaintenance();
+        if (this.drain is not null && (maintenance is null || !this.drain.IsAccepting)) return null;
+
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         Guid after = this.reclaimCursors.TryGetValue(pool, out var cursor) ? cursor : Guid.Empty;
@@ -817,6 +823,13 @@ internal sealed partial class DirectStepExecutionService(
         this.activeLeases[claim.WorkId] = active;
         try
         {
+            using var activity = this.drain?.TryBeginActivity();
+            if (this.drain is not null && activity is null)
+            {
+                await PostgresAllocator.ExpireOwnedLeasesAsync(dataSource, [allocatorClaim], CancellationToken.None);
+                return;
+            }
+
             var visit = item.Document;
             var intent = visit.Visit.Intent;
             if (intent.Run.ActivationId is not { } activationId || intent.Executable is not { } executable || intent.Job != executable.Job)
@@ -950,6 +963,7 @@ internal sealed partial class DirectStepExecutionService(
 
                 var request = new StepExecutionRequest
                 {
+                    AttemptNumber = currentAttempt,
                     Address = claim.Address,
                     WorkId = claim.WorkId,
                     LeaseId = claim.LeaseId,
