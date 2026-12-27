@@ -10,6 +10,13 @@ using Bifrost.Execution.Continuation;
 namespace Bifrost.Durable.Allocation;
 
 /// <summary>Bounds pending workflow admission separately from live worker capacity.</summary>
+/// <remarks>
+/// Set both limits to <see cref="int.MaxValue"/> for a pool without a pending limit. A workflow start in a transaction of
+/// the caller then does not lock the pool. With a lower limit, or in a pool that admits work only through the allocator,
+/// that start locks the pool until the caller commits. A start of a newer generation that replaces a run with a pool place
+/// also locks the pool, with any limit. The limits refuse a start whose first step is a job. They do not refuse a start that
+/// begins with a fork or a subworkflow, and its arms and children count as pending work above the limit.
+/// </remarks>
 public readonly record struct WorkflowPendingLimits
 {
     /// <summary>Gets the maximum pending workflow admissions in the pool.</summary>

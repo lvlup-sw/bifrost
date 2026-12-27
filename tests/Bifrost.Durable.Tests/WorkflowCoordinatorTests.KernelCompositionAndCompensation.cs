@@ -85,14 +85,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(kernelRaceObs.AllocatorIntentCount).IsEqualTo(0L);
     }
 
+    /// <summary>
+    /// The fourth step fails, or its deadline passed when the third step succeeds. In the second case the run fails in the
+    /// commit of the third step, whose ledger entry commits with the start of the rollback. The undo order is the same.
+    /// </summary>
     [Test]
-    public async Task KernelReverseCompensationSagaDifferentialParityAsync()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task KernelReverseCompensationSagaDifferentialParityAsync(bool lastStepExpired)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = timeout.Token;
         var service = CompileKernelSagaCompensationService();
 
-        var kernelObs = await ExecuteReverseCompensationSagaArmAsync(service, useWorkflowKernel: true, ct);
+        var kernelObs = await ExecuteReverseCompensationSagaArmAsync(service, useWorkflowKernel: true, lastStepExpired, ct);
 
         await Assert.That(kernelObs.TerminalOutcome).IsEqualTo(EdgeKind.Failure);
         await Assert.That(kernelObs.UnwindOrders.SequenceEqual([3, 1])).IsTrue();
@@ -535,6 +541,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<SagaCompensationObservation> ExecuteReverseCompensationSagaArmAsync(
         CompiledService service,
         bool useWorkflowKernel,
+        bool lastStepExpired,
         CancellationToken ct)
     {
         string baseConn = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
@@ -551,7 +558,9 @@ public sealed partial class WorkflowCoordinatorTests
             tenant,
             poolName,
             useWorkflowKernel,
-            InvokeSagaCompensationBindings,
+            (binding, args, context) => lastStepExpired && binding.Id == "ksaga.dl" && args[0].GetInt32() >= 60
+                ? JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddMinutes(-5))
+                : InvokeSagaCompensationBindings(binding, args, context),
             [
                 ("forward-job", static (_, input, _, _) =>
                 {
@@ -587,8 +596,12 @@ public sealed partial class WorkflowCoordinatorTests
                 await InspectRunStorageAsync(host, source, prefix, tenant, started.Receipt, useWorkflowKernel, ct);
             bool rollbackDone = await ReadRollbackCompletedFlagAsync(host, source, prefix + "doc", tenant, started.Receipt, useWorkflowKernel, ct);
             long intentRows = await CountTenantAllocatorIntentsAsync(source, tenant, ct);
+            string? evidence = await RollbackEvidence.ReadAsync(source, tenant, started.Receipt.Scope);
 
             await host.StopAsync(ct);
+            await Assert.That(evidence).IsEqualTo(lastStepExpired
+                ? RollbackEvidence.OfThreeAppliedSteps.Replace("checkpoints 1 2 3 4 3 1 -", "checkpoints 1 2 3 3 1 -", StringComparison.Ordinal)
+                : RollbackEvidence.OfThreeAppliedSteps);
             return new SagaCompensationObservation(
                 terminalOutcome,
                 snapshot.State,

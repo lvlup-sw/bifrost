@@ -19,9 +19,11 @@ namespace Bifrost.Server;
 /// performing a major/minor contract handshake and emitting <c>pg_notify</c> inside the caller's transaction.
 /// </summary>
 /// <remarks>
-/// <c>admit_remote_v1</c> holds only <c>FOR KEY SHARE</c> on <c>bifrost_allocation.pool</c> so domain transactions do
-/// not stall concurrent <c>grant_workflow_batch</c> claims; the pool's pending capacity therefore acts as a soft cap
-/// bounded by concurrent recorders, and the target pool must already be provisioned by <c>Bifrost.Server</c>.
+/// <c>admit_remote_v1</c> locks the row of the target pool in <c>bifrost_allocation.pool</c> <c>FOR NO KEY UPDATE</c>, and
+/// PostgreSQL holds this lock until the caller's transaction ends. Admissions to one pool therefore run one at a time, and a
+/// grant from <c>grant_workflow_batch</c>, which takes the same lock, waits for them. Keep the transaction short after an
+/// admission. In return, concurrent admissions cannot exceed the pending capacity of the pool, and <c>Bifrost.Server</c>
+/// must already have provisioned the pool.
 /// </remarks>
 public sealed class BifrostServerSharedDatabaseAdmission
 {

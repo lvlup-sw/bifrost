@@ -289,6 +289,12 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
 
         internal bool Retryable { get; set; }
 
+        /// <summary>
+        /// Gets or sets a value indicating whether the attempt ended with no result from its handler, so the handler can
+        /// still run and ask for an effect permit.
+        /// </summary>
+        internal bool ResultLost { get; set; }
+
         internal static AttemptArtifacts Rent()
         {
             if (Pool.TryPop(out var item))
@@ -318,6 +324,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             this.Continuation = null;
             this.Evidence = null;
             this.Retryable = false;
+            this.ResultLost = false;
         }
     }
 
@@ -4049,7 +4056,11 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         return JsonSerializer.SerializeToElement(raw, WireOptions);
     }
 
-    private async ValueTask<StepExecutionOutcome> QuarantineOrFailAsync(
+    /// <summary>
+    /// Gives the outcome of an attempt whose result is not known: a review when an effect permit is open, because the effect
+    /// can have happened, and in every other case a failure that the retry policy can repeat.
+    /// </summary>
+    internal async ValueTask<StepExecutionOutcome> QuarantineOrFailAsync(
         StepExecutionRequest request,
         string fallbackReason,
         CancellationToken cancellationToken,
@@ -4074,6 +4085,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         if (attempt is not null)
         {
             attempt.Retryable = retryableTransportLoss;
+            attempt.ResultLost = true;
         }
 
         return new StepExecutionOutcome

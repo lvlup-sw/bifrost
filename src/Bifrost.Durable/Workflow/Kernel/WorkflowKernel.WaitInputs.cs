@@ -279,8 +279,143 @@ internal abstract partial class WorkflowKernel
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(options);
-        this.RequireMatchingGenerationScope();
         var results = new WaitInputResult[inputs.Count];
+        await this.ApplyWaitInputsAsync(inputs, options, results, cancellationToken);
+        return results;
+    }
+
+    /// <summary>
+    /// Applies a page of claimed inputs as a set: each part of the page is one call and one transaction. When the call
+    /// of a part fails for any reason, the kernel sends the items of that part again, one at a time, so a fault of the
+    /// call, such as a deadlock, never leaves the page to the end of its claim.
+    /// </summary>
+    /// <param name="inputs">The items. Each item has a proposal for a successor in the pool of the call.</param>
+    /// <param name="options">The pool, its limits and the mode of the calls. A part keeps within the byte limit.</param>
+    /// <param name="reportFailure">The report of a call that failed. It gets each failure.</param>
+    /// <param name="cancellationToken">A token that stops the page.</param>
+    /// <returns>
+    /// One result for each item, in the order of <paramref name="inputs"/>. An item with no answer has a null result.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// This method does not throw for a call that failed or was cancelled, because the caller must finish the items that
+    /// are committed: each one can hold a granted lease. The caller tests the token after that work.
+    /// </para>
+    /// <para>
+    /// The second send of an item has the same identities as the first (U-11). When the first call committed and its
+    /// answer was lost, the second send is a <c>Duplicate</c> and the granted lease has no owner. The kernel ends such a
+    /// lease at once, so the pool recovers the step and does not wait for the full lease time. When that call fails too,
+    /// the lease ends by itself at its expiry.
+    /// </para>
+    /// </remarks>
+    internal async Task<WaitInputResult?[]> ApplyWaitInputPageAsync(
+        IReadOnlyList<WaitInput> inputs,
+        WaitInputBatchOptions options,
+        Action<Exception>? reportFailure,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(options);
+        var results = new WaitInputResult?[inputs.Count];
+        var part = new List<WaitInput>(Math.Min(inputs.Count, WaitInputBatchLimit));
+        for (int start = 0; start < inputs.Count && !cancellationToken.IsCancellationRequested; start += part.Count)
+        {
+            part.Clear();
+            long bytes = 0;
+            for (int next = start; next < inputs.Count && part.Count < WaitInputBatchLimit; next++)
+            {
+                bytes += inputs[next].ByteCount;
+                if (part.Count > 0 && bytes > options.ByteLimit)
+                {
+                    break;
+                }
+
+                part.Add(inputs[next]);
+            }
+
+            var answers = new WaitInputResult?[part.Count];
+            if (!await TrySendAsync(part, answers))
+            {
+                await SendOneByOneAsync(part, answers);
+            }
+
+            answers.CopyTo(results, start);
+        }
+
+        return results;
+
+        async Task<bool> TrySendAsync(IReadOnlyList<WaitInput> items, WaitInputResult?[] answers)
+        {
+            try
+            {
+                await this.ApplyWaitInputsAsync(items, options, answers, cancellationToken);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception error)
+            {
+                reportFailure?.Invoke(error);
+                return false;
+            }
+        }
+
+        async Task SendOneByOneAsync(List<WaitInput> items, WaitInputResult?[] answers)
+        {
+            var unowned = new List<WaitInput>();
+            var answer = new WaitInputResult?[1];
+            for (int index = 0; index < items.Count; index++)
+            {
+                if (answers[index] is null && !cancellationToken.IsCancellationRequested)
+                {
+                    answer[0] = null;
+                    _ = await TrySendAsync([items[index]], answer);
+                    answers[index] = answer[0];
+                }
+
+                if (answers[index]?.Code != WaitInputCode.Applied && items[index].Proposal?.Successor.ReservedSlot is not null)
+                {
+                    unowned.Add(items[index]);
+                }
+            }
+
+            if (unowned.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var slots = unowned.ConvertAll(static item => item.Proposal!.Successor.ReservedSlot!.Value);
+                await EmbeddedWorkflowKernelStore.ExpireOwnedKernelLeasesAsync(
+                    this.DataSource,
+                    [.. unowned.Select(static item => item.Run.Tenant)],
+                    [.. unowned.Select(static item => item.Run.WorkflowName)],
+                    [.. unowned.Select(static item => item.Run.WorkflowVersion)],
+                    [.. unowned.Select(static item => item.Run.Scope)],
+                    [.. slots.Select(static slot => slot.Work.Value)],
+                    [.. slots.Select(static slot => slot.Lease.Value)]);
+            }
+            catch (Exception error)
+            {
+                reportFailure?.Invoke(error);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sends the items and writes each result at the position of its item. When a call fails, the results of the calls
+    /// that are committed stay in <paramref name="results"/>, and each other item has no result.
+    /// </summary>
+    private async ValueTask ApplyWaitInputsAsync(
+        IReadOnlyList<WaitInput> inputs,
+        WaitInputBatchOptions options,
+        WaitInputResult?[] results,
+        CancellationToken cancellationToken)
+    {
+        this.RequireMatchingGenerationScope();
         var chunk = new List<int>(Math.Min(inputs.Count, WaitInputBatchLimit));
         long chunkBytes = 0;
         for (int index = 0; index < inputs.Count; index++)
@@ -308,8 +443,6 @@ internal abstract partial class WorkflowKernel
         {
             await this.ApplyChunkAsync(inputs, chunk, options, results, cancellationToken);
         }
-
-        return results;
     }
 
     /// <summary>
@@ -745,7 +878,7 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<WaitInput> inputs,
         List<int> chunk,
         WaitInputBatchOptions options,
-        WaitInputResult[] results,
+        WaitInputResult?[] results,
         CancellationToken cancellationToken)
     {
         PostgresException fault;
@@ -788,7 +921,7 @@ internal abstract partial class WorkflowKernel
         IReadOnlyList<WaitInput> inputs,
         IReadOnlyList<int> chunk,
         WaitInputBatchOptions options,
-        WaitInputResult[] results,
+        WaitInputResult?[] results,
         CancellationToken cancellationToken)
     {
         int count = chunk.Count;

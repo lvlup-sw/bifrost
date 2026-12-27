@@ -361,9 +361,16 @@ internal static partial class EmbeddedWorkflowKernelStore
     }
 
     /// <summary>
-    /// Locks the pool row for the caller transaction and checks whether admitting one new kernel step stays within the
-    /// configured pool and per-tenant pending limits.
+    /// Checks whether one more kernel step stays within the configured pool and tenant pending limits. A pool with a
+    /// limit locks its pool row first, and the lock stays until the transaction ends. A pool without a limit runs no
+    /// statement, so starts in different transactions do not wait for each other.
     /// </summary>
+    /// <remarks>
+    /// The lock has the mode of the start lanes, which count the same rows under it. With a weaker mode, a start and a
+    /// lane could both take the last pending place. Only the count needs the lock. The start writes a queue row and takes
+    /// no slot, and a queue claim reads committed rows only. The admission of a pool that needs a carrier locks the pool
+    /// row itself. The check does not test that the pool row exists.
+    /// </remarks>
     internal static async Task<bool> TryReserveKernelPoolCapacityAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -373,6 +380,11 @@ internal static partial class EmbeddedWorkflowKernelStore
         int tenantLimit,
         CancellationToken cancellationToken)
     {
+        if (!IsPendingLimit(poolLimit) && !IsPendingLimit(tenantLimit))
+        {
+            return true;
+        }
+
         await using (var poolLock = new NpgsqlCommand(
             "SELECT 1 FROM bifrost_allocation.pool WHERE pool = $1 FOR NO KEY UPDATE",
             connection,
@@ -401,6 +413,12 @@ internal static partial class EmbeddedWorkflowKernelStore
         capCmd.Parameters.AddWithValue(tenantLimit);
         return await capCmd.ExecuteScalarAsync(cancellationToken) is true;
     }
+
+    /// <summary>
+    /// Tells whether a pending limit can refuse a start. A route needs a positive limit, so <see cref="int.MaxValue"/>
+    /// states that there is no limit.
+    /// </summary>
+    private static bool IsPendingLimit(int limit) => limit is > 0 and < int.MaxValue;
 
     /// <summary>
     /// Closes an exact kernel workflow cursor to <c>Cancelled</c> when the effect journal verifies there was no admission.

@@ -39,6 +39,12 @@ public sealed record AllocatedWorkGrant(
     internal int? RecoveredAttempt { get; set; }
     /// <summary>Gets or sets a value indicating whether a workflow slot holds the pool place for this lease.</summary>
     internal bool KernelLease { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the grant runs a step of a workflow run. The server sets it when it knows
+    /// the payload. A fault of such a grant leaves the lease as it is, so the recovery takes the step.
+    /// </summary>
+    internal bool WorkflowStep { get; set; }
 }
 
 /// <summary>One leased work outcome submitted in a completion or handoff batch.</summary>

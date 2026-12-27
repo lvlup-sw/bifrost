@@ -85,6 +85,25 @@ internal abstract partial class WorkflowKernel
         FROM rotated AS r
         """;
 
+    private const string EndKernelAttemptSql = """
+        WITH locked AS MATERIALIZED (
+            SELECT run_id, lease_expires_at
+            FROM bifrost_server.workflow_run
+            WHERE tenant = $1 AND workflow_name = $2 AND workflow_version = $3 AND scope = $4
+              AND active_work_id = $5 AND lease_id = $6 AND status = 'Running'
+            FOR NO KEY UPDATE
+        ),
+        timing AS MATERIALIZED (
+            SELECT locked.*, clock_timestamp() AS now FROM locked
+        )
+        UPDATE bifrost_server.workflow_run AS wr
+        SET lease_id = $7,
+            lease_expires_at = t.now + $8
+        FROM timing AS t
+        WHERE wr.run_id = t.run_id AND t.lease_expires_at > t.now
+        RETURNING wr.lease_expires_at
+        """;
+
     private const string YieldKernelLeaseSql = """
         UPDATE bifrost_server.workflow_run
         SET lease_id = NULL,
@@ -320,7 +339,27 @@ internal abstract partial class WorkflowKernel
         return await call.ScalarFunctionAsync(cmd, CancellationToken.None) is int released && released > 0;
     }
 
-    internal async ValueTask<AllocationLease?> TryRotateKernelLeaseForRetryAsync(
+    internal ValueTask<AllocationLease?> TryRotateKernelLeaseForRetryAsync(
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        Run run,
+        CancellationToken cancellationToken) =>
+        this.RotateKernelLeaseAsync(RotateKernelLeaseForRetrySql, grant, lease, run, cancellationToken);
+
+    /// <summary>
+    /// Ends an attempt whose result is lost: the step keeps its place under a new lease id, and it is no next attempt. The
+    /// call locks the run, as the call that opens an effect permit does, so a permit is open before it or not at all.
+    /// </summary>
+    /// <returns>The new lease, or null when the run holds no live kernel lease with this id.</returns>
+    internal ValueTask<AllocationLease?> TryEndKernelAttemptAsync(
+        AllocatedWorkGrant grant,
+        AllocationLease lease,
+        Run run,
+        CancellationToken cancellationToken) =>
+        this.RotateKernelLeaseAsync(EndKernelAttemptSql, grant, lease, run, cancellationToken);
+
+    private async ValueTask<AllocationLease?> RotateKernelLeaseAsync(
+        string statement,
         AllocatedWorkGrant grant,
         AllocationLease lease,
         Run run,
@@ -328,7 +367,7 @@ internal abstract partial class WorkflowKernel
     {
         Guid nextLeaseId = Guid.CreateVersion7();
         await using var conn = await this.DataSource.OpenConnectionAsync(cancellationToken);
-        await using var cmd = new NpgsqlCommand(RotateKernelLeaseForRetrySql, conn);
+        await using var cmd = new NpgsqlCommand(statement, conn);
         cmd.Parameters.AddWithValue(grant.Tenant);
         cmd.Parameters.AddWithValue(run.WorkflowName);
         cmd.Parameters.AddWithValue(run.WorkflowVersion);

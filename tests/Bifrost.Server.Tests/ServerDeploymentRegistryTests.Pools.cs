@@ -123,6 +123,134 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// A pool of capacity 128 runs 128 handlers at the same time, for the default pool and for an added pool. Each handler
+    /// waits until the test releases it, so the count of handlers that wait together is the concurrency of the pool.
+    /// </summary>
+    /// <remarks>Broken control, run by hand: with 64 workers for each pool, 64 handlers wait and the test times out.</remarks>
+    [Test]
+    [Arguments("wide-flow", "slowwide")]
+    [Arguments("narrow-flow", "slow")]
+    public async Task APoolOfCapacity128Runs128HandlersAtTheSameTime(string workflow, string job)
+    {
+        const int capacity = 128;
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        var gate = new PoolGate();
+        await using var worker = await StartSdkWorkerAsync("full-pool-worker", builder =>
+        {
+            foreach (string held in new[] { "slow", "slowwide" })
+            {
+                builder.AddJobContract(PoolContract(held)).AddRawJobHandler(held, 1, (_, input, ct) => gate.RunAsync(held, input, ct), PortableSchema, PortableSchema);
+            }
+
+            builder.AddJobContract(PoolContract("add")).AddRawJobHandler("add", 1, static (_, input, _) => ValueTask.FromResult(Bump(input, 1)), PortableSchema, PortableSchema);
+        });
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter: null, configure: static opts =>
+        {
+            opts.DefaultPoolCapacity = capacity;
+            opts.AddPool("other", capacity);
+        });
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-full-pool", BaseUri = worker.BaseUri });
+        await PublishAndActivateAsync(server.BaseUri, PoolProgram(("add", "default"), ("slow", "other"), ("slowwide", "default")));
+
+        await Task.WhenAll(Enumerable.Range(0, capacity).Select(index =>
+            runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, $"full-{index}", count: 0)).AsTask()));
+        await gate.WaitForInFlightAsync(job, capacity);
+        await Assert.That(gate.Max(job)).IsEqualTo(capacity);
+        gate.Release(job);
+        await WaitForCountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1 AND status = 'Succeeded'", capacity);
+        await Assert.That(gate.Calls(job)).IsEqualTo(capacity);
+    }
+
+    /// <summary>
+    /// One claimed page of a pool has timeouts whose next steps are in two pools. The server sends one call for each
+    /// successor pool, a step with no place waits in the queue of its own pool, and each step runs one time.
+    /// </summary>
+    [Test]
+    public async Task ADuePageWhoseStepsAreInTwoPoolsTakesOneCallForEachPool()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        int calls = 0;
+        await using var worker = await StartSdkWorkerAsync("page-worker", builder =>
+        {
+            foreach (string job in new[] { "add", "tick" })
+            {
+                builder.AddJobContract(PoolContract(job)).AddRawJobHandler(
+                    job,
+                    1,
+                    (_, input, _) =>
+                    {
+                        Interlocked.Increment(ref calls);
+                        return ValueTask.FromResult(Bump(input, 1));
+                    },
+                    PortableSchema,
+                    PortableSchema);
+            }
+        });
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter: null, configure: static opts =>
+        {
+            opts.AddPool("narrow", 1);
+            opts.EnableBackgroundRecovery = false;
+        });
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
+        await registry.RegisterDeploymentAsync(PortableTenant, new ServerRegisterDeploymentRequest { DeploymentId = "dep-page-worker", BaseUri = worker.BaseUri });
+        await PublishAndActivateAsync(server.BaseUri, PoolProgram(("add", "default"), ("tick", "narrow")));
+        var runs = Enumerable.Range(0, 8).Select(static index => (Workflow: index % 2 == 0 ? "late-add-flow" : "late-tick-flow", Scope: $"p{index}")).ToArray();
+        using var setup = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await ServerSweepLoop.RunWhileAsync(
+            runtime,
+            async () =>
+            {
+                foreach (var (workflow, scope) in runs)
+                {
+                    await runtime.StartWorkflowAsync(PortableTenant, PortableStart(workflow, scope, count: 0));
+                    await WaitForRunAsync(runtime, workflow, scope, static run => run.CurrentNode == "wait" && run.Status == ServerWorkflowRunStatus.Waiting);
+                }
+            },
+            setup.Token);
+
+        await using (var connection = new NpgsqlConnection(db.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var due = new NpgsqlCommand(
+                """
+                WITH due AS (
+                    UPDATE bifrost_server.workflow_signal_cursor SET timeout_at = clock_timestamp() - interval '1 second'
+                    WHERE tenant = $1 AND status = 'Pending' RETURNING cursor_id)
+                UPDATE bifrost_server.workflow_queue AS q SET not_before = clock_timestamp() - interval '1 second'
+                FROM due WHERE q.invocation_id = due.cursor_id
+                """,
+                connection);
+            due.Parameters.AddWithValue(PortableTenant);
+            await Assert.That(await due.ExecuteNonQueryAsync()).IsEqualTo(8);
+        }
+
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        await runtime.DrainDueTimedWaitsAsync(limit.Token);
+        await ServerSweepLoop.RunWhileAsync(
+            runtime,
+            async () =>
+            {
+                foreach (var (workflow, scope) in runs)
+                {
+                    var settled = await runtime.AttachWorkflowAsync(PortableTenant, workflow, 1, scope, limit.Token);
+                    await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded).Because(scope);
+                    await Assert.That(StateCount(settled)).IsEqualTo(78);
+                }
+            },
+            limit.Token);
+
+        await Assert.That(await CountAsync(
+            db.ConnectionString,
+            "SELECT count(DISTINCT resolved_at) FROM bifrost_server.workflow_signal_cursor WHERE tenant = $1 AND status = 'TimedOut'",
+            PortableTenant)).IsEqualTo(2L);
+        await Assert.That(Volatile.Read(ref calls)).IsEqualTo(16);
+        await Assert.That(await CountAsync(db.ConnectionString, "SELECT count(*) FROM bifrost_server.workflow_slot WHERE tenant = $1", PortableTenant)).IsEqualTo(0L);
+    }
+
+    /// <summary>
     /// A pool is added once, with a capacity of at least one, and the default pool cannot be added again: the server
     /// refuses such options when it registers.
     /// </summary>
@@ -275,7 +403,8 @@ public sealed partial class ServerDeploymentRegistryTests
     /// <summary>
     /// Compiles a format 4 program over <c>acct.v1</c> whose jobs run in the given pools. Its workflows:
     /// <c>narrow-flow</c> (add, then slow), <c>wide-flow</c> (add, then slowwide), <c>timer-flow</c> (tick, then a
-    /// signal wait with a timeout of one second) and <c>relay-flow</c> (add, then ship). A workflow is in the program
+    /// signal wait with a timeout of one second, then add), <c>late-add-flow</c> and <c>late-tick-flow</c> (add, then a
+    /// signal wait with a timeout of one hour, then add or tick) and <c>relay-flow</c> (add, then ship). A workflow is in the program
     /// only when the program has its jobs.
     /// </summary>
     private static CompiledService PoolProgram(params (string Job, string Pool)[] jobs)
@@ -303,16 +432,9 @@ public sealed partial class ServerDeploymentRegistryTests
 
         if (names.Contains("tick"))
         {
-            workflows.Add(
-                $$$$"""
-                {"key":{"name":"timer-flow","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"one","steps":[
-                 {{{{JobDispatch("one", "tick", "wait")}}}},
-                 {"kind":"Signal","key":"wait","timeout":"PT1S","signal":{"signalName":"go","payloadSchema":"{{{{PortableSchema}}}}"},"routes":[
-                   {"kind":"TimedOut","label":"timed-out","target":"back","expression":{{{{SetCount(Integer(77))}}}}},
-                   {"kind":"Signaled","label":"signaled","target":"finish","expression":{{{{Field()}}}}}]},
-                 {{{{JobDispatch("back", "add", "finish")}}}},
-                 {"kind":"End","key":"finish"}]}
-                """);
+            workflows.Add(TimedOutFlow("timer-flow", "tick", "PT1S", "add"));
+            workflows.Add(TimedOutFlow("late-add-flow", "add", "PT3600S", "add"));
+            workflows.Add(TimedOutFlow("late-tick-flow", "add", "PT3600S", "tick"));
             workflows.Add(
                 $$$$"""
                 {"key":{"name":"signal-flow","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"one","steps":[
@@ -344,6 +466,17 @@ public sealed partial class ServerDeploymentRegistryTests
         {"key":{"name":"{{{{name}}}}","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"one","steps":[
          {{{{JobDispatch("one", first, "two")}}}},
          {{{{JobDispatch("two", second, "finish")}}}},
+         {"kind":"End","key":"finish"}]}
+        """;
+
+    private static string TimedOutFlow(string name, string first, string timeout, string after) =>
+        $$$$"""
+        {"key":{"name":"{{{{name}}}}","version":1},"stateSchema":"{{{{PortableSchema}}}}","entry":"one","steps":[
+         {{{{JobDispatch("one", first, "wait")}}}},
+         {"kind":"Signal","key":"wait","timeout":"{{{{timeout}}}}","signal":{"signalName":"go","payloadSchema":"{{{{PortableSchema}}}}"},"routes":[
+           {"kind":"TimedOut","label":"timed-out","target":"back","expression":{{{{SetCount(Integer(77))}}}}},
+           {"kind":"Signaled","label":"signaled","target":"finish","expression":{{{{Field()}}}}}]},
+         {{{{JobDispatch("back", after, "finish")}}}},
          {"kind":"End","key":"finish"}]}
         """;
 

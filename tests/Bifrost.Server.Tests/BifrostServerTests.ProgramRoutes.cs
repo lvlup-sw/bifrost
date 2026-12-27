@@ -136,37 +136,7 @@ public sealed partial class BifrostServerTests
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireRouteDatabase());
         var compiled = CompileServerApprovalCatalog();
-        await using var workerApp = await StartLoopbackHttp2AppAsync(static endpoints =>
-            endpoints.MapPost("/bifrost/v1/bindings:evaluate", static async (HttpContext http) =>
-            {
-                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
-                var results = batch.Items.Select(static item => item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart
-                    ? new BindingEvaluateResultV1
-                    {
-                        ItemId = item.ItemId,
-                        Succeeded = true,
-                        Continuation = new SpeculativeContinuationV1
-                        {
-                            ExpectedRunRevision = 0,
-                            NextState = item.CurrentState!,
-                            NextNode = "manager-approval",
-                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                        },
-                    }
-                    : new BindingEvaluateResultV1
-                    {
-                        ItemId = item.ItemId,
-                        Succeeded = true,
-                        Continuation = new SpeculativeContinuationV1
-                        {
-                            ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
-                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "decided" }, WireOptions)),
-                            NextNode = null,
-                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                        },
-                    }).ToList();
-                return Results.Json(new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = results }, WireOptions);
-            }));
+        await using var workerApp = await StartApprovalWorkerAsync(decides: true);
         await using var server = await StartRouteHostAsync(db.ConnectionString, workerApp.BaseUri, static _ => { });
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         runtime.RegisterPortableServiceJson("dep-route-approvals", compiled.PortableJson);
@@ -215,6 +185,87 @@ public sealed partial class BifrostServerTests
         await Assert.That(broken).IsNotNull();
         await Assert.That(await ApprovalStatusAsync(db.ConnectionString, secondApproval)).IsEqualTo("Approved");
     }
+
+    /// <summary>
+    /// A decision that the server cannot store now is a conflict, as a signal is, and the caller sends it again: another
+    /// transaction holds the run for longer than the server waits, or the worker does not evaluate the decision. The same
+    /// decision then commits. Before, the route gave 500.
+    /// </summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ADecisionThatIsNotStoredIsAConflictAndCanGoAgain(bool held)
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireRouteDatabase());
+        var compiled = CompileServerApprovalCatalog();
+        await using var workerApp = await StartApprovalWorkerAsync(decides: held);
+        await using var server = await StartRouteHostAsync(db.ConnectionString, workerApp.BaseUri, static _ => { });
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        runtime.RegisterPortableServiceJson("dep-route-approvals", compiled.PortableJson);
+        const string Owner = "tenant-approvals-busy";
+        Guid approvalId = await StartApprovalRunAsync(runtime, db.ConnectionString, Owner, "route-order-busy");
+        using var manager = CreateRouteClient(server.BaseUri, Owner, "manager-a", "orders.approve");
+        var approve = new ApprovalDecisionRequestV1 { DecisionId = Guid.NewGuid().ToString("D"), Outcome = ApprovalOutcomeV1.Approved };
+        string route = $"/bifrost/v1/approvals/{approvalId:D}/decisions";
+
+        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        {
+            await holder.OpenAsync();
+            await using var hold = await holder.BeginTransactionAsync();
+            if (held)
+            {
+                await using var take = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE tenant = $1 FOR UPDATE", holder, hold);
+                take.Parameters.AddWithValue(Owner);
+                await Assert.That(await take.ExecuteScalarAsync()).IsEqualTo(1);
+            }
+
+            using var refused = await manager.PostAsync(route, JsonContent(approve));
+            await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+            await Assert.That(await refused.Content.ReadAsStringAsync()).Contains("Send it again.");
+            await Assert.That(await ApprovalStatusAsync(db.ConnectionString, approvalId)).IsEqualTo("Pending");
+        }
+
+        if (held)
+        {
+            var receipt = await new BifrostClient(manager).DecideApprovalAsync(approvalId, approve);
+            await Assert.That(receipt.Disposition).IsEqualTo(ServerCommitDispositionV1.Committed);
+            await Assert.That(await ApprovalStatusAsync(db.ConnectionString, approvalId)).IsEqualTo("Approved");
+        }
+    }
+
+    /// <summary>Starts a worker that sends each start to the approval, and ends the run at a decision when <paramref name="decides"/> is true.</summary>
+    private static Task<RunningApp> StartApprovalWorkerAsync(bool decides) =>
+        StartLoopbackHttp2AppAsync(endpoints =>
+            endpoints.MapPost("/bifrost/v1/bindings:evaluate", async (HttpContext http) =>
+            {
+                var batch = (await JsonSerializer.DeserializeAsync<BindingEvaluateBatchRequestV1>(http.Request.Body, WireOptions, http.RequestAborted))!;
+                var results = batch.Items.Select(item => item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart
+                    ? new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = true,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = 0,
+                            NextState = item.CurrentState!,
+                            NextNode = "manager-approval",
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    }
+                    : new BindingEvaluateResultV1
+                    {
+                        ItemId = item.ItemId,
+                        Succeeded = decides,
+                        Continuation = new SpeculativeContinuationV1
+                        {
+                            ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
+                            NextState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "decided" }, WireOptions)),
+                            NextNode = null,
+                            LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        },
+                    }).ToList();
+                return Results.Json(new BindingEvaluateBatchResponseV1 { ProtocolVersion = "1.0", Results = results }, WireOptions);
+            }));
 
     private static string RequireRouteDatabase() =>
         GetBaseConnectionString()

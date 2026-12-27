@@ -78,9 +78,10 @@ public sealed partial class PostgresAllocator
     /// staging <c>pg_notify</c> inside <paramref name="transaction"/>.
     /// </summary>
     /// <remarks>
-    /// <c>admit_remote_v1</c> acquires <c>FOR KEY SHARE</c> on <c>bifrost_allocation.pool</c> so caller-owned domain
-    /// transactions never block <c>grant_workflow_batch</c> (<c>FOR NO KEY UPDATE</c>). Consequently, pending queue
-    /// capacity is enforced as a soft cap that may transiently overshoot by at most the number of concurrent recorders.
+    /// <c>admit_remote_v1</c> locks the row of the target pool in <c>bifrost_allocation.pool</c> <c>FOR NO KEY UPDATE</c>, and
+    /// PostgreSQL holds this lock until <paramref name="transaction"/> ends. Admissions to one pool therefore run one at a
+    /// time, and a grant from <c>grant_workflow_batch</c>, which takes the same lock, waits for them. Keep the transaction
+    /// short after an admission. In return, concurrent admissions cannot exceed the pending capacity of the pool.
     /// </remarks>
     /// <param name="transaction">The caller's active read-committed or repeatable-read transaction.</param>
     /// <param name="request">The immutable allocation request to stage.</param>

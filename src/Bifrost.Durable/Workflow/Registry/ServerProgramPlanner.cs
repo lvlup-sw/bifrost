@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -40,9 +41,6 @@ internal sealed class ServerProgramPlanner
 {
     /// <summary>The prefix of the deployment id of a run of a published program.</summary>
     internal const string DeploymentPrefix = "program:";
-
-    /// <summary>The review reason of a run that reaches a composition node, which the server does not run yet.</summary>
-    internal const string CompositionUnavailable = "ServerCompositionUnavailable";
 
     private readonly ProgramRegistry registry;
     private readonly TimeProvider clock;
@@ -289,12 +287,57 @@ internal sealed class ServerProgram
             ?? throw new InvalidOperationException("The program is not held by the host.");
         using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
         var cursor = DurableCoordinator.ResolveKernelCursorStatic(execution, execution.Table.Entry, state, ImmutableDictionary<string, int>.Empty);
-        var planned = DurableCoordinator.PlanResolvedKernelCursorStatic(
+        return DurableCoordinator.PlanResolvedKernelCursorStatic(
             execution, routes: null, expectedRunRevision: 0, run, cursor.Node, cursor.State, cursor.Iterations, now, terminalEndNode: cursor.End)
             ?? throw new InvalidOperationException("The entry of the workflow has no plan.");
-        return EntersComposition(planned)
-            ? throw new InvalidOperationException($"{ServerProgramPlanner.CompositionUnavailable}: the server does not start a run at a fork or a subworkflow yet.")
-            : planned;
+    }
+
+    /// <summary>
+    /// Plans the first position of a child or of a fork arm that its parent started at a position that is not a dispatch:
+    /// a wait, a composition or an end. The pool that claimed the run plans it under the lease.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="expectedRevision">The revision of the run.</param>
+    /// <param name="node">The first node of the run, or null when the run ends at its entry.</param>
+    /// <param name="state">The state of the run. A run with no node has the input of its entry.</param>
+    /// <param name="loops">The loop counters of the run.</param>
+    /// <param name="now">The recorded instant of the plan.</param>
+    /// <returns>The transition, or null when the program does not hold the workflow. A decision that fails moves the run to review with the evidence.</returns>
+    internal DurableCoordinator.EmbeddedKernelTransition? PlanPosition(
+        WorkflowRunIdentity run, int expectedRevision, string? node, JsonElement state, ImmutableDictionary<string, int> loops, DateTimeOffset now)
+    {
+        if (DurableCoordinator.CreateKernelExecutionStatic(this.Catalog, run, null, now) is not { } execution)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var budget = DurableCoordinator.BeginTransitionBudget(execution.Bindings);
+            if (node is not null)
+            {
+                return DurableCoordinator.PlanResolvedKernelCursorStatic(execution, routes: null, expectedRevision, run, node, state, loops, now);
+            }
+
+            var entry = DurableCoordinator.ResolveKernelCursorStatic(execution, execution.Table.Entry, state, loops);
+            return DurableCoordinator.PlanResolvedKernelCursorStatic(
+                execution, routes: null, expectedRevision, run, entry.Node, entry.State, entry.Iterations, now, terminalEndNode: entry.End);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return DurableCoordinator.ReviewEmbeddedKernelDecision(
+                expectedRevision,
+                run,
+                runOriginJson: null,
+                state,
+                loops,
+                WorkflowKernel.DecisionFailure.Of(
+                    error,
+                    WorkflowKernel.DecisionInputKind.Position,
+                    node ?? execution.Table.Entry ?? string.Empty,
+                    "position:" + expectedRevision.ToString(CultureInfo.InvariantCulture)),
+                now);
+        }
     }
 
     /// <summary>Evaluates the full <see cref="TimeSpan"/> duration of a sleep node of the program.</summary>
@@ -377,26 +420,8 @@ internal sealed class ServerProgram
             return null;
         }
 
-        WorkflowKernel.KernelSideRecord? invalid = null;
-        if (outcome.Kind == AllocationOutcomeKind.Succeeded
-            && (result is not { } typed || typed.Value.ValueKind == JsonValueKind.Undefined
-                || this.functions.CheckIngested(job.ResultSchema, System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(typed.Value)) is not null))
-        {
-            invalid = WorkflowKernel.KernelSideRecord.DecisionFailed(WorkflowKernel.DecisionFailure.Of(
-                "InvalidStepResult",
-                WorkflowKernel.DecisionInputKind.Job,
-                node,
-                invocationId.ToString("D"),
-                result is { } unfit && unfit.Value.ValueKind != JsonValueKind.Undefined ? "{\"result\":" + unfit.Value.GetRawText() + "}" : null));
-            outcome = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "InvalidStepResult");
-            effectiveOutcome = outcome;
-            result = null;
-        }
-        else if (result is { } accepted)
-        {
-            result = accepted with { Schema = job.ResultSchema };
-        }
-
+        (outcome, result, var invalid) = this.CheckResult(job, node, invocationId, outcome, result);
+        effectiveOutcome = outcome;
         var intent = new DispatchIntent(
             run, node, Guid.CreateVersion7(), invocationId, job.Key, job.InputSchema, job.ResultSchema, invocationId.ToString("N"), DateTimeOffset.MaxValue, []);
         var payload = new EmbeddedKernelStepPayload(
@@ -413,9 +438,80 @@ internal sealed class ServerProgram
             transition.Carry([record]);
         }
 
-        return EntersComposition(transition)
-            ? this.Unavailable(run, expectedRevision, node, state, loops, WorkflowKernel.DecisionInputKind.Job, invocationId.ToString("D"), now)
-            : transition;
+        return transition;
+    }
+
+    /// <summary>
+    /// Plans the rollback step after a compensation job ran, with the planner of the embedded host. The result is checked
+    /// against the result schema of the compensation job, as the result of each other job is.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="expectedRevision">The revision of the resident state.</param>
+    /// <param name="node">The node whose job the compensation undoes.</param>
+    /// <param name="state">The resident state.</param>
+    /// <param name="loops">The resident loop counters.</param>
+    /// <param name="invocationId">The invocation of the compensation job.</param>
+    /// <param name="staged">The stored rollback step.</param>
+    /// <param name="outcome">The outcome of the compensation job.</param>
+    /// <param name="result">The result of a success, or null.</param>
+    /// <param name="pending">The ledger entries that are not rolled back, in rollback order.</param>
+    /// <param name="defaultPool">The pool of a compensation job of the program.</param>
+    /// <param name="now">The recorded instant of the plan.</param>
+    /// <returns>The next step and the outcome that it follows, or null when the program does not hold the compensation.</returns>
+    internal (EmbeddedWorkflowKernelStore.KernelRollbackStep Step, AllocationOutcome Outcome)? PlanCompensationOutcome(
+        WorkflowRunIdentity run,
+        int expectedRevision,
+        string node,
+        JsonElement state,
+        ImmutableDictionary<string, int> loops,
+        Guid invocationId,
+        EmbeddedKernelStagedDispatch staged,
+        AllocationOutcome outcome,
+        DurableTypedResult? result,
+        IReadOnlyList<EmbeddedWorkflowKernelStore.KernelLedgerItem> pending,
+        string defaultPool,
+        DateTimeOffset now)
+    {
+        if (this.Activation.FindWorkflow(run.Workflow) is not { } table
+            || !table.Nodes.TryGetValue(node, out var definition)
+            || definition.Compensation?.Dispatch is not { } dispatch
+            || this.Activation.Coordinator.Jobs.FirstOrDefault(entry => entry.Key == dispatch.Job) is not { } job)
+        {
+            return null;
+        }
+
+        (outcome, result, var invalid) = this.CheckResult(job, node, invocationId, outcome, result);
+        var intent = new DispatchIntent(
+            run, node, Guid.CreateVersion7(), invocationId, job.Key, job.InputSchema, job.ResultSchema, invocationId.ToString("N"), DateTimeOffset.MaxValue, []);
+        var payload = new EmbeddedKernelStepPayload(
+            run, new WorkflowActivationInputs(now, "{}"), null, null, expectedRevision, state, loops, intent, Guid.Empty, string.Empty, Attempt: 1);
+        return EmbeddedWorkflowKernelStore.PlanKernelCompensationOutcome(
+            this.Catalog, routes: null, defaultPool, payload, staged, outcome, result, pending, now) is { } step
+            ? (invalid is { } record ? step with { Marks = [.. step.Marks, record] } : step, outcome)
+            : null;
+    }
+
+    /// <summary>
+    /// Checks the result of a job that succeeded against the result schema of the job (DR-5). A result that does not fit
+    /// makes the outcome a failure with its evidence.
+    /// </summary>
+    private (AllocationOutcome Outcome, DurableTypedResult? Result, WorkflowKernel.KernelSideRecord? Invalid) CheckResult(
+        CoordinatorJobContract job, string node, Guid invocationId, AllocationOutcome outcome, DurableTypedResult? result)
+    {
+        if (outcome.Kind != AllocationOutcomeKind.Succeeded
+            || (result is { } typed && typed.Value.ValueKind != JsonValueKind.Undefined
+                && this.functions.CheckIngested(job.ResultSchema, System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(typed.Value)) is null))
+        {
+            return (outcome, result is { } accepted ? accepted with { Schema = job.ResultSchema } : null, null);
+        }
+
+        var invalid = WorkflowKernel.KernelSideRecord.DecisionFailed(WorkflowKernel.DecisionFailure.Of(
+            "InvalidStepResult",
+            WorkflowKernel.DecisionInputKind.Job,
+            node,
+            invocationId.ToString("D"),
+            result is { } unfit && unfit.Value.ValueKind != JsonValueKind.Undefined ? "{\"result\":" + unfit.Value.GetRawText() + "}" : null));
+        return (new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "InvalidStepResult"), null, invalid);
     }
 
     /// <summary>Plans the transition of a signal that a waiting run consumes (DR-4, DR-5).</summary>
@@ -429,14 +525,9 @@ internal sealed class ServerProgram
     /// <param name="now">The time of the snapshot.</param>
     /// <returns>The transition, or null when the node is not a signal wait of the program.</returns>
     internal DurableCoordinator.EmbeddedKernelTransition? PlanSignal(
-        WorkflowRunIdentity run, int expectedRevision, string node, JsonElement state, ImmutableDictionary<string, int> loops, JsonElement payload, string deliveryId, DateTimeOffset now)
-    {
-        var transition = DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
+        WorkflowRunIdentity run, int expectedRevision, string node, JsonElement state, ImmutableDictionary<string, int> loops, JsonElement payload, string deliveryId, DateTimeOffset now) =>
+        DurableCoordinator.PlanEmbeddedKernelSignalConsumed(
             this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, payload, now, deliveryId);
-        return transition is not null && EntersComposition(transition)
-            ? this.Unavailable(run, expectedRevision, node, state, loops, WorkflowKernel.DecisionInputKind.Signal, deliveryId, now)
-            : transition;
-    }
 
     /// <summary>Plans the transition of an approval decision or of an approval timeout (DR-4, DR-5).</summary>
     /// <param name="run">The run.</param>
@@ -448,14 +539,9 @@ internal sealed class ServerProgram
     /// <param name="now">The time of the snapshot.</param>
     /// <returns>The transition, or null when the node is not an approval of the program.</returns>
     internal DurableCoordinator.EmbeddedKernelTransition? PlanApproval(
-        WorkflowRunIdentity run, int expectedRevision, string node, JsonElement state, ImmutableDictionary<string, int> loops, DurableApprovalOutcome outcome, DateTimeOffset now)
-    {
-        var transition = DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
+        WorkflowRunIdentity run, int expectedRevision, string node, JsonElement state, ImmutableDictionary<string, int> loops, DurableApprovalOutcome outcome, DateTimeOffset now) =>
+        DurableCoordinator.PlanEmbeddedKernelApprovalDecision(
             this.Catalog, routes: null, run, expectedRevision, node, state, loops, runOriginJson: null, outcome, now);
-        return transition is not null && EntersComposition(transition)
-            ? this.Unavailable(run, expectedRevision, node, state, loops, WorkflowKernel.DecisionInputKind.Approval, outcome.ToString(), now)
-            : transition;
-    }
 
     /// <summary>Plans the transition of a due sleep or of a signal timeout (DR-4, DR-5).</summary>
     /// <param name="due">The claimed wake, with the deployment id that the run stores.</param>
@@ -465,21 +551,9 @@ internal sealed class ServerProgram
     {
         ArgumentNullException.ThrowIfNull(due);
         var pinned = due with { Run = due.Run with { DeploymentId = this.Activation.Manifest.Identity } };
-        var transition = due.QueueKind == WorkflowKernel.QueueKindSignalTimeout
+        return due.QueueKind == WorkflowKernel.QueueKindSignalTimeout
             ? DurableCoordinator.PlanEmbeddedKernelSignalTimeout(this.Catalog, routes: null, pinned, now)
             : DurableCoordinator.PlanEmbeddedKernelSleepWake(this.Catalog, routes: null, pinned, now);
-        if (transition is null || !EntersComposition(transition))
-        {
-            return transition;
-        }
-
-        var run = this.Run(due.Run.Scope, due.Run.Generation, due.Run.WorkflowName, due.Run.WorkflowVersion);
-        using var stateDocument = JsonDocument.Parse(due.StateJson);
-        var loops = string.IsNullOrWhiteSpace(due.LoopsJson) || due.LoopsJson == "{}"
-            ? ImmutableDictionary<string, int>.Empty
-            : JsonSerializer.Deserialize(due.LoopsJson, DurableDefaultJsonContext.Default.ImmutableDictionaryStringInt32) ?? ImmutableDictionary<string, int>.Empty;
-        return this.Unavailable(
-            run, due.Revision, due.CurrentNode, stateDocument.RootElement.Clone(), loops, WorkflowKernel.DecisionInputKind.Timer, due.CursorId.ToString("D"), now);
     }
 
     /// <summary>
@@ -534,34 +608,8 @@ internal sealed class ServerProgram
         return new ServerProgram(published.Tenant, service, activation, catalog, functions);
     }
 
-    /// <summary>Tells whether a transition rests at a fork or a subworkflow, which the server does not run yet.</summary>
-    private static bool EntersComposition(DurableCoordinator.EmbeddedKernelTransition transition) =>
-        transition.WaitKind is KernelWaitKind.Subworkflow or KernelWaitKind.Fork;
-
     private static string Derived(string digest, string part, VersionedKey job) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"bifrost.published/{digest}/{part}/{job.Name}@{job.Version}")));
-
-    /// <summary>
-    /// Moves a run that reaches a fork or a subworkflow to review. The input stays stored and the run keeps its state, so
-    /// an operator can migrate or abandon it.
-    /// </summary>
-    private DurableCoordinator.EmbeddedKernelTransition Unavailable(
-        WorkflowRunIdentity run,
-        int expectedRevision,
-        string node,
-        JsonElement state,
-        ImmutableDictionary<string, int> loops,
-        WorkflowKernel.DecisionInputKind inputKind,
-        string inputIdentity,
-        DateTimeOffset now) =>
-        DurableCoordinator.ReviewEmbeddedKernelDecision(
-            expectedRevision,
-            run,
-            runOriginJson: null,
-            state,
-            loops,
-            WorkflowKernel.DecisionFailure.Of(ServerProgramPlanner.CompositionUnavailable, inputKind, node, inputIdentity),
-            now);
 
     /// <summary>
     /// The bindings of a published program. A format 4 program has no binding of the host: each function is an

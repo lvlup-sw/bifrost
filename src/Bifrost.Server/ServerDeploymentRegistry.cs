@@ -2079,25 +2079,47 @@ public sealed class ServerDeploymentRegistry : IDisposable
     internal static string? UnservedLegacyNode(CompiledService service)
     {
         ArgumentNullException.ThrowIfNull(service);
-        if (service.Graph.FormatVersion == 4)
-        {
-            return null;
-        }
+        return service.Graph.FormatVersion == 4 ? null : FindUnservedNode(service, UnservedLegacyFeature);
+    }
 
+    /// <summary>
+    /// Finds the first node of a format 4 program that the server cannot run. The publish and activate routes refuse
+    /// such a program. Without the refusal its run would stop in <c>ReviewRequired</c> at that node, or would end
+    /// without the terminal message that the program declares.
+    /// </summary>
+    /// <param name="program">The compiled program.</param>
+    /// <returns>A description of the node, or null when the server can run every node.</returns>
+    internal static string? UnservedProgramNode(CompiledService program)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        return FindUnservedNode(program, UnservedProgramFeature);
+    }
+
+    /// <summary>
+    /// The one list of the features of a format 4 program that the server does not run. Remove an entry when the server
+    /// runs the feature. The list of worker graphs is <see cref="UnservedLegacyFeature"/>, which does not change with it.
+    /// </summary>
+    private static string? UnservedProgramFeature(NodeDefinition node) =>
+        node.Emit is not null ? "an emission at an end" : null;
+
+    /// <summary>The features that a worker graph cannot have on the server.</summary>
+    private static string? UnservedLegacyFeature(NodeDefinition node) => node.Kind switch
+    {
+        NodeKind.Fork => "a fork",
+        NodeKind.Join => "a join",
+        NodeKind.Subworkflow => "a subworkflow",
+        _ when node.Compensation is not null => "a compensation",
+        _ when node.Emit is not null => "an emission at an end",
+        _ => null,
+    };
+
+    private static string? FindUnservedNode(CompiledService service, Func<NodeDefinition, string?> unservedFeature)
+    {
         foreach (var workflow in service.Graph.Workflows)
         {
             foreach (var node in workflow.Nodes)
             {
-                string? feature = node.Kind switch
-                {
-                    NodeKind.Fork => "a fork",
-                    NodeKind.Join => "a join",
-                    NodeKind.Subworkflow => "a subworkflow",
-                    _ when node.Compensation is not null => "a compensation",
-                    _ when node.Emit is not null => "an emission at an end",
-                    _ => null,
-                };
-                if (feature is not null)
+                if (unservedFeature(node) is { } feature)
                 {
                     return $"node '{node.Key}' of workflow '{workflow.Key.Name}@{workflow.Key.Version}' is {feature}.";
                 }

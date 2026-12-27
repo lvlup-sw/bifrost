@@ -2045,8 +2045,7 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
                                 this.AllocationLimits,
                                 claimBudget,
                                 CancellationToken.None);
-                            int claimed = claimedFromQueue?.Count ?? 0;
-                            this.RecordQueuedStartsClaimed(claimed);
+                            this.RecordQueuedStartsClaimed(claimedFromQueue?.Count(static step => step.Attempt == 0) ?? 0);
                         }
                         catch (Exception)
                         {
