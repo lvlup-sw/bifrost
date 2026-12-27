@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "plan": {
-  "profileSha256": "6b80683fcbbcafe099adce06c77b1293bc57a9517a4dc0575bf617d55f27cf0d",
-  "matrixSha256": "8144b507f22e432aa4f9c5062f4297599da6d8853d29476e04d2e9d32abdc43e",
+  "profileSha256": "9d86c760925073e1d747199b69e393ddbf4a79319ee6f584c382f7584f2b2bf6",
+  "matrixSha256": "6468dd857bcbf38c372dc92f845d42fa8d588f7100cd677a0a2fbc55dea152d5",
   "floors": {
    "min_rounds": 5,
    "min_window_s": 10,
@@ -82,6 +82,12 @@
       "bucket": "http2-server"
      },
      {
+      "arm": "restate-go-wf-fork4-partitions4",
+      "engine": "restate",
+      "role": "diagnostic",
+      "bucket": "http2-server"
+     },
+     {
       "arm": "inngest-wf-fork4",
       "engine": "inngest",
       "role": "ranked",
@@ -90,9 +96,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued diagnostic arm starts its runs and its arms through queues without a cap, which is the vendor default, and with a 10 ms poll, so another worker can claim an arm.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. With a signing key the product also turns off its duplex and fused step sessions. The unsigned diagnostic arm runs in development mode and shows the cost of both. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued diagnostic arm starts its runs and its arms through queues without a cap, which is the vendor default, and with a 10 ms poll, so another worker can claim an arm. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory. The diagnostic arm restate-go-wf-fork4-partitions4 runs the server with 4 partitions, as the baseline modes have it for a store with 2 CPUs.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. With a signing key the product also turns off its duplex and fused step sessions. The unsigned diagnostic arm runs in development mode and shows the cost of both. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -152,9 +159,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued form, in which another worker can claim an arm, is a diagnostic arm of fork4 and fork4-paced.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued form, in which another worker can claim an arm, is a diagnostic arm of fork4 and fork4-paced. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -208,9 +216,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -276,10 +285,11 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The stock diagnostic arm starts its runs through a queue with the defaults of the SDK, which are no cap and a poll of 1 s. Its pool and its gate are those of the other arms.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
-     "inngest": "The stock diagnostic arm runs a server without the tuned options for the queue workers, the tick and the PostgreSQL pool."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The stock diagnostic arm starts its runs through a queue with the defaults of the SDK, which are no cap and a poll of 1 s. Its pool and its gate are those of the other arms. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "inngest": "The stock diagnostic arm runs a server without the tuned options for the queue workers, the tick and the PostgreSQL pool.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -332,9 +342,10 @@
      }
     ],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -388,9 +399,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -446,9 +458,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued diagnostic arm starts its runs and its arms through queues without a cap, which is the vendor default, and with a 10 ms poll, so another worker can claim an arm.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The queued diagnostic arm starts its runs and its arms through queues without a cap, which is the vendor default, and with a 10 ms poll, so another worker can claim an arm. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. An arm is a child invocation with one durable result. The arm of DBOS is a child workflow with a step inside. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -498,9 +511,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -550,9 +564,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -611,9 +626,10 @@
     "exclusions": [],
     "notes": {
      "inngest": "The server rounds each delay to the nearest second. The driver asks for a time 0.5 s after the due time, so that no run wakes early. The lags contain 0 to 1 s of this.",
-     "dbos": "The timer runs in worker memory after one durable checkpoint. The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "bifrost-server": "A program expression has no clock. The step before the sleep returns the time that is left to the due time, so the commit of that step adds to the lag. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache."
+     "dbos": "The timer runs in worker memory after one durable checkpoint. The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "bifrost-server": "A program expression has no clock. The step before the sleep returns the time that is left to the due time, so the commit of that step adds to the lag. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -663,9 +679,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The client resolves an awakeable of the run with one call. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The client resolves an awakeable of the run with one call. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -715,10 +732,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The SDK has no approval primitive. The arm sends a decision message with no authorization check. The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "bifrost": "The engine gives the decision to no handler. The census checks the stored actor, decision identity and status of each run.",
-     "bifrost-server": "The engine gives the decision to no handler. The census checks the stored actor, decision identity and status of each run. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
-     "restate": "The client resolves an awakeable of the run with one call. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache."
+     "dbos": "The SDK has no approval primitive. The arm sends a decision message with no authorization check. The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "bifrost": "The engine gives the decision to no handler. The census checks the stored actor, decision identity and status of each run. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost-server": "The engine gives the decision to no handler. The census checks the stored actor, decision identity and status of each run. The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "restate": "The client resolves an awakeable of the run with one call. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory."
     }
    },
    {
@@ -767,9 +784,10 @@
      }
     ],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "An awakeable does not exist before the run creates it, so the signal is a durable promise that a second invocation completes. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "An awakeable does not exist before the run creates it, so the signal is a durable promise that a second invocation completes. The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -960,10 +978,10 @@
     "exclusions": [],
     "notes": {
      "inngest": "The self-hosted server has one queue for each function. The tenant cap separates tenants only when a tenant reaches it. The queues for each key are experimental and off.",
-     "bifrost-server": "The product has no public option for a tenant cap on a server pool. The driver sets the cap through internals, so this arm is not ranked. A server with more than one tenant needs mutual TLS in production mode, so this arm pays for TLS and for signatures. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
-     "bifrost": "The arm with the tenant cap also rotates between the tenants of the pool.",
+     "bifrost-server": "The product has no public option for a tenant cap on a server pool. The driver sets the cap through internals, so this arm is not ranked. A server with more than one tenant needs mutual TLS in production mode, so this arm pays for TLS and for signatures. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "The arm with the tenant cap also rotates between the tenants of the pool. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
      "dbos": "A tenant cap needs a partitioned queue, so the runs start through the queue with a 10 ms poll. This queue also has the cap of the handlers, because its caps are the workload.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. A rule of the server caps each tenant. One memory limit of 8 GB covers its server, its store and their page cache."
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. A rule of the server caps each tenant. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory."
     }
    },
    {
@@ -1049,9 +1067,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the step bodies. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the step bodies. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -1198,7 +1217,7 @@
      "inngest": "The server runs with a retry interval of 1 s, which is not its default.",
      "bifrost": "The engine is embedded, so each worker is a process with the whole engine. All workers run the warm-up before the clock starts.",
      "bifrost-server": "The driver kills the worker process, and the server stays alive. The server sees the closed connection and does not wait for the lease. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
-     "restate": "One memory limit of 8 GB covers its server, its store and their page cache."
+     "restate": "One memory limit of 8 GB covers its server, its store and their page cache. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory."
     }
    },
    {
@@ -1256,9 +1275,10 @@
     ],
     "exclusions": [],
     "notes": {
-     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the workflow code that contains the turns.",
-     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the workflow code that contains the turns. One memory limit of 8 GB covers its server, its store and their page cache.",
-     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it."
+     "dbos": "The driver starts runs and children with RunWorkflow, which needs no queue and no poll. An in-process gate of the harness limits the workflow code that contains the turns. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits.",
+     "restate": "The limit of the server also counts a run that waits, so it stays at the vendor default. A gate of the harness in the worker limits the workflow code that contains the turns. One memory limit of 8 GB covers its server, its store and their page cache. The gate gives its place back when the body returns, before the engine stores the result, so more than 128 runs can be in their claims, checkpoints and commits. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory.",
+     "bifrost-server": "The server runs on the store CPUs and signs each dispatch and callback, as its production mode requires. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it. A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies.",
+     "bifrost": "A slot of the engine is held from the claim of a step to the commit of its result, so its limit of 128 is tighter than a gate that holds only the bodies."
     }
    },
    {
@@ -1325,7 +1345,7 @@
      "bifrost": "The engine is embedded, so each worker is a process with the whole engine. All workers run the warm-up before the clock starts. Each stored result is read from PostgreSQL in the measured time.",
      "bifrost-server": "The driver kills the worker process, and the server stays alive. The server sends the stored memos with the invocation, so the overhead does not contain their transfer. The memory limit of 8 GB covers only PostgreSQL. The server is a process outside of it.",
      "dbos": "Only a restarted process recovers the runs, so its workflow code is cold. Each stored result is read from PostgreSQL in the measured time.",
-     "restate": "The server sends the stored results with the invocation, so the overhead does not contain their transfer. One memory limit of 8 GB covers its server, its store and their page cache."
+     "restate": "The server sends the stored results with the invocation, so the overhead does not contain their transfer. One memory limit of 8 GB covers its server, its store and their page cache. PostgreSQL has settings for the size of the host, and Restate has the defaults of its vendor, among them 24 partitions and 2 GiB of RocksDB memory."
     }
    },
    {
