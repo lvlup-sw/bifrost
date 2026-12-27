@@ -28,11 +28,17 @@ public sealed class ActionCalculusP15Tests
     [Test]
     public async Task Net11_InternalProofAndSolverTypes_EmitUnionMetadata()
     {
-        var kernelType = typeof(ActionCalculus).Assembly.GetType("Bifrost.Ontology.Descriptors.ActionCalculusProofKernel", throwOnError: true)!;
-        var proofType = kernelType.GetNestedType("KernelActionProof", BindingFlags.NonPublic)!;
-        var decisionType = kernelType.GetNestedType("KernelDecision", BindingFlags.NonPublic)!;
-        var solverType = kernelType.GetNestedType("CdclSolver", BindingFlags.NonPublic)!;
-        var conflictType = kernelType.GetNestedType("SolverConflict", BindingFlags.NonPublic)!;
+        const string kernelTypeName = "Bifrost.Ontology.Descriptors.ActionCalculusProofKernel";
+        var kernelType = typeof(ActionCalculus).Assembly.GetType(kernelTypeName)
+            ?? throw new TypeLoadException($"Could not load {kernelTypeName}.");
+        var proofType = kernelType.GetNestedType("KernelActionProof", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(kernelType.FullName, "KernelActionProof");
+        var decisionType = kernelType.GetNestedType("KernelDecision", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(kernelType.FullName, "KernelDecision");
+        var solverType = kernelType.GetNestedType("CdclSolver", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(kernelType.FullName, "CdclSolver");
+        var conflictType = kernelType.GetNestedType("SolverConflict", BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(kernelType.FullName, "SolverConflict");
 
         await Assert.That(HasUnionAttribute(proofType)).IsTrue();
         await Assert.That(HasUnionAttribute(decisionType)).IsTrue();
