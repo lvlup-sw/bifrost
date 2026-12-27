@@ -122,7 +122,7 @@ For a session that you want to publish, follow [Suite session on a dedicated hos
 
 Before round 1 each driver runs `suite-probe`. The session stops if an arm does not prove its step durability barrier or if a driver applies a value that differs from the profile. `--allow-unverified-barrier` continues and marks the session as diagnostic.
 
-A block is one workload on one engine and driver. Rounds come in pairs: a random order of the workloads, of the engines in a workload and of the cells in a block, and then the reverse of that order. So a drift of the host in a pair hits each arm from both sides. A block fails if the driver exits with an error, passes `cell_timeout_s` for its cells, or writes rows that break a rule of the contract. A row also fails if its throughput is higher than its own step delays permit. The harness then stops all processes and containers of the block, moves its files to `failed/`, records the reason in `host.json` and continues. The session ends with exit code 3 if a block failed.
+A block is one workload on one engine and driver. Rounds come in pairs: a random order of the workloads, of the engines in a workload and of the cells in a block, and then the reverse of that order. So a drift of the host in a pair hits each arm from both sides. A block fails if the driver exits with an error, passes `cell_timeout_s` for its cells, or writes rows that break a rule of the contract. A row also fails if its throughput is higher than its own step delays permit. The harness then stops all processes and containers of the block, moves its files to `failed/`, records the reason in `host.json` and continues. The session ends with exit code 3 if a block failed. It ends with exit code 4 if no block failed, but a `standard` session cannot qualify because of its host.
 
 The harness gives each cell the same conditions:
 
@@ -133,13 +133,14 @@ The harness gives each cell the same conditions:
 
 ### Resume a session
 
-Run the same command with `--resume-from-round N`, where `N` is the first round to repeat. The harness keeps each round that finished with no failed block and refuses an `N` that names such a round. It repeats the others in their original order. The files of a repeated round move to `superseded/`, so a round that failed cannot disappear: `host.json`, `qualify.py` and the published provenance list each resume and each replaced round.
+Run the same command with `--resume-from-round N`, where `N` is the first round to repeat. The harness keeps each clean round and refuses an `N` that names one. It repeats the others in their original order. A round is clean if it finished with no failed block and, in a `standard` session, if its recorded host samples break no limit of the [gate](#qualify-a-session). The results of a round have no influence on this, so you cannot repeat a round because you do not like its numbers. The files of a repeated round move to `superseded/`, so a round cannot disappear: `host.json`, `qualify.py` and the published provenance list each resume and each replaced round with its reason.
 
 A resume uses the copy of the drivers and the image digests of the first run. The copy still runs on the .NET and the Node.js of the host. So a resume is refused if one of these values changed, and the message names it:
 
 - an option, the commit, a driver, the profile, the matrix or a recorded environment variable
 - the .NET runtimes (`dotnet --list-runtimes`), the version of Node.js, the kernel or the version of the container runtime
-- the CPU model, the number of CPUs, the memory in whole GiB or the disk
+- the CPU model, the number of CPUs or the memory in whole GiB
+- the model, the size or the file system of the store disk. The name of its device can change with a restart, so it is recorded and not compared.
 
 Do not upgrade packages on the host between the first and the last round.
 
@@ -171,16 +172,19 @@ python3 "$bench/qualify.py" --suites /tmp/suites "$(git rev-parse HEAD)"
 
 The gate prints each error and exits with code 1 if there is one. It accepts only a finished session at that clean commit with the `standard` profile, all workloads and engines of its suites, an odd number of at least `min_rounds` rounds and no failed block. It prints each resume and each replaced round. A profile can ask for more than the floors `FLOORS` and `SAMPLE_FLOORS` in `suite_schema.py`, and not for less: a commit that lowers `min_rounds` to 1 has no session that qualifies. The site build applies the same floors. The switches `--wal-compression`, `--wal-segment-mb` and `--warm-wal` need their defaults. It reads `profile.json` and `matrix.json` from the commit, checks each raw row again and rebuilds the reports, which must have the same bytes. Each `suites/<block>.r<round>.csv` must have the SHA-256 in `host.json` and hold exactly the rows of the `*.rows.csv` files in its block directory, for the cells in the `*.cells.json` files beside them. These cells must be those of the matrix and the profile. This finds accidents and simple edits, and not a person who changes all files together. The two Go drivers must have the settings of a plain `go build -trimpath`.
 
-The gate also checks the host at the start of each round, and its load before each block:
+The gate also checks the host: its memory, its state at the start of each round, and its load before each block:
 
 | Check | Limit |
 | --- | --- |
 | CPU sets | All CPUs exist. The stores and the workers have two physical cores each and share no core. |
 | Pinning | Cgroup `cpuset` for each container. The fallback of rootless Podman does not qualify. |
+| Memory | At least two times `store_memory_gb` and 8 GB for the drivers and the system, so 24 GiB with this profile. |
 | Load | At most 0.5 busy CPUs in the 2 s before the round and in the 2 s before each block. The load average is recorded and not checked, because it still contains the round before. |
 | Disk | The median fsync time of the slowest round is at most 1.5 times that of the fastest round. |
 
-In a `standard` session `compare.py` waits up to 60 s longer before a block until the host is quiet. It prints a warning if a round cannot qualify. Then stop the session, remove the cause and resume from that round: a round that is not finished can run again. The gate does not see a program that starts in the middle of a block. The disk is not measured before each block, because the sample writes to the disk that has to recover. A smoke session runs on any host.
+In a `standard` session `compare.py` waits up to 60 s longer before a round and before a block until the host is quiet. If the fsync time of a round differs too much from the finished rounds, it measures the disk a second time, and the second result counts. `host.json` keeps the first one as `first_fsync_usecs`. If the times still differ, the round farthest from the middle time is the one to repeat.
+
+`compare.py` prints a warning if the memory or the disk of the host is not sufficient, before round 1, and if a round cannot qualify, as soon as a sample shows it. At the end it names each such round again and exits with code 4. Remove the cause and resume from the first of these rounds. You can stop the session for this or let it finish, because the later clean rounds stay. The gate does not see a program that starts in the middle of a block. The disk is not measured before each block, because the sample writes to the disk that has to recover. A smoke session runs on any host.
 
 ### Compare two builds
 
@@ -188,7 +192,7 @@ In a `standard` session `compare.py` waits up to 60 s longer before a block unti
 
 ### Suite session on a dedicated host
 
-Use a host that runs nothing else, with at least four physical cores, 32 GB of memory and 60 GB free on a local SSD or NVMe disk. One round of the risky cells ran on 2026-12-27 on a machine with 4 cores and 16 GB, and no cell failed for lack of cores or memory. The largest store container used 4.2 GB without page cache, with a limit of 8 GB, and the processes of the largest driver used 1.5 GB. The other 16 GB are a reserve, so that the page cache of a store never competes with the driver. The largest store on disk was the history of `run-search` with 7.6 GB. Each cell deletes its store, so the disk needs the size of one store and the results. The host needs Linux with cgroup `cpuset` support (the RabbitMQ arm has no other way to pin its broker), Docker or Podman, .NET 10, Go 1.26+, Node.js 20+, Python 3.11+ and Git. Do not use the figures of a shared machine or of the `smoke` profile.
+Use a host that runs nothing else, with at least four physical cores, 32 GB of memory and 60 GB free on a local SSD or NVMe disk. One round of the risky cells ran on 2026-12-27 on a machine with 4 cores and 16 GB, and no cell failed for lack of cores or memory. The largest store container used 4.2 GB without page cache, with a limit of 8 GB, and the processes of the largest driver used 1.5 GB. The gate needs at least 24 GiB. The rest is a reserve, so that the page cache of a store never competes with the driver. A store container gets no swap beside its memory limit. The largest store on disk was the history of `run-search` with 7.6 GB. Each cell deletes its store, so the disk needs the size of one store and the results. The host needs Linux with cgroup `cpuset` support (the RabbitMQ arm has no other way to pin its broker), Docker or Podman, .NET 10, Go 1.26+, Node.js 20+, Python 3.11+ and Git. Do not use the figures of a shared machine or of the `smoke` profile.
 
 1. **Prepare.** Check out the revision to measure and keep the tree clean until the last session is finished. `lscpu -e=CPU,SOCKET,CORE` shows the topology. Choose two CPU sets that share no core. Create an empty directory on the local disk for `--store-data-dir`, and one outside the checkout for the results. Results inside the checkout make the tree dirty, and then the session cannot qualify. Git ignores only `results/` and `bench-results/` at the root, where `azure-gate.sh collect` writes.
 
@@ -216,18 +220,22 @@ Use a host that runs nothing else, with at least four physical cores, 32 GB of m
 
    | Workload | What can fail | Longest cell of 2026-12-27, limit 930 s |
    | --- | --- | --- |
-   | `noisy-neighbor` | The FIFO, relaxed and keyed-relaxed pools of embedded Bifrost claim one run in each transaction. A start waits for the same row of the pool, so start calls are late, `work_verified` is false and the block fails. The arms also need about two thirds of the time limit. The tenant-cap arm passes on a quiet host, but it failed once while other programs used the CPUs. | 626 s |
+   | `noisy-neighbor` | The arms need about two thirds of the time limit. An arm that does not sustain the load is no failure, see step 4. | 626 s |
    | `sleep-timers` at 10,000 | All runs must be parked inside `lead_s`, or the cell fails. | 230 s |
    | `crash-takeover` | All worker processes and the checks share 300 connections of PostgreSQL. | 193 s |
    | `run-search` at 1,000,000 | The search must give `min_samples` pages in the window. The history needs 7.6 GB of disk. | 156 s |
    | `fork8` and `tx-admit-emit` at 1,024 | At least 90% of the depth must stay in flight. Slow start calls make `work_verified` false, and the block fails. | 96 s |
    | `payload-io-matrix` with 32 KB | The connections of embedded Bifrost need more than 4 GB of memory in the store. Random payloads need up to 6 GB of disk. | 46 s |
 
-   With this matrix the block `noisy-neighbor.bifrost.workflow` fails, and Suite C cannot qualify before its cause is fixed. The log of the driver in `failed/` has a line with the rule that failed.
+   The log of the driver in `failed/` has a line with the rule that failed.
 
    A failure here is a finding about the engine or the driver. Do not lower a value of the profile to pass. Fix the cause, or record an exclusion with its reason in `matrix.json`, and start again from a new commit.
 
-4. **Run the session.** Five rounds are the minimum, and the number must be odd. With the profile of 2026-12-27 the load windows alone take about 90 minutes for each round of the four suites. Warm-ups, drains, seeding, index builds, the cooldown and the start of each new store come on top, and a closed cell with a window of 12 s takes 40 to 70 seconds in total. Plan about 7 hours for five rounds of Suite A, 6 for B, 9 for C and 4 for D, and up to 20 minutes for the probes at the start of each session. These are estimates: one round of the risky cells, `memo-write` and `memo-replay`, and one arm of `vector-search` ran on a small shared machine, and the other cells got the time of a similar one. No complete session of this profile has run yet. You can run one suite for each session, because no verdict compares two suites.
+4. **Run the session.** Five rounds are the minimum, and the number must be odd. With the profile of 2026-12-27 the load windows alone take about 90 minutes for each round of the four suites. Warm-ups, drains, seeding, index builds, the cooldown and the start of each new store come on top, and a closed cell with a window of 12 s takes 40 to 70 seconds in total. Plan about 7 hours for five rounds of Suite A, 6 for B, 9 for C and 4 for D, and up to 20 minutes for the probes at the start of each session. These are estimates: one round of the risky cells, `memo-write` and `memo-replay`, and one arm of `vector-search` ran on a small shared machine, and the other cells got the time of a similar one. No complete session of this profile has run yet.
+
+   Some arms of `noisy-neighbor` do not sustain the load at full size. The FIFO, relaxed and keyed-relaxed pools of embedded Bifrost claim one run in each transaction, and a start waits for the same row of the pool, so the start calls are late. A session of Suite C keeps such an arm. It shows as `did not sustain` and has no ratio, the block does not fail, and the session can qualify. The tenant-cap arm of embedded Bifrost, which is ranked, sustained the load on a quiet host and failed once while other programs used the CPUs.
+
+   You can run one suite for each session, because no verdict compares two suites.
 
    Run it under `tmux` or `nohup`, because it takes hours. If the terminal or the SSH connection of a session in the foreground closes, `compare.py` stops, removes its processes, containers and stores, and you must resume. `nohup` makes it ignore the closed terminal.
 
@@ -356,19 +364,27 @@ cpus=(--store-cpus 0,2 --worker-cpus 4,6 --block-cooldown-seconds 10)
 scripts/bench/azure-gate.sh compare smoke --suites suite-a,suite-b,suite-c,suite-d --profile smoke --repeats 1 "${cpus[@]}"
 scripts/bench/azure-gate.sh wait smoke
 scripts/bench/azure-gate.sh compare risk --suites suite-a,suite-b,suite-c --repeats 1 \
-  --workloads sleep-timers,noisy-neighbor,fork8,tx-admit-emit,run-search "${cpus[@]}"
+  --workloads sleep-timers,noisy-neighbor,fork8,tx-admit-emit,payload-io-matrix,crash-takeover,run-search "${cpus[@]}"
 scripts/bench/azure-gate.sh wait risk
 scripts/bench/azure-gate.sh compare suite-a --suites suite-a --repeats 5 "${cpus[@]}"
 scripts/bench/azure-gate.sh wait suite-a
-scripts/bench/azure-gate.sh collect suite-a ~/bifrost-sessions  # repeat the last three commands for suite-b, suite-c and suite-d
+scripts/bench/azure-gate.sh run python3 bench/source/verification/benchmarks/postgres-dispatch/qualify.py --suites bench/results/suite-a "$(git rev-parse HEAD)"
+scripts/bench/azure-gate.sh collect suite-a ~/bifrost-sessions
+```
+
+These are steps 1 to 5 of [Suite session on a dedicated host](#suite-session-on-a-dedicated-host). `compare` sets `--engine docker` and `--store-data-dir`. Repeat the last four commands for `suite-b`, `suite-c` and `suite-d`. In Suite C an arm of `noisy-neighbor` can show as `did not sustain`, as step 4 says.
+
+Collect a session after `qualify.py` accepted it on the VM. If it refuses the session, resume it there: `collect` leaves out `drivers/`, so the copy on your workstation can never continue. Delete the VM only after `qualify.py` exited with code 0 for each session and you collected them all, because `delete` removes the results:
+
+```bash
 scripts/bench/azure-gate.sh delete
 ```
 
-These are steps 1 to 4 of [Suite session on a dedicated host](#suite-session-on-a-dedicated-host). `compare` sets `--engine docker` and `--store-data-dir`. Run steps 5 and 6 on your workstation with `~/bifrost-sessions/suite-a`. Without a directory, `collect` writes to `./bench-results`. Use `--suites baseline` for the baseline.
+Run step 6 on your workstation with `~/bifrost-sessions/suite-a`. It repeats the qualification. Without a directory, `collect` writes to `./bench-results`. Use `--suites baseline` for the baseline.
 
-The VM shuts down each day at the time that is `AZ_GATE_HOURS` (1 to 23, default 12) after `create` or `start`. `compare` prints the time that is left and refuses to start after the shutdown. Compare it with these estimates for five rounds: Suite A 4 hours, B 3, C 5, D 3 to 5. With 12 hours, run two suites and leave a reserve.
+The VM shuts down each day at the time that is `AZ_GATE_HOURS` (1 to 23, default 12) after `create` or `start`. `compare` prints the time that is left and refuses to start after the shutdown. Compare it with the estimates of [step 4](#suite-session-on-a-dedicated-host). One suite fits into the default time. For two suites, set `AZ_GATE_HOURS=23` before `create` or `start`. The smoke and risk rounds need a part of the first day.
 
-A shutdown stops the session and empties the local disk with the stores and images. The results are on the OS disk, and `delete` removes them, so collect each session first. `collect` leaves out `drivers/`. To continue a session after a shutdown:
+A shutdown stops the session and empties the local disk with the stores and images. The results are on the OS disk and stay. To continue a session after a shutdown:
 
 ```bash
 scripts/bench/azure-gate.sh start          # a new address and a new shutdown time
