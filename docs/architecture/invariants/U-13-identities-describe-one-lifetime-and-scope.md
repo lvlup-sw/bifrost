@@ -31,7 +31,7 @@ The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel
 
 ## Repo-grounded checks
 
-- `src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs`: carrier identity against dispatch identity
+- `src/Bifrost.Durable/Workflow/Execution/DirectStepExecutionService.cs`: carrier identity against dispatch identity
 - No mechanical check before BFI004 is active; the replay and workflow suites are the evidence
 - [`deterministic-checks.md`](deterministic-checks.md): the registration checks 10.1 to 10.5 apply to this entry
 

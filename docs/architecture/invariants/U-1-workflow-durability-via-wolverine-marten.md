@@ -17,7 +17,7 @@ Core authoring (`src/Bifrost`) and `src/Bifrost.Durable` take zero `Wolverine` o
 ## Repo-grounded checks
 
 - `src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs` — compiles `[Service]` and `[IncludesWorkflow]` declarations into role manifests and typed handles
-- `src/Bifrost.Durable/Workflow/DurableCoordinator.cs` — durable continuation, kernel start/continuation routing, child calls, forks, approvals, signals, and compensation over PostgreSQL
+- `src/Bifrost.Durable/Workflow/Coordinator/DurableCoordinator.cs` — durable continuation, kernel start/continuation routing, child calls, forks, approvals, signals, and compensation over PostgreSQL
 - `src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.cs` — shared set-based PostgreSQL workflow kernel owned by `Bifrost.Durable` and versioned by `Bifrost.Schema`
 - `src/Bifrost.Durable/Bifrost.Durable.csproj` — zero `Marten.*` or `Wolverine.*` `PackageReference` entries
 - `src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj` and `src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj` — the only product projects referencing `WolverineFx.*`, and referenced by no other product project

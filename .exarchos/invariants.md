@@ -43,7 +43,7 @@ invariants:
       - docs/architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md
       - docs/architecture/invariants/deterministic-checks.md
       - src/Bifrost.Generators/Services/ServiceDeclarationPipeline.cs
-      - src/Bifrost.Durable/Workflow/DurableCoordinator.cs
+      - src/Bifrost.Durable/Workflow/Coordinator/DurableCoordinator.cs
       - src/Bifrost.Durable/Workflow/Kernel/WorkflowKernel.cs
       - src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj
       - src/Bifrost.Durable.RabbitMQ/Bifrost.Durable.RabbitMQ.csproj
@@ -337,7 +337,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs
+      - src/Bifrost.Durable/Workflow/Execution/DirectStepExecutionService.cs
       - src/Bifrost.Server/ServerStepStore.cs
       - src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs
     severity:
@@ -374,8 +374,8 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/WorkflowTransactionContext.cs
-      - src/Bifrost.Durable/Workflow/WorkflowTransactions.CallerOwned.cs
+      - src/Bifrost.Durable/Workflow/Transactions/WorkflowTransactionContext.cs
+      - src/Bifrost.Durable/Workflow/Transactions/WorkflowTransactions.CallerOwned.cs
     severity:
       default: blocking
     enforcement:
@@ -411,7 +411,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/EmbeddedWorkflowKernelStore.WaitInputs.cs
+      - src/Bifrost.Durable/Workflow/Kernel/EmbeddedWorkflowKernelStore.WaitInputs.cs
       - docs/architecture/kernel-v1.md
     severity:
       default: blocking
@@ -447,7 +447,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/DirectStepExecutionService.cs
+      - src/Bifrost.Durable/Workflow/Execution/DirectStepExecutionService.cs
     severity:
       default: blocking
     enforcement:
@@ -591,7 +591,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/CanonicalJsonDigest.cs
+      - src/Bifrost.Durable/Workflow/Execution/CanonicalJsonDigest.cs
       - src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs
     severity:
       default: blocking
@@ -627,7 +627,7 @@ invariants:
       - docs/architecture/invariants/deterministic-checks.md
       - docs/designs/2026-12-17-portable-workflows-dotnet-runtime.md
       - eng/conventions/exceptions.json
-      - src/Bifrost.Durable/Workflow/DurableHostResources.cs
+      - src/Bifrost.Durable/Workflow/Hosting/DurableHostResources.cs
       - tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs
     severity:
       default: blocking

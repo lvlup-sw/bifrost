@@ -15,7 +15,7 @@ namespace Bifrost.Analyzers.Tests;
 /// </summary>
 public sealed class DurablePositionRuleTests
 {
-    private const string RealDeclarationPath = "src/Bifrost.Durable/Workflow/WorkflowDurablePositions.cs";
+    private const string RealDeclarationPath = "src/Bifrost.Durable/Workflow/Coordinator/WorkflowDurablePositions.cs";
 
     private const string Bindings = """
         namespace Fixture.Product

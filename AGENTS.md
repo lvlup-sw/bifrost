@@ -69,6 +69,7 @@ src/                              # product projects only
 ├── Bifrost/                      # catalogs and routes, service compiler, local runner, host preflight
 ├── Bifrost.Generators/           # source generator: catalog compiler, role manifests, continuation bindings, .service.json import
 ├── Bifrost.Durable/              # pure-SQL coordinator, workflow kernel, allocator, supervisor, PostgreSQL transport
+│   └── Workflow/                 # one folder for each role (Admission, Coordinator, Dispatch, Kernel, Runs, ...); no files at its root
 ├── Bifrost.Durable.*/            # opt-in adapters: Wolverine, RabbitMQ, Redis, EntityFrameworkCore
 ├── Bifrost.Server/, .Server.Sdk/ # durable HTTP/2 service and its handler SDK
 ├── Bifrost.Schema/, .Schema.Tool/  # PostgreSQL migrations and their CLI

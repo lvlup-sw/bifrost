@@ -31,7 +31,7 @@ The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel
 
 ## Repo-grounded checks
 
-- `src/Bifrost.Durable/Workflow/DurableHostResources.cs`: host-owned resources
+- `src/Bifrost.Durable/Workflow/Hosting/DurableHostResources.cs`: host-owned resources
 - `tests/Bifrost.Architecture.Tests/SupervisorLauncherGuardTests.cs`: launcher guard precedent
 - [`deterministic-checks.md`](deterministic-checks.md): the registration checks 10.1 to 10.5 apply to this entry
 

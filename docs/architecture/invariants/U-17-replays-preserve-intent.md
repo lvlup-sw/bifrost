@@ -31,7 +31,7 @@ The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel
 
 ## Repo-grounded checks
 
-- `src/Bifrost.Durable/Workflow/CanonicalJsonDigest.cs`: digest equality that the contract must match
+- `src/Bifrost.Durable/Workflow/Execution/CanonicalJsonDigest.cs`: digest equality that the contract must match
 - `src/Bifrost.Durable.RabbitMQ/DeliveryReceiver.cs`: checkpoint, receipt and business write in one transaction (second stack)
 - [`deterministic-checks.md`](deterministic-checks.md): the registration checks 10.1 to 10.5 apply to this entry
 
