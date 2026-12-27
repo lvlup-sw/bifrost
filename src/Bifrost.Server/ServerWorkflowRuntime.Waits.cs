@@ -1186,7 +1186,8 @@ public sealed partial class ServerWorkflowRuntime
     /// The granted steps of a call start first, and a busy run gets its next call after the other runs of the call. A timer
     /// that starts children, arms or a rollback needs its own transaction for the input and the start, so it commits alone,
     /// after the calls of the pools. The run-ready rows come last, in pages: one read gives the snapshots of a page, and the
-    /// parents that go on after their children or their join share one commit. Each other row is served alone.
+    /// parents that go on after their children or their join share one commit. Each other row is served alone, and so is a
+    /// parent that another session holds: it gives back its reserved place, and <see cref="TryWakeParentAsync"/> waits for it.
     /// </remarks>
     /// <param name="page">The claimed rows.</param>
     /// <param name="reportUnserved">The report of an item that stays for a later sweep. The other items continue.</param>
@@ -1272,7 +1273,7 @@ public sealed partial class ServerWorkflowRuntime
             }
 
             var alone = new List<WorkflowKernel.DueSleepCursor>(ready.Length);
-            var wakes = new List<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)>(ready.Length);
+            var wakes = new List<(WorkflowKernel.DueSleepCursor Due, WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)>(ready.Length);
             try
             {
                 for (int index = 0; index < ready.Length; index++)
@@ -1281,7 +1282,7 @@ public sealed partial class ServerWorkflowRuntime
                     {
                         if (views[index] is { } view && await this.DecidePageableParentWakeAsync(ready[index], view, cancellationToken) is { } wake)
                         {
-                            wakes.Add(wake);
+                            wakes.Add((ready[index], wake.Input, wake.Decided));
                             continue;
                         }
                     }
@@ -1294,13 +1295,14 @@ public sealed partial class ServerWorkflowRuntime
 
                 foreach (var group in wakes.GroupBy(static wake => wake.Decided.Lane))
                 {
-                    await ApplyGroupAsync([.. group], group.Key);
+                    WorkflowKernel.DueSleepCursor[] cursors = [.. group.Select(static wake => wake.Due)];
+                    await ApplyGroupAsync([.. group.Select(static wake => (wake.Input, wake.Decided))], group.Key, busy => alone.Add(cursors[busy]));
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             }
             finally
             {
-                foreach (var (_, decided) in wakes)
+                foreach (var (_, _, decided) in wakes)
                 {
                     _ = await this.CompleteDecisionAsync(decided, null, CancellationToken.None);
                 }
@@ -1320,7 +1322,8 @@ public sealed partial class ServerWorkflowRuntime
             offers.Clear();
         }
 
-        async Task ApplyGroupAsync(List<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)> group, ServerPoolLane lane)
+        async Task ApplyGroupAsync(
+            List<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)> group, ServerPoolLane lane, Action<int>? leaveBusy = null)
         {
             Exception? fault = null;
             var results = await this.kernel.ApplyWaitInputPageAsync(
@@ -1340,9 +1343,15 @@ public sealed partial class ServerWorkflowRuntime
                     continue;
                 }
 
+                bool busy = answer.Code == WorkflowKernel.WaitInputCode.Busy;
+                if (busy && leaveBusy is not null)
+                {
+                    leaveBusy(index);
+                }
+
                 await ServeAloneAsync(async () =>
                 {
-                    bool nextWaitsForSignal = answer.Code == WorkflowKernel.WaitInputCode.Busy
+                    bool nextWaitsForSignal = busy && leaveBusy is null
                         ? (await this.ApplyDecidedInputAsync(decided, input, cancellationToken)).NextWaitsForSignal
                         : await this.CompleteDecisionAsync(decided, AppliedOrNull(answer), cancellationToken);
                     if (nextWaitsForSignal)

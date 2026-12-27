@@ -137,6 +137,64 @@ public sealed partial class ServerDeploymentRegistryTests
     }
 
     /// <summary>
+    /// Another session holds one parent of a page. The other parents end, the server tries the held parent longer than the few
+    /// calls of a busy input, and that parent ends soon after its row is free.
+    /// </summary>
+    /// <remarks>
+    /// A server that gives up after the calls of a busy input makes 9 calls, and the parent then waits about 30 seconds for the
+    /// end of its claim.
+    /// </remarks>
+    [Test]
+    public async Task AParentThatAnotherSessionHoldsEndsSoonAfterItsRowIsFreeOnTheServer()
+    {
+        await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
+        await using var worker = await StartCompositionWorkerAsync(static (_, _) => ValueTask.CompletedTask);
+        await using (await StartRetryHostAsync(db.ConnectionString, worker, SubworkflowFlow(asEntry: true)))
+        {
+        }
+
+        var counter = new ExchangeCounter();
+        await using var server = await StartPortableHostAsync(db.ConnectionString, counter);
+        var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
+        await HoldReadyParentsAsync(db.ConnectionString);
+        string[] scopes = ["free-1", "free-2", "held"];
+        foreach (string scope in scopes)
+        {
+            await runtime.StartWorkflowAsync(PortableTenant, PortableStart("parent-flow", scope, count: 5));
+        }
+
+        await WaitForCountAsync(db.ConnectionString, ReadyParents, 3);
+        long applies = counter.Count("apply_wait_inputs_v1(");
+        Task sweep;
+        await using (var holder = new NpgsqlConnection(db.ConnectionString))
+        {
+            await holder.OpenAsync();
+            await using var hold = await holder.BeginTransactionAsync();
+            await using (var lockRun = new NpgsqlCommand("SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'held' FOR NO KEY UPDATE", holder, hold))
+            {
+                await Assert.That(await lockRun.ExecuteScalarAsync()).IsEqualTo(1);
+            }
+
+            await ReleaseReadyParentsAsync(db.ConnectionString, 3);
+            sweep = runtime.DrainDueTimedWaitsAsync(CancellationToken.None);
+            foreach (string scope in scopes[..2])
+            {
+                await Assert.That((await AttachAsync(runtime, "parent-flow", scope, seconds: 10)).Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            }
+
+            await DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(counter.Count("apply_wait_inputs_v1(") - applies > 9 + 8), TimeSpan.FromSeconds(10));
+            await hold.RollbackAsync();
+        }
+
+        var finished = await AttachAsync(runtime, "parent-flow", "held", seconds: 10);
+        await Assert.That(finished.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+        await Assert.That(StateCount(finished)).IsEqualTo(7);
+        await sweep;
+        await AssertNothingIsHeldAsync(db.ConnectionString);
+    }
+
+    /// <summary>
     /// Another session holds the row of the default pool, and a fork of that pool waits for it. A fork of the other pool of
     /// the same server starts its arms and ends before the row is free.
     /// </summary>
