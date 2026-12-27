@@ -179,6 +179,10 @@ public sealed partial class ServerWorkflowRuntime
     /// <param name="cancellationToken">A token that cancels the call.</param>
     /// <param name="waitForLock">False gives <c>Busy</c> at once when another transaction holds the parent.</param>
     /// <returns>The result code. Only <c>Applied</c> wrote.</returns>
+    /// <remarks>
+    /// A start under a step lease goes through the kernel of its pool, so the forks that wait for the same pool row share a
+    /// commit and a pool row that another session holds delays no fork of another pool.
+    /// </remarks>
     private async ValueTask<WorkflowKernel.WaitInputCode> StartChildrenAsync(
         string tenant,
         WorkflowKernel.Run run,
@@ -190,7 +194,8 @@ public sealed partial class ServerWorkflowRuntime
         CancellationToken cancellationToken,
         bool waitForLock = true)
     {
-        var result = await this.kernel.StartChildrenAsync(
+        var kernel = claim is null ? this.kernel : this.LaneOf(pool).Kernel;
+        var result = await kernel.StartChildrenAsync(
             new WorkflowKernel.ChildrenStart
             {
                 Parent = KeyOf(tenant, run.WorkflowName, run.WorkflowVersion, run.Scope),
@@ -400,17 +405,17 @@ public sealed partial class ServerWorkflowRuntime
 
         var stored = await this.kernel.ReadRunSnapshotAsync(
             KeyOf(due.Tenant, due.Run.WorkflowName, due.Run.WorkflowVersion, due.Run.Scope), callerTransaction: null, cancellationToken);
-        if (stored is not { VisitKind: WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork, Visit: not null, Node: not null, StateJson: { } storedState })
+        if (stored is null || !IsWaitingParent(stored))
         {
             return false;
         }
 
         var run = due.Run with { Generation = stored.Generation.Value };
         var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
-        var (wake, transition, refill, rollback) = this.PlanParentWake(program, run, identity, stored, DeserializeStoredStateEnvelope(storedState)!);
+        var (wake, transition, refill, rollback) = this.PlanParentWake(program, run, identity, stored, DeserializeStoredStateEnvelope(stored.StateJson!)!);
         if (transition is not null)
         {
-            await this.PlanRollbackAfterInputAsync(program, identity, transition, stored.Revision, stored.Node, stored.Visit?.ToString("D"), cancellationToken);
+            await this.PlanRollbackAfterInputAsync(program, identity, transition, stored.Revision, stored.Node!, stored.Visit?.ToString("D"), cancellationToken);
         }
 
         var pause = TimeSpan.FromMilliseconds(2);
@@ -463,6 +468,37 @@ public sealed partial class ServerWorkflowRuntime
 
         return true;
     }
+
+    /// <summary>
+    /// Decides the wake of a parent that can share a commit with the wakes of other parents: one wait input that carries its
+    /// successor. A rollback, a refill, a review, a probe and a successor that starts children need their own path, and so
+    /// does an end as failed, which can start a rollback.
+    /// </summary>
+    /// <returns>The input and its decision, or null for a row that <see cref="TryWakeParentAsync"/> must serve alone.</returns>
+    private async ValueTask<(WorkflowKernel.WaitInput Input, DecidedSuccessor Decided)?> DecidePageableParentWakeAsync(
+        WorkflowKernel.DueSleepCursor due, WorkflowKernel.RunSnapshot stored, CancellationToken cancellationToken)
+    {
+        if (!IsWaitingParent(stored) ||
+            await this.ResolveProgramAsync(due.Tenant, due.Run.DeploymentId, due.Run.GraphDigest, cancellationToken) is not { } program)
+        {
+            return null;
+        }
+
+        var run = due.Run with { Generation = stored.Generation.Value };
+        var identity = program.Run(run.Scope, run.Generation, run.WorkflowName, run.WorkflowVersion);
+        var (wake, transition, _, _) = this.PlanParentWake(program, run, identity, stored, DeserializeStoredStateEnvelope(stored.StateJson!)!);
+        if (wake is null || transition is not { EndsFailed: false, FollowsInput: false })
+        {
+            return null;
+        }
+
+        var decided = await this.DecideSuccessorAsync(due.Tenant, run, stored.Revision, transition, cancellationToken);
+        return (wake.WithProposal(decided.Proposal), decided);
+    }
+
+    /// <summary>Tells if the snapshot is of a run that waits for its children or for a join.</summary>
+    private static bool IsWaitingParent(WorkflowKernel.RunSnapshot stored) =>
+        stored is { VisitKind: WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork, Visit: not null, Node: not null, StateJson: not null };
 
     /// <summary>Plans the wake of a parent from its stored snapshot, whose states are in the envelopes of the server.</summary>
     /// <returns>The input with its transition, or a refill, or the first rollback step with the visit that it closes, or an input that carries its own proposal or none. All are null when this host can plan nothing.</returns>
