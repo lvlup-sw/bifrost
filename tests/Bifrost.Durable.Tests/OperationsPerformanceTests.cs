@@ -18,10 +18,12 @@ public sealed class OperationsPerformanceTests
 {
     private const string Tenant = "bench";
     private const string RootVariable = "BIFROST_INSPECTION_BENCH";
-    private static string Root => Environment.GetEnvironmentVariable(RootVariable) ?? throw new InvalidOperationException("Expected non-null value.");
+    private static string? Root => Environment.GetEnvironmentVariable(RootVariable);
     private static int Scale => int.Parse(Environment.GetEnvironmentVariable("BIFROST_INSPECTION_SCALE") ?? throw new InvalidOperationException("Expected non-null value."), CultureInfo.InvariantCulture);
     private static int Pair => int.Parse(Environment.GetEnvironmentVariable("BIFROST_INSPECTION_PAIR") ?? throw new InvalidOperationException("Expected non-null value."), CultureInfo.InvariantCulture);
-    private static string Prefix => Path.Combine(Root, $"scale-{Scale}-pair-{Pair}");
+    private static string Prefix => Path.Combine(
+        Root ?? throw new InvalidOperationException($"Set {RootVariable} to the benchmark output directory."),
+        $"scale-{Scale}-pair-{Pair}");
 
     internal sealed class RequiresBenchmarkAttribute() : SkipAttribute("Requires the isolated inspection benchmark job.")
     {
