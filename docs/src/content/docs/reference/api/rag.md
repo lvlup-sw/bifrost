@@ -2,7 +2,7 @@
 title: "Migrate vector retrieval"
 ---
 
-`IVectorSearchAdapter` and `VectorSearchResult` are obsolete. For a new provider implement `IObjectSetProvider.ExecuteSimilarityAsync` and return scored objects through `ScoredObjectSetResult<T>`.
+`IVectorSearchAdapter`, `VectorSearchResult` and the `Bifrost.Rag` assembly are removed in 4.2.0. For a new provider implement `IObjectSetProvider.ExecuteSimilarityAsync` and return scored objects through `ScoredObjectSetResult<T>`.
 
 1. Identify the domain type and the text used for embedding. Preserve source IDs when migrating existing chunks.
 2. Register an [embedding provider](/bifrost/reference/ontology/api/embedding-provider/) that matches the dimensions of the stored vectors.

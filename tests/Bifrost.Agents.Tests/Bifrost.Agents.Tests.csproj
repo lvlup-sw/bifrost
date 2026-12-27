@@ -14,7 +14,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Bifrost.Agents\Bifrost.Agents.csproj" />
-    <ProjectReference Include="..\..\src\Bifrost.Rag\Bifrost.Rag.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Ontology\Bifrost.Ontology.csproj" />
   </ItemGroup>
 

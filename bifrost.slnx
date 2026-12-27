@@ -73,7 +73,6 @@
   <Project Path="src/Bifrost.Ontology.Npgsql/Bifrost.Ontology.Npgsql.csproj" />
   <Project Path="src/Bifrost.Ontology/Bifrost.Ontology.csproj" />
   <Project Path="src/Bifrost.Quartz/Bifrost.Quartz.csproj" />
-  <Project Path="src/Bifrost.Rag/Bifrost.Rag.csproj" />
   <Project Path="src/Bifrost.Testing/Bifrost.Testing.csproj" />
   <Project Path="src/Bifrost/Bifrost.csproj" />
   <Project Path="tests/Bifrost.Analyzers.Tests/Bifrost.Analyzers.Tests.csproj" />
@@ -100,7 +99,6 @@
   <Project Path="tests/Bifrost.Ontology.Npgsql.Tests/Bifrost.Ontology.Npgsql.Tests.csproj" />
   <Project Path="tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj" />
   <Project Path="tests/Bifrost.Quartz.Tests/Bifrost.Quartz.Tests.csproj" />
-  <Project Path="tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj" />
   <Project Path="tests/Bifrost.Scenarios/Bifrost.Scenarios.csproj" />
   <Project Path="tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj" />
   <Project Path="tests/Bifrost.Testing.Tests/Bifrost.Testing.Tests.csproj" />
