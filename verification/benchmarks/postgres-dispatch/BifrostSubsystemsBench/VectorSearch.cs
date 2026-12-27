@@ -31,7 +31,7 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
     /// </summary>
     public async Task<SuiteVerdict> ProbeAsync(SuiteContext context)
     {
-        int queries = context.Profile.Int("contract.warmup_runs");
+        int queries = context.Load.WarmUpRuns;
         try
         {
             await SearchAsync(context, ProbeDocuments, queries);
@@ -50,7 +50,7 @@ internal sealed partial class VectorSearch(bool filtered, Func<VectorStore, Sear
         await using VectorStore store = await VectorStore.CreateAsync(context, filtered, data, documents);
         await using var counters = new SuiteCounters(context.Profile, [store.Database], BenchCpu.ProcessCpuNs);
         SearchClient search = client(store);
-        for (int i = 0; i < context.Profile.Int("contract.warmup_runs"); i++)
+        for (int i = 0; i < context.Load.WarmUpRuns; i++)
         {
             (float[] vector, string category) = data.Query(i, warmUp: true);
             await search(vector, filtered ? category : null);

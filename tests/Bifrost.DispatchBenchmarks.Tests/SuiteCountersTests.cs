@@ -48,6 +48,13 @@ public sealed class SuiteCountersTests
         await using SuiteDatabase second = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test_second");
         await using var counters = new SuiteCounters(profile, [database, second], BenchCpu.ProcessCpuNs);
         await InsertAsync(pool, 125, create: true);
+        await using (var other = new NpgsqlConnection(second.Harness))
+        {
+            await other.OpenAsync();
+            await using var table = new NpgsqlCommand("CREATE TABLE work AS SELECT generate_series(1, 7)", other);
+            await table.ExecuteNonQueryAsync();
+        }
+
         await using (NpgsqlCommand settings = pool.CreateCommand(string.Join(';', new[] { "min_parallel_table_scan_size", "parallel_setup_cost", "parallel_tuple_cost" }
             .Select(name => $"ALTER DATABASE \"{database.Name}\" SET {name} = 0"))))
         {
@@ -58,6 +65,8 @@ public sealed class SuiteCountersTests
         await counters.BeforeAsync(reachablePool ? [pool] : []);
         await Assert.That(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5)).IsEqualTo(reachablePool);
 
+        const string Analyzed = "SELECT reltuples::bigint FROM pg_class WHERE relname = 'work'";
+        await Assert.That((await counters.PollAsync(database, Analyzed), await counters.PollAsync(second, Analyzed))).IsEqualTo((125L * Connections, 7L));
         await InsertAsync(pool, 100, create: false);
         for (int i = 0; i < 7; i++)
         {
@@ -264,7 +273,7 @@ public sealed class SuiteCountersTests
             string FileOf(string name) => Path.Combine(directory.FullName, name);
             await File.WriteAllTextAsync(FileOf("profile"), TestProfile.Json());
             await File.WriteAllTextAsync(FileOf("store"), $$"""{ "postgres": { "npgsql": "{{_npgsql}}" } }""");
-            await File.WriteAllTextAsync(FileOf("cells"), """[{ "arm": "small", "entry": "fork4", "code": "A1", "load": "closed", "depth": 8, "variant": "", "params": { "ramp_s": 0.2, "window_s": 1 } }]""");
+            await File.WriteAllTextAsync(FileOf("cells"), """[{ "arm": "small", "entry": "fork4", "code": "A1", "load": "closed", "depth": 8, "variant": "", "params": { "warmup_runs": 3, "ramp_s": 0.2, "window_s": 1 } }]""");
             Environment.SetEnvironmentVariable("BENCH_PROFILE", FileOf("profile"));
             int code = await SuiteCommand.RunAsync(
                 ["suite-run", "--store", FileOf("store"), "--cells", FileOf("cells"), "--out", FileOf("rows")],

@@ -114,6 +114,9 @@ export function smallestBacklog({ from, to }, runs) {
   return least;
 }
 
+/** Whether an arm did not sustain an open load: under 99% of the start calls began in time, or over 5% of the window runs were open at its end. */
+export const isSaturated = ({ onTime, calls, open, due }) => onTime < 0.99 * calls || open > 0.05 * due;
+
 export function csvLine(row) {
   const unknown = Object.keys(row).filter(key => !ROW_COLUMNS.includes(key));
   if (unknown.length > 0) throw new Error(`Unknown row columns ${unknown}`);

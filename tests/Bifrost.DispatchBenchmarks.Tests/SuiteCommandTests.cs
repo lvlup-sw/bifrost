@@ -67,7 +67,7 @@ public sealed class SuiteCommandTests : IDisposable
         var cell = new SuiteCell(JsonSerializer.SerializeToElement(new
         {
             arm, entry = "entry", code = "C1", load = "open", depth = 1, variant = string.Empty,
-            @params = new { window_s = 2.5, producers = 4, min_window_s = 0, relaxed_stripes = 16 },
+            @params = new { warmup_runs = 3, window_s = 2.5, producers = 4, min_window_s = 0, relaxed_stripes = 16 },
         }));
         string unused = Unused();
         await Assert.That(unused).Contains(" window_s: expected 0, observed 1");
@@ -170,7 +170,7 @@ public sealed class SuiteCommandTests : IDisposable
     private Task<int> CommandAsync(string command, params string[] arms)
     {
         File.WriteAllText(FileOf("cells.json"), JsonSerializer.Serialize(arms.Select((arm, index) =>
-            new { arm, entry = "entry", code = "A1", load = "fixed", depth = index + 1, variant = "v=1", @params = new { window_s = 2.5 } })));
+            new { arm, entry = "entry", code = "A1", load = "fixed", depth = index + 1, variant = "v=1", @params = new { warmup_runs = 3, window_s = 2.5 } })));
         return SuiteCommand.RunAsync([command, "--store", FileOf("store.json"), "--cells", FileOf("cells.json"), "--out", FileOf("out")], _arms, Effective);
     }
 }

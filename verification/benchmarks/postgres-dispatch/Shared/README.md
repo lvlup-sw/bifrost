@@ -78,6 +78,8 @@ static async Task<SuiteRow> RunFork4(SuiteContext cell)
 - `SuiteCounters.CheckCommitsAsync` fails if a statement of the engine turned off `synchronous_commit`. Call it after the runs.
 - `SuiteCounters.CheckPendingLimitAsync` fails if an embedded start locked its pool for a pending limit. The contract allows no such limit.
 - A second `SuiteLoad(profile, producers)` drives work next to the measured load. In `noisy-neighbor` each load has half of the producers, and the open load runs inside `BacklogAsync` of the other one. Give each load a `Name` and set `Beside`, so that a timeout names the runs of both.
+- `Context.Load.WarmUpRuns` is the `warmup_runs` of the cell. Do not read the value of the contract, because a workload can set its own.
+- `SuiteCounters.BeforeAsync` runs the one `ANALYZE` of each cell database. Do not add another one.
 - `Load.IsMeasured(run)` selects the runs of `delivery_lag` in a closed or open load.
 - The drain counts terminal runs and does not look at slots. `SuiteBifrost.CheckNothingIsOpenAsync` comes after it and before the engine stops. It waits half a lease, or two leases after a kill. Give the queue tables of a transport as more kinds to `SuiteBifrost.OpenWork`.
 - The parked proof is `(await counters.PollAsync(database, SuiteBifrost.Parked("run-%", "workflow_timer"), SuiteBifrost.Proof)).Single()`. For one warm-up run, use its scope and look only at `Parked`.

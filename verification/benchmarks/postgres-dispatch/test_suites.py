@@ -389,6 +389,32 @@ class Contract(unittest.TestCase):
             self.assertEqual(schema.check_row(dict(row, saturated="true"), cell, standard, digest), [], cell["arm"])
             self.assertTrue(schema.check_row(dict(row, work_verified="false"), cell, standard, digest), "a backlog that is too small still fails")
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_inngest_has_the_rule_of_the_other_drivers_for_a_load_that_is_not_sustained(self):
+        for on_time, still_open, want in ((99, 5, "false"), (98, 0, "true"), (100, 6, "true")):
+            script = f"import {{ isSaturated }} from '{(HERE / 'InngestBench/contract.mjs').as_uri()}'; console.log(isSaturated({{ onTime: {on_time}, calls: 100, open: {still_open}, due: 100 }}))"
+            result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), want)
+
+    def test_each_driver_with_postgresql_refreshes_the_statistics_after_the_warm_up(self):
+        for name, warm_up, first_read in (
+            ("Shared/SuiteCounters.cs", 'profile.Int("contract.settle_ms")', "SELECT pg_stat_statements_reset()"),
+            ("DbosBench/suite_run.go", "func (c *cell) settle(", None),
+            ("InngestBench/suite.mjs", "sleep(contract.settle_ms)", "SELECT pg_stat_statements_reset()"),
+        ):
+            source = (HERE / name).read_text()
+            self.assertEqual(source.count('"ANALYZE"'), 1, name)
+            self.assertLess(source.index(warm_up), source.index('"ANALYZE"'), name)
+            if first_read:
+                self.assertLess(source.index('"ANALYZE"'), source.index(first_read), name)
+
+    def test_the_warm_up_is_the_same_for_all_engines_and_short_in_the_smoke_profile(self):
+        smaller = {**dict.fromkeys(("sleep-timers", "signal-late", "approval", "payload-io-matrix", "noisy-neighbor"), 256),
+                   **dict.fromkeys(("crash-takeover", "memo-replay", "cell-crash"), 64)}
+        for name in ("standard", "smoke"):
+            for cell in schema.expected(profile(name)[0], MATRIX, schema.SUITES)[0]:
+                self.assertEqual(cell["params"]["warmup_runs"], 4 if name == "smoke" else smaller.get(cell["entry"], 1024), schema.key_of(cell))
+
 
 class Process(unittest.TestCase):
     """The driver process, the image digests and the resume lock."""
@@ -707,7 +733,7 @@ class Sessions(unittest.TestCase):
         self.assertRegex(reasons["fork4.dbos.dbos"], "another profile")
         self.assertRegex(reasons["fork4.restate.external"], "census_verified=''")
         self.assertRegex(reasons["fork4.inngest.inngest"], r"got \[\]")
-        self.assertEqual(len(list((self.out / "failed").glob("*/suites/*/*.log"))), 8, "the evidence of a failed block is kept: the server has two arms and DBOS three")
+        self.assertEqual(len(list((self.out / "failed").glob("*/suites/*/*.log"))), 9, "the evidence of a failed block is kept: the server and Restate have two arms and DBOS three")
         runs = {}
         for row in self.rows("suite-cells.csv"):
             runs.setdefault(row["arm"], []).append(row["run"])

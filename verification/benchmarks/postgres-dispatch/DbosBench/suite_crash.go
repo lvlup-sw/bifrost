@@ -238,7 +238,7 @@ func (c *cell) crashTrial(ctx context.Context) (float64, error) {
 	}
 	defer func() { _ = victim.kill() }()
 	// Each trial has its own warm-up ids, because a start with a known id starts nothing.
-	first, warmups := c.started, c.prof.Contract.WarmupRuns
+	first, warmups := c.started, c.warmupRuns
 	trial := first / c.spec.Depth
 	if err := errors.Join(c.startIn(victim, c.prof.Contract.Producers, "warm", trial*warmups, (trial+1)*warmups), c.drain(ctx), c.settle(ctx)); err != nil {
 		return 0, fmt.Errorf("warm-up: %w", err)

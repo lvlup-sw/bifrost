@@ -3,13 +3,14 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using PostgresDispatchBench;
 
 namespace ExternalSchedulersBench;
 
 /// <summary>One new Restate server with a new data directory, and the worker processes of one suite cell.</summary>
-internal sealed class RestateCell : IAsyncDisposable
+internal sealed partial class RestateCell : IAsyncDisposable
 {
     /// <summary>Warm-up runs have indexes from here. They have the handler and the input shape of the measured runs, and the census leaves them out.</summary>
     public const int WarmUpBase = 1_000_000;
@@ -19,6 +20,12 @@ internal sealed class RestateCell : IAsyncDisposable
 
     /// <summary>The census reads the journal in this many ranges of the partition key, so that no answer is too large.</summary>
     private const int JournalReads = 16;
+
+    /// <summary>The partitions of the server without a setting.</summary>
+    private const int VendorPartitions = 24;
+
+    /// <summary>The end of the name of an arm whose server has <see cref="RestateBenchRunner.TunedPartitions"/>, as <c>-p4</c> has in the baseline modes.</summary>
+    private const string TunedArm = "-partitions4";
 
     /// <summary>The inactivity timeout of the server without a setting.</summary>
     public const string VendorInactivityTimeout = "1m";
@@ -47,7 +54,7 @@ internal sealed class RestateCell : IAsyncDisposable
         _directory = Path.Combine(context.Store.Text("data_dir"), $"restate-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_directory);
         context.Load.Finished = async warmUp => (await FinishedAsync()).Where(run => run >= WarmUpBase == warmUp)
-            .Select(run => warmUp ? run - WarmUpBase - (_active * context.Profile.Int("contract.warmup_runs")) : run);
+            .Select(run => warmUp ? run - WarmUpBase - (_active * context.Load.WarmUpRuns) : run);
 
         var connections = new SocketsHttpHandler { MaxConnectionsPerServer = context.Load.Producers, PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan };
         _http = new HttpClient(connections) { Timeout = TimeSpan.FromSeconds(context.Profile.Number("session.cell_timeout_s")) };
@@ -60,6 +67,9 @@ internal sealed class RestateCell : IAsyncDisposable
     /// <summary>The places at the gate of the worker process, and the policy of a retried step that its SDK applies.</summary>
     public SuiteEffective? Effective { get; private set; }
 
+    /// <summary>The partitions of the server. <see cref="OpenAsync"/> checks that it runs them.</summary>
+    public int Partitions => _context.Cell.Arm.EndsWith(TunedArm, StringComparison.Ordinal) ? RestateBenchRunner.TunedPartitions : VendorPartitions;
+
     private RestateGoEndpoint Active => _workers[_active];
 
     /// <summary>The SQL condition of a run that is suspended on its durable wait and not on the result of a step.</summary>
@@ -68,7 +78,7 @@ internal sealed class RestateCell : IAsyncDisposable
     /// <summary>Starts the server and <paramref name="workers"/> worker processes. With more than one, a relay lets the next process take over the URL of the deployment.</summary>
     public static async Task<RestateCell> OpenAsync(SuiteContext context, RestateWorkload workload, int workers = 1)
     {
-        if (!context.Cell.Arm.EndsWith($"-{context.Cell.Entry}", StringComparison.Ordinal))
+        if (!context.Cell.Arm.Replace(TunedArm, string.Empty, StringComparison.Ordinal).EndsWith($"-{context.Cell.Entry}", StringComparison.Ordinal))
         {
             throw new ArgumentException($"The arm {context.Cell.Arm} does not run the entry {context.Cell.Entry}.");
         }
@@ -131,14 +141,14 @@ internal sealed class RestateCell : IAsyncDisposable
     }
 
     /// <summary>
-    /// Opens a connection for each producer and warms each worker process with <c>contract.warmup_runs</c> runs, the first
+    /// Opens a connection for each producer and warms each worker process with <c>warmup_runs</c> runs, the first
     /// process last. A timer is due after 1 s, and an awakeable is resolved after the store shows that its run is parked. Then
     /// waits <c>contract.settle_ms</c> and clears the handler logs.
     /// </summary>
     public async Task WarmUpAsync()
     {
         await Task.WhenAll(Enumerable.Range(0, _context.Load.Producers).Select(_ => _http.GetStringAsync(Url(_ports.Ingress, "restate/health"))));
-        int runs = _context.Profile.Int("contract.warmup_runs");
+        int runs = _context.Load.WarmUpRuns;
         for (_active = _workers.Count - 1; ; _active--)
         {
             _relay?.Retarget(Active.ServicePort);
@@ -543,11 +553,17 @@ internal sealed class RestateCell : IAsyncDisposable
     private async Task StartServerAsync()
     {
         _container = await RestateBenchRunner.StartPinnedRestateContainerAsync(
-            _engine, $"bifrost-bench-restate-{Guid.NewGuid():N}", _context.Store.Text("store_cpus"), _ports, [],
+            _engine, $"bifrost-bench-restate-{Guid.NewGuid():N}", _context.Store.Text("store_cpus"), _ports,
+            Partitions == VendorPartitions ? [] : [string.Create(CultureInfo.InvariantCulture, $"RESTATE_DEFAULT_NUM_PARTITIONS={Partitions}")],
             ["--label", $"bifrost-bench={_context.Store.Text("session")}", "-v", $"{_directory}:/restate-data:Z"], _context.Store.Text("images.restate"),
             _context.Profile.Int("contract.store_memory_gb"));
         await RestateBenchRunner.WaitClusterReadyAsync(_http, _ports.Admin, TimeSpan.FromSeconds(60));
+        string metrics = await _http.GetStringAsync(Url(_ports.Node, "metrics"));
+        SuiteCensus.Equal("partitions of the server", Partitions, PartitionLabel().Matches(metrics).Select(label => label.Value).Distinct().Count());
     }
+
+    [GeneratedRegex("partition=\"[0-9]+\"")]
+    private static partial Regex PartitionLabel();
 
     /// <summary>Only the runs of a workload with a parked proof may have another inactivity timeout than the default of the server.</summary>
     private async Task CheckTimeoutsAsync()

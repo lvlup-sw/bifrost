@@ -29,6 +29,7 @@ internal static partial class RestateSuite
     public static IReadOnlyDictionary<string, SuiteArm> Arms { get; } = new ReadOnlyDictionary<string, SuiteArm>(new Dictionary<string, Func<SuiteContext, Task<SuiteRow>>>
     {
         ["restate-go-wf-fork4"] = RunClosedAsync,
+        ["restate-go-wf-fork4-partitions4"] = RunClosedAsync,
         ["restate-go-wf-fork8"] = RunClosedAsync,
         ["restate-go-wf-branch-loop"] = RunClosedAsync,
         ["restate-go-wf-saga-0"] = RunClosedAsync,
@@ -277,7 +278,7 @@ internal static partial class RestateSuite
         SuiteCensus.Equal("peak of the handler bodies", effective.MaxExecutingHandlers, census.Entries.Max(entry => entry.Executing));
         string memory = await cell.PeakMemoryAsync();
         return new SuiteVerdict(bodies > 0, string.Create(CultureInfo.InvariantCulture,
-            $"When each of {bodies} step bodies ran, sys_journal had the results of all earlier stages and no other result. With the server paused, no later body began and no run returned in {PausedFor.TotalMilliseconds} ms. {gate} {storeProof} The peak memory of the container of server, store and page cache was {memory}, and its limit is 4 GB."));
+            $"When each of {bodies} step bodies ran, sys_journal had the results of all earlier stages and no other result. With the server paused, no later body began and no run returned in {PausedFor.TotalMilliseconds} ms. {gate} {storeProof} The server ran {cell.Partitions} partitions. The peak memory of the container of server, store and page cache was {memory}, and its limit is {context.Profile.Int("contract.store_memory_gb")} GB."));
     }
 
     /// <summary>

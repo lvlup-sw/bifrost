@@ -53,7 +53,7 @@ internal static class RestateBenchRunner
     private static readonly string[] NewVolume = ["--mount", "type=volume,dst=/restate-data"];
 
     /// <summary>Partition count for the tuned arm, which matches the store's two vCPUs better than the 24-partition default.</summary>
-    private const int TunedPartitions = 4;
+    internal const int TunedPartitions = 4;
 
     /// <summary>The settings that differ from the defaults of the server. Each container also gets the addresses of its <see cref="RestatePorts"/>.</summary>
     /// <remarks>
