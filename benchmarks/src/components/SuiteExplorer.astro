@@ -55,7 +55,7 @@ const interval = (row: Comparison) =>
             <p class="meta">
               The session was resumed {suite.session.provenance.resumes.map((resume) => `from round ${resume.fromRound}`).join(' and ')}. Replaced attempts:{' '}
               {suite.session.provenance.superseded.map((old) =>
-                `round ${old.round} (${old.failedBlocks.length > 0 ? `failed: ${old.failedBlocks.join(', ')}` : 'interrupted'})`).join('; ') || 'none'}.
+                `round ${old.round} (${[...old.failedBlocks.map((block) => `failed: ${block}`), ...old.hostErrors.map((error) => `host: ${error}`)].join(', ') || 'interrupted'})`).join('; ') || 'none'}.
             </p>
           )}
           {suite.planChanged && <p class="meta">The matrix or the profile changed after this session. The workloads below are those that the session measured.</p>}

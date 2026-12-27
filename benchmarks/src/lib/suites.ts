@@ -76,7 +76,7 @@ export interface Session {
     images: Record<string, { reference: string; digest: string }>;
     resumes: { utc: string; fromRound: number }[];
     /** The attempts of a round that a resume replaced. */
-    superseded: { round: number; started: string; finished: boolean; failedBlocks: string[] }[];
+    superseded: { round: number; started: string; finished: boolean; failedBlocks: string[]; hostErrors: string[] }[];
   };
   /** The number of verdicts of the whole session, and how many would be wrong by chance if no real difference existed. */
   verdicts: { verdicts: number; coverage: number; wrong_by_chance: number };

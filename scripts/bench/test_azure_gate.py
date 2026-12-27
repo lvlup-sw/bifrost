@@ -1,12 +1,14 @@
 """azure-gate.sh against stubs of az, ssh, curl and ssh-keygen. Nothing here reaches Azure."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("azure-gate.sh")
+README = SCRIPT.parents[2] / "verification/benchmarks/postgres-dispatch/README.md"
 STUBS = {
     "az": """echo "az $*" >> "$STUB_LOG"; case "$*" in *publicIpAddress*|*publicIps*) echo 203.0.113.7;; esac""",
     "ssh": """for command; do :; done; echo "ssh $command" >> "$STUB_LOG"; [ -z "$STUB_RUN" ] || HOME=$STUB_HOME bash -c "$command" """,
@@ -51,6 +53,19 @@ class AzureGate(unittest.TestCase):
             at = int((self.state / "shutdown_epoch").read_text())
             self.assertAlmostEqual(at, time.time() + int(hours) * 3600, delta=60)
             self.assertIn(f"--time {time.strftime('%H%M', time.gmtime(at))} ", calls)
+
+    def test_the_readme_plans_sessions_that_fit_into_the_time_limit(self):
+        text = README.read_text(encoding="utf-8")
+        azure = text.split("## Run on an Azure VM")[1].split("\n## ")[0]
+        [plan] = re.findall(r"Plan about (\d+) hours for five rounds of Suite A, (\d+) for B, (\d+) for C and (\d+) for D", text)
+        hours = sorted(map(int, plan))
+        [default] = re.findall(r"AZ_GATE_HOURS:-(\d+)", SCRIPT.read_text())
+        self.assertIn(f"default {default})", azure)
+        self.assertIn("One suite fits into the default time. For two suites, set `AZ_GATE_HOURS=23`", azure)
+        self.assertLess(hours[-1] + 1, int(default))
+        self.assertGreater(hours[-1] + hours[-2], int(default))
+        self.assertLess(hours[-1] + hours[-2] + 2, 23)
+        self.assertNotRegex(azure, r"Suite [A-D] \d", "only step 4 has the estimates")
 
     def test_compare_prints_the_time_that_is_left(self):
         self.create()

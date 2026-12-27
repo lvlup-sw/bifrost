@@ -92,7 +92,8 @@ def provenance_of(host: dict) -> dict:
         roundStarts=[dict(round=r["round"], started=r["started_utc"], loadavg=r["host_fit"]["loadavg"], busyCpus=r["host_fit"]["busy_cpus"],
                           maxBlockBusyCpus=max(r["busy_cpus"].values()), fsyncUs=r["host_fit"]["fsync_usecs"]) for r in host["rounds"]],
         resumes=[dict(utc=r["utc"], fromRound=r["from_round"]) for r in host.get("resumed", [])],
-        superseded=[dict(round=r["round"], started=r["started_utc"], finished=bool(r.get("finished_utc")), failedBlocks=r["failed_blocks"]) for r in host.get("superseded", [])],
+        superseded=[dict(round=r["round"], started=r["started_utc"], finished=bool(r.get("finished_utc")), failedBlocks=r["failed_blocks"], hostErrors=r.get("host_errors", []))
+                    for r in host.get("superseded", [])],
     )
 
 

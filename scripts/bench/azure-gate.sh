@@ -13,7 +13,7 @@
 #   azure-gate.sh ab LABEL AB_ARGS...        run ab.py on the VM in the background; --arm NAME=PUSHED[:ENV]
 #   azure-gate.sh wait LABEL                 block until the ab run LABEL or compare finishes, print its summary, and return its exit code
 #   azure-gate.sh collect LABEL [DEST]       copy results/LABEL back without its copy of the drivers (default DEST: ./bench-results)
-#   azure-gate.sh run CMD...                 run a command on the VM
+#   azure-gate.sh run CMD...                 run a command on the VM, for example qualify.py before collect
 #   azure-gate.sh delete                     delete the resource group and wait for it to go
 #   azure-gate.sh status                     list every campaign resource group in the subscription
 #

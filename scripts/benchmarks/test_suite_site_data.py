@@ -89,12 +89,15 @@ class SuiteSiteData(unittest.TestCase):
 
     def test_a_resumed_session_publishes_its_history(self):
         old = dict(self.host["rounds"][1], failed_blocks=["memo-write.dbos.dbos"], failures={"memo-write.dbos.dbos": "exit code 7"}, files="superseded/round.r2.1")
-        history = dict(resumed=[dict(utc="2026-12-27T10:00:00+00:00", from_round=2, argv=["secret"])], superseded=[old])
+        busy = dict(self.host["rounds"][1], host_errors=["other programs used 0.7 CPUs"], files="superseded/round.r2.2")
+        history = dict(resumed=[dict(utc="2026-12-27T10:00:00+00:00", from_round=2, argv=["secret"])], superseded=[old, busy])
         session = self.copy(lambda changed: (changed / "host.json").write_text(json.dumps({**self.host, **history})))
         self.assertEqual(self.publish(session, self.host["bifrost_commit"]), 0, self.errors.getvalue())
         provenance = self.published()["sessions"][0]["provenance"]
         self.assertEqual(provenance["resumes"], [dict(utc="2026-12-27T10:00:00+00:00", fromRound=2)])
-        self.assertEqual(provenance["superseded"], [dict(round=2, started=old["started_utc"], finished=True, failedBlocks=["memo-write.dbos.dbos"])])
+        self.assertEqual(provenance["superseded"], [
+            dict(round=2, started=old["started_utc"], finished=True, failedBlocks=["memo-write.dbos.dbos"], hostErrors=[]),
+            dict(round=2, started=old["started_utc"], finished=True, failedBlocks=[], hostErrors=["other programs used 0.7 CPUs"])])
 
     def test_a_session_replaces_only_its_own_suites(self):
         other = dict(suites=["suite-c", "suite-d"], provenance={}, entries=[dict(suite="suite-c", entry="schedules"), dict(suite="suite-d", entry="memo-write")],
