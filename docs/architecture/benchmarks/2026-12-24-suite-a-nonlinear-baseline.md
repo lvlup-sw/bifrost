@@ -1,53 +1,55 @@
-# Suite A Baseline: Non-Linear Workflows, Branching, Retries & Sagas (PG 16 & PG 19)
+# Suite A of 2026-12-24: forks, branches, retries and compensation (withdrawn)
 
-Date: 2026-12-24
-Tracking: Epic #657 (PR 1 — `bench/suite-a-nonlinear`, stacked on #656)
-Spec: [`docs/designs/2026-12-24-sophisticated-benchmark-suite.md`](../../designs/2026-12-24-sophisticated-benchmark-suite.md)
-Raw summary CSV: [`2026-12-24-suite-a-nonlinear-baseline.csv`](./2026-12-24-suite-a-nonlinear-baseline.csv)
+> **Withdrawn on 2026-12-27.** The figures of this session are withdrawn as a comparison. Do not quote them, rank engines
+> by them or compute ratios from them. The harness did not give each engine equal work and equal settings, each cell ran
+> once, and the session cannot be reproduced. No qualified session replaces them yet.
 
-## Method & Parity Verification
+Date of the session: 2026-12-24. Tracking: [#657](https://github.com/lvlup-sw/bifrost/issues/657).
+Scope: `fork4`, `branch-loop` and the three saga workloads on PostgreSQL 16 and 19.
+Recorded rows: [`2026-12-24-suite-a-nonlinear-baseline.csv`](./2026-12-24-suite-a-nonlinear-baseline.csv), 40 cells. The file is kept as history and nothing reads it.
 
-All 20 arms ran live via `compare.py --suites suite-a --suite-depths 64 --repeats 1` on both PostgreSQL 16 and PostgreSQL 19 (40 verified cells total) with:
+## Why the figures are withdrawn
 
-- Disjoint CPU pinning (`--store-cpus 0,1 --worker-cpus 2,3`), `BENCH_HTTP2_MAX_STREAMS=1024`, steady-state worker logging suppressed, `pg_stat_statements.track=none` on harness/monitor sessions, and PG 18+ `pg_stat_io` WAL sync counters.
-- Fail-closed Suite A durability barrier probes (`barrier_verified=true` on all 40 cells):
-  - `A1` (`fork4`): verified all 4 fork arms durably joined (`workflow_join_barrier.joined = true`, `remaining_arms = 0` on Bifrost; 4 durable child `SUCCESS` rows on DBOS; 4 durable arm journal entries on Restate) before `Finalize` executed.
-  - `A2` (`branch-loop`): verified deterministic 70% standard / 30% escalated routing (`std=46`, `esc=18` at depth 64) and child step 1 durability before child step 2.
-  - `A3` (`saga-0`, `saga-retry`, `saga-compensate`): verified attempt-1 transient failure reused the same `EffectId` on retry and verified the `reserve` compensation ledger row was durably committed before `release-reserve` ran (`compensated=7` at depth 64).
-- Deterministic census (`census_verified=true` on all 40 cells) and `qualify.check_suite_summary` passed with zero errors.
+These points apply to all four sessions of that date:
 
-## Bucket 1: Embedded In-Process (`embedded-in-process`)
+- The command of this session was `compare.py --suites suite-a --suite-depths 64 --repeats 1`. One round for each cell supports no ranking, because the change between rounds is not known.
+- The measured windows were short. Over the four sessions they were about 5 ms to 13 s, and the longest was one whole crash trial with the setup of its database.
+- `census_verified=true` in the CSV is no evidence. The value was a default of the schema, and no driver wrote it.
+- `barrier_verified=true` came from one preflight probe, and some arms inherited the verdict of another arm.
+- The commit and WAL sync counters are not reliable. Some drivers read them while the worker pools were open, so commits were missing. They also counted the polls of the harness. The error can go in both directions.
+- The report names no revision and no host, and no `host.json` was kept. The harness did not record image digests.
+- The check that accepted the CSV did not look at the number of rounds or at missing arms and engines.
 
-| Workload | Arm | PG 16 runs/s | PG 16 commits/run | PG 16 WAL B/run | PG 19 runs/s | PG 19 commits/run | PG 19 WAL B/run |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `A1` `fork4` | `bifrost-wf-fork4` | **47.0** | 11.25 | 30,831 | **62.4** | 11.22 | 32,630 |
-| `A1` `fork4` | `dbos-wf-fork4` | 18.4 | 45.81 | 21,009 | 20.9 | 46.36 | 22,282 |
-| `A2` `branch-loop` | `bifrost-wf-branch-loop` | **138.1** | 8.02 | 7,476 | **133.1** | 8.09 | 9,982 |
-| `A2` `branch-loop` | `dbos-wf-branch-loop` | 39.1 | 14.41 | 4,978 | 53.0 | 15.13 | 5,906 |
-| `A3` `saga-0` | `bifrost-wf-saga-0` | **89.2** | 7.42 | 8,880 | **65.2** | 9.09 | 10,542 |
-| `A3` `saga-0` | `dbos-wf-saga-0` | 47.8 | 12.31 | 4,102 | 49.7 | 13.05 | 5,006 |
-| `A3` `saga-retry` | `bifrost-wf-saga-retry` | **67.0** | 9.58 | 9,160 | 50.9 | 10.06 | 11,109 |
-| `A3` `saga-retry` | `dbos-wf-saga-retry` | 42.1 | 13.41 | 4,108 | **54.2** | 13.39 | 5,014 |
-| `A3` `saga-compensate` | `bifrost-wf-saga-compensate` | **67.2** | 10.05 | 9,216 | **59.5** | 10.84 | 10,903 |
-| `A3` `saga-compensate` | `dbos-wf-saga-compensate` | 42.9 | 12.52 | 4,133 | 48.4 | 12.47 | 5,036 |
+These points apply to this suite:
 
-## Bucket 2: HTTP/2 Server (`http2-server`)
+- Bifrost observed results each 10 ms. DBOS used its default queue poll of 1 s and result poll of 1 s.
+- The Bifrost.Server arms emulated the fork, the child workflow and the compensation inside benchmark handlers.
+- Restate used 64 producers and the other engines 16.
+- `fork8` had only an embedded arm. The Inngest arms had no rows, and the report did not say so.
+- The session had no latency figures for this suite.
 
-| Workload | Arm | PG 16 runs/s | PG 16 WAL/Log B/run | PG 19 runs/s | PG 19 WAL/Log B/run |
-|---|---|---:|---:|---:|---:|
-| `A1` `fork4` | `bifrost-server-wf-fork4` | 100.7 | 15,835 | 98.3 | 18,356 |
-| `A1` `fork4` | `restate-go-wf-fork4` | **126.3** | 16,591 | **111.9** | 16,569 |
-| `A2` `branch-loop` | `bifrost-server-wf-branch-loop` | **234.8** | 5,682 | **212.0** | 7,627 |
-| `A2` `branch-loop` | `restate-go-wf-branch-loop` | 159.1 | 4,677 | 148.7 | 4,678 |
-| `A3` `saga-0` | `bifrost-server-wf-saga-0` | **515.5** | 5,165 | **534.2** | 6,597 |
-| `A3` `saga-0` | `restate-go-wf-saga-0` | 278.4 | 3,960 | 269.9 | 3,957 |
-| `A3` `saga-retry` | `bifrost-server-wf-saga-retry` | **471.0** | 5,285 | **453.7** | 6,980 |
-| `A3` `saga-retry` | `restate-go-wf-saga-retry` | 260.5 | 3,994 | 236.2 | 3,992 |
-| `A3` `saga-compensate` | `bifrost-server-wf-saga-compensate` | 199.0 | 5,757 | 222.6 | 7,512 |
-| `A3` `saga-compensate` | `restate-go-wf-saga-compensate` | **260.5** | 3,971 | **282.1** | 3,964 |
+## Claims that are withdrawn
 
-## Observations
+| Claim of the first version | Why it does not hold |
+| --- | --- |
+| ~~Bifrost commits 4x fewer transactions than DBOS Go on `fork4`~~ | The counters of Bifrost were read with an open pool and those of DBOS after its shutdown. The polls of the harness were in the counts of Bifrost. |
+| ~~Embedded Bifrost reaches 2.6x to 3.0x higher throughput than DBOS Go on `fork4`~~ | Bifrost observed results each 10 ms. DBOS used its default queue poll of 1 s and result poll of 1 s. At 64 runs the ratio shows mostly these polls. |
+| ~~Bifrost.Server leads `branch-loop`, `saga-0` and `saga-retry` by 1.4x to 2.0x over Restate Go~~ | The server arms did not run the native graph, and the two drivers used a different number of producers (16 and 64). |
+| ~~The HTTP/2 bucket shows sharp workload specialization~~ | The leads and the losses come from the same unequal arms, once each. |
+| ~~Restate leads `saga-compensate` because the server uses an extra binding evaluation pass~~ | The server arm did up to four attempts with a delay of 25 ms before it compensated. The explanation was not measured. |
+| ~~Zero held slots and zero fallback documents across all workloads~~ | The rows contain no slot count, so the session has no evidence for it. |
+| ~~The barrier and the `EffectId` reuse are verified on all 40 cells~~ | One probe ran for a group of arms, before the load. Only the two Bifrost arms checked the `EffectId`. |
+| ~~The compensation ledger and the census are verified on all 40 cells~~ | The census did not check the compensations of the DBOS and Restate arms. |
+| ~~The bold winner of each table row~~ | No cell has more than one round. |
 
-1. **Embedded `WorkflowKernel` runs all non-linear primitives on pure SQL:** Zero fallback coordinator documents and zero held slots were recorded across `fork4`, `branch-loop`, and `saga-*`. Compared to DBOS Go on the same PostgreSQL store, Bifrost commits 4x fewer transactions on `fork4` (11.2 vs 45.8 commits/run) and reaches 2.6x–3.0x higher throughput.
-2. **HTTP/2 server bucket shows sharp workload specialization:** `Bifrost.Server` leads `branch-loop`, `saga-0`, and `saga-retry` by 1.4x–2.0x over Restate Go, while Restate Go holds an edge on `fork4` and `saga-compensate` (where `Bifrost.Server`'s compensation round-trip uses an extra binding evaluation pass).
-3. **Smoke-depth note:** Depth 64 with 1 repeat verifies end-to-end correctness, barriers, and census across PG 16 and PG 19; formal publication numbers should run 5 interleaved rounds at depths `64,256,1024`.
+## What replaces them
+
+The suite was rewritten. Each engine now runs its native fork, child workflow and compensation, and each driver polls for results at the same interval. The engines that can apply the retry policy of the profile use it, and Inngest is excluded from `saga-retry`. `fork8` has an arm on each engine.
+
+- [CONTRACT.md](../../../verification/benchmarks/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
+- [matrix.json](../../../verification/benchmarks/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
+- [profile.json](../../../verification/benchmarks/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
+- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../verification/benchmarks/postgres-dispatch/README.md#qualify-a-session).
+- The [design of 2026-12-27](../../designs/2026-12-27-cross-engine-benchmark-suites.md) gives the state of each item of #657.
+
+New figures need a full session on a dedicated host. They get their own dated report, and this one stays withdrawn.

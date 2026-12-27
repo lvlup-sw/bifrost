@@ -1,43 +1,54 @@
-# Suite D: Agents, Memoization, `pgvector` Ontology, Guardrails, and Multi-Cell Revision 14 (PG 16 & PG 19 Baseline)
+# Suite D of 2026-12-24: memos, agent streams, vector search and two cells (withdrawn)
 
-This report records the live verification baseline for Suite D (`D1` agent streaming & `PostgresAttemptStepMemoizer`, `D2` disposable `pgvector` HNSW filtered hybrid retrieval + 2-hop depth-tiered SQL traversal + guardrails/bandits/ledgers, and `D3` Revision 14 two-cell portable workflows) from Epic #657.
+> **Withdrawn on 2026-12-27.** The figures of this session are withdrawn as a comparison. Do not quote them, rank engines
+> by them or compute ratios from them. The harness did not give each engine equal work and equal settings, each cell ran
+> once, and the session cannot be reproduced. No qualified session replaces them yet.
 
-- **Data source:** [`2026-12-24-suite-d-subsystems-baseline.csv`](2026-12-24-suite-d-subsystems-baseline.csv) (28 validated cells: 14 arms on PostgreSQL 16 and 14 arms on PostgreSQL 19).
-- **Hardware pinning:** `--store-cpus 0,1 --worker-cpus 2,3`, `BENCH_HTTP2_MAX_STREAMS=1024`, `--suite-depths 32 --repeats 1`, stock durable PostgreSQL with `pgvector` (`pgvector/pgvector:pg16` and `pgvector/pgvector:pg19`, `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`).
-- **Fail-closed verification:** All 28 cells passed `qualify.check_suite_summary` with `barrier_verified=true` and `census_verified=true`.
-- **Invariants `U-1` & `U-20`:** `BifrostSubsystemsBench` has zero Marten or Wolverine dependencies (`U-1`); `D1` and `D2` report in `embedded-in-process`, while two-cell `D3` arms report strictly in `multi-cell-distributed` (`U-20`).
+Date of the session: 2026-12-24. Tracking: [#657](https://github.com/lvlup-sw/bifrost/issues/657).
+Scope: Step memos, agent streaming, ontology retrieval, guardrails and ledgers, and two-cell workloads on PostgreSQL 16 and 19.
+Recorded rows: [`2026-12-24-suite-d-subsystems-baseline.csv`](./2026-12-24-suite-d-subsystems-baseline.csv), 28 cells. The file is kept as history and nothing reads it.
 
-## D1: Agent Streaming & Metered `RunAsync` Step Memoization (`embedded-in-process`, #360 P6)
+## Why the figures are withdrawn
 
-| Arm | Config | PG 16 ops/s | PG 16 WAL B/unit | PG 16 p99 ms | PG 19 ops/s | PG 19 WAL B/unit | PG 19 p99 ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bifrost-d1-agent-streaming-agents-memo` | 128 streams × 32 chunks (`~17 KiB/stream`) | 13,303.4 | — | 4.43 | 14,206.3 | — | 4.03 |
-| `bifrost-d1-step-memo-write-agents-memo` | 1 tool turn (cold commit) | 303.7 | 593.5 | 88.84 | 371.1 | 850.5 | 71.20 |
-| `bifrost-d1-step-memo-replay-agents-memo` | 1 tool turn (crash-replay hit) | 2,815.8 | 0.0 | 5.62 | 2,905.1 | 0.0 | 8.00 |
-| `bifrost-d1-step-memo-write-agents-memo` | 5 tool turns (cold commit) | 232.5 | 3,088.2 | 112.38 | 244.3 | 3,344.8 | 98.94 |
-| `bifrost-d1-step-memo-replay-agents-memo` | 5 tool turns (crash-replay hit) | 2,091.9 | 0.0 | 10.13 | 1,753.7 | 0.0 | 13.98 |
-| `bifrost-d1-step-memo-write-agents-memo` | 20 tool turns (cold commit) | 85.9 | 12,501.8 | 250.17 | 98.1 | 12,912.0 | 228.42 |
-| `bifrost-d1-step-memo-replay-agents-memo` | 20 tool turns (crash-replay hit) | 502.3 | 0.0 | 38.88 | 551.7 | 0.0 | 33.16 |
+These points apply to all four sessions of that date:
 
-## D2: Disposable `pgvector` Ontology Retrieval & Guardrails/Ledgers (`embedded-in-process`, #360 P4–P5)
+- The command of this session was `compare.py --suites suite-d --suite-depths 32 --repeats 1`. One round for each cell supports no ranking, because the change between rounds is not known.
+- The measured windows were short. Over the four sessions they were about 5 ms to 13 s, and the longest was one whole crash trial with the setup of its database.
+- `census_verified=true` in the CSV is no evidence. The value was a default of the schema, and no driver wrote it.
+- `barrier_verified=true` came from one preflight probe, and some arms inherited the verdict of another arm.
+- The commit and WAL sync counters are not reliable. Some drivers read them while the worker pools were open, so commits were missing. They also counted the polls of the harness. The error can go in both directions.
+- The report names no revision and no host, and no `host.json` was kept. The harness did not record image digests.
+- The check that accepted the CSV did not look at the number of rounds or at missing arms and engines.
 
-| Arm | Scale / Shape | PG 16 ops/s | PG 16 p95 ms | PG 19 ops/s | PG 19 p95 ms | Notes |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| `bifrost-d2-ontology-hybrid-ontology-guardrails` | 512 docs, HNSW + RRF + 2-hop SQL | 326.8 | 4.66 | 282.1 | 4.90 | `recall@5 = 1.000`, `4.00 stmts/op` (zero `N+1`). |
-| `bifrost-d2-guardrails-ledgers-ontology-guardrails` | 100 candidates & entries | 6,269.3 | 0.17 | 5,813.2 | 0.25 | `ContextualAgentSelector` + `TaskLedger` + `ProgressLedger`. |
-| `bifrost-d2-guardrails-ledgers-ontology-guardrails` | 1,000 candidates & entries | 1,079.7 | 0.98 | 989.0 | 1.10 | Linear candidate scan; `O(1)` tail-chunked ledger append. |
-| `bifrost-d2-guardrails-ledgers-ontology-guardrails` | 10,000 candidates & entries | 101.6 | 11.32 | 100.2 | 12.57 | Preserves SHA-256 content-hash integrity at 10k entries. |
+These points apply to this suite:
 
-## D3: Multi-Cell Portable Workflows (`multi-cell-distributed`, #649 / #652)
+- The harness simulated the forward, the escrow transfer and the move of a bucket.
+- The two cells shared one process and one PostgreSQL server.
+- No other engine had an arm.
+- The windows were 5 ms to 1.9 s.
 
-| Arm | PG 16 runs/s | PG 16 WAL B/run | PG 16 p99 / Cutover ms | PG 19 runs/s | PG 19 WAL B/run | PG 19 p99 / Cutover ms |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bifrost-multicell-forward-reply-multicell-r14` | 20.5 | 12,099.5 | `p99 = 981.7 ms` | 16.6 | 13,847.8 | `p99 = 1,230.5 ms` |
-| `bifrost-multicell-escrow-borrow-multicell-r14` | 275.6 | 2,834.2 | `p99 = 110.5 ms` | 191.2 | 4,373.8 | `p99 = 163.5 ms` |
-| `bifrost-multicell-bucket-cutover-multicell-r14` | 92.5 | 2,891.2 | `cutover = 91.0 ms` | 94.4 | 3,928.2 | `cutover = 95.1 ms` |
+## Claims that are withdrawn
 
-## Key Takeaways
+| Claim of the first version | Why it does not hold |
+| --- | --- |
+| ~~Memo replay is 5.8x to 9.3x faster than the first write~~ | The write ran on a cold connection pool and the replay on a warm one. No worker crashed, and the metered `RunAsync` was not in the path. |
+| ~~Agent steps sustain 13,303 to 14,206 streams/s~~ | 128 streams ran once in memory, in a window of about 10 ms. The step was not part of a durable workflow. |
+| ~~The filtered vector search has 1.000 recall@5~~ | The value was the share of results in the right category on almost equal vectors. It was not recall against an exact search. |
+| ~~Filtered HNSW search takes 4.66 to 4.90 ms p95~~ | The provider did not send the category filter to PostgreSQL, and nothing proved that a search used the index. |
+| ~~Two hops and a hybrid search need 4.00 statements and no `N+1` queries~~ | The statements did not contain the category filter that the row claims to measure. |
+| ~~The ledger append is O(1)~~ | Each append computes the hash of the whole ledger again. The rate in the CSV falls with the number of entries. |
+| ~~Escrow borrowing offloads 24 of 32 runs to cell B~~ | A counter in the harness made the split: 32 starts and a cap of 8. The capacity escrow of the product was not in the path. |
+| ~~A live bucket cutover takes 91.0 to 95.1 ms and loses no run~~ | No load ran during the move, and the arm did not move a bucket. It changed the generation of a scope that no run used. |
+| ~~The p99 values of the suite~~ | 32 to 128 runs or operations are too few for a p99. |
 
-1. **Sub-step memoization replay speedup (`D1`):** Replaying memoized tool turns from `bifrost_effects.attempt_step_memo` runs `5.8×–9.3×` faster than cold commits (`2,815.8` vs. `303.7 runs/s` at 1 turn; `502.3` vs. `85.9 runs/s` at 20 turns on PG 16) with `0.0 B` incremental WAL. Concurrent `AgentStepBase` streaming sustains `13,303–14,206 streams/s` (`2.20–2.35 μs/chunk`, `~17 KiB/stream`).
-2. **Filtered `pgvector` HNSW + depth-tiered traversal (`D2`):** Combined HNSW filtered iterative-scan hybrid RRF retrieval and 2-hop depth-tiered SQL traversal sustains `282–327 ops/s` at `4.66–4.90 ms` `p95`, achieving `1.000 recall@5` in `4.00` SQL statements per combined operation (zero `N+1` queries).
-3. **Two-cell Revision 14 portability (`D3`):** Cross-cell workflow forwarding with deduplicated reply wakeup settles cleanly with zero orphaned signals; peer escrow borrowing offloads `24/32` burst runs to Cell B under Cell A saturation (`275.6 runs/s` on PG 16); live bucket-ownership cutover fences stale generation-1 writers (`IntentStatus.Superseded`) with a `91.0–95.1 ms` cutover pause and zero lost runs.
+## What replaces them
+
+The suite was rewritten. Memos now have an arm on each engine, vector search has an exact oracle and a proof of index use, and the two cells run as separate processes with the relay, the escrow and the ownership move of the product. The guardrail and ledger arms are gone, because they use no store and no other engine. [`src/Bifrost.Benchmarks`](../../../src/Bifrost.Benchmarks/README.md#in-process-subsystem-cases) measures that code in one process.
+
+- [CONTRACT.md](../../../verification/benchmarks/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
+- [matrix.json](../../../verification/benchmarks/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
+- [profile.json](../../../verification/benchmarks/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
+- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../verification/benchmarks/postgres-dispatch/README.md#qualify-a-session).
+- The [design of 2026-12-27](../../designs/2026-12-27-cross-engine-benchmark-suites.md) gives the state of each item of #657.
+
+New figures need a full session on a dedicated host. They get their own dated report, and this one stays withdrawn.

@@ -49,8 +49,8 @@ if command -v nproc >/dev/null && (( $(nproc) >= 8 )); then
 fi
 
 # Adding or removing a test project must change this list, so the gate cannot
-# shrink without a reviewed scripts/ci change. Benchmarks.Tests is out of scope
-# and Contracts.Tests runs in the contracts step.
+# shrink without a reviewed scripts/ci change. The two Benchmarks.Tests projects are out
+# of scope: durable-validation.sh runs them. Contracts.Tests runs in the contracts step.
 PROJECTS=(
   tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
   tests/Bifrost.Agents.AgentFramework.Npgsql.Tests/Bifrost.Agents.AgentFramework.Npgsql.Tests.csproj
@@ -368,6 +368,7 @@ main() {
           samples/Bifrost.RuntimeParity/Bifrost.RuntimeParity.csproj
           src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj
           tests/Bifrost.Benchmarks.Tests/Bifrost.Benchmarks.Tests.csproj
+          tests/Bifrost.DispatchBenchmarks.Tests/Bifrost.DispatchBenchmarks.Tests.csproj
         )
         ;;
       --build-only) phase='build' ;;
