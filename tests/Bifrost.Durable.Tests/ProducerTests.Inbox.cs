@@ -39,7 +39,7 @@ public sealed partial class ProducerTests
             var id = await EnqueueAsync(store, "red", queue, "order", "committed");
             await Assert.That(await worker.DispatchOneAsync()).IsTrue();
             var received = await receiver.BasicGetAsync(queue, false);
-            var delivery = JsonSerializer.Deserialize<ProducerDelivery>(received!.Body.Span)!;
+            var delivery = JsonSerializer.Deserialize<ProducerDelivery>((received ?? throw new InvalidOperationException("Expected non-null value.")).Body.Span) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(delivery.DeliveryId).IsEqualTo(id);
             await Assert.That(delivery.Payload).IsEqualTo("committed");
             var inbox = new DeliveryReceiver(source, "red", deduplicate);
@@ -47,7 +47,7 @@ public sealed partial class ProducerTests
             await Assert.That(await inbox.ApplyAsync(delivery, ApplyEffectAsync)).IsEqualTo(!deduplicate);
             await receiver.BasicAckAsync(received.DeliveryTag, false);
             await using var count = source.CreateCommand("SELECT count(*) FROM bifrost_producer.inbox");
-            await Assert.That((long)(await count.ExecuteScalarAsync())!).IsEqualTo(deduplicate ? 1L : 0L);
+            await Assert.That((long)((await count.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(deduplicate ? 1L : 0L);
         }
 
         await Assert.That(await CountsAsync(source)).IsEqualTo("3/2/2");

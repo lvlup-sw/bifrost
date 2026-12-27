@@ -39,7 +39,7 @@ public sealed class KnowledgeCompositionTests
         var worker = scope.ServiceProvider.GetRequiredKeyedService<AgentWorker<string, string, string>>(binding.Identity);
         var attempt = new AgentAttempt(binding.Identity, new() { Tenant = "tenant-a", Actor = "alice", Grants = ["notes.read"] }, "visit-1", 1, "claim-1");
         var candidate = await worker.RunAsync("alpha", attempt);
-        await Assert.That(candidate!.ReadOutput(FixtureJson.Default.String)).IsEqualTo("alpha visible");
+        await Assert.That((candidate ?? throw new InvalidOperationException("Expected non-null value.")).ReadOutput(FixtureJson.Default.String)).IsEqualTo("alpha visible");
         await Assert.That(candidate.ModelId).IsEqualTo("fixture-model-v1");
         var evidence = candidate.Evidence.Single();
         await Assert.That(evidence.Source).IsEqualTo("visible");

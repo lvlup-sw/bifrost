@@ -26,7 +26,7 @@ internal static class IntervalScheduleJitter
 
     internal static DateTimeOffset? Next(WorkflowSchedule schedule, DateTimeOffset previousDue)
     {
-        var interval = schedule.Definition.Cadence.Interval!.Value;
+        var interval = schedule.Definition.Cadence.Interval ?? throw new InvalidOperationException("Interval cadence requires an interval.");
         return CalendarMath.Add(NominalAt(schedule, previousDue), interval) is { } next ? Shift(schedule, next) : null;
     }
 
@@ -77,7 +77,7 @@ internal static class IntervalScheduleJitter
             return nominal;
         }
 
-        long period = cadence.Interval!.Value.Ticks;
+        long period = (cadence.Interval ?? throw new InvalidOperationException("Interval cadence requires an interval.")).Ticks;
         long slack = (period - jitter.MinimumSpacing.Ticks) / (2 * PortablePlatform.TicksPerMicrosecond);
         long requested = (long)(period / PortablePlatform.TicksPerMicrosecond * jitter.Fraction);
         long amplitude = Math.Min(slack, requested);

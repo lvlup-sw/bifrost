@@ -330,7 +330,10 @@ internal sealed class LocalRun<TState>(LocalWorkflowEntry entry, LocalWorkflowCl
         await client.DemandAsync(entry.Identity, WorkflowRunOperation.Read, lease);
         if (!entry.Execution.IsCompleted)
         {
-            return new(entry.Lifetime.Position.Deserialize(reader)!, null);
+            return new(
+                entry.Lifetime.Position.Deserialize(reader)
+                    ?? throw new InvalidOperationException("Workflow position deserialized to null."),
+                null);
         }
 
         var completion = this.Project(await entry.Execution.WaitAsync(lease.Token));
@@ -365,7 +368,8 @@ internal sealed class LocalRun<TState>(LocalWorkflowEntry entry, LocalWorkflowCl
 
     private WorkflowCompletion<TState> Project(LocalWorkflowJsonResult result)
     {
-        var state = result.State.Deserialize(reader)!;
+        var state = result.State.Deserialize(reader)
+            ?? throw new InvalidOperationException("Workflow state deserialized to null.");
         return result.Outcome switch
         {
             EdgeKind.Success => new WorkflowCompletion<TState>.Succeeded(state),

@@ -18,7 +18,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync();
         var run = fixture.NewRun();
-        var intent = (await fixture.StageDispatchAsync(run, Json(31), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(31), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var request = ToWire(intent);
         var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var admission = fixture.CallerTransactionAdmission;
@@ -32,13 +32,13 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var staged = await admission.SubmitAsync(rolledBack, producer, request);
             await Assert.That(staged.Admission.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Admitted);
-            await InsertDomainRecordAsync(rolledBack, intent.InvocationId, staged.Admission.Receipt!.WorkId);
+            await InsertDomainRecordAsync(rolledBack, intent.InvocationId, (staged.Admission.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
             await Assert.That((await fixture.Remote.FindReceiptAsync(producer, request)).Receipt).IsNull();
             await rolledBack.RollbackAsync();
         }
 
         await Assert.That((await fixture.Remote.FindReceiptAsync(producer, request)).Receipt).IsNull();
-        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId).IsNull();
+        await Assert.That(((await fixture.ReadVisitAsync(intent.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsNull();
         await Assert.That(await CountDomainRecordsAsync(connection)).IsEqualTo(0L);
 
         ReceiptV1 receipt;
@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await using var serializable = await connection.BeginTransactionAsync(IsolationLevel.Serializable);
-        var other = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(33), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var other = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(33), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await admission.SubmitAsync(serializable, new RemoteJobPrincipal { TenantId = other.Run.Tenant, ActorId = "producer" }, ToWire(other)));
     }
@@ -87,7 +87,7 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new() { Pool = 4, PerTenant = 4, MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
         var typed = fixture.TypedCallerTransactionAdmission(key);
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var accepted = ToWire((await fixture.StageDispatchAsync(fixture.NewRun(), Json(27), window))!);
+        var accepted = ToWire((await fixture.StageDispatchAsync(fixture.NewRun(), Json(27), window)) ?? throw new InvalidOperationException("Expected non-null value."));
         await using var connection = await fixture.Database.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
 
@@ -144,7 +144,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using (var countCmd = new NpgsqlCommand("SELECT count(*) FROM workflow_domain_record", connection))
         {
-            await Assert.That((long)(await countCmd.ExecuteScalarAsync())!).IsEqualTo(0L);
+            await Assert.That((long)((await countCmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(0L);
         }
 
         WorkflowStartReceipt committedReceipt;
@@ -178,6 +178,6 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<long> CountDomainRecordsAsync(NpgsqlConnection connection)
     {
         await using var count = new NpgsqlCommand("SELECT count(*) FROM domain_record", connection);
-        return (long)(await count.ExecuteScalarAsync())!;
+        return (long)((await count.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

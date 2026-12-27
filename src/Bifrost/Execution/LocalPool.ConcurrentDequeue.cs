@@ -11,6 +11,10 @@ using Bifrost.Services;
 
 namespace Bifrost.Execution;
 
+/// <summary>
+/// Concurrent dequeue lane and page-table machinery whose allocated pages, tenant maps,
+/// FIFO stripes, and active request/handler slots are non-null under the lane/quiesce invariants.
+/// </summary>
 internal sealed partial class LocalPool
 {
     private readonly record struct DequeueTurn(TenantQueue Tenant, KeyQueue Key, DequeueLane Lane, ConcurrentPriorityQueue<int, DispatchRank> Queue);

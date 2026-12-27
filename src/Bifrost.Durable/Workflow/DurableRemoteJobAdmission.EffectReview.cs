@@ -68,7 +68,8 @@ internal sealed partial class DurableRemoteJobAdmission
         {
             EffectObservationKindV1.Applied => new WorkflowEffectObservation.Applied(command.Observation.Evidence),
             EffectObservationKindV1.ProvenNotApplied => new WorkflowEffectObservation.ProvenNotApplied(
-                command.Observation.Evidence, command.Observation.SendRevision!.Value),
+                command.Observation.Evidence,
+                command.Observation.SendRevision ?? throw new InvalidOperationException("ProvenNotApplied observation requires SendRevision.")),
             EffectObservationKindV1.Unknown => new WorkflowEffectObservation.Unknown(command.Observation.Evidence),
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
@@ -79,7 +80,7 @@ internal sealed partial class DurableRemoteJobAdmission
             { Resolution: EffectReviewResolutionV1.ConfirmNotApplied } absent =>
                 new(target.WorkId, absent.ExpectedWorkRevision, WorkflowEffectResolution.ConfirmNotApplied),
             { } applied => new(target.WorkId, applied.ExpectedWorkRevision, WorkflowEffectResolution.ConfirmResult,
-                new(applied.ResultSchema!, applied.Result)),
+                new(applied.ResultSchema ?? throw new InvalidOperationException("ConfirmResult completion requires ResultSchema."), applied.Result)),
         };
 
         bool authorized = false;

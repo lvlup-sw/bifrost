@@ -25,8 +25,8 @@ internal sealed partial record WorkflowBatchGroup
     {
         var items = (await Supervisor.SqlSupervisorAndBatchStore.LoadBatchItemsByIdsAsync(context, Members.ToArray(), token))
             .ToDictionary(item => item.Id);
-        if (items.Count != Members.Length || items.Values.Any(item => item.Group != Id || item.Partition != Partition ||
-            item.Tenant != Template.Visit.Intent.Run.Tenant || item.Actor != Template.Origin!.Actor))
+        if (items.Count != Members.Length || Template.Origin is not { } origin || items.Values.Any(item => item.Group != Id || item.Partition != Partition ||
+            item.Tenant != Template.Visit.Intent.Run.Tenant || item.Actor != origin.Actor))
             throw new InvalidOperationException("Batch membership is inconsistent.");
         return Members.Select(id => items[id]).ToArray();
     }

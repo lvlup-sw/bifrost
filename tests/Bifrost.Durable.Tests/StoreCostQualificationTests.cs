@@ -18,7 +18,7 @@ public sealed class StoreCostQualificationTests
     {
         var root = Environment.GetEnvironmentVariable("BIFROST_COST_" + id);
         Skip.When(string.IsNullOrEmpty(root), $"Run short_jobs.py --case {id} before qualifying.");
-        var evidence = Environment.GetEnvironmentVariable("BIFROST_EVIDENCE")!;
+        var evidence = Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") ?? throw new InvalidOperationException("Expected non-null value.");
         var report = Path.Combine(root!, id + ".json");
         using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(report));
         var manifest = document.RootElement;

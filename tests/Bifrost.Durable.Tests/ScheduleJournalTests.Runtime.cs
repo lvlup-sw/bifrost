@@ -31,7 +31,7 @@ public sealed partial class ScheduleJournalTests
         var wake = (await restarted.ReadDueAsync(fixture.ServiceKey, now.AddHours(12), 5)).Single();
         await Assert.That(wake.Scope.Key).IsEqualTo("bob");
         await Assert.That(await restarted.ReconcileAsync(wake, wake.DueAt)).IsEqualTo(1);
-        var claim = (await restarted.ClaimCompatibleAsync(fixture.ServiceKey, [fixture.Route.GraphDigest], wake.DueAt, Lease))!;
+        var claim = (await restarted.ClaimCompatibleAsync(fixture.ServiceKey, [fixture.Route.GraphDigest], wake.DueAt, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(claim.Occurrence.RuntimeInput).IsEqualTo("\"bob\"");
         var result = await fixture.Bindings.DeliverAsync(restarted, claim, wake.DueAt, Lease);
         await Assert.That(result?.Status).IsEqualTo(AdmissionStatus.Accepted);

@@ -37,7 +37,7 @@ public sealed partial class ProducerTests
         }));
         await Assert.That(await CountsAsync(source)).IsEqualTo("1/1/1");
         await using var verify = source.CreateCommand("SELECT concat(value, '/', payload) FROM entries CROSS JOIN bifrost_producer.delivery");
-        await Assert.That((string)(await verify.ExecuteScalarAsync())!).IsEqualTo("2/winner");
+        await Assert.That((string)((await verify.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo("2/winner");
     }
 
     [Test]
@@ -62,7 +62,7 @@ public sealed partial class ProducerTests
             await Assert.That(await CountsAsync(source)).IsEqualTo("0/0/0");
         });
         await using var read = source.CreateCommand("SELECT payload FROM bifrost_producer.delivery");
-        var key = int.Parse((string)(await read.ExecuteScalarAsync())!, System.Globalization.CultureInfo.InvariantCulture);
+        var key = int.Parse((string)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")), System.Globalization.CultureInfo.InvariantCulture);
         await using var connection = await source.OpenConnectionAsync();
         await using var handler = new Orders(connection);
         var entry = await handler.Set<Entry>().SingleAsync(item => item.Id == key);

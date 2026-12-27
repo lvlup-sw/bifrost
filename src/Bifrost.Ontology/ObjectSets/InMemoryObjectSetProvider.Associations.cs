@@ -90,7 +90,8 @@ public sealed partial class InMemoryObjectSetProvider
     {
         var unique = stored.GroupBy(row => _idProjector.ProjectId(descriptor, row), StringComparer.Ordinal)
             .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
-        ObjectSetExpression selection = new RootExpression(descriptor.ClrType!, descriptor.Name);
+        var clrType = descriptor.ClrType ?? throw new InvalidOperationException($"Object type '{descriptor.Name}' has no CLR type.");
+        ObjectSetExpression selection = new RootExpression(clrType, descriptor.Name);
         foreach (var filter in filters)
         {
             selection = new FilterExpression(selection, filter);

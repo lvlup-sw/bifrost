@@ -228,6 +228,6 @@ public sealed partial class PostgresAllocatorTests
             connection);
         read.Parameters.AddWithValue(pool);
         read.Parameters.AddWithValue(key);
-        return (bool)(await read.ExecuteScalarAsync())!;
+        return (bool)((await read.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

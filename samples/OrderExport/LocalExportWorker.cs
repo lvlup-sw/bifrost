@@ -184,7 +184,8 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     private static async Task<T> WithStagedFileAsync<T>(
         string path, byte[] bytes, Func<string, CancellationToken, Task<T>> commit, CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)
+            ?? throw new InvalidOperationException($"Staged export path '{path}' has no parent directory."));
         string temporary = path + $".{Guid.NewGuid():N}.tmp";
         try
         {

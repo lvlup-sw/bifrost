@@ -86,29 +86,31 @@ internal static partial class ServiceDeclarationPipeline
     {
         var parts = node.Children;
         string Child(int index) => RenderInline(parts[index]);
-        string TypeName() => node.Type!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        ITypeSymbol TypeRef() => node.Type ?? throw new InvalidOperationException("Inline expression node requires a resolved type.");
+        ISymbol SymbolRef() => node.Symbol ?? throw new InvalidOperationException("Inline expression node requires a resolved symbol.");
+        string TypeName() => TypeRef().ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         string Operator() => SyntaxFacts.GetText(node.Token);
         string Numeric(string operation) => (node.Checked ? "checked(" : "unchecked(") + operation + ")";
         string Arguments() => "(" + string.Join(", ", parts.Where(p => p.Kind == OperationKind.Argument).Select(RenderInline)) + ")";
 
         var expression = node.Kind switch
         {
-            OperationKind.ParameterReference => "@" + (node.Constant as string ?? node.Symbol!.Name),
+            OperationKind.ParameterReference => "@" + (node.Constant as string ?? SymbolRef().Name),
             OperationKind.Literal => Literal(node.Constant),
             OperationKind.DefaultValue => "default(" + TypeName() + ")",
-            OperationKind.FieldReference when node.Type!.TypeKind == TypeKind.Enum => TypeName() + ".@" + node.Symbol!.Name,
+            OperationKind.FieldReference when TypeRef().TypeKind == TypeKind.Enum => TypeName() + ".@" + SymbolRef().Name,
             OperationKind.FieldReference => "((" + TypeName() + ")" + Literal(node.Constant) + ")",
             OperationKind.PropertyReference => (parts[0].Kind == OperationKind.InstanceReference ? string.Empty : "(" + Child(0) + ").")
-                + "@" + node.Symbol!.Name,
+                + "@" + SymbolRef().Name,
             OperationKind.ObjectCreation => "new " + TypeName() + Arguments()
                 + (parts.LastOrDefault() is { Kind: OperationKind.ObjectOrCollectionInitializer } init ? RenderInline(init) : string.Empty),
-            OperationKind.Argument => "@" + node.Symbol!.Name + ": " + Child(0),
+            OperationKind.Argument => "@" + SymbolRef().Name + ": " + Child(0),
             OperationKind.With => "(" + Child(0) + " with " + Child(1) + ")",
             OperationKind.ObjectOrCollectionInitializer => "{ " + string.Join(", ", parts.Select(RenderInline)) + " }",
             OperationKind.SimpleAssignment => Child(0) + " = " + Child(1),
             OperationKind.Conversion when node.Implicit => Child(0),
             OperationKind.Conversion when node.TryCast => "(" + Child(0) + " as " + TypeName() + ")",
-            OperationKind.Conversion => Numeric("(" + node.Type!.ToDisplayString(BindingTypeFormat) + ")(" + Child(0) + ")"),
+            OperationKind.Conversion => Numeric("(" + TypeRef().ToDisplayString(BindingTypeFormat) + ")(" + Child(0) + ")"),
             OperationKind.Coalesce => "(" + Child(0) + " ?? " + Child(1) + ")",
             OperationKind.Binary => Numeric(Child(0) + " " + Operator() + " " + Child(1)),
             OperationKind.Unary => Numeric(Operator() + "(" + Child(0) + ")"),
@@ -120,7 +122,7 @@ internal static partial class ServiceDeclarationPipeline
             OperationKind.DiscardPattern => "_",
             OperationKind.SwitchExpression => "(" + Child(0) + " switch { " + string.Join(", ", parts.Skip(1).Select(RenderInline)) + " })",
             OperationKind.SwitchExpressionArm => Child(0) + " => " + Child(1),
-            OperationKind.Invocation => node.Symbol!.ContainingType.ToDisplayString(BindingTypeFormat) + "." + node.Symbol.Name + Arguments(),
+            OperationKind.Invocation => SymbolRef().ContainingType.ToDisplayString(BindingTypeFormat) + "." + SymbolRef().Name + Arguments(),
             OperationKind.ArrayElementReference => "(" + Child(0) + ")[" + Child(1) + "]",
             OperationKind.InterpolatedString => "(\"\"" + string.Concat(parts.Select(RenderPart)) + ")",
             _ => throw new InvalidOperationException("Unexpected lowered expression."),

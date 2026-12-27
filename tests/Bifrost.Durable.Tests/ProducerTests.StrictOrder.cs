@@ -154,7 +154,7 @@ public sealed partial class ProducerTests
             while (true)
             {
                 var message = await broker.BasicGetAsync(name, false, ct);
-                if (message is not null) return (JsonSerializer.Deserialize<ProducerDelivery>(message.Body.Span)!, message.DeliveryTag);
+                if (message is not null) return (JsonSerializer.Deserialize<ProducerDelivery>(message.Body.Span) ?? throw new InvalidOperationException("Expected non-null value."), message.DeliveryTag);
                 await Task.Delay(10, ct);
             }
         }

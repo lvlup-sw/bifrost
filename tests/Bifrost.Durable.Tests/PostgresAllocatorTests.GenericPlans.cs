@@ -99,7 +99,7 @@ public sealed partial class PostgresAllocatorTests
 
     private static async Task EnsureRelaxedPoolShardsAsync(NpgsqlConnection connection, string pool, AllocationLimits limits)
     {
-        var topology = limits.RelaxedPriority!.Bind();
+        var topology = (limits.RelaxedPriority ?? throw new InvalidOperationException("Expected non-null value.")).Bind();
         await using var command = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection);
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(1);
@@ -118,6 +118,6 @@ public sealed partial class PostgresAllocatorTests
     private static async Task<string> ShowPlanCacheModeAsync(NpgsqlConnection connection)
     {
         await using var show = new NpgsqlCommand("SHOW plan_cache_mode", connection);
-        return (string)(await show.ExecuteScalarAsync())!;
+        return (string)((await show.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 }

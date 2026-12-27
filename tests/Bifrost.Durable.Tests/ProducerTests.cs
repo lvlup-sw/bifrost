@@ -155,13 +155,13 @@ public sealed partial class ProducerTests
             SELECT concat((SELECT count(*) FROM entries), '/', (SELECT count(*) FROM bifrost_producer.command),
                 '/', (SELECT count(*) FROM bifrost_producer.delivery))
             """);
-        return (string)(await command.ExecuteScalarAsync())!;
+        return (string)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private static async Task<Guid> DeliveryIdAsync(NpgsqlDataSource source)
     {
         await using var command = source.CreateCommand("SELECT delivery_id FROM bifrost_producer.delivery");
-        return (Guid)(await command.ExecuteScalarAsync())!;
+        return (Guid)((await command.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
     }
 
     private sealed class FixtureFailure : Exception;

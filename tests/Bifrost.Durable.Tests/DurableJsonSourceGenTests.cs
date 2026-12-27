@@ -63,7 +63,7 @@ public sealed class DurableJsonSourceGenTests
             "model-1",
             evidence);
         var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(candidate, DurableWebJsonContext.Default.WorkerInferenceCandidate);
-        var candidateRoundTrip = JsonSerializer.Deserialize(candidateBytes, DurableWebJsonContext.Default.WorkerInferenceCandidate)!;
+        var candidateRoundTrip = JsonSerializer.Deserialize(candidateBytes, DurableWebJsonContext.Default.WorkerInferenceCandidate) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(candidateRoundTrip.Tenant).IsEqualTo(candidate.Tenant);
         await Assert.That(candidateRoundTrip.Output.GetProperty("answer").GetInt32()).IsEqualTo(42);
         await Assert.That(candidateRoundTrip.Evidence.Length).IsEqualTo(1);
@@ -85,7 +85,7 @@ public sealed class DurableJsonSourceGenTests
             IngressActor = "actor-1",
         };
         var workerBytes = JsonSerializer.SerializeToUtf8Bytes(workerRequest, DurableWebJsonContext.Default.IsolatedWorkerRequest);
-        var workerRoundTrip = JsonSerializer.Deserialize(workerBytes, DurableWebJsonContext.Default.IsolatedWorkerRequest)!;
+        var workerRoundTrip = JsonSerializer.Deserialize(workerBytes, DurableWebJsonContext.Default.IsolatedWorkerRequest) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(workerRoundTrip.LaunchId).IsEqualTo(workerRequest.LaunchId);
         await Assert.That(workerRoundTrip.Address).IsEqualTo(workerRequest.Address);
         await Assert.That(workerBytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(workerRequest, JsonSerializerOptions.Web))).IsTrue();
@@ -102,7 +102,7 @@ public sealed class DurableJsonSourceGenTests
         var provenance = new WorkerInferenceProvenance("actor-1", "model-1", new WorkerInferenceRetrievalPin("idx-1", "prof-1", null), evidence);
         var provenanceJson = JsonSerializer.Serialize(provenance, DurableDefaultJsonContext.Default.WorkerInferenceProvenance);
         await Assert.That(provenanceJson).IsEqualTo(JsonSerializer.Serialize(provenance));
-        var provenanceRoundTrip = JsonSerializer.Deserialize(provenanceJson, DurableDefaultJsonContext.Default.WorkerInferenceProvenance)!;
+        var provenanceRoundTrip = JsonSerializer.Deserialize(provenanceJson, DurableDefaultJsonContext.Default.WorkerInferenceProvenance) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(provenanceRoundTrip.Actor).IsEqualTo("actor-1");
         await Assert.That(provenanceRoundTrip.Evidence.Length).IsEqualTo(1);
 
@@ -160,7 +160,7 @@ public sealed class DurableJsonSourceGenTests
         var inventory = new RecoveryInventory("backup-1", Sha, position, "pt-1", now, [recoveryRef]);
         var catalogPayload = new PostgresRecoveryCatalog.CatalogPayload(inventory, position, now.AddDays(7));
         var catalogBytes = JsonSerializer.SerializeToUtf8Bytes(catalogPayload, DurableDefaultJsonContext.Default.CatalogPayload);
-        var catalogRoundTrip = JsonSerializer.Deserialize(catalogBytes, DurableDefaultJsonContext.Default.CatalogPayload)!;
+        var catalogRoundTrip = JsonSerializer.Deserialize(catalogBytes, DurableDefaultJsonContext.Default.CatalogPayload) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(catalogRoundTrip.Inventory.BackupId).IsEqualTo("backup-1");
         await Assert.That(catalogRoundTrip.Inventory.References.Length).IsEqualTo(1);
         await Assert.That(catalogBytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(catalogPayload))).IsTrue();

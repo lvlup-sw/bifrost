@@ -240,7 +240,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
     }
 
     private static async ValueTask<WorkflowOccurrenceReceipt> ReadOccurrenceReceiptAsync(NpgsqlDataReader row, CancellationToken cancellationToken) =>
-        new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)!,
+        new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)
+                ?? throw new InvalidOperationException("Schedule occurrence deserialized to null."),
             ReadDisposition(row.GetInt16(1)), await row.IsDBNullAsync(2, cancellationToken) ? null : row.GetGuid(2))
         { Reason = await row.IsDBNullAsync(3, cancellationToken) ? null : row.GetString(3) };
 

@@ -31,7 +31,7 @@ public sealed partial class ScheduleJournalTests
         foreach (var name in new[] { "once", "other" })
         {
             var lease = await fixture.StartAsync(scheduler, name);
-            var receipt = (await fixture.Bindings.DeliverAsync(publisher, lease, now, Lease))!.Value.Receipt!;
+            var receipt = ((await fixture.Bindings.DeliverAsync(publisher, lease, now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
             await using var connection = await a.OpenConnectionAsync();
             await using var tx = await connection.BeginTransactionAsync();
             await Assert.That(await new PostgresAllocator().ClaimAsync(tx, fixture.Tenant, receipt.WorkId, Lease)).IsNotNull();
@@ -43,7 +43,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(record.Publisher).IsEqualTo(name == "once" ? "pod-b" : "pod-a");
             await Assert.That(record.Worker).IsEqualTo("pod-a");
             var times = new[] { record.NominalAt, record.RecordedAt, record.AdmittedAt, record.ClaimedAt, record.ObservedAt }
-                .Select(value => DateTimeOffset.Parse(value!, CultureInfo.InvariantCulture)).ToArray();
+                .Select(value => DateTimeOffset.Parse(value ?? throw new InvalidOperationException("Expected non-null value."), CultureInfo.InvariantCulture)).ToArray();
             await Assert.That(times[0]).IsEqualTo(now);
             await Assert.That(times.SequenceEqual(times.Order())).IsTrue();
             (scheduler, publisher) = (publisher, scheduler);

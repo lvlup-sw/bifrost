@@ -32,7 +32,7 @@ public sealed partial class ScheduleJournalTests
         service.Schedule(scope.Key, 1, job,
             CadenceDefinition.Custom("minute", 2, """{"minutes":1}""", TimeSpan.FromSeconds(30)))
             .Input("report.request", ProjectHistory);
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var spec = new WorkflowSchedule(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest,
             anchor, TimeSpan.Zero, TimeSpan.FromMinutes(5));
 

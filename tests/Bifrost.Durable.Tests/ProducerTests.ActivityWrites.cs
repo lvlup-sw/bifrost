@@ -42,7 +42,7 @@ public sealed partial class ProducerTests
                 session.SaveActivitiesAsync(context, events.Take(256).Append(Row(1)), 128, ct));
         }, ct));
         await using var empty = source.CreateCommand("SELECT NOT EXISTS(SELECT FROM history) AND NOT EXISTS(SELECT FROM bifrost_producer.command)");
-        await Assert.That((bool)(await empty.ExecuteScalarAsync(ct))!).IsTrue();
+        await Assert.That((bool)((await empty.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
 
         var cell = await PairedStudy.RunAsync("activity-inserts", async batched =>
         {
@@ -71,7 +71,7 @@ public sealed partial class ProducerTests
                 SELECT count(*)=100000 AND bool_and("Revision"=1 AND "Event"='started/'||"Run")
                 FROM history JOIN runs ON id="Run"
                 """);
-            await Assert.That((bool)(await validate.ExecuteScalarAsync(ct))!).IsTrue();
+            await Assert.That((bool)((await validate.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
             var samples = delay.Samples;
             await Assert.That(samples.Count).IsGreaterThan(0);
             Console.WriteLine($"Batch {size}, {samples.Count} commands, {duration:F3} s");

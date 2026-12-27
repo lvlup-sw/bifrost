@@ -19,10 +19,10 @@ public sealed class TerminalWireExampleTests
     [Arguments("nonterminal", "BF103")]
     public async Task MalformedTerminalContractsFailCompilation(string mutation, string diagnostic)
     {
-        using var stream = typeof(TerminalWireExampleTests).Assembly.GetManifestResourceStream("Terminal.Wire.json")!;
-        var graph = (await JsonNode.ParseAsync(stream))!.AsObject();
+        using var stream = typeof(TerminalWireExampleTests).Assembly.GetManifestResourceStream("Terminal.Wire.json") ?? throw new InvalidOperationException("Expected non-null value.");
+        var graph = ((await JsonNode.ParseAsync(stream)) ?? throw new InvalidOperationException("Expected non-null value.")).AsObject();
         var nodes = graph["workflows"]![0]!["nodes"]!.AsArray();
-        var emit = nodes.Single(n => n!["emit"] is not null)!["emit"]!;
+        var emit = (nodes.Single(n => (n ?? throw new InvalidOperationException("Expected non-null value."))["emit"] is not null) ?? throw new InvalidOperationException("Expected non-null value."))["emit"]!;
         switch (mutation)
         {
             case "format": graph["formatVersion"] = 1; break;
@@ -31,7 +31,7 @@ public sealed class TerminalWireExampleTests
             case "version": emit["messageVersion"] = 0; break;
             case "input": emit["projection"]!["inputSchemas"]![1] = "another.schema"; break;
             case "projection": emit["projection"] = null; break;
-            case "nonterminal": nodes.First(n => n!["emit"] is null)!["emit"] = emit.DeepClone(); break;
+            case "nonterminal": (nodes.First(n => n!["emit"] is null) ?? throw new InvalidOperationException("Expected non-null value."))["emit"] = emit.DeepClone(); break;
         }
 
         var result = ServiceCompiler.CompileJson(graph.ToJsonString());
@@ -41,10 +41,10 @@ public sealed class TerminalWireExampleTests
     [Test]
     public async Task EmittingCoordinatorPreservesThePlainAssuranceGraph()
     {
-        using var stream = typeof(TerminalWireExampleTests).Assembly.GetManifestResourceStream("Terminal.Wire.json")!;
-        var graph = (await JsonNode.ParseAsync(stream))!.AsObject();
+        using var stream = typeof(TerminalWireExampleTests).Assembly.GetManifestResourceStream("Terminal.Wire.json") ?? throw new InvalidOperationException("Expected non-null value.");
+        var graph = ((await JsonNode.ParseAsync(stream)) ?? throw new InvalidOperationException("Expected non-null value.")).AsObject();
         await Assert.That(graph["formatVersion"]!.GetValue<int>()).IsEqualTo(2);
-        var emitting = ServiceCompiler.CompileJson(graph.ToJsonString()).Service!;
+        var emitting = ServiceCompiler.CompileJson(graph.ToJsonString()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var manifest = RoleArtifacts.Write(emitting.Coordinator);
         await Assert.That(RoleArtifacts.Write(RoleArtifacts.ReadCoordinator(manifest, 2, emitting.Digest))).IsEqualTo(manifest);
         await Assert.That(() => RoleArtifacts.ReadCoordinator(manifest, 1, emitting.Digest)).Throws<System.Text.Json.JsonException>();
@@ -60,7 +60,7 @@ public sealed class TerminalWireExampleTests
         downgraded["header"]!["roleSchemaVersion"] = 1;
         downgraded["header"]!["requiredCapabilities"] = new JsonArray();
         await Assert.That(() => RoleArtifacts.ReadCoordinator(downgraded.ToJsonString(), 1, emitting.Digest)).Throws<JsonException>();
-        var coordinator = graph["roleContracts"]!.AsArray().Single()!;
+        var coordinator = graph["roleContracts"]!.AsArray().Single() ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((string?)coordinator["role"]).IsEqualTo("Coordinator");
         await Assert.That((int?)coordinator["schemaVersion"]).IsEqualTo(2);
         await Assert.That((string?)coordinator["requiredCapabilities"]![0]).IsEqualTo("bifrost.terminal-emission.postgresql.v1");
@@ -72,8 +72,8 @@ public sealed class TerminalWireExampleTests
         };
         foreach (var workflow in graph["workflows"]!.AsArray())
         {
-            await Assert.That((int?)workflow!["key"]!["version"]).IsEqualTo(1);
-            foreach (var node in workflow["nodes"]!.AsArray().Select(item => item!.AsObject()))
+            await Assert.That((int?)(workflow ?? throw new InvalidOperationException("Expected non-null value."))["key"]!["version"]).IsEqualTo(1);
+            foreach (var node in workflow["nodes"]!.AsArray().Select(item => (item ?? throw new InvalidOperationException("Expected non-null value.")).AsObject()))
             {
                 if ((string?)node["kind"] != "End")
                 {
@@ -99,7 +99,7 @@ public sealed class TerminalWireExampleTests
         graph["roleContracts"] = new JsonArray();
         await Assert.That(ServiceCompiler.CompileJson(graph.ToJsonString()).IsSuccess).IsFalse();
         graph["formatVersion"] = 1;
-        var plain = ServiceCompiler.CompileJson(graph.ToJsonString()).Service!;
+        var plain = ServiceCompiler.CompileJson(graph.ToJsonString()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(plain.Digest).IsEqualTo("6b006622c562a9dd4b97d91329b3a789d0969813e173698743ada3c6ba84372f");
         string[] artifacts =
         [

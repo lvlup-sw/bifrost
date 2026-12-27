@@ -68,6 +68,6 @@ public sealed class IdleQualificationTests
             if (id == "420") await Assert.That(wake[(int)Math.Ceiling(wake.Count * 0.95) - 1]).IsLessThan(250d);
         }
 
-        File.Copy(path, Path.Combine(Environment.GetEnvironmentVariable("BIFROST_EVIDENCE")!, id + ".json"));
+        File.Copy(path, Path.Combine(Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") ?? throw new InvalidOperationException("Expected non-null value."), id + ".json"));
     }
 }

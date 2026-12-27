@@ -181,12 +181,12 @@ public sealed partial class PostgresAllocatorTests
             "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
             request.Tenant, work);
         var frames = new List<int[]>();
-        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
-        var tooLate = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, expired!.LeaseId, Success));
+        await ObserveLeaseAsync(frames, connection, request, work, (expired ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
+        var tooLate = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, (expired ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success));
         await Assert.That(tooLate.Status).IsEqualTo(OutcomeStatus.Stale);
-        await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
+        await ObserveLeaseAsync(frames, connection, request, work, (expired ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
         var active = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
-        await Assert.That(active!.LeaseId).IsNotEqualTo(expired!.LeaseId);
+        await Assert.That((active ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId).IsNotEqualTo((expired ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId);
         await ObserveLeaseAsync(frames, connection, request, work, expired!.LeaseId);
         var replaced = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, expired.LeaseId, Success));
         await Assert.That(replaced.Status).IsEqualTo(OutcomeStatus.Stale);
@@ -296,9 +296,9 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(await claim).IsNull();
         await replacement.CommitAsync();
-        var oldResult = await InTransactionAsync(owner, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, old!.LeaseId, Success));
+        var oldResult = await InTransactionAsync(owner, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, (old ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success));
         await Assert.That(oldResult.Status).IsEqualTo(OutcomeStatus.Stale);
-        await Assert.That(outcome.Receipt!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Cancelled);
+        await Assert.That((outcome.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Cancelled);
     }
 
     [Test]
@@ -381,7 +381,7 @@ public sealed partial class PostgresAllocatorTests
 
     private async Task<NpgsqlDataSource> StartAsync(int minimumPoolSize = 0)
     {
-        var dataSource = NpgsqlDataSource.Create(TestDatabases.WithMinimumPoolSize(Environment.GetEnvironmentVariable(DatabaseVariable)!, minimumPoolSize));
+        var dataSource = NpgsqlDataSource.Create(TestDatabases.WithMinimumPoolSize(Environment.GetEnvironmentVariable(DatabaseVariable) ?? throw new InvalidOperationException("Expected non-null value."), minimumPoolSize));
         await using var connection = await dataSource.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await this.allocator.InitializeAsync(transaction);
@@ -402,7 +402,7 @@ public sealed partial class PostgresAllocatorTests
         await InTransactionAsync(connection, tx => this.RecordAsync(tx, request));
         var result = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, request, Limits));
         await Assert.That(result.Status).IsEqualTo(AdmissionStatus.Accepted);
-        return result.Receipt!.WorkId;
+        return (result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
     }
 
     internal sealed class SkipIfNoAllocationDatabaseAttribute()

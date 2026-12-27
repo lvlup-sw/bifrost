@@ -37,7 +37,8 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
             find.Parameters.AddWithValue(id);
             await using var row = await find.ExecuteReaderAsync(cancellationToken);
             entry = await row.ReadAsync(cancellationToken)
-                ? new(JsonSerializer.Deserialize(row.GetString(0), DurableWebJsonContext.Default.IsolatedWorkerRequest)!,
+                ? new(JsonSerializer.Deserialize(row.GetString(0), DurableWebJsonContext.Default.IsolatedWorkerRequest)
+                        ?? throw new InvalidOperationException("Worker launch request deserialized to null."),
                     await row.IsDBNullAsync(1, cancellationToken)
                         ? null
                         : JsonSerializer.Deserialize(row.GetString(1), DurableWebJsonContext.Default.WorkerIsolationDeployment),

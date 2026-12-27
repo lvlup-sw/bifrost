@@ -134,12 +134,16 @@ public sealed partial class DurableOutcomeWriter
 
                 if (entry.OutcomeKind == AllocationOutcomeKind.Succeeded && hasResults[idx] && item.Result is not null)
                 {
+                    var activationId = intent.Run.ActivationId
+                        ?? throw new InvalidOperationException("Fused batch completion missing ActivationId.");
+                    var resultReference = entry.ResultReference
+                        ?? throw new InvalidOperationException("Succeeded fused batch completion missing ResultReference.");
                     context.Documents.Insert(WorkflowResultDocument.ForResult(
                         WorkflowResultDocument.Key(item.WorkId, revision),
                         item.Address,
-                        intent.Run.ActivationId!,
+                        activationId,
                         intent.ResultSchema,
-                        entry.ResultReference!,
+                        resultReference,
                         item.Result.Value));
                 }
 

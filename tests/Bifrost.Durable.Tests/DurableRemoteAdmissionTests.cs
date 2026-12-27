@@ -15,7 +15,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync();
         var run = fixture.NewRun();
-        var intent = (await fixture.StageDispatchAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.StageDispatchAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var portable = ToWire(intent);
         var producer = new RemoteJobPrincipal { TenantId = run.Tenant, ActorId = "producer" };
         var denied = producer with { ActorId = "untrusted" };
@@ -24,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Remote.SubmitAsync(foreign, portable with { TenantId = foreign.TenantId })).Disposition)
             .IsEqualTo(RemoteJobAdmissionDisposition.NotFound);
         await Assert.That((await fixture.Remote.FindReceiptAsync(producer, portable)).Receipt).IsNull();
-        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId).IsNull();
+        await Assert.That(((await fixture.ReadVisitAsync(intent.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsNull();
         await Assert.That((await fixture.Remote.SubmitAsync(producer, portable with { Input = Json(28) })).Disposition)
             .IsEqualTo(RemoteJobAdmissionDisposition.Conflict);
 
@@ -38,10 +38,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Remote.FindReceiptAsync(producer, portable)).Receipt).IsEqualTo(receipt);
         await Assert.That((await fixture.Remote.FindReceiptAsync(denied, portable)).Receipt).IsNull();
 
-        var expired = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5))))!;
+        var expired = (await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await fixture.Remote.SubmitAsync(producer, ToWire(expired))).Disposition)
             .IsEqualTo(RemoteJobAdmissionDisposition.DeadlineElapsed);
-        await Assert.That((await fixture.ReadVisitAsync(expired.InvocationId))!.Visit.WorkId).IsNull();
+        await Assert.That(((await fixture.ReadVisitAsync(expired.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsNull();
     }
 
     private static JobRequestV1 ToWire(DispatchIntent intent)

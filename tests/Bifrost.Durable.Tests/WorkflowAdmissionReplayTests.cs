@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(service: service);
         await using var scope = fixture.OpenEffectScope();
         var services = scope.ServiceProvider;
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!)
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."))
         {
             MaxPoolSize = 1,
             Timeout = 5,

@@ -77,8 +77,13 @@ public sealed partial class ServerWorkflowRuntime
     }
 
     private static WorkflowKernel.Run DescribeRun(DispatchedGrantPayload payload) =>
-        new(payload.WorkflowName!, payload.EffectiveWorkflowVersion, payload.WorkflowScope!,
-            payload.DeploymentId ?? "default", payload.EffectiveGraphDigest, payload.EffectiveGeneration);
+        new(
+            payload.WorkflowName ?? throw new InvalidOperationException("Dispatched kernel grant requires a workflow name."),
+            payload.EffectiveWorkflowVersion,
+            payload.WorkflowScope ?? throw new InvalidOperationException("Dispatched kernel grant requires a workflow scope."),
+            payload.DeploymentId ?? "default",
+            payload.EffectiveGraphDigest,
+            payload.EffectiveGeneration);
 
     internal static int ServerLowDepthBypassThreshold { get; set; } = 4;
 

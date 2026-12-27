@@ -490,7 +490,9 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
             """, tx.Connection, tx);
         command.Parameters.AddWithValue(claim.Address.Tenant);
         command.Parameters.AddWithValue(claim.WorkId);
-        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+        return (await command.ExecuteScalarAsync(cancellationToken)) is bool exists
+            ? exists
+            : throw new InvalidOperationException("Expected boolean scalar from EXISTS query.");
     }
 
     private async ValueTask<bool> CanResumeAsync(WorkflowTransactionContext context, SupervisedClaim claim, WorkflowSupervisorLaunch prior,
@@ -722,7 +724,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 launch.Request.HandlerReentryPolicy is null || now >= launch.Request.ExecutionDeadline || launch.YieldedLease.HasValue))
                 return false;
             var until = yielded is null ? launch.ExternalDeadline ?? now!.Value.Add(limits.ExternalWait) :
-                launch.Request.DurableProgress!.ExternalDeadline!.Value;
+                launch.Request.DurableProgress?.ExternalDeadline
+                    ?? throw new InvalidOperationException("Yielded launch requires DurableProgress.ExternalDeadline.");
             if (yielded is null && until > launch.Request.ExecutionDeadline)
             {
                 until = launch.Request.ExecutionDeadline;
@@ -847,7 +850,10 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
                 resultJson = null;
             }
 
-            DateTimeOffset? retryAt = canRetry && (launch.Request.HandlerReentryPolicy is null ? launch.Attempt : launch.Request.DurableProgress!.FailureCount + 1) < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null;
+            int retryAttempt = launch.Request.HandlerReentryPolicy is null
+                ? launch.Attempt
+                : (launch.Request.DurableProgress?.FailureCount ?? 0) + 1;
+            DateTimeOffset? retryAt = canRetry && retryAttempt < launch.MaxAttempts ? now.Value.Add(launch.RetryDelay) : null;
             if (retryAt is null && outcome == AllocationOutcomeKind.Failed && launch.ReviewFailedActivities &&
                 launch.EffectFreePlan && !launch.RequiresInferenceEvidence && !launch.Metered &&
                 launch.CompensableEffect is null && reason != AttemptSupervisor.ExternalDeadlineElapsed)
@@ -1049,8 +1055,8 @@ internal sealed partial class SupervisorStore(WorkflowTransactions transactions,
 
     private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, DateTimeOffset now, CancellationToken cancellationToken, Guid? existingLaunch = null)
     {
-        var key = route.Dependency!;
-        var declared = route.DependencyQuota!;
+        var key = route.Dependency ?? throw new InvalidOperationException("Dependency reservation requires a dependency key.");
+        var declared = route.DependencyQuota ?? throw new InvalidOperationException("Dependency reservation requires a declared quota.");
         if (!await DurableDependencyAdministration.TryLockAsync(context.Transaction, key, cancellationToken))
         {
             return false;

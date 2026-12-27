@@ -15,7 +15,7 @@ internal sealed partial class DeclarationInterpreter
     private void ReadServiceWorkflow(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {
         RequireDescriptorProperties(type, this.IsServiceFlowDescriptor);
-        var stateType = type.BaseType!.TypeArguments[0];
+        var stateType = (type.BaseType ?? throw new InvalidOperationException("Service workflow declaration requires a generic base type.")).TypeArguments[0];
         var helperProperties = new List<IPropertySymbol>();
         foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
         {
@@ -526,7 +526,8 @@ internal sealed partial class DeclarationInterpreter
 
     private BindingReference OutcomeBinding(IMethodSymbol method, IOperation value, string name, string role, string state, string schema)
     {
-        var prefix = (string)this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value!;
+        var prefix = this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value as string
+            ?? throw Invalid(method, "BindingAttribute requires a non-null identifier.");
         var identity = prefix + ":" + role;
         var id = identity.Length <= 128 ? identity : "wf:" + PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
         var outcome = (INamedTypeSymbol)method.Parameters[1].Type;

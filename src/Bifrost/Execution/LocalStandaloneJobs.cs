@@ -254,8 +254,11 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
         while (this.expirations.TryPeek(out var key, out var deadline) && deadline <= now)
         {
             this.expirations.Dequeue();
-            this.entries.Remove(key, out var entry);
-            this.byWork.Remove(Guid.ParseExact(entry!.Receipt.WorkId, "N"));
+            if (this.entries.Remove(key, out var entry))
+            {
+                this.byWork.Remove(Guid.ParseExact(entry.Receipt.WorkId, "N"));
+            }
+
             this.expired.Add(key);
         }
     }

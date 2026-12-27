@@ -26,7 +26,8 @@ internal static partial class ExportVerification
             var start = await publisher.StartAsync(run, initial, ct);
             Require(start is WorkflowStartResult.Accepted, "Warehouse intake must start the preparation workflow.");
             var first = await WaitForCursorAsync(runtime, run, preview ? "preview" : "write", ct);
-            var state = first.State.Deserialize(ExportJson.Default.PrepareExportState)!;
+            var state = first.State.Deserialize(ExportJson.Default.PrepareExportState)
+                ?? throw new InvalidOperationException("PrepareExportState deserialized to null.");
             Require(state is { RowCount: 4, TotalQuantity: 10, GroupCount: 3, CheckedRows: 4 },
                 "The join, grouping child and paging loop must finish before the first dispatch.");
 
@@ -35,7 +36,10 @@ internal static partial class ExportVerification
             {
                 await CompleteJobAsync(first, "orders.export.preview");
                 var gate = await WaitForCursorAsync(runtime, run, "preview-approval", ct);
-                var report = gate.State.Deserialize(ExportJson.Default.PrepareExportState)!.Preview!;
+                var gateState = gate.State.Deserialize(ExportJson.Default.PrepareExportState)
+                    ?? throw new InvalidOperationException("Gate PrepareExportState deserialized to null.");
+                var report = gateState.Preview
+                    ?? throw new InvalidOperationException("Gate PrepareExportState is missing Preview.");
                 var json = await File.ReadAllBytesAsync(LocalExportWorker.FilePath(candidates, report.Artifact.Location), ct);
                 var contents = JsonSerializer.Deserialize(json, ExportJson.Default.PreviewReport);
                 Require(contents?.Batch == mode && contents.RowCount == 4 && contents.Sample.SequenceEqual(source.Rows.Take(3)) &&
@@ -46,9 +50,11 @@ internal static partial class ExportVerification
 
                 var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "warehouse-reviewer", approve,
                     new HashSet<string> { PrepareExport.ApprovalGrant });
+                var gateCursorId = gate.CursorId
+                    ?? throw new InvalidOperationException("Approval gate is missing CursorId.");
                 try
                 {
-                    await coordinator.DecideApprovalAsync(gate.Run, gate.CursorId!.Value,
+                    await coordinator.DecideApprovalAsync(gate.Run, gateCursorId,
                         decision with { Grants = new HashSet<string>() }, ct);
                     throw new InvalidOperationException("The gate accepted a reviewer without the export grant.");
                 }
@@ -56,8 +62,8 @@ internal static partial class ExportVerification
                 {
                 }
 
-                var decided = await coordinator.DecideApprovalAsync(gate.Run, gate.CursorId!.Value, decision, ct);
-                var replay = await coordinator.DecideApprovalAsync(gate.Run, gate.CursorId.Value, decision, ct);
+                var decided = await coordinator.DecideApprovalAsync(gate.Run, gateCursorId, decision, ct);
+                var replay = await coordinator.DecideApprovalAsync(gate.Run, gateCursorId, decision, ct);
                 Require(decided.Receipt?.DecisionId == decision.Id && decided.Receipt.Actor == decision.Actor &&
                     decided.Receipt.Outcome == (approve ? DurableApprovalOutcome.Approved : DurableApprovalOutcome.Rejected) &&
                     replay.Receipt == decided.Receipt && replay.NextIntent?.InvocationId == decided.NextIntent?.InvocationId,
@@ -65,7 +71,9 @@ internal static partial class ExportVerification
                 if (!approve)
                 {
                     var closed = await WaitForCursorAsync(runtime, run, null, ct);
-                    Require(decided.NextIntent is null && closed.State.Deserialize(ExportJson.Default.PrepareExportState)!.Export.Result is null &&
+                    var closedState = closed.State.Deserialize(ExportJson.Default.PrepareExportState)
+                        ?? throw new InvalidOperationException("Closed PrepareExportState deserialized to null.");
+                    Require(decided.NextIntent is null && closedState.Export.Result is null &&
                         closed.CurrentInvocation is null && await runtime.Dispatcher.TryClaimNextAsync(runtime.Pool, ct) is null &&
                         (await publisher.PublishAsync(run, false, false, ct)).Disposition == PublicationDisposition.Waiting &&
                         !Directory.Exists(publishedDirectory) && runner.Starts == before + 1, "Rejection must close without a write visit or publication.");
@@ -80,7 +88,8 @@ internal static partial class ExportVerification
 
             await CompleteJobAsync(write, "orders.export.write");
             var final = await WaitForCursorAsync(runtime, run, null, ct);
-            var saved = final.State.Deserialize(ExportJson.Default.PrepareExportState)!;
+            var saved = final.State.Deserialize(ExportJson.Default.PrepareExportState)
+                ?? throw new InvalidOperationException("Final PrepareExportState deserialized to null.");
             var file = await publisher.PublishAsync(run, false, false, ct);
             var again = await publisher.PublishAsync(run, false, false, ct);
             Require(saved.Export.Result?.Source == source.Identity && (saved.Preview is not null) == preview &&

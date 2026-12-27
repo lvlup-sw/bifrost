@@ -7,6 +7,10 @@ using Bifrost.Services;
 
 namespace Bifrost.Execution;
 
+/// <summary>
+/// Worker-reuse grant publication and live admission windows whose scratch buffers and
+/// published window slices are sized by <c>EnsureKeyCapacity</c> / <c>EnsureTenantCapacity</c> before access.
+/// </summary>
 internal sealed partial class LocalPool
 {
     // Observed/journaled transitions and shared dependency permits use their existing authority.

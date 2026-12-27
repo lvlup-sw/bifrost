@@ -127,7 +127,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_budget WHERE service_schema = $1",
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static Task InsertLaunchAsync(
@@ -354,7 +356,9 @@ internal static class SqlSupervisorAndBatchStore
             context.Transaction);
         cmd.Parameters.AddWithValue(SchemaOf(context));
         cmd.Parameters.AddWithValue(workId);
-        return (bool)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is bool flag
+            ? flag
+            : throw new InvalidOperationException("Expected boolean scalar result.");
     }
 
     internal static async Task<int> CountLaunchesForWorkAsync(
@@ -367,7 +371,9 @@ internal static class SqlSupervisorAndBatchStore
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
         cmd.Parameters.AddWithValue(workId);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<int> CountAllLaunchesAsync(
@@ -379,7 +385,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.supervisor_launch WHERE service_schema = $1",
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<int> CountActiveTenantPermitsAsync(
@@ -396,7 +404,9 @@ internal static class SqlSupervisorAndBatchStore
         cmd.Parameters.AddWithValue(SchemaOf(context));
         cmd.Parameters.AddWithValue(budgetId);
         cmd.Parameters.AddWithValue(tenant);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<int> CountOccupiedDependencyLaunchesAsync(
@@ -419,7 +429,9 @@ internal static class SqlSupervisorAndBatchStore
         cmd.Parameters.AddWithValue(excludedLaunchId);
         cmd.Parameters.AddWithValue(dependencyKey);
         cmd.Parameters.AddWithValue(now);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<SupervisorProviderOccupancy> ReadOccupancyAsync(
@@ -570,7 +582,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.launch_output WHERE service_schema = $1",
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static Task<WorkflowDependencyBucket?> LoadDependencyBucketAsync(
@@ -756,7 +770,9 @@ internal static class SqlSupervisorAndBatchStore
             context.Transaction);
         cmd.Parameters.AddWithValue(SchemaOf(context));
         cmd.Parameters.AddWithValue(workId);
-        return (bool)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is bool flag
+            ? flag
+            : throw new InvalidOperationException("Expected boolean scalar result.");
     }
 
     internal static async Task<int> CountHoldingOperationsByResourceAsync(
@@ -772,7 +788,9 @@ internal static class SqlSupervisorAndBatchStore
             context.Transaction);
         cmd.Parameters.AddWithValue(SchemaOf(context));
         cmd.Parameters.AddWithValue(resourceKey);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<IReadOnlyList<WorkflowOperation>> ListWaitingOperationsByResourceAsync(
@@ -889,7 +907,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.dependency_transition WHERE service_schema = $1",
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<int> CountPendingBatchItemsByBudgetAsync(
@@ -901,7 +921,9 @@ internal static class SqlSupervisorAndBatchStore
             context.Transaction);
         cmd.Parameters.AddWithValue(SchemaOf(context));
         cmd.Parameters.AddWithValue(budget);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<int> CountPendingBatchItemsByPartitionAsync(
@@ -913,7 +935,9 @@ internal static class SqlSupervisorAndBatchStore
             context.Transaction);
         cmd.Parameters.AddWithValue(SchemaOf(context));
         cmd.Parameters.AddWithValue(partitionKey);
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<WorkflowBatchGroup?> FindOpenBatchGroupAsync(
@@ -1255,7 +1279,9 @@ internal static class SqlSupervisorAndBatchStore
             "SELECT count(*)::int FROM bifrost_allocation.batch_item WHERE service_schema = $1",
             conn);
         cmd.Parameters.AddWithValue(SchemaOf(documents));
-        return (int)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+        return (await cmd.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer scalar result.");
     }
 
     internal static async Task<WorkflowReconciliationDocument?> LoadReconciliationCaseAsync(

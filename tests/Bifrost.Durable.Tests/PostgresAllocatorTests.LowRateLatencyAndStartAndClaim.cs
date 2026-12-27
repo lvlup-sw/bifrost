@@ -351,7 +351,7 @@ public sealed partial class PostgresAllocatorTests
             limits,
             async (grant, ct) =>
             {
-                string payload = grant.Lease!.Payload;
+                string payload = (grant.Lease ?? throw new InvalidOperationException("Expected non-null value.")).Payload;
                 observed.Enqueue(payload);
                 if (payload.Contains("\"async\":true", StringComparison.Ordinal))
                 {
@@ -445,7 +445,7 @@ public sealed partial class PostgresAllocatorTests
         await dispatcher.WarmAsync();
 
         int handoffs = 0;
-        string databaseName = new NpgsqlConnectionStringBuilder(database.ConnectionString).Database!;
+        string databaseName = new NpgsqlConnectionStringBuilder(database.ConnectionString).Database ?? throw new InvalidOperationException("Expected non-null value.");
         using var activityListener = new ActivityListener
         {
             ShouldListenTo = static source => source.Name == "Npgsql",

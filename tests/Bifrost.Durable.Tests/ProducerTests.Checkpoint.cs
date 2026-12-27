@@ -33,7 +33,7 @@ public sealed partial class ProducerTests
         await Assert.That(await SaveAsync(deliveries[2])).IsTrue();
         await Assert.That(await read.ExecuteScalarAsync(token)).IsEqualTo(3L);
         await using var check = source.CreateCommand("SELECT array_agg(step ORDER BY step) FROM applied");
-        await Assert.That((long[])(await check.ExecuteScalarAsync(token))!).IsEquivalentTo([1L, 2L, 3L]);
+        await Assert.That((long[])((await check.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEquivalentTo([1L, 2L, 3L]);
 
         Task<bool> SaveAsync(ProducerDelivery delivery, bool interrupt = false) =>
             receiver.ApplyAsync(delivery, async tx =>

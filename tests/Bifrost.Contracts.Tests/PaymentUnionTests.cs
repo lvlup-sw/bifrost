@@ -91,7 +91,7 @@ namespace Bifrost.Contracts.Tests
             await Assert.That(() => JsonSerializer.Serialize(new PaymentDecision(new Declined("\u0085")), metadata)).Throws<JsonException>();
 
             var retained = fixture.GetProperty("retained");
-            var snapshot = retained.Deserialize(PaymentJson.Default.PaymentSnapshot)!;
+            var snapshot = retained.Deserialize(PaymentJson.Default.PaymentSnapshot) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(snapshot.InvoiceId).IsEqualTo("old-42");
             await Assert.That(snapshot.Decision.Value).IsEqualTo(new Authorized("auth-42"));
             var replay = JsonSerializer.SerializeToElement(snapshot, PaymentJson.Default.PaymentSnapshot);

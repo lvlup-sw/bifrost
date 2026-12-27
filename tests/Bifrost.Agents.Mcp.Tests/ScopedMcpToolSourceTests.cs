@@ -95,7 +95,7 @@ public sealed class ScopedMcpToolSourceTests
         await Assert.That(connectionScope?.TenantId).IsEqualTo("north");
         await Assert.That(connectionScope?.ActorId).IsEqualTo("operator");
 
-        var result = (JsonElement)(await tool.InvokeAsync(new AIFunctionArguments()))!;
+        var result = (JsonElement)((await tool.InvokeAsync(new AIFunctionArguments())) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(result.GetProperty("value").GetString()).IsEqualTo("executed");
         await Assert.That(Volatile.Read(ref calls)).IsEqualTo(1);
 

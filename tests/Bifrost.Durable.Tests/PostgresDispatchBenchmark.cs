@@ -60,7 +60,7 @@ public sealed class PostgresDispatchBenchmark
             await setup.CommitAsync(ct);
         }
 
-        await using var output = new StreamWriter(Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV")!);
+        await using var output = new StreamWriter(Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV") ?? throw new InvalidOperationException("Expected non-null value."));
         await output.WriteLineAsync("round,clients,keys,policy,jobs,grants_per_s,p50_ms,p95_ms,p99_ms,polls_per_grant,wal_bytes,completed_per_s,complete_p95_ms,rejected_ms,accepted_ms,admit_commit_ms,claim_ms,complete_ms,finish_commit_ms");
         string? mode = Environment.GetEnvironmentVariable("BIFROST_PG_GRANT_MODE");
         if (mode is not (null or "poll" or "next")) throw new ArgumentException("Expected poll or next.");
@@ -73,11 +73,11 @@ public sealed class PostgresDispatchBenchmark
         foreach (var (policy, keys) in cells.OrderBy(_ => random.Next()))
         {
             await using var start = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", connection);
-            string beforeWal = (string)(await start.ExecuteScalarAsync(ct))!;
+            string beforeWal = (string)((await start.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
             var result = await MeasurePostgresAsync(source, allocator, keys, policy, ct, clients, round, mode == "next");
             await using var end = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", connection);
             end.Parameters.AddWithValue(beforeWal);
-            long wal = (long)(await end.ExecuteScalarAsync(ct))!;
+            long wal = (long)((await end.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."));
             Array.Sort(result.Latency);
             var latency = result.Latency;
             Array.Sort(result.Completed);

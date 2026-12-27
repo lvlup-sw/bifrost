@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
         var schema = new Schema<int>(Schema);
         var job = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute");
         job.Batch = new() { KeySelector = "customer.v1", MaxItems = 3, MaxAge = TimeSpan.FromHours(1), MaxBytes = 5, MaxAttempts = 2 };
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var handle = new JobHandle<int, int>(new("recovery-import", "execute", 1), Schema, Schema);
         var owner = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "producer" };
         var other = new RemoteJobPrincipal { TenantId = "other-tenant", ActorId = "producer" };
@@ -84,8 +84,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(await store.StartAsync(owner, Start(4), ct)).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
             var cancelled = await store.CancelBatchItemAsync(owner, handle.Key, receipts[1].Id, ct);
-            await Assert.That(cancelled!.Status.State).IsEqualTo(JobStateV1.Cancelled);
-            var expired = (await SqlSupervisorAndBatchStore.LoadBatchItemAsync(first.Documents, receipts[2].Id, ct))!;
+            await Assert.That((cancelled ?? throw new InvalidOperationException("Expected non-null value.")).Status.State).IsEqualTo(JobStateV1.Cancelled);
+            var expired = (await SqlSupervisorAndBatchStore.LoadBatchItemAsync(first.Documents, receipts[2].Id, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var now = await DatabaseNowAsync(first);
             await SqlSupervisorAndBatchStore.StoreBatchItemAsync(
                 first.Documents, expired with { Receipt = expired.Receipt with { AdmissionDeadline = now } }, ct);
@@ -130,7 +130,7 @@ public sealed partial class WorkflowCoordinatorTests
         var invalidId = Guid.Parse(invalid.Receipt.WorkId);
         await second.WaitForAsync("review result", async () =>
             await recovered.GetResultAsync(owner, handle.Key, invalidId, ct) is null ? null : invalidId, ct);
-        await Assert.That((await recovered.GetBatchItemAsync(owner, handle.Key, invalidId, ct))!.Status.State)
+        await Assert.That(((await recovered.GetBatchItemAsync(owner, handle.Key, invalidId, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Status.State)
             .IsEqualTo(JobStateV1.ReviewRequired);
         await recovered.CleanupBatchesAsync((await DatabaseNowAsync(second)).AddDays(1), 16, ct);
         await Assert.That(await recovered.GetStatusAsync(owner, handle.Key, receipts[0].Id, ct)).IsNull();

@@ -41,6 +41,7 @@ public sealed class ScopeFileTests
                 BfiCatalog.Bfi011,
                 BfiCatalog.Bfi012,
                 BfiCatalog.Bfi013,
+                BfiCatalog.Bfi014,
                 BfiCatalog.Bfi015,
                 BfiCatalog.Bfi016,
                 BfiCatalog.Bfi017,

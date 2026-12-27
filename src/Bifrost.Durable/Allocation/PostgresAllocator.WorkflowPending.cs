@@ -756,7 +756,9 @@ public sealed partial class PostgresAllocator
         await using var query = ReadCommand(transaction, ReadBoundedPoolPendingSql);
         AddTextParam(query, pool);
         AddIntParam(query, limit);
-        return (int)(await query.ExecuteScalarAsync(cancellationToken))!;
+        return (await query.ExecuteScalarAsync(cancellationToken)) is int count
+            ? count
+            : throw new InvalidOperationException("Expected integer pending count.");
     }
 
     /// <summary>Records an immutable dispatch intent and reserves a bounded pending workflow slot in its physical pool.</summary>

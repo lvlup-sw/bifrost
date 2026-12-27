@@ -28,7 +28,7 @@ public sealed class SupervisorHttpTests
         var start = handler.Calls[0];
         await Assert.That(start.Method).IsEqualTo(HttpMethod.Put);
         await Assert.That(start.Path).IsEqualTo(path);
-        using var command = JsonDocument.Parse(start.Body!);
+        using var command = JsonDocument.Parse(start.Body ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(command.RootElement.GetProperty("authority").GetProperty("leaseId").GetGuid()).IsEqualTo(authority.LeaseId);
         await Assert.That(command.RootElement.GetProperty("worker").TryGetProperty("leaseId", out _)).IsFalse();
 
@@ -76,7 +76,7 @@ public sealed class SupervisorHttpTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string? body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-            this.Calls.Add((request.Method, request.RequestUri!.AbsolutePath, body));
+            this.Calls.Add((request.Method, (request.RequestUri ?? throw new InvalidOperationException("Expected non-null value.")).AbsolutePath, body));
             return new HttpResponseMessage(this.Response) { Content = new StringContent(this.Observation) };
         }
     }

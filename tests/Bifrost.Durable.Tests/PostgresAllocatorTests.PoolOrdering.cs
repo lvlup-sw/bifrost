@@ -113,9 +113,9 @@ public sealed partial class PostgresAllocatorTests
         });
 
     private static async Task<long> VirtualTimeAsync(NpgsqlConnection connection, AllocationRequest request) =>
-        (long)(await ExecuteAsync(connection, null,
+        (long)((await ExecuteAsync(connection, null,
             "SELECT virtual_time FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2",
-            request.Tenant, request.InvocationId))!;
+            request.Tenant, request.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value."));
 
     private static async Task<string?> StoredPolicyAsync(NpgsqlConnection connection, string pool) =>
         await ExecuteAsync(connection, null, "SELECT virtual_policy FROM bifrost_allocation.pool WHERE pool = $1", pool) as string;
@@ -126,6 +126,6 @@ public sealed partial class PostgresAllocatorTests
         var payload = new Schema<string>("ordering.payload");
         var pool = service.Pool("reports");
         service.Job("report", 1, payload, payload).In(pool).Handler("report.worker");
-        return ServiceCompiler.Compile(service.Build()).Service!;
+        return ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
     }
 }

@@ -61,7 +61,8 @@ internal static partial class AssuranceVerification
                 }
 
                 var actor = new AssuranceAuthority(authority.Tenant, authority.Installation, [repository], [grant]);
-                var decision = await repair.DecideAsync(snapshot, actor, grant, "demo-operator", row.CursorId!.Value,
+                var cursorId = row.CursorId ?? throw new InvalidOperationException("Pending approval row is missing CursorId.");
+                var decision = await repair.DecideAsync(snapshot, actor, grant, "demo-operator", cursorId,
                     Guid.NewGuid(), answer == "approve", ct);
                 Require(decision.Receipt is not null, "The gate no longer accepts this decision.");
                 return answer == "approve";

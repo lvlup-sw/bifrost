@@ -956,9 +956,13 @@ public sealed partial class ServerWorkflowRuntime
             return null;
         }
 
-        var state = DeserializeStoredStateEnvelope(checkpoint.StateJson!)!;
-        var loops = JsonSerializer.Deserialize<Dictionary<string, int>>(checkpoint.LoopsJson!, WireOptions)
-            ?? new Dictionary<string, int>(StringComparer.Ordinal);
+        var stateJson = checkpoint.StateJson ?? throw new InvalidOperationException("Stored checkpoint is missing StateJson.");
+        var state = DeserializeStoredStateEnvelope(stateJson)
+            ?? throw new InvalidOperationException("Stored checkpoint state envelope deserialized to null.");
+        var loops = checkpoint.LoopsJson is { } loopsJson
+            ? JsonSerializer.Deserialize<Dictionary<string, int>>(loopsJson, WireOptions)
+                ?? new Dictionary<string, int>(StringComparer.Ordinal)
+            : new Dictionary<string, int>(StringComparer.Ordinal);
         var staged = checkpoint.StagedJson is { } json ? DeserializeStoredStagedDispatch(json) : null;
         return new StoredCheckpoint(
             checkpoint.Revision,

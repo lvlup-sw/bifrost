@@ -37,7 +37,7 @@ public sealed partial class ProducerTests
         {
             using var offline = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             offline.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            var absent = new UriBuilder(BrokerAddress) { Port = ((IPEndPoint)offline.LocalEndPoint!).Port }.Uri;
+            var absent = new UriBuilder(BrokerAddress) { Port = ((IPEndPoint)(offline.LocalEndPoint ?? throw new InvalidOperationException("Expected non-null value."))).Port }.Uri;
             var route = new RouteInitializer();
             var times = new List<long>();
             var opening = route.OpenAsync(async ct =>
@@ -65,8 +65,8 @@ public sealed partial class ProducerTests
             await worker.InstallAsync(token);
             await Assert.That(await worker.DispatchOneAsync(token)).IsTrue();
             await Assert.That(await worker.DispatchOneAsync(token)).IsFalse();
-            var message = (await broker.BasicGetAsync(queue, false, token))!;
-            await Assert.That(JsonSerializer.Deserialize<ProducerDelivery>(message.Body.Span)!.DeliveryId).IsEqualTo(pending);
+            var message = (await broker.BasicGetAsync(queue, false, token)) ?? throw new InvalidOperationException("Expected non-null value.");
+            await Assert.That((JsonSerializer.Deserialize<ProducerDelivery>(message.Body.Span) ?? throw new InvalidOperationException("Expected non-null value.")).DeliveryId).IsEqualTo(pending);
             await broker.BasicAckAsync(message.DeliveryTag, false, token);
             await Assert.That(await AttemptsAsync(source)).IsEqualTo(1L);
             await Assert.That(await StatesAsync(source)).IsEqualTo("delivered");
@@ -149,7 +149,7 @@ public sealed partial class ProducerTests
         async Task<XElement> SendRequestAsync(HttpClient client, string action, string? field, string? value, CancellationToken ct)
         {
             var fields = new Dictionary<string, string> { ["Action"] = action, ["Version"] = "2012-11-05" };
-            if (field is not null) fields[field] = value!;
+            if (field is not null) fields[field] = value ?? throw new InvalidOperationException("Expected non-null value.");
             if (action == "ReceiveMessage") fields["VisibilityTimeout"] = "1";
             using var form = new FormUrlEncodedContent(fields);
             using var response = await client.PostAsync(action == "CreateQueue" ? "/" : "/000000000000/" + name, form, ct);

@@ -35,7 +35,7 @@ public sealed partial class ScheduleJournalTests
         var job = definition.Job("deliver", 1, schema, schema).In(pool).Handler("schedule.deliver");
         definition.Schedule("first", 1, job, CadenceDefinition.Once(now)).Input("schedule.input", Input);
         definition.Schedule("next", 1, job, CadenceDefinition.Once(now)).Input("schedule.input", Input);
-        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(definition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var route = new DurableJobRoute(compiled.Digest, job.Key, service, new()
         {
             Pool = 1,
@@ -59,7 +59,7 @@ public sealed partial class ScheduleJournalTests
             .IsEqualTo(16);
 
         var restarted = new PostgresWorkflowScheduleJournal(source, new PostgresAllocator());
-        var retry = (await restarted.ClaimCompatibleAsync(service, [compiled.Digest], now + Lease, Lease))!;
+        var retry = (await restarted.ClaimCompatibleAsync(service, [compiled.Digest], now + Lease, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(retry.Occurrence.Id).IsEqualTo(next.Occurrence.Id);
         await Assert.That(retry.Token).IsNotEqualTo(next.Token);
         var spec = Spec("next");
@@ -67,7 +67,7 @@ public sealed partial class ScheduleJournalTests
             .IsEqualTo(ScheduleRegistrationOutcome.Registered);
         await Assert.That(await Pending()).IsEqualTo(0L);
         await Assert.That(await bindings.DeliverAsync(restarted, retry, now + Lease, Lease)).IsNull();
-        await Assert.That((await restarted.ReadOccurrenceAsync(next.Occurrence.Scope, next.Occurrence.Id))!.Status)
+        await Assert.That(((await restarted.ReadOccurrenceAsync(next.Occurrence.Scope, next.Occurrence.Id)) ?? throw new InvalidOperationException("Expected non-null value.")).Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Superseded);
 
         WorkflowSchedule Spec(string name) => new(new(service, tenant, name),
@@ -79,7 +79,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(await journal.RegisterAsync(Spec(name))).IsEqualTo(ScheduleRegistrationOutcome.Registered);
             var wake = (await journal.ReadDueAsync(service, now, 1)).Single();
             await Assert.That(await journal.ReconcileAsync(wake, now)).IsEqualTo(1);
-            return (await journal.ClaimCompatibleAsync(service, [compiled.Digest], now, Lease))!;
+            return (await journal.ClaimCompatibleAsync(service, [compiled.Digest], now, Lease)) ?? throw new InvalidOperationException("Expected non-null value.");
         }
 
         Task<object?> Pending() => ReadScalarAsync(source, "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", route.Pool);

@@ -17,7 +17,7 @@ internal static class RestoredMutationCensus
         await ReadReceiptsAsync(restored, independent, permits, local, ingress: true, cancellationToken);
         await ReadReceiptsAsync(restored, independent, permits, local, ingress: false, cancellationToken);
         var supplied = independent.Mutations.Where(value => value.PermitId.HasValue)
-            .ToLookup(value => value.PermitId!.Value);
+            .ToLookup(value => value.PermitId.GetValueOrDefault());
         var observed = new Dictionary<Guid, RecoveryMutationEvidence>();
         var reasons = new HashSet<string>(StringComparer.Ordinal);
         foreach (var permit in permits)

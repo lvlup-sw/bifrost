@@ -185,9 +185,9 @@ internal sealed partial class DeclarationInterpreter
             {
                 var durableArgs = durableAttr!.ConstructorArguments;
                 var durableFlow = service.Workflow(
-                    (string)durableArgs[0].Value!,
-                    (int)durableArgs[1].Value!,
-                    new Schema<object>((string)durableArgs[2].Value!));
+                    durableArgs[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
+                    durableArgs[1].Value is int durableVersion ? durableVersion : throw Invalid(type, "Workflow version must be an integer."),
+                    new Schema<object>(durableArgs[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
                 this.workflowLocations[durableFlow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
                 this.routeWorkflows[type] = durableFlow;
                 this.HandleTypes[("Workflow", durableFlow.Key)] = workflowInterface!.TypeArguments;
@@ -205,7 +205,10 @@ internal sealed partial class DeclarationInterpreter
 
             RequireInitializerOnly(type);
             var args = this.WorkflowIdentityArguments(type);
-            var flow = service.Workflow((string)args[0].Value!, (int)args[1].Value!, new Schema<object>((string)args[2].Value!));
+            var flow = service.Workflow(
+                args[0].Value as string ?? throw Invalid(type, "Workflow name must be a string."),
+                args[1].Value is int flowVersion ? flowVersion : throw Invalid(type, "Workflow version must be an integer."),
+                new Schema<object>(args[2].Value as string ?? throw Invalid(type, "Workflow state schema must be a string.")));
             this.workflowLocations[flow.Key] = EquatableLocation.FromLocation(type.Locations.FirstOrDefault() ?? Location.None);
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
@@ -244,6 +247,7 @@ internal sealed partial class DeclarationInterpreter
 
         RequireDescriptorProperties(type, memberType => this.GetNodeKind(memberType) is not null);
         var nodes = new Dictionary<ISymbol, RouteNode>(SymbolEqualityComparer.Default);
+        var baseType = type.BaseType ?? throw Invalid(type, "Workflow route must declare a base type.");
         foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
         {
             var nodeKind = this.GetNodeKind(property.Type);
@@ -258,12 +262,13 @@ internal sealed partial class DeclarationInterpreter
             }
 
             if (property.Type is INamedTypeSymbol { Arity: > 0 } typed &&
-                !AuthoringSymbols.Is(typed.TypeArguments[0], type.BaseType!.TypeArguments[0]))
+                !AuthoringSymbols.Is(typed.TypeArguments[0], baseType.TypeArguments[0]))
             {
                 throw Invalid(property, "The node's state type must match its workflow.");
             }
 
-            var key = (string)this.Attribute(property, Routes + "NodeAttribute", 1).ConstructorArguments[0].Value!;
+            var key = this.Attribute(property, Routes + "NodeAttribute", 1).ConstructorArguments[0].Value as string
+                ?? throw Invalid(property, "NodeAttribute requires a non-null key.");
             nodes.Add(property, new(key, nodeKind.Value, property, this.Initializer(property, isStatic: false)));
             this.locations[$"workflows/{flow.Key.Name}:{flow.Key.Version}/nodes/{key}"] = property.Locations[0];
             this.RecordNodeLocation(flow.Key, key, property.Locations[0]);
@@ -310,9 +315,9 @@ internal sealed partial class DeclarationInterpreter
         foreach (var node in nodes.Values)
         {
             var lowered = this.LowerRouteNode(node, flow.Key, type, flow.State.Id);
-            if (lowered.Kind == NodeKind.Approval)
+            if (lowered.Kind == NodeKind.Approval && lowered.ApprovalGrant is { } approvalGrant)
             {
-                this.ReadApprovalReview(serviceKey, flow.Key, node, lowered.ApprovalGrant!);
+                this.ReadApprovalReview(serviceKey, flow.Key, node, approvalGrant);
             }
 
             flow.Add(lowered);

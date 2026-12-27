@@ -61,7 +61,8 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
         }
 
         var entries = launches.Take(limit).Select(entry => new JobExternalWaitV1(entry.Id.ToString("D"), entry.Number,
-            entry.WaitReason ?? "External operation pending.", Math.Max(1, entry.WaitCount), entry.WaitUntil!.Value,
+            entry.WaitReason ?? "External operation pending.", Math.Max(1, entry.WaitCount),
+            entry.WaitUntil ?? throw new InvalidOperationException("External wait entry is missing WaitUntil."),
             entry.Phase == SupervisorLaunchPhase.Closed, entry.RecheckAt)).ToArray();
         return new(1, Receipt(job, intent, visit.Receipt), entries, launches.Count > limit ? entries[^1].Number : null);
     }

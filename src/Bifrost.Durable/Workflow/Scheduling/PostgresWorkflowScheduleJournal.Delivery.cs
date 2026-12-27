@@ -92,7 +92,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await transaction.CommitAsync(cancellationToken);
         DurableExecutionTelemetry.RecordScheduleSettlement(WorkflowOccurrenceStatus.NeedsReview, expired.Count);
         return result is string body
-            ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)!, token, expiresAt)
+            ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)
+                ?? throw new InvalidOperationException("Claimed schedule occurrence deserialized to null."), token, expiresAt)
             : null;
     }
 

@@ -176,12 +176,12 @@ internal sealed record InferenceCompletion(
         {
             bool validModel = !TryGet(pin, "retrievalModel", out var modelValue) || modelValue.ValueKind == JsonValueKind.Null
                 || Fits(model, 256);
-            if (!(Fits(profile, 256) && Fits(index, 256) && validModel))
+            if (!(Fits(profile, 256) && Fits(index, 256) && validModel) || index is null || profile is null)
             {
                 return false;
             }
 
-            retrieval = new(index!, profile!, model);
+            retrieval = new(index, profile, model);
         }
 
         return this.Candidate.Evidence.All(item => item is not null && Fits(item.Source, 512) && Fits(item.Revision, 512) &&

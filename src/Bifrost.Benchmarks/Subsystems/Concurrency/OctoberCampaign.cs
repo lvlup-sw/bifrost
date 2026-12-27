@@ -116,7 +116,10 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
     {
         var dir = Path.Combine(campaign, "logs");
         string[] logs = Directory.Exists(dir) ? Directory.GetFiles(dir, "validation-*.log") : [];
-        Dictionary<string, string> entries = logs.Length > 0 ? logs.ToDictionary(f => Path.GetFileName(f)!, File.ReadAllText) : JsonSerializer.Deserialize<Dictionary<string, string>>(Read("validation-outputs.json"))!;
+        Dictionary<string, string> entries = logs.Length > 0
+            ? logs.ToDictionary(f => Path.GetFileName(f) ?? throw new InvalidOperationException($"Missing filename for '{f}'."), File.ReadAllText)
+            : JsonSerializer.Deserialize<Dictionary<string, string>>(Read("validation-outputs.json"))
+                ?? throw new InvalidOperationException("validation-outputs.json deserialized to null.");
         foreach (var (name, body) in entries.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             var match = Regex.Match(name, @"^validation-(\d+)-(\d+)-(original|current|old|preprofile)-(throughput|buffered-single|batch|batch-sparse|stripe)\.log$");
@@ -198,7 +201,9 @@ internal sealed partial class OctoberCampaign(string campaign, string destinatio
         var endpoints = Workloads.Select(w => ratios.Find(w, 64).Mean).ToArray();
         var headline = Workloads.Select((w, i) => Invariant($"| {w} | {ends[i].Mean:F2} ({ends[i].Values.Min():F2}–{ends[i].Values.Max():F2}) | {endpoints[i]:F2}× |"));
         string abstractText = Invariant($"At 64 threads, the relaxed queue averages {ends.Min(x => x.Mean):F1}–{ends.Max(x => x.Mean):F1} Mops/s across the four workloads, {endpoints.Min():F1}–{endpoints.Max():F1}× the synchronized BCL baseline on this host.");
-        using var reader = new StreamReader(typeof(OctoberCampaign).Assembly.GetManifestResourceStream("OctoberCampaign.md")!);
+        using var resourceStream = typeof(OctoberCampaign).Assembly.GetManifestResourceStream("OctoberCampaign.md")
+            ?? throw new InvalidOperationException("Missing embedded resource OctoberCampaign.md.");
+        using var reader = new StreamReader(resourceStream);
         string report = reader.ReadToEnd().Replace("{abstract}", abstractText, StringComparison.Ordinal).Replace("{commit}", commit, StringComparison.Ordinal).Replace("{cpu}", cpu["Model name"], StringComparison.Ordinal).Replace("{os}", os, StringComparison.Ordinal).Replace("{headline}", string.Join('\n', headline), StringComparison.Ordinal).Replace("{comparison}", Comparisons(false), StringComparison.Ordinal).Replace("{optimization}", Comparisons(true), StringComparison.Ordinal).Replace("{allocation}", CampaignSvg.Number(maximumAllocation, "G"), StringComparison.Ordinal);
         File.WriteAllText(Path.Combine(destination, "README.md"), report);
     }

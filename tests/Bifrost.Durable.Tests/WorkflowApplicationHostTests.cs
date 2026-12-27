@@ -74,7 +74,7 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddSingleton<IDurableResultReader>((FixtureBindings)deployment.Bindings);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(new SupervisorRunner());
                 options.Services.AddBifrost(service, FixtureFairnessJson.Default.Options)
-                    .UsePostgres(options, Environment.GetEnvironmentVariable(ConnectionVariable)!, schemas)
+                    .UsePostgres(options, Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."), schemas)
                     .AddAllRoles<RunGrants>(deployment, routes, NewSupervisorLimits(),
                         new() { Interval = TimeSpan.FromMilliseconds(10), MaxOwned = 128, ScanBatch = 128 })
                     .Bind(HostJob(service), async (_, input, _, token) =>
@@ -98,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using var second = host.Services.CreateAsyncScope();
             var other = second.ServiceProvider.GetRequiredService<IWorkflowRunClient>();
             var reopened = await other.GetRunAsync(handle, admitted.Run.Id, ct);
-            await Assert.That((await reopened!.GetSnapshotAsync(ct)).State).IsEqualTo(35);
+            await Assert.That((await (reopened ?? throw new InvalidOperationException("Expected non-null value.")).GetSnapshotAsync(ct)).State).IsEqualTo(35);
             var replay = (WorkflowStartResult<int>.Accepted)await other.StartAsync(handle, 5, "first", ct);
             await Assert.That(replay.Replayed).IsTrue();
             await Assert.That(replay.Run.Id).IsEqualTo(admitted.Run.Id);
@@ -142,7 +142,7 @@ public sealed partial class WorkflowCoordinatorTests
         var deployment = Deployment(service);
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");
-        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         await using var source = new NpgsqlDataSourceBuilder(connectionString).ApplyBifrostDefaults().Build();
         var routes = new DurableDispatchRoutes([service.Dispatcher],
             [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 2, PerTenant = 1 }))]);
@@ -171,7 +171,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(ReferenceEquals(client, other)).IsFalse();
                 var admitted = (WorkflowStartResult<int>.Accepted)await client.StartAsync(RunHandle(service), 42, "delivery");
                 var run = await other.GetRunAsync(RunHandle(service), admitted.Run.Id);
-                await Assert.That((await run!.GetSnapshotAsync()).State).IsEqualTo(42);
+                await Assert.That((await (run ?? throw new InvalidOperationException("Expected non-null value.")).GetSnapshotAsync()).State).IsEqualTo(42);
                 var updates = await run.ReadHistoryAsync().ToListAsync();
                 await Assert.That(updates.First().Kind).IsEqualTo("WorkflowStarted");
                 using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
@@ -195,7 +195,7 @@ public sealed partial class WorkflowCoordinatorTests
         var deployment = Deployment(service);
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");
-        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var routes = new DurableDispatchRoutes([service.Dispatcher],
             [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 2, PerTenant = 1 }))]);
         var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
@@ -268,7 +268,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var service = Compile();
         var options = new WolverineOptions();
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         var builder = options.Services.AddBifrost(service, FixtureFairnessJson.Default)
             .UsePostgres(options, source, new DurableWorkflowSchemas { Documents = "docs", Messages = "msgs", Queues = "queues" });
         var routes = new DurableDispatchRoutes([service.Dispatcher],
@@ -390,7 +390,7 @@ public sealed partial class WorkflowCoordinatorTests
         var compensatedHandle = new WorkflowHandle<int>(service.Coordinator.Header.ServiceKey, "compensated", 1, Schema);
         string prefix = "p" + Guid.NewGuid().ToString("N");
         string tenant = Guid.NewGuid().ToString("N");
-        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        string connectionString = Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value.");
         var routes = new DurableDispatchRoutes([service.Dispatcher],
             [.. service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, prefix, new() { Pool = 4, PerTenant = 4 }))]);
         var schemas = new DurableWorkflowSchemas { Documents = prefix + "doc", Messages = prefix + "msg", Queues = prefix + "queue" };
@@ -471,14 +471,14 @@ public sealed partial class WorkflowCoordinatorTests
                         checkConn);
                     fusedKernelCmd.Parameters.AddWithValue(schemas.Documents);
                     fusedKernelCmd.Parameters.AddWithValue(tenant);
-                    await Assert.That((long)(await fusedKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
+                    await Assert.That((long)((await fusedKernelCmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
 
                     await using var compKernelCmd = new NpgsqlCommand(
                         "SELECT count(*) FROM bifrost_server.workflow_run WHERE service_schema = $1 AND tenant = $2 AND workflow_name = 'compensated'",
                         checkConn);
                     compKernelCmd.Parameters.AddWithValue(schemas.Documents);
                     compKernelCmd.Parameters.AddWithValue(tenant);
-                    await Assert.That((long)(await compKernelCmd.ExecuteScalarAsync(ct))!).IsEqualTo(1L);
+                    await Assert.That((long)((await compKernelCmd.ExecuteScalarAsync(ct)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
                 }
 
                 await host.StopAsync(ct);

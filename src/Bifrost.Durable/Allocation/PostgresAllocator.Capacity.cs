@@ -61,7 +61,8 @@ public sealed partial class PostgresAllocator
     private static async Task<DispatchAddress?> SelectCapacityAsync(NpgsqlTransaction tx, string pool, AllocationLimits limits,
         PoolRotationCursor cursor, CancellationToken token)
     {
-        var plan = new CapacityPlan(limits.Capacity!, limits.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency);
+        var capacity = limits.Capacity ?? throw new InvalidOperationException("Capacity limits are required for capacity selection.");
+        var plan = new CapacityPlan(capacity, limits.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency);
         await using var batch = Batch(tx);
         var usage = new NpgsqlBatchCommand("""
             SELECT tenant, coalesce(fairness_key, ''), count(*)::integer

@@ -86,13 +86,13 @@ internal sealed partial class DeclarationInterpreter
                     call.Arguments.Any(a => a.Parameter?.Name is "ifFailed" or "ifCancelled" or "ifSuperseded" or "ifReviewRequired" &&
                         a.ArgumentKind != ArgumentKind.DefaultValue && !IsServiceArgAbsent(a.Value)))
                 {
-                    throw FragmentError(element.Trace!.Use, "Scope requires linear Step, Delay, Call or Dispatch items without redirects.", value.Syntax.GetLocation());
+                    throw FragmentError(element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), "Scope requires linear Step, Delay, Call or Dispatch items without redirects.", value.Syntax.GetLocation());
                 }
 
                 key = scope + ":" + key;
                 if (key.Length > 128)
                 {
-                    throw FragmentError(element.Trace!.Use, "Shorten the scope or item key to fit 128 characters.", value.Syntax.GetLocation());
+                    throw FragmentError(element.Trace?.Use ?? element.Operation.Syntax.GetLocation(), "Shorten the scope or item key to fit 128 characters.", value.Syntax.GetLocation());
                 }
             }
 

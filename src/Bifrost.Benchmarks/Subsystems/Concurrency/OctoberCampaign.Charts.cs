@@ -25,7 +25,8 @@ internal sealed partial class OctoberCampaign
 
     private void WriteCharts()
     {
-        using var stream = typeof(OctoberCampaign).Assembly.GetManifestResourceStream("OctoberChartTitles.json")!;
+        using var stream = typeof(OctoberCampaign).Assembly.GetManifestResourceStream("OctoberChartTitles.json")
+            ?? throw new InvalidOperationException("Missing embedded resource 'OctoberChartTitles.json'.");
         using var titles = JsonDocument.Parse(stream);
         foreach (var info in titles.RootElement.EnumerateObject())
         {

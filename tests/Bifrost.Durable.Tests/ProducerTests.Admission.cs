@@ -42,7 +42,7 @@ public sealed partial class ProducerTests
         await using var count = new NpgsqlCommand("""
             SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='admission-probe'
             """, observer);
-        var baseline = (long)(await count.ExecuteScalarAsync(token))!;
+        var baseline = (long)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
         var accepted = new HashSet<Guid>();
         foreach (var size in levels)
         {
@@ -54,7 +54,7 @@ public sealed partial class ProducerTests
             await using (var renewal = await source.OpenConnectionAsync(token))
             await using (var recovery = await source.OpenConnectionAsync(token))
             {
-                await Assert.That((long)(await count.ExecuteScalarAsync(token))!).IsEqualTo(6L);
+                await Assert.That((long)((await count.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(6L);
                 await Assert.That(active.Count).IsEqualTo(4);
             }
 

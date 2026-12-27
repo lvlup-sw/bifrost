@@ -398,6 +398,7 @@ internal static partial class GraphValidator
         return bindings.OfType<BindingReference>();
     }
 
+    /// <summary>Returns a sorted copy; non-null Comparison&lt;T?&gt; is safe for Array.Sort on T[].</summary>
     private static ImmutableArray<T> NormalizeSorted<T>(
         ImmutableArray<T> source,
         Comparison<T?> comparison,
@@ -471,7 +472,7 @@ internal static partial class GraphValidator
             copy[i] = NormalizeSchedule(source[i], normalization);
         }
 
-        Array.Sort(copy, CompareSchedules!);
+        Array.Sort(copy, CompareSchedules);
         changed = true;
         return WrapImmutable(copy);
     }
@@ -539,7 +540,7 @@ internal static partial class GraphValidator
                 : r with { RequiredCapabilities = NormalizeSorted(r.RequiredCapabilities, CompareStrings, out _) };
         }
 
-        Array.Sort(copy, CompareRoles!);
+        Array.Sort(copy, CompareRoles);
         changed = true;
         return WrapImmutable(copy);
     }
@@ -560,7 +561,7 @@ internal static partial class GraphValidator
         if (copy is not null)
         {
             source.CopyTo(copy);
-            Array.Sort(copy, CompareWorkflows!);
+            Array.Sort(copy, CompareWorkflows);
         }
 
         var anyFlowChanged = false;
@@ -612,7 +613,7 @@ internal static partial class GraphValidator
         if (copy is not null)
         {
             nodes.CopyTo(copy);
-            Array.Sort(copy, CompareNodes!);
+            Array.Sort(copy, CompareNodes);
         }
 
         var anyNodeChanged = false;
@@ -681,7 +682,7 @@ internal static partial class GraphValidator
             else
             {
                 var filled = DispatchOutcomeDefaults.Fill(Items(edges)).ToArray();
-                Array.Sort(filled, CompareEdges!);
+                Array.Sort(filled, CompareEdges);
                 normalizedEdges = WrapImmutable(filled);
                 edgesChanged = true;
             }

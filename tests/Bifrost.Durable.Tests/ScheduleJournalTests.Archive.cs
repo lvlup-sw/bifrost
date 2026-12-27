@@ -39,7 +39,7 @@ public sealed partial class ScheduleJournalTests
         var job = service.Job("report", 1, schema, schema).In(pool).Handler("report.worker");
         service.Schedule(scope.Key, 1, job, CadenceDefinition.Once(DateTimeOffset.UnixEpoch.AddHours(1)))
             .Input("archive.request", ProjectArchiveOccurrence);
-        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var graph = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var workerOptions = new ExecutionHarness(ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow));
         var host = postgres ? DurableHost() : LocalHost();
         await using var owner = (IAsyncDisposable)host;
@@ -83,11 +83,11 @@ public sealed partial class ScheduleJournalTests
         var spec = new WorkflowSchedule(scope, graph.Dispatcher.Schedules.Single(), graph.Digest, now, TimeSpan.Zero, TimeSpan.FromSeconds(4));
         await Assert.That(await journal.RegisterAsync(spec, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
         var fire = await operations.TriggerAsync(scope, new(1, 0), "one", now, ct);
-        var id = fire.OccurrenceId!;
+        var id = fire.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value.");
         if (postgres)
         {
             var durable = host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
-            var lease = (await durable.ClaimAsync(scope.Service, now, Lease, ct))!;
+            var lease = (await durable.ClaimAsync(scope.Service, now, Lease, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var receipt = await durable.AdmitAsync(lease, new(graph.Digest, new("report", 1), scope.Service, new() { Pool = 4, PerTenant = 4 }),
                 JsonSerializer.SerializeToElement("report"), now, Lease, ct);
             await Assert.That(receipt?.Status).IsEqualTo(AdmissionStatus.Accepted);
@@ -97,7 +97,7 @@ public sealed partial class ScheduleJournalTests
             await host.Services.GetRequiredService<LocalScheduleDelivery>().RunDueAsync(1, ct);
         }
 
-        var original = (await operations.ReadOccurrenceAsync(scope, id, ct))!;
+        var original = (await operations.ReadOccurrenceAsync(scope, id, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(original.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
         await Assert.That(original.WorkId).IsNotNull();
         var settled = observations.Single();
@@ -108,8 +108,8 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(lag.Single().TagCount).IsEqualTo(0);
         var foreign = scope with { Tenant = "tenant-b" };
         await journal.RegisterAsync(spec with { Scope = foreign }, ct);
-        var neighbor = (await operations.TriggerAsync(foreign, new(1, 0), "isolated", now, ct)).OccurrenceId!;
-        var pending = (await operations.TriggerAsync(scope, new(1, 0), "pending", now, ct)).OccurrenceId!;
+        var neighbor = (await operations.TriggerAsync(foreign, new(1, 0), "isolated", now, ct)).OccurrenceId ?? throw new InvalidOperationException("Expected non-null value.");
+        var pending = (await operations.TriggerAsync(scope, new(1, 0), "pending", now, ct)).OccurrenceId ?? throw new InvalidOperationException("Expected non-null value.");
         string[] ids = [id, pending, neighbor];
         var deadline = original.Occurrence.AdmissionDeadline;
         await Assert.That(await archive.ArchiveDeliveredAsync(scope, ids, deadline.AddTicks(-10), cancellationToken: ct)).IsEmpty();
@@ -157,14 +157,14 @@ public sealed partial class ScheduleJournalTests
             operations = new PostgresWorkflowScheduleJournal(source);
         }
 
-        var restored = (await operations.ReadOccurrenceAsync(scope, id, ct))!;
+        var restored = (await operations.ReadOccurrenceAsync(scope, id, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(restored.WorkId).IsEqualTo(original.WorkId);
         await Assert.That(JsonSerializer.Serialize(restored.Occurrence, ScheduleJsonContext.Default.WorkflowOccurrence))
             .IsEqualTo(JsonSerializer.Serialize(original.Occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
         await Assert.That((await history.ReadHistoryAsync(scope, WorkflowOccurrenceStatus.Delivered, cancellationToken: ct))
             .Occurrences.Single().Occurrence.Id).IsEqualTo(id);
         await Assert.That(await operations.ReadOccurrenceAsync(foreign, id, ct)).IsNull();
-        await Assert.That((await operations.ReadOccurrenceAsync(scope, pending, ct))!.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
+        await Assert.That(((await operations.ReadOccurrenceAsync(scope, pending, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
 
         var replacement = spec with { Definition = spec.Definition with { Generation = 2 } };
         await Assert.That(await operations.ReplaceAsync(new(1, 0), replacement, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
@@ -172,7 +172,7 @@ public sealed partial class ScheduleJournalTests
             .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id));
         await Assert.That((await operations.TriggerAsync(scope, new(2, 0), "one", deadline, ct)).Outcome)
             .IsEqualTo(ManualScheduleOutcome.Conflict);
-        await Assert.That((await operations.ReadOccurrenceAsync(scope, id, ct))!.WorkId).IsEqualTo(original.WorkId);
+        await Assert.That(((await operations.ReadOccurrenceAsync(scope, id, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).WorkId).IsEqualTo(original.WorkId);
 
         IHost DurableHost()
         {
