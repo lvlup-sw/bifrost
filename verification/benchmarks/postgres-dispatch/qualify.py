@@ -81,9 +81,9 @@ def qualify(session, revision):
     print(f"Verified all seven engines at {revision}")
 
 
-def suite_host_errors(host, revision, digests, minimum):
+def suite_host_errors(host, revision, digests, profile):
     """Rules about the whole session: one clean revision, the standard settings, complete rounds and recorded stores."""
-    errors = []
+    errors, minimum = [], profile["session"]["min_rounds"]
 
     def need(ok, message):
         if not ok:
@@ -117,17 +117,12 @@ def suite_host_errors(host, revision, digests, minimum):
     need([r.get("round") for r in rounds] == list(range(1, count + 1)), f"the recorded rounds are {[r.get('round') for r in rounds]}")
     for r in rounds:
         need(r.get("finished_utc") and r.get("failed_blocks") == [], f"round {r.get('round')}: unfinished, or failed blocks {r.get('failed_blocks')!r}")
-        fit = r.get("host_fit") or {}
-        errors += [f"round {r.get('round')}: {e}" for e in compare.host_fit_errors(fit, locked.get("--store-cpus") or "", locked.get("--worker-cpus") or "")]
-        for block in r.get("suite_order") or []:
-            errors += [f"round {r.get('round')}: {e} before the block {block}" for e in compare.busy_errors((r.get("busy_cpus") or {}).get(block))]
-        need(r.get("pin_modes") == ["cgroup-cpuset"], f"round {r.get('round')}: the containers were held on their CPUs by {r.get('pin_modes')}, not by a cgroup cpuset")
+        errors += [f"round {r.get('round')}: {e}" for e in compare.round_host_errors(r, locked)]
     for first, second in zip(rounds[::2], rounds[1::2]):
         need(first.get("suite_order") and first["suite_order"] == (second.get("suite_order") or [])[::-1], f"round {second.get('round')} does not have the reverse order of the round before it")
     probes = [(r.get("host_fit") or {}).get("fsync_usecs") for r in rounds]
-    need(probes and all(probes) and max(probes) <= compare.MAX_FSYNC_RATIO * min(probes), f"the fsync times {probes} us differ by more than the factor {compare.MAX_FSYNC_RATIO}")
-    disk = host.get("store_disk") or {}
-    need(disk.get("device") and disk.get("filesystem") not in (None, "", "tmpfs", "ramfs", "overlay"), f"the stores need one recorded disk, not {disk!r}")
+    need(rounds and not compare.drifted_rounds(rounds), f"the fsync times {probes} us differ by more than the factor {compare.MAX_FSYNC_RATIO}")
+    errors += compare.fixed_host_errors(host, profile["contract"]["store_memory_gb"])
     preflight = host.get("suite_preflight") or {}
     need(preflight.get("passed") is True and not preflight.get("failures"), f"the suite preflight failed: {preflight.get('failures')}")
     return errors
@@ -176,7 +171,7 @@ def block_errors(session, host, cells):
 def resumes(host):
     """The history of a session that did not run in one piece."""
     lines = [f"resumed at {r['utc']} from round {r.get('from_round')}" for r in host.get("resumed") or []]
-    return lines + [f"superseded round {r['round']} of {r['started_utc']}: " + (f"failed blocks {', '.join(r['failed_blocks'])}" if r.get("failed_blocks") else "interrupted")
+    return lines + [f"superseded round {r['round']} of {r['started_utc']}: " + ("; ".join([f"failed blocks {', '.join(r['failed_blocks'])}"] * bool(r.get("failed_blocks")) + r.get("host_errors", [])) or "interrupted")
                     for r in host.get("superseded") or []]
 
 
@@ -191,7 +186,7 @@ def qualify_suites(session, revision):
     raw, matrix = suite_schema.resolve("standard", committed(revision, "profile.json")), committed(revision, "matrix.json")
     digests = {"profile_sha256": suite_schema.sha256(raw), "matrix_sha256": suite_schema.sha256(matrix)}
     profile = json.loads(raw)
-    errors = suite_host_errors(host, revision, digests, profile["session"]["min_rounds"])
+    errors = suite_host_errors(host, revision, digests, profile)
     for name, content in (("profile.json", raw), ("matrix.json", matrix)):
         if not (session / name).is_file() or (session / name).read_bytes() != content:
             errors.append(f"the session's {name} differs from the file at {revision}")

@@ -476,10 +476,56 @@ class Process(unittest.TestCase):
             with self.subTest(message):
                 self.assertRegex(errors(*arguments), message)
         with tempfile.TemporaryDirectory() as tmp, patch.object(compare, "STORE_DATA_DIR", Path(tmp)):
-            fit = compare.host_fit()
+            fit = compare.host_fit(0, 0, [])
             self.assertEqual({cpu for cpu, _, _ in fit["cpus"]} >= os.sched_getaffinity(0), True)
             self.assertGreater(fit["fsync_usecs"], 0)
             self.assertEqual((len(fit["loadavg"]), fit["busy_cpus"] >= 0, list(Path(tmp).iterdir())), (3, True, []))
+
+    def test_a_round_starts_after_the_pause_and_probes_a_slow_disk_twice(self):
+        def fit(patience, *times):
+            left = list(times)
+            with patch.object(compare, "settle", lambda *pause: pause), patch.object(compare, "fsync_usecs", lambda _: left.pop(0)), patch.object(compare, "STORE_DATA_DIR", Path("/")):
+                found = compare.host_fit(10, patience, self.rounds(100, 110))
+            return found["busy_cpus"], found["fsync_usecs"], found.get("first_fsync_usecs"), left
+        self.assertEqual(fit(60, 120, 9), ((10, 60), 120, None, [9]))
+        self.assertEqual(fit(60, 155, 105, 9), ((10, 60), 105, 155, [9]))
+        self.assertEqual(fit(60, 155, 170, 9), ((10, 60), 170, 155, [9]), "the second result counts, also if it is worse")
+        self.assertEqual(fit(0, 155, 9), ((10, 0), 155, None, [9]), "a session that cannot qualify does not repeat it")
+
+    @staticmethod
+    def rounds(*times):
+        return [dict(round=n, host_fit=dict(fsync_usecs=usecs)) for n, usecs in enumerate(times, 1)]
+
+    def test_the_rounds_that_differ_from_the_others(self):
+        for times, drifted in (((100, 150, 120), []), ((100, 100, 155), [3]), ((100, 155), [2]), ((155, 100, 100), [1]), ((100, 155, 155), [1]),
+                               ((100, 155, 100, 240, 60), [2, 4, 5]), ((100, None, 100), [2]), ((), [])):
+            with self.subTest(times):
+                self.assertEqual(compare.drifted_rounds(self.rounds(*times)), drifted)
+
+    def test_the_memory_of_the_host_holds_two_stores_and_a_reserve(self):
+        disk = dict(device=5, filesystem="ext4")
+        self.assertEqual(compare.fixed_host_errors(dict(store_disk=disk, memory_gib=24), 8), [])
+        self.assertEqual(compare.fixed_host_errors(dict(store_disk=disk, memory_gib=23), 8),
+                         ["the host has 23 GiB of memory, and two stores of 8 GB with a reserve of 8 GB need 24"])
+        self.assertRegex("".join(compare.fixed_host_errors(dict(store_disk=disk), 8)), "the host has 0 GiB")
+
+    def test_the_lock_names_the_store_disk_and_not_its_device(self):
+        def locked(source, tree, filesystem="ext4"):
+            answers = {"findmnt": f"{source} {filesystem}", "lsblk": json.dumps(dict(blockdevices=tree)) if tree else ""}
+            arguments = compare.argparse.Namespace(suites="suite-a")
+            with patch.object(compare, "capture", lambda command: answers.get(command[0], "")), patch.object(compare, "STORE_DATA_DIR", Path("/")):
+                return compare.session_lock(arguments, "a", False, {}, {}, {})["store_disk"]
+        def partition(model="Fast SSD ", size=1000):
+            return [dict(type="part", model=None, size=10, children=[dict(type="disk", model=model, size=size)])]
+        first = locked("/dev/sdb1", partition())
+        self.assertEqual(first, [["Fast SSD, 1000 bytes"], "ext4"])
+        self.assertEqual(locked("/dev/sdc1", partition()), first)
+        for other in (locked("/dev/sdb1", partition(model="Slow SSD")), locked("/dev/sdb1", partition(size=2000)), locked("/dev/sdb1", partition(), "xfs")):
+            self.assertNotEqual(other, first)
+        mirror = [dict(type="raid1", model=None, size=9, children=[*partition("B"), *partition("A")])]
+        self.assertEqual(locked("/dev/md0", mirror), [["A, 1000 bytes", "B, 1000 bytes"], "ext4"])
+        self.assertEqual(locked("/dev/vda", [dict(type="disk", model=None, size=7)]), [["no model, 7 bytes"], "ext4"])
+        self.assertEqual(locked("tank/bench", None, "zfs"), ["tank/bench", "zfs"], "a source without a disk stays in the lock")
 
     def test_a_failure_text_never_holds_the_command_line(self):
         for error in (subprocess.CalledProcessError(7, ["x", "Password=secret"]), subprocess.TimeoutExpired(["x", "Password=secret"], 5)):
@@ -507,7 +553,7 @@ class Process(unittest.TestCase):
             compare.check_resume(dict(locked=lock, rounds=rounds), {**lock, "new": 1}, 2)
         with self.assertRaisesRegex(ValueError, "must be finished"):
             compare.check_resume(dict(locked=lock, rounds=rounds), lock, 3)
-        with self.assertRaisesRegex(ValueError, "Round 2 finished with no failed block"):
+        with self.assertRaisesRegex(ValueError, "Round 2 finished with no failed block and no broken limit of the host"):
             compare.check_resume(dict(locked=lock, rounds=[rounds[0], dict(rounds[2], round=2)]), lock, 2)
         with self.assertRaisesRegex(ValueError, "clean checkout"):
             compare.check_resume(dict(locked={**lock, "dirty": True}, rounds=rounds), {**lock, "dirty": True}, 2)
@@ -577,9 +623,11 @@ class Harness:
     """compare.py and ab.py with stub tools in PATH and a container engine that keeps files."""
     # Two physical cores for each side. Only the first worker CPU has to exist.
     CPUS = ("--store-cpus", "998,999", "--worker-cpus", f"{CPU},997")
-    FIT = dict(cpus=[[int(CPU), 0, 0], [997, 1, 0], [998, 2, 0], [999, 3, 0]], loadavg=["0.1", "0.1", "0.1"], busy_cpus=0.1, fsync_usecs=100.0)
+    TOPOLOGY = [[int(CPU), 0, 0], [997, 1, 0], [998, 2, 0], [999, 3, 0]]
 
     def __init__(self, root):
+        # The samples of the host. A test can change them.
+        self.busy, self.fsync, self.memory = lambda: 0.1, lambda: 100.0, 32
         self.root, self.state, self.disk, self.bin = root, root / "state", root / "disk", root / "bin"
         for directory in (self.state / "containers", self.disk, self.bin):
             directory.mkdir(parents=True)
@@ -593,11 +641,12 @@ class Harness:
         clean = {k: v for k, v in os.environ.items() if not k.startswith(compare.RECORDED_VARIABLES)}
         clean.update(PATH=f"{self.bin}:{os.environ['PATH']}", STUB_STATE=str(self.state), STUB_HARNESS=str(HERE), STUB_FAULTS=json.dumps(faults or {}), STUB_SERVER_CPU=OTHER_CPU, **env)
         stack.enter_context(patch.dict(os.environ, clean, clear=True))
-        for name, value in dict(Postgres=FakePostgres, inngest_services=fake_inngest, run_build=fake_build, host_fit=lambda: copy.deepcopy(self.FIT), busy_cpus=lambda *_: 0.1, PIN_MODES=set(),
+        for name, value in dict(Postgres=FakePostgres, inngest_services=fake_inngest, run_build=fake_build, PIN_MODES=set(), cpu_topology=lambda: copy.deepcopy(self.TOPOLOGY),
+                                busy_cpus=lambda *_: self.busy(), fsync_usecs=lambda *_: self.fsync(), memory_gib=lambda: self.memory, MAX_SETTLE_S=0.01,
                                 PASSED_PREFIXES=(*compare.PASSED_PREFIXES, "STUB_"),
                                 calibrate_fsync=lambda *_: dict(single_8kb_write=dict(fdatasync=dict(usecs_per_op=100.0))), source_is_dirty=lambda *_: False,
                                 STORE_DATA_DIR=None, SESSION="0123456789ab", POSTGRES_IMAGE=compare.POSTGRES_IMAGE, RESTATE_IMAGE=compare.RESTATE_IMAGE,
-                                store_disk=lambda: dict(directory="/mnt", device=5, source="/dev/nvme0n1", filesystem="ext4")).items():
+                                store_disk=lambda: dict(directory="/mnt", device=5, source="/dev/nvme0n1", filesystem="ext4", disks=["Stub, 1000 bytes"])).items():
             stack.enter_context(patch.object(compare, name, value))
         stack.enter_context(patch.dict(compare.POSTGRES_SETTINGS))
         self.printed = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -660,6 +709,7 @@ class Sessions(unittest.TestCase):
         runs = (self.harness.state / "runs").read_text().splitlines()
         limits = {limit for run in runs for limit in re.findall(r"--memory=\S+", run)}
         self.assertEqual(limits, {f"--memory={profile()[0]['contract']['store_memory_gb']}g"})
+        self.assertEqual([run for run in runs if "--memory-swap=8g" not in run], [], "a container with a larger value can swap")
         self.assertEqual([run for run in runs if "--shm-size=1g" not in run], [], "a parallel worker of PostgreSQL needs more than the 64 MB of Docker")
 
     def test_a_failure_names_a_store_that_lost_a_process(self):
@@ -809,6 +859,73 @@ class Sessions(unittest.TestCase):
             self.assertRegex(self.harness.errors.getvalue(), f"original {name} setting: .*, not 'another'")
         self.assertEqual(self.host(), second, "a refused resume changes nothing")
 
+    def standard(self, *arguments, workloads=("--workloads", "memo-write"), faults=None):
+        """A session that only its host, or its selection of workloads, keeps from a qualification."""
+        with patch.object(compare, "run_driver", call_in_process):
+            return self.harness.compare(self.out, "--suites", "suite-d", *workloads, "--repeats", "5", "--seed", "1", *arguments, faults=faults)
+
+    def during(self, rnd, blocks, value, usual):
+        """A sample of the host that has VALUE only in round RND, when BLOCKS of its blocks have a sample, or None for the start of the round."""
+        def sample():
+            rounds = self.host()["rounds"]
+            now = (len(rounds) + 1, None) if not rounds or rounds[-1].get("finished_utc") else (rounds[-1]["round"], len(rounds[-1]["busy_cpus"]))
+            return value if now == (rnd, blocks) else usual
+        return sample
+
+    def test_a_round_on_an_unfit_host_can_run_again(self):
+        """The first two sessions of the review: another program at the start of a round or before a block."""
+        for blocks, message in ((None, "other programs used 0.7 CPUs"), (0, "other programs used 0.7 CPUs, .* before the block")):
+            with self.subTest(blocks):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.harness.busy = self.during(3, blocks, 0.7, 0.1)
+                self.assertEqual(self.standard(), 4)
+                self.assertRegex(self.harness.printed.getvalue(), f"(?s)warning: this round cannot qualify: {message}.*round 3 cannot qualify because of its host, .*--resume-from-round 3: {message}")
+                first = self.host()
+                self.assertEqual(sorted(compare.unfit_rounds(first)), [3])
+                for clean in ("2", "4"):
+                    with self.assertRaises(SystemExit):
+                        self.standard("--resume-from-round", clean)
+                    self.assertIn(f"Round {clean} finished with no failed block and no broken limit", self.harness.errors.getvalue())
+                self.harness.busy = lambda: 0.1
+                self.assertEqual(self.standard("--resume-from-round", "3"), 0)
+                second = self.host()
+                self.assertEqual([r for r in second["rounds"] if r["round"] != 3], [r for r in first["rounds"] if r["round"] != 3])
+                [old] = second["superseded"]
+                self.assertEqual({k: v for k, v in old.items() if k not in ("files", "host_errors")}, first["rounds"][2])
+                self.assertRegex("\n".join(qualify.resumes(second)), f"superseded round 3 of .*: {message}")
+
+    def test_a_slow_disk_gives_a_warning_and_a_round_that_can_run_again(self):
+        """The third session of the review. The whole suite runs, so the gate can judge the repaired session."""
+        times = iter([100.0, 100.0, 155.0, 160.0, 100.0, 100.0])
+        self.harness.fsync = lambda: next(times)
+        self.assertEqual(self.standard(workloads=()), 4)
+        self.assertEqual(list(times), [], "only the slow probe runs twice")
+        self.assertRegex(self.harness.printed.getvalue(), r"(?s)warning: the fsync times of the rounds \[3\] and of the others differ.*round 3 cannot qualify .*its fsync time of 160.0 us")
+        self.assertEqual({k: v for k, v in self.host()["rounds"][2]["host_fit"].items() if "fsync" in k}, dict(first_fsync_usecs=155.0, fsync_usecs=160.0))
+        revision = self.host()["bifrost_commit"]
+        with patch.object(qualify, "committed", lambda _, name: (HERE / name).read_bytes()):
+            self.assertRegex("\n".join(qualify.qualify_suites(self.out, revision)), "^the fsync times .* differ by more than the factor 1.5$")
+            self.harness.fsync = lambda: 100.0
+            self.assertEqual(self.standard("--resume-from-round", "3", workloads=()), 0)
+            self.assertEqual(qualify.qualify_suites(self.out, revision), [])
+        self.assertEqual([r["round"] for r in self.host()["superseded"]], [3])
+
+    def test_a_small_host_gives_a_warning_before_the_first_round(self):
+        self.harness.memory = 15
+        self.assertEqual(self.standard(), 4)
+        message = "this session cannot qualify: the host has 15 GiB of memory"
+        self.assertRegex(self.harness.printed.getvalue(), f"(?s)^warning: {message}.*=== round 1/5.*\n{message}")
+        shutil.rmtree(self.out)
+        self.assertEqual(self.standard(faults={"dbos-wf-memo-write": "missing@2"}), 3, "a failed block comes first")
+
+    def test_a_session_that_cannot_qualify_ignores_the_host(self):
+        self.harness.busy, self.harness.memory = lambda: 3.0, 4
+        self.assertEqual(self.harness.compare(self.out, *self.SMOKE, "--repeats", "1"), 0)
+        self.assertNotIn("cannot qualify", self.harness.printed.getvalue())
+        with self.assertRaises(SystemExit):
+            self.harness.compare(self.out, *self.SMOKE, "--repeats", "1", "--resume-from-round", "1")
+        self.assertIn("Round 1 finished with no failed block", self.harness.errors.getvalue())
+
     def test_the_order_changes_between_rounds_and_follows_the_seed(self):
         with self.harness.patched():
             self.out.mkdir()
@@ -883,6 +1000,27 @@ class Sessions(unittest.TestCase):
         for bad in ("emb-fork4:7", "sub-fork4", "emb-nothing", "emb-fork4,emb-fork4:128"):
             with self.subTest(bad), self.assertRaises(ab.argparse.ArgumentTypeError):
                 ab.parse_cells(bad, cells)
+
+
+class Readme(unittest.TestCase):
+    """The commands that an operator copies."""
+    TEXT = (HERE / "README.md").read_text(encoding="utf-8")
+    AZURE = TEXT.split("## Run on an Azure VM")[1].split("\n## ")[0]
+
+    def test_both_pages_run_the_same_risky_cells(self):
+        lists = [set(found.split(",")) for found in re.findall(r"--workloads (sleep-timers\S+)", self.TEXT)]
+        self.assertEqual(len(lists), 2, "step 3 and the Azure section")
+        self.assertEqual(lists[0], lists[1])
+        table = self.TEXT.split("| Workload | What can fail |")[1].split("\n\n")[0]
+        self.assertEqual({name for line in table.splitlines()[2:] for name in re.findall("`([a-z0-9-]+)`", line.split("|")[1])}, lists[0])
+        self.assertEqual(lists[0] - set(MATRIX["entries"]), set())
+
+    def test_a_session_on_azure_qualifies_before_the_vm_goes(self):
+        steps = [self.AZURE.index(f"azure-gate.sh {step}") for step in ("wait suite-a", "run python3", "collect suite-a", "delete\n")]
+        self.assertEqual(steps, sorted(steps))
+        commands = self.AZURE.split("```")
+        self.assertIn("qualify.py --suites bench/results/suite-a", commands[1])
+        self.assertNotIn("azure-gate.sh delete", commands[1], "a copied block must not delete a session that the gate refused")
 
 
 class Checkout(unittest.TestCase):
@@ -983,6 +1121,7 @@ class Gate(unittest.TestCase):
             (lambda h: h["rounds"][1].pop("finished_utc"), "round 2: unfinished"),
             (lambda h: h.update(store_disk=None), "one recorded disk"),
             (lambda h: h["store_disk"].update(filesystem="tmpfs"), "one recorded disk"),
+            (lambda h: h.update(memory_gib=4), "the host has 4 GiB of memory, and two stores of 8 GB with a reserve of 8 GB need 24"),
             (lambda h: h["images"]["postgres"].update(digest=""), "image postgres has no digest"),
             (lambda h: h.update(images={}), "image postgres has no digest"),
             (lambda h: h["images"].pop("restate"), "image restate has no digest"),

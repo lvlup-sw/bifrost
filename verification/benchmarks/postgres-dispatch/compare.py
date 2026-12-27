@@ -7,7 +7,8 @@ round after it runs the reverse, gives every PostgreSQL engine a fresh PostgreSQ
 its range.
 
 Suites A to D follow CONTRACT.md: matrix.json names their arms, profile.json holds their settings, and suite_schema.py
-checks each row. Exit code 3 means that at least one block failed; host.json names it.
+checks each row. Exit code 3 means that at least one block failed; host.json names it. Exit code 4 means that no block
+failed, but that a standard session of the suites cannot qualify because of its host.
 """
 import argparse
 import contextlib
@@ -100,6 +101,8 @@ MAX_FSYNC_RATIO = 1.5
 # The time of one load sample. The pause before a block ends with one, and lasts at most MAX_SETTLE_S longer on a busy host.
 BUSY_SAMPLE_S = 2.0
 MAX_SETTLE_S = 60.0
+# The memory of the host beside two full store containers: for the drivers, the engine servers outside a container and the system.
+HOST_RESERVE_GB = 8
 # What a session needs from the host besides its CPU model, images and disk. A resume refuses another value.
 MACHINE = ("dotnet_runtimes", "node", "kernel", "container_runtime", "nproc", "memory_gib")
 # The settings of a plain `go build -trimpath`. The gate refuses a driver that was built in another way.
@@ -403,7 +406,8 @@ def stop_store(engine: str, cid: str, directory: Path | None) -> None:
 def start_pinned_container(engine: str, store_cpus: str, tail_args: list[str], extra_run_args: list[str] | None = None, memory_gb: int = BASELINE_MEMORY_GB) -> tuple[str, str]:
     """Starts a container pinned to store_cpus via cgroup cpuset or host taskset when rootless cpuset is undelegated."""
     probe_name = f"bifrost-bench-store-{secrets.token_hex(6)}"
-    base = [engine, "run", "-d", f"--memory={memory_gb}g", f"--shm-size={STORE_SHM}", "--label", f"bifrost-bench={SESSION}", *(extra_run_args or [])]
+    # Without --memory-swap, Docker gives a container as much swap as memory.
+    base = [engine, "run", "-d", f"--memory={memory_gb}g", f"--memory-swap={memory_gb}g", f"--shm-size={STORE_SHM}", "--label", f"bifrost-bench={SESSION}", *(extra_run_args or [])]
     probe = subprocess.run([*base, "--name", probe_name, f"--cpuset-cpus={store_cpus}", *tail_args], capture_output=True, text=True)
     if probe.returncode == 0:
         PIN_MODES.add("cgroup-cpuset")
@@ -468,15 +472,23 @@ def busy_errors(busy: object) -> list[str]:
     return [f"other programs used {busy} CPUs, and the limit is {MAX_BUSY_CPUS}"]
 
 
-def host_fit() -> dict[str, object]:
-    """The state of the host at the start of a round: its CPUs as [cpu, core, socket], its load and the speed of its store disk."""
-    topology = capture(["lscpu", "-p=CPU,CORE,SOCKET"])
-    return {
-        "cpus": [[int(v or 0) for v in line.split(",")] for line in topology.splitlines() if not line.startswith("#")],
-        "loadavg": Path("/proc/loadavg").read_text(encoding="ascii").split()[:3],
-        "busy_cpus": busy_cpus(),
-        "fsync_usecs": fsync_usecs(STORE_DATA_DIR) if STORE_DATA_DIR else None,
-    }
+def cpu_topology() -> list[list[int]]:
+    """Each CPU of the host as [cpu, core, socket]."""
+    lines = capture(["lscpu", "-p=CPU,CORE,SOCKET"]).splitlines()
+    return [[int(v or 0) for v in line.split(",")] for line in lines if not line.startswith("#")]
+
+
+def host_fit(cooldown: float, patience: float, others: list[dict[str, object]]) -> dict[str, object]:
+    """The state of the host at the start of a round: its CPUs, its load after a pause and the speed of its store disk.
+
+    A session that waits for a quiet host compares the disk with the OTHERS, its finished rounds. One slow sample can be an
+    accident, so the probe then runs a second time, and that result counts.
+    """
+    fit = {"cpus": cpu_topology(), "busy_cpus": settle(cooldown, patience), "loadavg": Path("/proc/loadavg").read_text(encoding="ascii").split()[:3],
+           "fsync_usecs": fsync_usecs(STORE_DATA_DIR) if STORE_DATA_DIR else None}
+    if patience and None in drifted_rounds([*others, {"round": None, "host_fit": fit}]):
+        fit.update(first_fsync_usecs=fit["fsync_usecs"], fsync_usecs=fsync_usecs(STORE_DATA_DIR))
+    return fit
 
 
 def host_fit_errors(fit: dict[str, object], store_cpus: str, worker_cpus: str) -> list[str]:
@@ -495,6 +507,55 @@ def host_fit_errors(fit: dict[str, object], store_cpus: str, worker_cpus: str) -
     return errors + busy_errors(fit.get("busy_cpus"))
 
 
+def round_host_errors(record: dict[str, object], locked: dict[str, object]) -> list[str]:
+    """The limits of the gate that the host samples of one round break."""
+    errors = host_fit_errors(record.get("host_fit") or {}, locked.get("--store-cpus") or "", locked.get("--worker-cpus") or "")
+    for block in record.get("suite_order") or []:
+        errors += [f"{e} before the block {block}" for e in busy_errors((record.get("busy_cpus") or {}).get(block))]
+    if record.get("pin_modes") != ["cgroup-cpuset"]:
+        errors.append(f"the containers were held on their CPUs by {record.get('pin_modes')}, not by a cgroup cpuset")
+    return errors
+
+
+def drifted_rounds(rounds: list[dict[str, object]]) -> list[object]:
+    """The rounds without which the fsync times of the others differ by at most MAX_FSYNC_RATIO. The one farthest from the middle goes first."""
+    times = {r.get("round"): (r.get("host_fit") or {}).get("fsync_usecs") for r in rounds}
+    left = {rnd: usecs for rnd, usecs in times.items() if usecs}
+    while left and max(left.values()) > MAX_FSYNC_RATIO * min(left.values()):
+        middle = statistics.median_low(left.values())
+        del left[max(left, key=lambda rnd: max(left[rnd] / middle, middle / left[rnd]))]
+    return [rnd for rnd in times if rnd not in left]
+
+
+def waits_for_host(locked: dict[str, object]) -> bool:
+    """Only a session of the suites with the standard profile can qualify, so only its host has limits."""
+    return locked.get("--profile") == "standard" and bool(parse_suites(locked.get("--suites") or "baseline") - {"baseline"})
+
+
+def unfit_rounds(host: dict[str, object]) -> dict[int, list[str]]:
+    """Each finished round that cannot qualify because of its host, with the reasons."""
+    locked = host.get("locked") or {}
+    if not waits_for_host(locked):
+        return {}
+    finished = [r for r in host["rounds"] if r.get("finished_utc")]
+    drifted = drifted_rounds(finished)
+    errors = {r["round"]: round_host_errors(r, locked) for r in finished}
+    for r in finished:
+        if r["round"] in drifted:
+            errors[r["round"]].append(f"its fsync time of {(r.get('host_fit') or {}).get('fsync_usecs')} us differs from the other rounds by more than the factor {MAX_FSYNC_RATIO}")
+    return {rnd: found for rnd, found in errors.items() if found}
+
+
+def fixed_host_errors(host: dict[str, object], store_memory_gb: int) -> list[str]:
+    """The limits of the gate that no round can repair: the store disk and the memory."""
+    errors, disk, memory = [], host.get("store_disk") or {}, host.get("memory_gib") or 0
+    if not disk.get("device") or disk.get("filesystem") in (None, "", "tmpfs", "ramfs", "overlay"):
+        errors.append(f"the stores need one recorded disk, not {disk!r}")
+    if memory < (needed := 2 * store_memory_gb + HOST_RESERVE_GB):
+        errors.append(f"the host has {memory} GiB of memory, and two stores of {store_memory_gb} GB with a reserve of {HOST_RESERVE_GB} GB need {needed}")
+    return errors
+
+
 def save_host_json(out: Path, host: dict[str, object]) -> None:
     """Replace host.json in one step, so an interrupted session keeps the record of its last finished block."""
     temporary = out / "host.json.tmp"
@@ -511,24 +572,35 @@ def source_is_dirty(prebuilt: Path | None, describe: str) -> bool:
 
 
 def store_disk() -> dict[str, object] | None:
-    """The disk that every store of a suite session shares."""
+    """The disk that every store of a suite session shares. The name of its device can change with a restart, so `disks` has the model and the size."""
     if STORE_DATA_DIR is None:
         return None
-    source, _, filesystem = capture(["findmnt", "-T", str(STORE_DATA_DIR), "-no", "SOURCE,FSTYPE"]).rpartition(" ")
-    return {"directory": str(STORE_DATA_DIR), "device": os.stat(STORE_DATA_DIR).st_dev, "source": source.strip(), "filesystem": filesystem}
+    source, _, filesystem = capture(["findmnt", "-vT", str(STORE_DATA_DIR), "-no", "SOURCE,FSTYPE"]).rpartition(" ")
+    source, disks = source.strip(), []
+    nodes = json.loads(capture(["lsblk", "-Jsbo", "TYPE,MODEL,SIZE", source]) or "{}").get("blockdevices", [])
+    while nodes:
+        node = nodes.pop()
+        nodes += node.get("children", [])
+        if node["type"] == "disk":
+            disks.append(f"{(node['model'] or 'no model').strip()}, {node['size']} bytes")
+    return {"directory": str(STORE_DATA_DIR), "device": os.stat(STORE_DATA_DIR).st_dev, "source": source, "filesystem": filesystem, "disks": sorted(disks)}
+
+
+def memory_gib() -> int:
+    """The memory of the host. The exact size changes by some kB with each boot."""
+    total = next(line for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines() if line.startswith("MemTotal"))
+    return round(int(total.split()[1]) / 2**20)
 
 
 def machine(engine: str, dotnet: str) -> dict[str, object]:
     """The values of MACHINE. The drivers are copied into the session, but they run on the .NET and the Node of the host."""
-    total = next(line for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines() if line.startswith("MemTotal"))
     return {
         "dotnet_runtimes": capture([dotnet, "--list-runtimes"]).splitlines(),
         "node": capture(["node", "--version"]),
         "kernel": capture(["uname", "-r"]),
         "container_runtime": capture([engine, "version", "--format", "{{.Server.Version}}"]) or capture([engine, "--version"]),
         "nproc": os.cpu_count(),
-        # The exact size changes by some kB with each boot.
-        "memory_gib": round(int(total.split()[1]) / 2**20),
+        "memory_gib": memory_gib(),
     }
 
 
@@ -544,7 +616,7 @@ def session_lock(args: argparse.Namespace, commit: str, dirty: bool, images: dic
         "cpu_model": cpu_model(),
         "images": {name: image["pinned"] for name, image in images.items()},
         "postgres_settings": dict(POSTGRES_SETTINGS),
-        "store_disk": disk and [disk["source"], disk["filesystem"]],
+        "store_disk": disk and [disk["disks"] or disk["source"], disk["filesystem"]],
         "environment": {k: v for k, v in sorted(driver_environment().items()) if k.startswith(RECORDED_VARIABLES)},
         **host_machine,
         **suite_hashes,
@@ -568,8 +640,8 @@ def check_resume(host: dict[str, object], lock: dict[str, object], first_round: 
     kept = [r["round"] for r in host["rounds"] if r.get("finished_utc") and r["round"] < first_round]
     if kept != list(range(1, first_round)):
         raise ValueError(f"Rounds 1 to {first_round - 1} must be finished; the session has {kept}")
-    if any(r["round"] == first_round and is_clean(r) for r in host["rounds"]):
-        raise ValueError(f"Round {first_round} finished with no failed block, so it cannot run again")
+    if first_round not in unfit_rounds(host) and any(r["round"] == first_round and is_clean(r) for r in host["rounds"]):
+        raise ValueError(f"Round {first_round} finished with no failed block and no broken limit of the host, so it cannot run again")
 
 
 def new_host_json(out: Path, args: argparse.Namespace, tools: dict[str, str], host_machine: dict[str, object], bifrost_commit: str, bifrost_describe: str) -> dict[str, object]:
@@ -1052,8 +1124,9 @@ def supersede(out: Path, host: dict[str, object], rnd: int) -> None:
     old = [r for r in host["rounds"] if r["round"] == rnd]
     if not old and not block_samples(out, rnd):
         return
+    unfit = unfit_rounds(host).get(rnd)
     folder = quarantine(out, "superseded", rnd, "round", set())
-    host.setdefault("superseded", []).extend(dict(r, files=str(folder.relative_to(out))) for r in old)
+    host.setdefault("superseded", []).extend(dict(r, files=str(folder.relative_to(out)), **({"host_errors": unfit} if unfit else {})) for r in old)
     host["rounds"] = [r for r in host["rounds"] if r["round"] != rnd]
 
 
@@ -1243,7 +1316,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=None, help="Seed for the per-round engine order (recorded in host.json).")
     parser.add_argument("--bifrost-workflow-depths", default="64,2048,20000", help="Runs per Bifrost workflow cell (or 'none' to skip the arm).")
     parser.add_argument("--latency-rates", default="100,1000,4000", help="Offered jobs/s for the paced-latency workload (or 'none' to skip it).")
-    parser.add_argument("--resume-from-round", type=int, default=None, help="Continue an interrupted session in OUT from this round. Each round that finished with no failed block stays, and a repeated one goes to OUT/superseded (reuses the recorded seed and drivers).")
+    parser.add_argument("--resume-from-round", type=int, default=None, help="Continue a session in OUT from this round. Each round with no failed block and no broken limit of the host stays, and a repeated one goes to OUT/superseded (reuses the recorded seed and drivers).")
     parser.add_argument("--latency-seconds", default="20", help="Measured seconds per latency cell, after a 3 s ramp.")
     parser.add_argument("--store-data-dir", type=Path, help="Parent directory for fresh stores and pg_test_fsync. Suites A to D need it, so that every engine's store is on one disk.")
     parser.add_argument("--wal-compression", choices=("off", "lz4", "pglz", "zstd"), default="off",
@@ -1487,6 +1560,9 @@ def main() -> int:
         commands = {name: [*pin, dotnet, str(dll)] for name, dll in suite_dlls.items() if dll}
         commands |= {"dbos": [*pin, str(dbos_bin)], "inngest": [*pin, "node", str(drivers / INNGEST_DIR.name / "bench.mjs")]}
         runner = SuiteRunner(args, out, suite_cells, commands, images, env)
+    fixed = fixed_host_errors(host, runner.profile["contract"]["store_memory_gb"]) if waits_for_host(lock) else []
+    for error in fixed:
+        print(f"warning: this session cannot qualify: {error}", flush=True)
     with contextlib.ExitStack() as stack:
         stack.callback(remove_session_containers, args.engine)
         (out / "commits.txt").write_text(
@@ -1593,26 +1669,29 @@ def main() -> int:
             finally:
                 pg.close()
 
-        # Only such a session can qualify, so only it waits for a quiet host.
-        strict = bool(suites) and args.profile == "standard"
+        strict = waits_for_host(lock)
+        patience = MAX_SETTLE_S if strict else 0.0
         for rnd in range(1, args.repeats + 1):
-            if any(r["round"] == rnd and (rnd < (args.resume_from_round or 1) or is_clean(r)) for r in host["rounds"]):
+            if any(r["round"] == rnd and (rnd < (args.resume_from_round or 1) or is_clean(r) and rnd not in unfit_rounds(host)) for r in host["rounds"]):
                 continue
             supersede(out, host, rnd)
             order = in_round_order(args.seed, rnd, lambda rng: rng.sample(blocks, len(blocks)))
             suite_order = runner.order(args.seed, rnd) if suites else []
             PIN_MODES.clear()
-            record = {"round": rnd, "order": order, "suite_order": [name for name, _ in suite_order], "started_utc": utc_now(), "host_fit": host_fit(),
+            record = {"round": rnd, "order": order, "suite_order": [name for name, _ in suite_order], "started_utc": utc_now(),
+                      "host_fit": host_fit(args.block_cooldown_seconds, patience, [r for r in host["rounds"] if r.get("finished_utc")]),
                       "busy_cpus": {}, "block_sha256": {}, "failed_blocks": [], "failures": {}}
             host["rounds"] = sorted([*host["rounds"], record], key=lambda r: r["round"])
             save_host_json(out, host)
             if strict:
                 for error in host_fit_errors(record["host_fit"], args.store_cpus, args.worker_cpus):
                     print(f"warning: this round cannot qualify: {error}", flush=True)
+                if drifted := drifted_rounds([r for r in host["rounds"] if r is record or r.get("finished_utc")]):
+                    print(f"warning: the fsync times of the rounds {drifted} and of the others differ by more than the factor {MAX_FSYNC_RATIO}, so the session cannot qualify with both", flush=True)
             print(f"=== round {rnd}/{args.repeats}: {' -> '.join([*order, *record['suite_order']])}", flush=True)
             env["BENCH_ROUND"] = str(rnd)
             for block, run in [*((b, lambda b=b: run_block(b, rnd)) for b in order), *((b, lambda b=b, c=c: runner.run(b, c, rnd)) for b, c in suite_order)]:
-                busy = record["busy_cpus"][block] = settle(args.block_cooldown_seconds, MAX_SETTLE_S if strict else 0.0)
+                busy = record["busy_cpus"][block] = settle(args.block_cooldown_seconds, patience)
                 if strict and (error := "".join(busy_errors(busy))):
                     print(f"warning: this round cannot qualify: {error} before the block {block}", flush=True)
                 prior = block_samples(out, rnd)
@@ -1650,7 +1729,12 @@ def main() -> int:
     failed = [f"{block} (round {r['round']})" for r in host["rounds"] for block in r["failed_blocks"]]
     if failed:
         print(f"{len(failed)} failed block(s): {', '.join(failed)}", flush=True)
-    return 3 if failed else 0
+    unfit = unfit_rounds(host)
+    for rnd, errors in unfit.items():
+        print(f"round {rnd} cannot qualify because of its host, and it can run again with --resume-from-round {rnd}: {'; '.join(errors)}", flush=True)
+    for error in fixed:
+        print(f"this session cannot qualify: {error}", flush=True)
+    return 3 if failed else 4 if unfit or fixed else 0
 
 
 def parse_cpuset(spec: str) -> set[int]:
