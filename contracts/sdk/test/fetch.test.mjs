@@ -34,6 +34,22 @@ test("wrong tenant, contract, duplicate, expired, bad key, overload and replay-s
   assert.equal(calls,1);
 });
 
+test("a new callback credential cannot replay a lease and a new lease can execute", async () => {
+  for (const callbacks of [undefined, async () => { throw new Error("Unexpected callback"); }]) {
+    let runs = 0;
+    const worker = testHandler({callbacks, jobs:[{contract:contractOf("echo"),run() { return ++runs; }}]});
+    const send = (nonce, lease) => sign(worker.binding,{...active,leaseToken:nonce},execute,keys,"POST",undefined,lease);
+    const first = send("first","1".repeat(64));
+    const forged = new Request(first.url.replace("&lease=1","&lease=2"),first.clone());
+    assert.equal((await worker.fetch(forged)).status,401);
+    assert.equal((await worker.fetch(send("malformed","invalid"))).status,401);
+    assert.equal(JSON.parse(await (await worker.fetch(first)).text()).result,1);
+    assert.equal((await worker.fetch(send("refreshed","1".repeat(64)))).status,409);
+    assert.equal(JSON.parse(await (await worker.fetch(send("next","2".repeat(64)))).text()).result,2);
+    assert.equal(runs,2);
+  }
+});
+
 test("a fresh transport timestamp cannot outlive a long attempt reservation", async () => {
   let retainedUntil;
   const worker = testHandler({

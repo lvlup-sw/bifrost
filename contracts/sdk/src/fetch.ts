@@ -167,7 +167,14 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
       ) {
         return refuse(url.pathname === handlerPrefix + "/steps:executeMetered" ? 403 : 404);
       }
-      if (url.search !== query) return refuse(401);
+      const lease = url.searchParams.get("lease");
+      if (
+        discover
+          ? url.search !== query
+          : !lease || !/^[a-f0-9]{64}$/u.test(lease) || url.search !== query + "&lease=" + lease
+      ) {
+        return refuse(401);
+      }
       let body: Buffer;
       try {
         body = await BoundedUtf8StreamReader.readFetch(request, limit);
@@ -206,7 +213,7 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
             job.workId,
             job.generation,
             job.attempt,
-            job.leaseToken,
+            lease,
           ]),
         )
         .digest("hex");

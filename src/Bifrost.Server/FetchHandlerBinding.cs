@@ -102,10 +102,15 @@ public sealed class FetchHandlerBinding
             throw new DeploymentPreflightException("Fetch discovery differs from the pinned tenant, capabilities or typed job contracts.");
     }
 
-    internal void Bind(HttpRequestMessage request)
+    // The transport signs the full query. A resend uses the same reservation even
+    // when it carries a new callback capability. A newly granted lease is distinct.
+    internal void Bind(HttpRequestMessage request, Guid? leaseId = null)
     {
         var uri = request.RequestUri ?? throw new InvalidOperationException("A signed Fetch request needs a route.");
-        request.RequestUri = new Uri(this.Address, uri.AbsolutePath + this.Query);
+        var query = leaseId is { } lease
+            ? this.Query + "&lease=" + Convert.ToHexStringLower(SHA256.HashData(lease.ToByteArray()))
+            : this.Query;
+        request.RequestUri = new Uri(this.Address, uri.AbsolutePath + query);
         request.Version = HttpVersion.Version11;
         request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
     }

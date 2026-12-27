@@ -346,6 +346,8 @@ public sealed partial class ServerDeploymentRegistryTests
                 await Assert.That(result.Value.GetProperty("id").GetInt32()).IsEqualTo(42);
                 var duplicate = await executor.ExecuteAsync(request);
                 await Assert.That(duplicate.Outcome.Kind).IsNotEqualTo(AllocationOutcomeKind.Succeeded);
+                var reclaimed = await executor.ExecuteAsync(request with { LeaseId = Guid.CreateVersion7(), AttemptId = Guid.CreateVersion7() });
+                await Assert.That(reclaimed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
                 await Assert.That(async () => await executor.ExecuteAsync(request with { InputSchema = "wrong" }))
                     .Throws<DeploymentPreflightException>();
                 await Assert.That(async () => await executor.ExecuteAsync(request with { ResultSchema = "wrong" }))

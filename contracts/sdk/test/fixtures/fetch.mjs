@@ -31,8 +31,8 @@ export function testHandler(overrides = {}) {
 }
 
 /** Creates the signed request the coordinator sends to the private binding. */
-export function sign(binding, body = active, route = execute, transport = keys, method = "POST", signal) {
-  const path = route + "?binding=" + binding;
+export function sign(binding, body = active, route = execute, transport = keys, method = "POST", signal, lease = "a".repeat(64)) {
+  const path = route + "?binding=" + binding + (method === "POST" ? "&lease=" + lease : "");
   const data = method === "GET" ? undefined : typeof body === "string" ? body : JSON.stringify(body);
   const headers = signedHeaders(transport, method, path, new TextEncoder().encode(data ?? ""));
   return new Request("https://handler.internal" + path, {method, headers, body:data, signal});

@@ -591,7 +591,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
             SerializeToBuffer(pooledBody, payload, ServerWireJson.StepExecuteRequestV1);
         }
 
-        fetch?.Bind(httpRequest);
+        fetch?.Bind(httpRequest, request.LeaseId);
         await using var callbackScope = fetch is { Callbacks: true } ? this.stepStore.TrackFetch(leaseToken, fetch) : null;
         if (fetch is not null && pooledBody.WrittenMemory.Length > FetchHandlerBinding.MaxBytes)
             throw new InvalidOperationException("Fetch handler request exceeds the byte limit.");
