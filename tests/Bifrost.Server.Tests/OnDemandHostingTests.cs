@@ -188,7 +188,7 @@ public sealed partial class BifrostServerTests
 
     private static async Task RunChildHostAsync(string database, Uri address, bool recover, CancellationToken token)
     {
-        if (!address.IsLoopback || !new NpgsqlConnectionStringBuilder(database).Database!.StartsWith("bifrost_srv_", StringComparison.Ordinal))
+        if (!address.IsLoopback || new NpgsqlConnectionStringBuilder(database).Database?.StartsWith("bifrost_srv_", StringComparison.Ordinal) != true)
             throw new InvalidOperationException("Cold-process tests require a local worker and a private database.");
         await using var server = await StartServerHostAsync(database, address,
             services => services.AddBifrostOnDemandHosting<ProbeController>(options =>
@@ -200,8 +200,9 @@ public sealed partial class BifrostServerTests
         if (recover)
         {
             var controller = (ProbeController)server.App.Services.GetRequiredService<IWorkflowHostController>();
-            var settled = await runtime.AttachWorkflowAsync("test", "cold-job", 1, "cold", token);
-            await Assert.That(settled!.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
+            var settled = await runtime.AttachWorkflowAsync("test", "cold-job", 1, "cold", token)
+                ?? throw new InvalidOperationException("The replacement host lost the committed run.");
+            await Assert.That(settled.Status).IsEqualTo(ServerWorkflowRunStatus.Succeeded);
             controller.AllowStop = true;
             await controller.Stopped.Task.WaitAsync(token);
             await Assert.That(controller.Alarm).IsNull();

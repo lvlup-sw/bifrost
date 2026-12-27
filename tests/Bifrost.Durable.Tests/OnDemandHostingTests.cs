@@ -375,7 +375,7 @@ public sealed class OnDemandHostingTests
         async Task<int> VisibleRowsAsync()
         {
             await using var count = source.CreateCommand("SELECT count(*)::int FROM bifrost_server.workflow_queue");
-            return (int)(await count.ExecuteScalarAsync())!;
+            return (int)(await count.ExecuteScalarAsync() ?? throw new InvalidOperationException("Missing row count."));
         }
     }
 
@@ -577,9 +577,11 @@ public sealed class OnDemandHostingTests
         await Assert.That(await onDemand.WakeDueAtAsync(scope.Service, 1, due, default)).IsEqualTo(1);
         var now = await WorkflowKernel.ReadPrimaryTimeAsync(cold, default);
         await Assert.That(await onDemand.WakeDueAtAsync(scope.Service, 1, now, default)).IsEqualTo(0);
-        var residentClaim = await left.ClaimAsync(scope.Service, now, TimeSpan.FromSeconds(30));
-        var coldClaim = await right.ClaimAsync(scope.Service, now, TimeSpan.FromSeconds(30));
-        await Assert.That(coldClaim!.Occurrence.Id).IsEqualTo(residentClaim!.Occurrence.Id);
+        var residentClaim = await left.ClaimAsync(scope.Service, now, TimeSpan.FromSeconds(30))
+            ?? throw new InvalidOperationException("Missing resident schedule claim.");
+        var coldClaim = await right.ClaimAsync(scope.Service, now, TimeSpan.FromSeconds(30))
+            ?? throw new InvalidOperationException("Missing cold schedule claim.");
+        await Assert.That(coldClaim.Occurrence.Id).IsEqualTo(residentClaim.Occurrence.Id);
         await Assert.That(coldClaim.Occurrence.NominalAt).IsEqualTo(residentClaim.Occurrence.NominalAt);
 
         async Task<PostgresWorkflowScheduleJournal> CreateAsync(NpgsqlDataSource source)
@@ -652,9 +654,9 @@ public sealed class OnDemandHostingTests
     public async Task AnEmptyTickDoesNotResetTheClockOrRaceThePause()
     {
         using var drain = new DurableWorkerDrain(TimeSpan.FromSeconds(5), null);
-        var version = drain.IdleVersion!.Value;
-        using var first = drain.TryBeginMaintenance()!;
-        using var last = drain.TryBeginMaintenance()!;
+        var version = RequireIdleVersion(drain);
+        using var first = BeginMaintenance(drain);
+        using var last = BeginMaintenance(drain);
         await Assert.That(drain.IdleVersion).IsEqualTo(version);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var pause = drain.TryPauseAsync(version, timeout.Token);
@@ -672,9 +674,9 @@ public sealed class OnDemandHostingTests
     public async Task IngressOrCancellationCanInterruptAWaitingPause()
     {
         using var drain = new DurableWorkerDrain(TimeSpan.FromSeconds(5), null);
-        using var tick = drain.TryBeginMaintenance()!;
+        using var tick = BeginMaintenance(drain);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var pause = drain.TryPauseAsync(drain.IdleVersion!.Value, timeout.Token);
+        var pause = drain.TryPauseAsync(RequireIdleVersion(drain), timeout.Token);
         using (var activity = drain.TryBeginActivity())
         {
             await Assert.That(activity).IsNotNull();
@@ -683,7 +685,7 @@ public sealed class OnDemandHostingTests
 
         await Assert.That(async () =>
         {
-            var waiting = drain.TryPauseAsync(drain.IdleVersion!.Value, timeout.Token);
+            var waiting = drain.TryPauseAsync(RequireIdleVersion(drain), timeout.Token);
             await Assert.That(waiting.IsCompleted).IsFalse();
             await timeout.CancelAsync();
             await waiting;
@@ -716,7 +718,7 @@ public sealed class OnDemandHostingTests
         using var host = new OnDemandWorkflowHost([Scope(source)], drain, controller,
             application.Services.GetRequiredService<IHostApplicationLifetime>(), Options.Create(new OnDemandHostingOptions()),
             TimeProvider.System, NullLogger<OnDemandWorkflowHost>.Instance, application.Services);
-        var version = drain.IdleVersion!.Value;
+        var version = RequireIdleVersion(drain);
         using (var accepted = drain.TryBeginActivity())
         {
             await Assert.That(accepted).IsNotNull();
@@ -725,15 +727,15 @@ public sealed class OnDemandHostingTests
         }
 
         await Assert.That(await host.TrySuspendAsync(version, default)).IsFalse();
-        await Assert.That(await host.TrySuspendAsync(drain.IdleVersion!.Value, default)).IsFalse();
+        await Assert.That(await host.TrySuspendAsync(RequireIdleVersion(drain), default)).IsFalse();
         await Assert.That(drain.IsAccepting).IsTrue();
         await Assert.That(drain.Stopping.IsCancellationRequested).IsFalse();
         controller.Acknowledge = true;
         await ExecuteAsync(source, Seed);
-        await Assert.That(await host.TrySuspendAsync(drain.IdleVersion!.Value, default)).IsFalse();
+        await Assert.That(await host.TrySuspendAsync(RequireIdleVersion(drain), default)).IsFalse();
         await Assert.That(controller.Calls).IsEqualTo(1);
         await ExecuteAsync(source, "UPDATE bifrost_server.workflow_queue SET not_before = now() + interval '1 hour'");
-        await Assert.That(await host.TrySuspendAsync(drain.IdleVersion!.Value, default)).IsTrue();
+        await Assert.That(await host.TrySuspendAsync(RequireIdleVersion(drain), default)).IsTrue();
         await Assert.That(controller.Delay > TimeSpan.FromMinutes(59) && controller.Delay <= TimeSpan.FromHours(1)).IsTrue();
         await Assert.That(drain.Stopping.IsCancellationRequested).IsTrue();
         await Assert.That(drain.TryBeginActivity()).IsNull();
@@ -760,7 +762,7 @@ public sealed class OnDemandHostingTests
         using var host = new OnDemandWorkflowHost([Scope(source)], drain, controller,
             application.Services.GetRequiredService<IHostApplicationLifetime>(), Options.Create(policy),
             TimeProvider.System, NullLogger<OnDemandWorkflowHost>.Instance, application.Services);
-        var attempt = host.TrySuspendAsync(drain.IdleVersion!.Value, first.Token, stopping.Token).AsTask();
+        var attempt = host.TrySuspendAsync(RequireIdleVersion(drain), first.Token, stopping.Token).AsTask();
         await controller.Replaying.Task.WaitAsync(stopping.Token);
         await ExecuteAsync(source, "UPDATE bifrost_server.workflow_queue SET not_before=now()");
         await Assert.That(await WorkflowWakePlan.ReadAsync(Scope(source), null, stopping.Token) is WorkflowWakePlan.Ready).IsTrue();
@@ -851,10 +853,16 @@ public sealed class OnDemandHostingTests
         await tx.CommitAsync();
     }
 
+    private static long RequireIdleVersion(DurableWorkerDrain drain) =>
+        drain.IdleVersion ?? throw new InvalidOperationException("Expected an idle drain before the pause.");
+
+    private static IDisposable BeginMaintenance(DurableWorkerDrain drain) =>
+        drain.TryBeginMaintenance() ?? throw new InvalidOperationException("The drain refused maintenance before the pause.");
+
     private static async Task<int> CountAsync(NpgsqlDataSource source, string sql)
     {
         await using var command = source.CreateCommand(sql);
-        return (int)(await command.ExecuteScalarAsync())!;
+        return (int)(await command.ExecuteScalarAsync() ?? throw new InvalidOperationException("Missing row count."));
     }
 
     private static async Task ExecuteAsync(NpgsqlDataSource source, string sql)

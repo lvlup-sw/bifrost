@@ -103,7 +103,8 @@ internal static partial class Program
             await using var server = await StartPortableServerAsync(serverConn, csharpWorker?.BaseUri ?? fetchWorker?.Url, workerCertificate, serverCertificate, arm);
             await using var nodeWorker = arm is "tsworker" or "signednode" ? await NodeWorker.StartAsync(server.BaseUri, arm) : null;
             var child = fetchWorker ?? nodeWorker;
-            Uri workerUri = csharpWorker?.BaseUri ?? child!.Url;
+            Uri workerUri = csharpWorker?.BaseUri ?? child?.Url
+                ?? throw new InvalidOperationException($"No worker for arm '{arm}'.");
 
             var registry = server.App.Services.GetRequiredService<ServerDeploymentRegistry>();
             var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
@@ -112,7 +113,7 @@ internal static partial class Program
             {
                 server.App.Services.GetRequiredService<HttpStepExecutor>().InProcessHandler = static (request, _, input) =>
                 {
-                    int count = input!.Value.GetProperty("count").GetInt32();
+                    int count = (input ?? throw new InvalidOperationException("Missing job input.")).GetProperty("count").GetInt32();
                     return (PortableResult(request.Executable.Job.Name == "add" ? count + 1 : count * 2), null);
                 };
             }
@@ -369,7 +370,8 @@ internal static partial class Program
 
             if (arm == "fetchworker")
             {
-                opts.AllowedHandlerAddresses.Add(workerOrigin!.GetLeftPart(UriPartial.Authority));
+                ArgumentNullException.ThrowIfNull(workerOrigin);
+                opts.AllowedHandlerAddresses.Add(workerOrigin.GetLeftPart(UriPartial.Authority));
                 opts.FetchHandler = new FetchHandlerBinding(workerOrigin, BenchTenant, "bench-fetch", [PortableContract("add"), PortableContract("twice")]);
             }
 

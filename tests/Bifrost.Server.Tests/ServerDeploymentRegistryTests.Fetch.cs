@@ -66,7 +66,7 @@ public sealed partial class ServerDeploymentRegistryTests
             """))
         {
             check.Parameters.AddWithValue(tenant);
-            await Assert.That((long)(await check.ExecuteScalarAsync(ct))!).IsEqualTo(0L);
+            await Assert.That((long)(await check.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("Missing admission count."))).IsEqualTo(0L);
         }
 
         var single = await runtime.StartJobAsync(tenant, Echo(1), ct);
@@ -82,7 +82,7 @@ public sealed partial class ServerDeploymentRegistryTests
         {
             var receipt = await WaitForFetchJobAsync(runtime, tenant, id, ct);
             await Assert.That(receipt.Status).IsEqualTo("Succeeded");
-            await Assert.That(((JsonElement)receipt.Result!).GetProperty("id").GetInt32()).IsEqualTo(expected);
+            await Assert.That(((JsonElement)(receipt.Result ?? throw new InvalidOperationException("Missing echoed input."))).GetProperty("id").GetInt32()).IsEqualTo(expected);
         }
     }
 
@@ -174,7 +174,7 @@ public sealed partial class ServerDeploymentRegistryTests
                 ) AS admissions
                 """);
             check.Parameters.AddWithValue(tenant);
-            await Assert.That((long)(await check.ExecuteScalarAsync(ct))!).IsEqualTo(2L);
+            await Assert.That((long)(await check.ExecuteScalarAsync(ct) ?? throw new InvalidOperationException("Missing admission count."))).IsEqualTo(2L);
         }
 
         await using var release = source.CreateCommand("DELETE FROM bifrost_allocation.open_work WHERE pool='default' AND tenant='occupant'");
@@ -203,7 +203,8 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         using var cases = JsonDocument.Parse(await File.ReadAllTextAsync(
             Path.Combine(SdkDirectory(), "test", "fixtures", "worker-protocol", "cases.json")));
-        return cases.RootElement.GetProperty("contracts").Deserialize<HandlerJobContractV1[]>(WireOptions)!;
+        return cases.RootElement.GetProperty("contracts").Deserialize<HandlerJobContractV1[]>(WireOptions)
+            ?? throw new InvalidOperationException("Missing Fetch job contracts.");
     }
 
     // Complete the chain before a sweeper could recover the first workflow slot.
@@ -341,7 +342,8 @@ public sealed partial class ServerDeploymentRegistryTests
                 };
                 var first = await executor.ExecuteAsync(request);
                 await Assert.That(first.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
-                await Assert.That(first.Result!.Value.GetProperty("id").GetInt32()).IsEqualTo(42);
+                var result = first.Result ?? throw new InvalidOperationException("Missing Fetch result.");
+                await Assert.That(result.Value.GetProperty("id").GetInt32()).IsEqualTo(42);
                 var duplicate = await executor.ExecuteAsync(request);
                 await Assert.That(duplicate.Outcome.Kind).IsNotEqualTo(AllocationOutcomeKind.Succeeded);
                 await Assert.That(async () => await executor.ExecuteAsync(request with { InputSchema = "wrong" }))

@@ -112,7 +112,7 @@ public sealed class FetchHandlerBinding
 
     internal async Task<HandlerDiscoveryManifestV1> DiscoverAsync(HttpClient client, JsonSerializerOptions json, CancellationToken token)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(this.Address, "/bifrost/v1/discovery"));
+        using var request = Http2RelayClient.CreateRequest(HttpMethod.Get, new Uri(this.Address, "/bifrost/v1/discovery"));
         this.Bind(request);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         response.EnsureSuccessStatusCode();
