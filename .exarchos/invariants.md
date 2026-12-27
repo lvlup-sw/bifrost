@@ -680,7 +680,7 @@ invariants:
     integrity-class: user
     applies-to:
       - benchmarks/engines/**
-      - scripts/benchmarks/**
+      - benchmarks/probes/**
       - benchmarks/site/**
     summary: >
       Owner: The benchmark harness owner for each workflow arm and publication
@@ -694,7 +694,7 @@ invariants:
       - docs/architecture/invariants/U-20-benchmark-parity.md
       - docs/architecture/invariants/deterministic-checks.md
       - scripts/ci/fast-gates.sh
-      - scripts/benchmarks/postgres-dispatch-site-data.py
+      - benchmarks/probes/postgres-dispatch-site-data.py
       - benchmarks/engines/postgres-dispatch/test_compare.py
     severity:
       default: blocking

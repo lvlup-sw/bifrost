@@ -1,5 +1,5 @@
 /**
- * Suites A to D. src/data/suites.json is the only source: scripts/benchmarks/suite-site-data.py writes it, and only from
+ * Suites A to D. src/data/suites.json is the only source: benchmarks/probes/suite-site-data.py writes it, and only from
  * a session that qualify.py accepts. A verdict comes from suite-comparisons.csv and is never computed here.
  */
 import data from '../data/suites.json';

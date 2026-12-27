@@ -43,12 +43,12 @@ These points apply to this suite:
 
 ## What replaces them
 
-The suite was rewritten. Memos now have an arm on each engine, vector search has an exact oracle and a proof of index use, and the two cells run as separate processes with the relay, the escrow and the ownership move of the product. The guardrail and ledger arms are gone, because they use no store and no other engine. [`src/Bifrost.Benchmarks`](../../../src/Bifrost.Benchmarks/README.md#in-process-subsystem-cases) measures that code in one process.
+The suite was rewritten. Memos now have an arm on each engine, vector search has an exact oracle and a proof of index use, and the two cells run as separate processes with the relay, the escrow and the ownership move of the product. The guardrail and ledger arms are gone, because they use no store and no other engine. [`benchmarks/micro`](../../../benchmarks/micro/README.md#in-process-subsystem-cases) measures that code in one process.
 
-- [CONTRACT.md](../../../verification/benchmarks/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
-- [matrix.json](../../../verification/benchmarks/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
-- [profile.json](../../../verification/benchmarks/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
-- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../verification/benchmarks/postgres-dispatch/README.md#qualify-a-session).
+- [CONTRACT.md](../../../benchmarks/engines/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
+- [matrix.json](../../../benchmarks/engines/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
+- [profile.json](../../../benchmarks/engines/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
+- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../benchmarks/engines/postgres-dispatch/README.md#qualify-a-session).
 - The [design of 2026-12-27](../../designs/2026-12-27-cross-engine-benchmark-suites.md) gives the state of each item of #657.
 
 New figures need a full session on a dedicated host. They get their own dated report, and this one stays withdrawn.

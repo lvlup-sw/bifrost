@@ -15,7 +15,7 @@ This is not the host of the #525 gates. The gates (for example `Bifrost Fifo str
 The same command ran on the base (`2b377347`, the head of #538) and on the change. The change run used the final form, the claims inside the store functions of migration 34. Its host file names `b7980672` with the uncommitted edits that the change commits:
 
 ```console
-python3 verification/benchmarks/postgres-dispatch/compare.py <out> --engine docker \
+python3 benchmarks/engines/postgres-dispatch/compare.py <out> --engine docker \
   --depths 2048,20000 --bifrost-modes strict4,hosted --bifrost-policies Fifo \
   --bifrost-server-modes none --bifrost-server-workflow-depths none --bifrost-workflow-depths none \
   --external-modes none --restate-modes none --dbos-modes none --skip-warp --latency-rates none \

@@ -516,7 +516,7 @@ in the corresponding delivery checkout. Supply only disposable loopback database
 `node --experimental-strip-types status/test/placement.mjs --report "$OUT/status.json"` from
 `infra/delivery/workers` to reconstruct the status table from retained observations.
 
-Use the [benchmark harness](../../../verification/benchmarks/postgres-dispatch), disposable databases
+Use the [benchmark harness](../../../benchmarks/engines/postgres-dispatch), disposable databases
 and unused output paths. Keep credentials outside arguments and logs when archiving evidence. The harness
 creates its own loopback PostgreSQL container. Build the SDK before running the JavaScript arms. Use
 Node 24.22.3, esbuild 0.27.4, workerd 2026-12-07, .NET SDK 10.0.405 and PostgreSQL 16.16 Debian.

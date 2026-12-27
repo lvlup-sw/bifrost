@@ -42,10 +42,10 @@ These points apply to this suite:
 
 The suite was rewritten. Each engine now runs the same tenants, the same seeded payloads (one that compresses and one that does not) and the same kill of a worker. Takeover is reported and not ranked, because engines detect a lost worker in different ways.
 
-- [CONTRACT.md](../../../verification/benchmarks/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
-- [matrix.json](../../../verification/benchmarks/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
-- [profile.json](../../../verification/benchmarks/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
-- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../verification/benchmarks/postgres-dispatch/README.md#qualify-a-session).
+- [CONTRACT.md](../../../benchmarks/engines/postgres-dispatch/CONTRACT.md) states the work, the load, the census and the row of each workload.
+- [matrix.json](../../../benchmarks/engines/postgres-dispatch/matrix.json) lists the arms, the roles, the exclusions with their reasons and the notes.
+- [profile.json](../../../benchmarks/engines/postgres-dispatch/profile.json) holds the depths, windows, limits and the minimum number of rounds.
+- `qualify.py --suites` refuses a session that misses a cell, a round or a verified census. See the [harness README](../../../benchmarks/engines/postgres-dispatch/README.md#qualify-a-session).
 - The [design of 2026-12-27](../../designs/2026-12-27-cross-engine-benchmark-suites.md) gives the state of each item of #657.
 
 New figures need a full session on a dedicated host. They get their own dated report, and this one stays withdrawn.

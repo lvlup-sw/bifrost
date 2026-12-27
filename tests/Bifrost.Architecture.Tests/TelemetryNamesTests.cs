@@ -69,9 +69,7 @@ public sealed class TelemetryNamesTests
 
     private static string[] Declared(string kind)
     {
-        var files = RepoTree.Files("src", "*.cs")
-            .Where(file => !RepoTree.Relative(file).StartsWith("src/Bifrost.Benchmarks/", StringComparison.Ordinal))
-            .ToList();
+        var files = RepoTree.Files("src", "*.cs");
         var constants = new Dictionary<string, string>(StringComparer.Ordinal);
         var names = new List<string>();
         foreach (var file in files)

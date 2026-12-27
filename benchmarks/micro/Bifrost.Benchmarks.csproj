@@ -26,9 +26,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Bifrost.Infrastructure\Bifrost.Infrastructure.csproj" />
-    <ProjectReference Include="..\Bifrost.Ontology\Bifrost.Ontology.csproj" />
-    <ProjectReference Include="..\Bifrost\Bifrost.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Infrastructure\Bifrost.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Ontology\Bifrost.Ontology.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost\Bifrost.csproj" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Fixtures/OctoberChartTitles.json" LogicalName="OctoberChartTitles.json" />

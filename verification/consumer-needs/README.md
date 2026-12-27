@@ -20,7 +20,7 @@ Use disposable infrastructure on Linux. Provide separate workload and recovery P
 Set `control` to a clean checkout of [a45368c4](https://github.com/lvlup-sw/bifrost/commit/a45368c4682d205726dcb38779f5c51992fe96ee). Set `out` to an empty absolute directory outside both checkouts. Run the commands from the candidate repository root. Choose disjoint worker and database CPUs available on the host. The commands below reuse CPUs sequentially.
 
 ```sh
-bench=verification/benchmarks/postgres-dispatch
+bench=benchmarks/engines/postgres-dispatch
 for id in 127 140 415; do
     python3 "$bench/short_jobs.py" "$control" "$out/$id" --case "$id" \
       --store-cpus 0,1 --worker-cpus 2,3 || exit 1
@@ -43,7 +43,7 @@ python3 verification/consumer-needs/ledger.py "$out/report" "$(git rev-parse HEA
 
 For independent jobs, add `--ids 75,76` or another comma-separated subset to the verifier. Pass each resulting directory to the ledger command. Do not run two jobs against the same build outputs or time competing work on the same resources. The ledger checks the revision, unique case assignment, exact TRX variants, outcomes and hashes of the paired reports. Keep artifact directories beside the report directory. Use `--partial` only for interim reports. Missing cases then remain unverified with their previous fit. A passing case is evidence for the scope in its row. Check first failures, repeated trials, deployment assumptions and any remaining differences with the original request before publishing.
 
-Use [the operations commands](https://github.com/lvlup-sw/bifrost/blob/07a9c9982d63350d1c7085e4cbf26463e776f612/docs/research/2026-12-15-stack-579-p0-results.md#reproduce-the-acceptance-run) to check P0 separately. The [engine comparison](../benchmarks/postgres-dispatch/README.md#inngest) is independent of both acceptance matrices. Select all three Inngest modes on the same invocation as the existing engines to include live, workflow and paced measurements.
+Use [the operations commands](https://github.com/lvlup-sw/bifrost/blob/07a9c9982d63350d1c7085e4cbf26463e776f612/docs/research/2026-12-15-stack-579-p0-results.md#reproduce-the-acceptance-run) to check P0 separately. The [engine comparison](../../benchmarks/engines/postgres-dispatch/README.md#inngest) is independent of both acceptance matrices. Select all three Inngest modes on the same invocation as the existing engines to include live, workflow and paced measurements.
 
 Add `--portable` to the ledger command for a shareable directory. This copies the paired JSON reports and an XML extract of the test outcomes, times and durations. The ledger records separate hashes for the original TRX and the extract. Keep the unedited test outputs separately. IDs 127, 140 and 415 also require the compressed per-job samples during verification. Retain those large files with the original runs. The paired reports contain their filenames and SHA-256 hashes.
 
