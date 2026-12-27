@@ -21,6 +21,8 @@ import tempfile
 
 JUNE_SHA = "d34535187b6724e851e5e4fee8bf48305b989f5f"
 ROOT = Path(__file__).resolve().parents[2]
+QUEUE_DIR = "src/Bifrost/Concurrency"
+OLD_QUEUE_DIR = "contracts/Concurrency"
 
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -939,6 +941,12 @@ def git_ls(repo: Path, rev: str, rel_dir: str) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip().endswith(".cs")]
 
 
+def queue_dir_at(repo: Path, rev: str) -> str:
+    """Return the queue source folder of a commit, which was contracts/Concurrency before the move."""
+    probe = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{rev}:{QUEUE_DIR}"], capture_output=True)
+    return QUEUE_DIR if probe.returncode == 0 else OLD_QUEUE_DIR
+
+
 def detect_defines(folder: Path) -> str:
     combined = "\n".join(p.read_text(errors="ignore") for p in folder.glob("*.cs"))
     flags: list[str] = []
@@ -976,7 +984,7 @@ def prepare_variant(folder: Path, legacy: Path, spec: str, dotnet: str) -> Path:
             (folder / fname).write_bytes(git_show(legacy, JUNE_SHA, f"src/Bifrost.Concurrency/{fname}"))
         (folder / "BestObservedCompat.cs").write_text(COMPAT_JUNE)
     elif spec == "worktree":
-        for src_file in (ROOT / "contracts/Concurrency").glob("*.cs"):
+        for src_file in (ROOT / QUEUE_DIR).glob("*.cs"):
             shutil.copyfile(src_file, folder / src_file.name)
         (folder / "LockingPriorityQueue.cs").write_bytes(
             git_show(legacy, JUNE_SHA, "src/Bifrost.Concurrency/LockingPriorityQueue.cs")
@@ -992,8 +1000,9 @@ def prepare_variant(folder: Path, legacy: Path, spec: str, dotnet: str) -> Path:
         (folder / "BestObservedCompat.cs").write_text(COMPAT_MODERN)
     elif spec.startswith("git:"):
         sha = spec.split(":", 1)[1]
-        for fname in git_ls(ROOT, sha, "contracts/Concurrency"):
-            content = git_show(ROOT, sha, f"contracts/Concurrency/{fname}")
+        queue_dir = queue_dir_at(ROOT, sha)
+        for fname in git_ls(ROOT, sha, queue_dir):
+            content = git_show(ROOT, sha, f"{queue_dir}/{fname}")
             (folder / fname).write_bytes(content)
         (folder / "LockingPriorityQueue.cs").write_bytes(
             git_show(legacy, JUNE_SHA, "src/Bifrost.Concurrency/LockingPriorityQueue.cs")

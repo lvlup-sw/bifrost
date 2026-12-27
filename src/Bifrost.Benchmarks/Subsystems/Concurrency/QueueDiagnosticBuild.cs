@@ -60,7 +60,7 @@ internal static class QueueDiagnosticBuild
 
         foreach (var name in new[] { "current", "final" })
         {
-            var source = name == "current" ? before : Path.Combine(repo, "src", "Bifrost.Concurrency");
+            var source = name == "current" ? before : Path.Combine(repo, "src", "Bifrost", "Concurrency");
             await BuildProjectAsync(repo, "tools/queue-profile/Profile.csproj", source, Path.Combine(root, "profile-" + name));
             await BuildProjectAsync(repo, Path.Combine(root, "stripe-harness", "Stripe.csproj"), source, Path.Combine(root, "stripe-" + name));
             var start = Dotnet(repo, Path.Combine(root, name, "Validation.dll"), "batch-sparse");

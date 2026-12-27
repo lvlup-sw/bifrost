@@ -81,7 +81,7 @@ steps:
     artifact_paths:
       - "ci-out/queue-mutation-results/**/*"
     if_changed:
-      - "contracts/Concurrency/**"
+      - "src/Bifrost/Concurrency/**"
       - "tests/Bifrost.Concurrency.Tests/**"
       - "eng/Bifrost.QueueMutationProof/**"
       - ".buildkite/pipeline.yml"

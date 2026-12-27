@@ -8,6 +8,6 @@
     <PublishAot>true</PublishAot>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="LevelUp.Bifrost.Contracts" Version="[$(ContractsPackageVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost" Version="[$(BifrostPackageVersion)]" />
   </ItemGroup>
 </Project>

@@ -76,7 +76,7 @@ internal static class Program
 
             foreach (var mutation in Cases)
             {
-                var file = Path.Combine(source, "contracts/Concurrency", mutation.File);
+                var file = Path.Combine(source, "src/Bifrost/Concurrency", mutation.File);
                 var original = File.ReadAllText(file);
                 var first = original.IndexOf(mutation.Before, StringComparison.Ordinal);
                 if (first < 0 || first != original.LastIndexOf(mutation.Before, StringComparison.Ordinal))

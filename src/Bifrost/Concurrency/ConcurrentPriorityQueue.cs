@@ -22,6 +22,7 @@ namespace Bifrost.Concurrency;
 /// <typeparam name="TPriority">The type of priority keys used to order elements.</typeparam>
 [DebuggerDisplay("Count = {Count}")]
 [DebuggerTypeProxy(typeof(ConcurrentPriorityQueueDebugView<,>))]
+[SuppressMessage("Naming", "CA1711", Justification = "The type is a queue, like PriorityQueue; it enqueues and dequeues elements.")]
 public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 {
     internal const int MaxStickiness = 8;

@@ -26,6 +26,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// A non-thread-safe, zero-allocation session token carrying inline PRNG, stickiness, and CPU-locality
     /// state for a single logical worker operating on a <see cref="ConcurrentPriorityQueue{TElement, TPriority}"/>.
     /// </summary>
+    [SuppressMessage("Performance", "CA1815:Override equals and operator equals on value types", Justification = "Mutable session state of one worker; instances are never compared.")]
     public struct WorkerSession
     {
         private readonly ConcurrentPriorityQueue<TElement, TPriority> _queue;

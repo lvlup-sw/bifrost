@@ -30,6 +30,11 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
   - Use `WorkflowHistoryReader.ReadRunAsync` to read the pinned generation. On a host with manual supervision,
     call `DurableDispatcher.TryClaimNextAsync` with the pool name to receive the eligible intent and its claim.
 
+### Cross-product breaking changes
+
+- **Breaking: the priority queue ships in `LevelUp.Bifrost`.** `ConcurrentPriorityQueue<TElement, TPriority>` and the other `Bifrost.Concurrency` types are no longer in `LevelUp.Bifrost.Contracts`, and there is no type forwarder.
+  Install `LevelUp.Bifrost` to keep using the queue, and recompile. The namespace and the members do not change. The license of this code is now the Business Source License 1.1 of the runtime.
+
 ### Diagnostic ids
 
 - **Breaking: `BF120` has one meaning.** It reports a direct call of a `[DurableBody]` method only. Invalid or cyclic launch and operation dependencies now report `BF127`, a `[DurableBody]` class or method with the wrong signature reports `BF128`, and a construct in a durable body that is not an explicit workflow operation reports `BF129` (it was `BF121`, which keeps its batch meaning). `eng/diagnostics/bf-catalog.json` lists each `BF` id with its one meaning.
