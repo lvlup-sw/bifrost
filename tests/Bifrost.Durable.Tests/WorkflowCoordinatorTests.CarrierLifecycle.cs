@@ -314,7 +314,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(failure.Message).Contains(routeRetained ? current.Digest : retained.Manifest.Identity);
     }
 
-    /// <summary>A supervisor can release a lost direct slot, but cannot take over a direct lease.</summary>
+    /// <summary>
+    /// A direct lease survives process exit. A supervisor can reclaim the slot only
+    /// after the previous owner settles the run, even if that owner crashed before release.
+    /// </summary>
     [Test]
     public async Task ChangingToSupervisionReleasesOnlyOrphanedSlotsBeforeAdmittingTheNextRun()
     {
@@ -349,7 +352,6 @@ public sealed partial class WorkflowCoordinatorTests
                 "SELECT count(*) FROM bifrost_server.workflow_queue WHERE pool=$1 AND scope=$2", pool, queued.Scope))!).IsEqualTo(1L);
         }
 
-        // A direct lease remains with the previous owner, even if the process exited.
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
             await using var wrongOwner = await StartSupervisorAsync();
@@ -357,7 +359,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(refused!.Message).Contains("direct workflow leases");
         long retained = await OpenKernelSlotCountAsync(connection, first);
         await Assert.That(retained).IsEqualTo(1L);
-        // Simulate a direct owner that settled but crashed before releasing its slot.
         int changed = await ExecuteAsync(connection, """
             UPDATE bifrost_server.workflow_run
             SET status = 'Succeeded', active_work_id = NULL, lease_id = NULL, lease_expires_at = NULL

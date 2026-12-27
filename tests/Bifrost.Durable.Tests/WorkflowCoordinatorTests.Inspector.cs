@@ -23,6 +23,8 @@ public sealed partial class WorkflowCoordinatorTests
         public override Task<bool> ShouldSkip(TestRegisteredContext context) => Task.FromResult(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(BrowserVariable)));
     }
 
+    // StageDispatchAsync records allocator visits only. Search real runs on a
+    // separate conversation key so they don't change the tracked job counts.
     [Test]
     [RequiresInspectorBrowser]
     [Property("Consumer", "319")]
@@ -43,8 +45,6 @@ public sealed partial class WorkflowCoordinatorTests
         var store = new OperationsStore(fixture.Database, fixture.Documents.Options.DatabaseSchemaName, RandomNumberGenerator.GetBytes(32));
         await store.InstallAsync(token);
         await store.InstallJobsAsync(token);
-        // StageDispatchAsync records allocator visits only. Search the real runs on the other
-        // conversation key so the queued and running counts for the tracked jobs stay independent.
         var older = fixture.NewRun(tenant);
         var newer = fixture.NewRun(tenant);
         await fixture.Coordinator.StartAsync(older, Json(1), window, token);
