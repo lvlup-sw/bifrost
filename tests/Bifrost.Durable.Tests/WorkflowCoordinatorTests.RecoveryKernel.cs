@@ -421,7 +421,7 @@ public sealed partial class WorkflowCoordinatorTests
             options.HighWater = highWater;
         });
 
-    private static ManagedRecoveryOptions ManagedOptions(string installation, GatedHighWater highWater) => new()
+    internal static ManagedRecoveryOptions ManagedOptions(string installation, GatedHighWater highWater) => new()
     {
         Installation = installation,
         Acknowledgment = ManagedCommitAcknowledgment.Synchronous,
@@ -475,7 +475,7 @@ public sealed partial class WorkflowCoordinatorTests
     /// A high-water store in memory. When armed, its next write waits until the case releases it, so the gate cannot adopt a
     /// moved epoch before the case has looked at the database.
     /// </summary>
-    private sealed class GatedHighWater : IManagedRecoveryHighWater
+    internal sealed class GatedHighWater : IManagedRecoveryHighWater
     {
         private readonly Lock sync = new();
         private readonly Dictionary<string, long> marks = new(StringComparer.Ordinal);
