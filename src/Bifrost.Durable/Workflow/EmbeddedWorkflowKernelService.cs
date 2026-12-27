@@ -367,8 +367,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
     private async Task InitializeKernelAsync(CancellationToken cancellationToken)
     {
         bool onDemand = rootServices.GetService<IServiceProviderIsService>()?.IsService(typeof(Hosting.IWorkflowHostController)) == true;
+        var session = rootServices.GetService<RecoveryRuntimeSession>();
         if ((this.dispatcherRoles.Length == 0 && this.coordinatorRoles.Length == 0) ||
-            (rootServices.GetService<RecoveryRuntimeSession>() is { } unsupported && !KernelRecoveryFence.Supports(unsupported)) ||
+            (session is not null && !KernelRecoveryFence.Supports(session)) ||
             rootServices.GetService<WorkflowActivationCatalog>() is not { } resolvedActivations ||
             (this.coordinatorRoles.Length == 0 && !HasWorkflows(resolvedActivations)) ||
             rootServices.GetService<VisitAndResultStore>() is not { Options: not null, TestOverride: null } resolvedDocuments)
@@ -414,7 +415,8 @@ internal sealed partial class EmbeddedWorkflowKernelService(
                     kernelTimedRetries: true);
             }
 
-            if ((pollingPolicy is not null || manualSupervision) && rootServices.GetService<RecoveryRuntimeSession>() is null)
+            if ((pollingPolicy is not null || manualSupervision) &&
+                (session is null || (onDemand && pollingPolicy is not null && session.Gate is ManagedRecoveryRuntimeGate)))
             {
                 supervisedPools = supervisorOnly
                     ? resolvedRoutes.PoolsFor(graphs).ToArray()
@@ -442,9 +444,9 @@ internal sealed partial class EmbeddedWorkflowKernelService(
         this.planOnHostClock = rootServices.GetService<HostClockPlanInstant>() is not null;
         var resolvedDataSource = DurableWorkflowRegistration.DataSource(rootServices);
         this.dataSource = resolvedDataSource;
-        if (rootServices.GetService<RecoveryRuntimeSession>() is { } recovery)
+        if (session is not null)
         {
-            this.recoveryFence = KernelRecoveryFence.Create(recovery);
+            this.recoveryFence = KernelRecoveryFence.Create(session);
             KernelRecoveryFence.Enroll(resolvedDataSource, this.recoveryFence);
         }
 

@@ -5,9 +5,12 @@
 // =============================================================================
 
 using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Workflow;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -26,6 +29,49 @@ namespace Bifrost.Durable.Tests;
 /// </remarks>
 public sealed partial class WorkflowCoordinatorTests
 {
+    /// <summary>The managed polling host owns its pool. The caller retains the epoch lock through its own commit.</summary>
+    [Test]
+    public async Task ManagedWakeOwnerFencesTheCallersStartUntilCommit()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(ct);
+        var compiled = Compile(terminalFirst: true);
+        var declared = compiled.Coordinator.Workflows.First();
+        var workflow = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey,
+            declared.Key.Name, declared.Key.Version, declared.StateSchema);
+        const string installation = "wake-test";
+        await using var host = await Fixture.StartAsync(
+            service: compiled, connectionString: db.ConnectionString, productionFastPath: true, useWorkflowKernel: true,
+            supervisedLimits: NewSupervisorLimits(), supervisedRunner: new SupervisorRunner { ExpectedRecoveryEpoch = new(installation, 1) },
+            polling: new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = 1, ScanBatch = 1 },
+            configureProducer: services =>
+            {
+                RegisterWakeBoundary(services);
+                AddManagedRecovery(services, installation, new GatedHighWater());
+            });
+        var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
+        await Assert.That(kernel.IsSupervisedKernelPool(host.PhysicalPool)).IsTrue();
+        var principal = new RemoteJobPrincipal { TenantId = "tenant-test", ActorId = "author" };
+        var client = new DurableWorkflowClient(host.Coordinator, new ProducerPolicy(), principal, JsonSerializerOptions.Web);
+        await using var connection = await host.Database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var started = await client.StartWorkflowAsync(workflow, 41, "first", transaction, ct);
+        await Assert.That(started.Result is WorkflowStartResult.Accepted).IsTrue();
+        await using var probe = host.Database.CreateCommand(
+            "SELECT epoch FROM bifrost_allocation.managed_epoch WHERE installation = 'wake-test' FOR UPDATE NOWAIT");
+        var blocked = await Assert.ThrowsAsync<PostgresException>(() => probe.ExecuteScalarAsync(ct));
+        await Assert.That(blocked?.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
+        await transaction.CommitAsync(ct);
+        await started.Commit.AfterCommitAsync();
+        await using var move = host.Database.CreateCommand(
+            "UPDATE bifrost_allocation.managed_epoch SET epoch = epoch + 1 WHERE installation = 'wake-test'");
+        await Assert.That(await move.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
+        await using var stale = await connection.BeginTransactionAsync(ct);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => client.StartWorkflowAsync(workflow, 41, "head-b", stale, ct).AsTask());
+        await stale.RollbackAsync(ct);
+    }
+
     /// <summary>
     /// A fenced host commits nothing after its managed epoch moves. A second host joins the installation with its own gate
     /// and its own data source, and sends inputs to the runs of the first. Another host moves the epoch. A signal of the
