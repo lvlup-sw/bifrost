@@ -63,10 +63,10 @@ public sealed partial class WorkflowCoordinatorTests
             var handle = new WorkflowHandle<int>("kernel-delayed-undo", "delayed-undo", 1, Schema);
 
             var started = (WorkflowStartResult<int>.Accepted)await runs.StartAsync(handle, 5, "delayed-undo-1", ct);
-            while (await LetOneHourPassForParkedUndoAsync(source, tenant, ct) == 0)
-            {
-                await Task.Delay(20, ct);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => await LetOneHourPassForParkedUndoAsync(source, tenant, token) != 0,
+                TestTiming.Deadline(TimeSpan.FromSeconds(40)),
+                ct);
 
             _ = await started.Run.WaitForCompletionAsync(ct);
             await Assert.That(undoCalls.ToArray()).IsEquivalentTo(new[] { 1, 1 });

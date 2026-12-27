@@ -825,11 +825,10 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (string suffix in new[] { string.Empty, "-late" })
             {
                 var tracker = this.Kernel(suffix).SlotTracker;
-                using var limit = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(10)));
-                while (tracker.InFlight != 0 || await ReadPoolActiveCountAsync(this.Host.Database, this.Host.PhysicalPool + suffix, limit.Token) != 0)
-                {
-                    await Task.Delay(10, limit.Token);
-                }
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token => tracker.InFlight == 0
+                        && await ReadPoolActiveCountAsync(this.Host.Database, this.Host.PhysicalPool + suffix, token) == 0,
+                    TestTiming.Deadline(TimeSpan.FromSeconds(10)));
             }
         }
 
