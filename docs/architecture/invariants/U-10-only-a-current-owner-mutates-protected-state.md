@@ -33,7 +33,7 @@ The workflow path is the planner and evaluator in `Bifrost`, the workflow kernel
 
 - `src/Bifrost.Durable/Workflow/Execution/DirectStepExecutionService.cs`: carrier rotate and park
 - `src/Bifrost.Agents.AgentFramework.Npgsql/PostgresDurableAgentSessionStore.cs`: session commit and renew (recorded exception)
-- `src/Bifrost.Server/ServerStepStore.cs`: memo writes under a carrier lease or a kernel lease, and the effect permit and effect observation under a carrier lease
+- `src/Bifrost.Server/Storage/ServerStepStore.cs`: memo writes under a carrier lease or a kernel lease, and the effect permit and effect observation under a carrier lease
 - [`deterministic-checks.md`](deterministic-checks.md): the registration checks 10.1 to 10.5 apply to this entry
 
 ## Severity guide

@@ -507,9 +507,9 @@ public sealed class ScopeFileTests
 
         await Assert.That(problems).IsEquivalentTo(
         [
-            "src/Bifrost.Server/HttpStepExecutor.cs writes bifrost_server.workflow_slot and declares no owner",
-            "src/Bifrost.Server/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_server.workflow_run and declares no owner",
-            "src/Bifrost.Server/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run and declares no owner",
+            "src/Bifrost.Server/Execution/HttpStepExecutor.cs writes bifrost_server.workflow_slot and declares no owner",
+            "src/Bifrost.Server/Runtime/ServerWorkflowRuntime.GroupCommit.cs writes bifrost_server.workflow_run and declares no owner",
+            "src/Bifrost.Server/Runtime/ServerWorkflowRuntime.cs writes bifrost_server.workflow_run and declares no owner",
         ]);
     }
 
@@ -522,9 +522,9 @@ public sealed class ScopeFileTests
     /// <param name="path">The repo-relative path of the fixture source.</param>
     [Test]
     [Arguments("Bifrost.Server", "BifrostServerRoutes", "src/Bifrost.Server/Probe.cs")]
-    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Programs.cs")]
-    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Kernel.cs")]
-    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/ServerWorkflowRuntime.Waits.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/Runtime/ServerWorkflowRuntime.Programs.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/Runtime/ServerWorkflowRuntime.Kernel.cs")]
+    [Arguments("Bifrost.Server", "ServerWorkflowRuntime", "src/Bifrost.Server/Runtime/ServerWorkflowRuntime.Waits.cs")]
     public async Task ARawCommandOutsideTheServerStoresFailsAgainstTheRealDeclarations(string space, string type, string path)
     {
         var result = await RunRealAsync(BfiCatalog.Bfi001, RawCommandIn(space, type), path, ServerProject);
