@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
 using Bifrost.Durable.Allocation;
 using Bifrost.Durable.Hosting;
 using Bifrost.Durable.Workflow.Kernel;
@@ -1131,7 +1132,22 @@ public sealed partial class WorkflowKernelWaitInputTests
 
         protected override TimeSpan StepLeaseDuration => TimeSpan.FromMinutes(1);
 
+        /// <summary>Gets the detached tasks of the kernel, as the owner of a host kernel keeps them.</summary>
+        public ConcurrentBag<Task> Detached { get; } = [];
+
+        /// <summary>Gets the life of the host of the kernel.</summary>
+        public CancellationToken Life { get; init; }
+
+        /// <summary>Gets a value indicating whether the composition lane takes its locks in one order. False is the broken control.</summary>
+        public bool LocksFirst { get; init; } = true;
+
+        protected override CancellationToken LifetimeToken => this.Life;
+
+        protected internal override bool ChildrenLaneLocksFirst => this.LocksFirst;
+
         protected override string SerializeCarrierStubPayload(string workflowName, int workflowVersion) => "{}";
+
+        protected override void TrackDetached(Task task) => this.Detached.Add(task);
     }
 
     /// <summary>A session that holds row locks in an open transaction until the test commits it or disposes it.</summary>
