@@ -13,6 +13,14 @@ internal static class RepositoryScope
 {
     private static readonly string[] EnrolledRoots = ["src", "tests", "samples", "verification", "contracts", "eng"];
 
+    /// <summary>The SDK's local npm dependency links back to the contracts root. Follow only real directories.</summary>
+    private static readonly EnumerationOptions ProjectSearch = new()
+    {
+        RecurseSubdirectories = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false,
+    };
+
     /// <summary>Gets the text of the repository scope file.</summary>
     public static string Text => File.ReadAllText(RepoRoot.File(ScopeFile.RelativePath));
 
@@ -21,10 +29,10 @@ internal static class RepositoryScope
         EnrolledRoots
             .Select(root => Path.Combine(RepoRoot.Path, root))
             .Where(Directory.Exists)
-            .SelectMany(dir => Directory.EnumerateFiles(dir, "*.csproj", SearchOption.AllDirectories))
+            .SelectMany(dir => Directory.EnumerateFiles(dir, "*.csproj", ProjectSearch))
             .Where(path => !Path.GetRelativePath(RepoRoot.Path, path)
                 .Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                .Any(part => part is "bin" or "obj"))
+                .Any(part => part is "bin" or "obj" or "node_modules"))
             .Select(path => Path.GetFileNameWithoutExtension(path))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
