@@ -91,7 +91,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 active = (await supervisor.ClaimAsync(intent.Address, work, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
                 activeLaunch = (await supervisor.AdvanceAsync(active, ct)).LaunchId;
-                effect = runner.EffectIdFor(activeLaunch!.Value);
+                effect = runner.EffectIdFor(TestValue.Required(activeLaunch));
             }
 
             bindings.Add(new(original, key, intent.Address, work, intent.Run.GraphDigest, intent.Run.ActivationId ?? throw new InvalidOperationException("Expected non-null value."),
@@ -142,8 +142,8 @@ public sealed partial class WorkflowCoordinatorTests
         http = restartedHttp;
         client = new BifrostClient(http);
         await Assert.That((await Stop(0, actor)).Audit).IsEqualTo(stopped.Audit);
-        runner.Succeed(activeLaunch!.Value, 27);
-        var completion = supervisor.AdvanceAsync(active!, ct);
+        runner.Succeed(TestValue.Required(activeLaunch), 27);
+        var completion = supervisor.AdvanceAsync(TestValue.Required(active), ct);
         var competing = await Stop(1, actor);
         await completion;
         await Assert.That(competing.Status is RemoteJobWorkStopStatus.Recorded or RemoteJobWorkStopStatus.Conflict).IsTrue();

@@ -98,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
             await fixture.Writer.CompleteAsync(first.Address, receipt.WorkId, lease.LeaseId,
                 new(AllocationOutcomeKind.Succeeded), new(Schema, Json(10)));
             var wake = (await fixture.ReadVisitAsync(queued.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.");
-            var released = (await fixture.Dispatcher.AdmitAsync(new(queued.Address, wake.WakeAt, wake.WakeToken))).Receipt!;
+            var released = TestValue.Required((await fixture.Dispatcher.AdmitAsync(new(queued.Address, wake.WakeAt, wake.WakeToken))).Receipt);
             var active = (await fixture.ClaimAsync(tenant, released.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
             await CheckAsync("Running", "0 queued · 1 running · 0 blocked");
             await fixture.Writer.CompleteAsync(queued.Address, released.WorkId, active.LeaseId,

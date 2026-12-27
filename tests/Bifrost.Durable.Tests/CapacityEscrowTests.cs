@@ -118,7 +118,7 @@ public sealed class CapacityEscrowTests
 
             await RecordAndAssertConservationAsync(expectedTotal: 6, expectedInTransit: 1);
 
-            byte[] badMac = (byte[])cert1!.AuthMac.Clone();
+            byte[] badMac = (byte[])TestValue.Required(cert1).AuthMac.Clone();
             badMac[0] ^= 0xFF;
             EscrowCreditStatus tampered = await coordinator.CreditAsync(dsB, cert1 with { AuthMac = badMac }, ct);
             await Assert.That(tampered).IsEqualTo(EscrowCreditStatus.Conflict);
@@ -302,7 +302,7 @@ public sealed class CapacityEscrowTests
 
             var (replayStatus, replayCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer1, "cell-a", "cell-b", localReserveFloor: 0, ct);
             await Assert.That(replayStatus).IsEqualTo(EscrowDebitStatus.IdempotentReplay);
-            await Assert.That((replayCert ?? throw new InvalidOperationException("Expected non-null value.")).UnitId).IsEqualTo(firstCert!.UnitId);
+            await Assert.That((replayCert ?? throw new InvalidOperationException("Expected non-null value.")).UnitId).IsEqualTo(TestValue.Required(firstCert).UnitId);
 
             Guid transfer2 = Guid.CreateVersion7();
             var (floorProtectedStatus, floorProtectedCert) = await coordinator.TryDebitSpareUnitForPeerAsync(dsLender, pool, transfer2, "cell-a", "cell-b", localReserveFloor: 0, ct);

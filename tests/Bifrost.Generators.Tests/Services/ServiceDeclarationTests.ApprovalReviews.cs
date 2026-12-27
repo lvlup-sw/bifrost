@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Bifrost.Models;
 using Bifrost.Services;
 using Bifrost.Services.Routes;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -63,7 +64,7 @@ public sealed partial class ServiceDeclarationTests
         var workflowType = assembly.GetType("RepairFinding", throwOnError: true) ?? throw new InvalidOperationException("Expected non-null value.");
         var workflow = Activator.CreateInstance(workflowType);
         var gate = (Approval)((workflowType.GetProperty("ApprovePatch") ?? throw new InvalidOperationException("Expected non-null value.")).GetValue(workflow) ?? throw new InvalidOperationException("Expected non-null value."));
-        await Assert.That(gate.Review!.ApproverType).IsEqualTo(workflowType);
+        await Assert.That(TestValue.Required(gate.Review).ApproverType).IsEqualTo(workflowType);
     }
 
     [Test]

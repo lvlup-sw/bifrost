@@ -117,8 +117,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await audit.GetActionAuditAsync(activeTarget, ct)).IsNull();
         var stopped = await op.RequestStopAsync(activeTarget, reason, ct);
         await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
-        await Assert.That(stopped.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
-        await Assert.That((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct))!.State).IsEqualTo(JobStateV1.ReviewRequired);
+        await Assert.That(TestValue.Required(stopped.Audit).Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
+        await Assert.That(TestValue.Required(await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct)).State).IsEqualTo(JobStateV1.ReviewRequired);
         await Assert.That(await audit.GetActionAuditAsync(activeTarget, ct)).IsEqualTo(stopped.Audit);
         await Assert.That(await fixture.ClaimAsync(active.Address.Tenant, active.WorkId)).IsNull();
         var late = await fixture.Writer.CompleteAsync(active.Address, active.WorkId, active.LeaseId,
@@ -138,12 +138,12 @@ public sealed partial class WorkflowCoordinatorTests
         var expired = await StartSupervisedAsync(fixture);
         await fixture.ExpireLeaseAsync(expired);
         var unlaunched = await op.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = expired.WorkId, DecisionId = Guid.NewGuid() }, reason, ct);
-        await Assert.That(unlaunched.Audit!.Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
+        await Assert.That(TestValue.Required(unlaunched.Audit).Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
         await Assert.That(await fixture.ClaimAsync(expired.Address.Tenant, expired.WorkId)).IsNull();
 
         var succeeded = await StartSupervisedAsync(fixture);
         var succeeding = await supervisor.AdvanceAsync(succeeded, ct);
-        runner.Succeed(succeeding.LaunchId!.Value, 27);
+        runner.Succeed(TestValue.Required(succeeding.LaunchId), 27);
         await Assert.That((await supervisor.AdvanceAsync(succeeded, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That((await op.RequestStopAsync(new WorkDecisionTarget { Job = job, WorkId = succeeded.WorkId, DecisionId = Guid.NewGuid() }, reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);

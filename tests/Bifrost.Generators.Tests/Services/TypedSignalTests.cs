@@ -5,6 +5,7 @@ using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -86,7 +87,8 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(wait.Signal).IsEqualTo(new SignalDefinition("billing.payment-received", "billing.payment-received.v1"));
         await Assert.That(wait.Timeout).IsEqualTo(TimeSpan.FromDays(7));
         await Assert.That(((table.FindEdge(wait.Key, EdgeKind.Signaled) ?? throw new InvalidOperationException("Expected non-null value.")).Function ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo("invoice.apply-payment");
-        await Assert.That((table.FindEdge(wait.Key, EdgeKind.TimedOut) ?? throw new InvalidOperationException("Expected non-null value.")).Function!.Id).IsEqualTo("invoice.mark-overdue");
+        var timeoutEdge = TestValue.Required(table.FindEdge(wait.Key, EdgeKind.TimedOut));
+        await Assert.That(TestValue.Required(timeoutEdge.Function).Id).IsEqualTo("invoice.mark-overdue");
     }
 
     [Test]

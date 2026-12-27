@@ -99,7 +99,7 @@ public sealed partial class WorkflowCoordinatorTests
                         throw new JobDeferredException(send.EligibleAt, send.WaitReason ?? "warehouse");
                     if (send.Owner.HasValue)
                     {
-                        sends.Enqueue((send.GrantedAt!.Value, batch.Members.Length));
+                        sends.Enqueue((TestValue.Required(send.GrantedAt), batch.Members.Length));
                         await peer.Effects.CompleteSharedAsync(actor, job.Queue, send, "ok"u8.ToArray(), token);
                     }
                     else if (send.Status != SharedCommandStatus.Succeeded)
@@ -125,12 +125,12 @@ public sealed partial class WorkflowCoordinatorTests
                 async token => (result = await store.GetResultAsync(caller, handle.Key, id, token)) is not null,
                 TimeSpan.FromMinutes(1),
                 ct);
-            await Assert.That(result!.Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
+            await Assert.That(TestValue.Required(result).Outcome).IsEqualTo(OutcomeKindV1.Succeeded);
         }
 
         var times = sends.Select(x => x.At).Order().ToArray();
         await Assert.That(times.Length).IsEqualTo(3);
-        await Assert.That(times[0] >= held.EligibleAt && times[0] >= cooling.GrantedAt!.Value.AddSeconds(2)).IsTrue();
+        await Assert.That(times[0] >= held.EligibleAt && times[0] >= TestValue.Required(cooling.GrantedAt).AddSeconds(2)).IsTrue();
         await Assert.That(Enumerable.Range(0, Math.Max(0, times.Length - 1)).All(i => times[i + 1] - times[i] >= TimeSpan.FromMilliseconds(500))).IsTrue();
         await Assert.That(sends.Sum(x => x.Count)).IsEqualTo(5);
         var groups = await SqlSupervisorAndBatchStore.ListBatchGroupsAsync(host.Documents, ct);

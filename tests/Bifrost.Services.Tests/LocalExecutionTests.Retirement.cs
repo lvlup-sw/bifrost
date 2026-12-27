@@ -80,7 +80,7 @@ public sealed partial class LocalExecutionTests
                 Timeout,
                 ct);
 
-            await Assert.That(pending.Ticket!.Completion.IsCompleted).IsFalse();
+            await Assert.That(TestValue.Required(pending.Ticket).Completion.IsCompleted).IsFalse();
             await host.StopAsync(ct);
             await Assert.That(await Completion(pending)).IsEqualTo("pending");
             await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(0, 0, 2));

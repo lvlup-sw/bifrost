@@ -152,8 +152,8 @@ public sealed partial class WorkflowCoordinatorTests
             "UPDATE bifrost_server.workflow_run SET derived_history = false WHERE run_id = $1",
             runId);
         var reader = new WorkflowRunObservation(new WorkflowHistoryReader(fixture.Documents));
-        var late = await RunClient(services, tenant, observation: reader).GetRunAsync(handle, accepted.Run.Id);
-        await Assert.ThrowsAsync<NotSupportedException>(() => CollectUpdatesAsync((late ?? throw new InvalidOperationException("Expected non-null value.")).ReadHistoryAsync()));
+        var late = TestValue.Required(await RunClient(services, tenant, observation: reader).GetRunAsync(handle, accepted.Run.Id));
+        await Assert.ThrowsAsync<NotSupportedException>(() => CollectUpdatesAsync(late.ReadHistoryAsync()));
         await fixture.ExecuteEffectFixtureSqlAsync(
             """
             INSERT INTO bifrost_server.workflow_history
@@ -167,8 +167,8 @@ public sealed partial class WorkflowCoordinatorTests
             identity.Generation,
             Guid.NewGuid());
 
-        await Assert.ThrowsAsync<WorkflowHistoryGapException>(() => CollectUpdatesAsync(late!.ReadHistoryAsync()));
-        await Assert.ThrowsAsync<WorkflowHistoryGapException>(() => CollectUpdatesAsync(late!.WatchAsync(new(late.Id, 1))));
+        await Assert.ThrowsAsync<WorkflowHistoryGapException>(() => CollectUpdatesAsync(late.ReadHistoryAsync()));
+        await Assert.ThrowsAsync<WorkflowHistoryGapException>(() => CollectUpdatesAsync(late.WatchAsync(new(late.Id, 1))));
     }
 
     [Test]

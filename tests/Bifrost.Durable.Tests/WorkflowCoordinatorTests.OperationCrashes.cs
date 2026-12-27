@@ -88,7 +88,7 @@ public sealed partial class WorkflowCoordinatorTests
             effectPlan: new EffectFreeReentryPlan(), supervisedLimits: NewSupervisorLimits(),
             configureRoute: route => MeteredRoute(compiled, route, quota), configureProducer: services =>
             {
-                services.AddSingleton(_ => callbacks!.Services.GetRequiredService<HttpStepExecutor>());
+                services.AddSingleton(_ => TestValue.Required(callbacks).Services.GetRequiredService<HttpStepExecutor>());
                 services.AddSingleton(new BifrostServerOptions { HandlerTransportSigningKey = shared });
             },
             remoteOperations: (workers, handle, id) =>
@@ -119,8 +119,8 @@ public sealed partial class WorkflowCoordinatorTests
         void KillWorker()
         {
             if (Interlocked.Increment(ref kills) != 1) throw new InvalidOperationException("Duplicate kill.");
-            registry.RegisterDeployment("tenant-test", activation, replacement!);
-            first!.Kill(entireProcessTree: true);
+            registry.RegisterDeployment("tenant-test", activation, TestValue.Required(replacement));
+            TestValue.Required(first).Kill(entireProcessTree: true);
         }
 
         server.Use(async (context, next) =>

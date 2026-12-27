@@ -1,6 +1,7 @@
 using Bifrost.Definitions;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -32,7 +33,7 @@ public sealed partial class ServiceDeclarationTests
             await Assert.That((compensation.Dispatch ?? throw new InvalidOperationException("Expected non-null value.")).Job).IsEqualTo(new VersionedKey("release", 1));
             await Assert.That((compensation.Dispatch.Operation ?? throw new InvalidOperationException("Expected non-null value.")).Id).IsEqualTo("reserve.comp.operation");
             await Assert.That(compensation.Dispatch.Retry).IsEqualTo(new RetryPolicy(2, TimeSpan.FromSeconds(5)));
-            await Assert.That(node.Compensation!.InverseAction)
+            await Assert.That(TestValue.Required(node.Compensation).InverseAction)
                 .IsEqualTo(new WorkflowActionReference("orders", "Order", "release"));
         }
     }

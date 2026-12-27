@@ -83,7 +83,7 @@ public sealed partial class WorkflowCoordinatorTests
             fixture.Coordinator.StartAuthenticatedAsync)) ?? throw new InvalidOperationException("Expected non-null value.");
         var repeated = await fixture.Coordinator.StartAuthenticatedAsync(principal with { ActorId = "impersonator" }, run, Json(2), inputs);
         await Assert.That(repeated?.InvocationId).IsEqualTo(intent.InvocationId);
-        await Assert.That((await fixture.ReadRunAsync(run))!.IngressActor).IsEqualTo(principal.ActorId);
+        await Assert.That(TestValue.Required(await fixture.ReadRunAsync(run)).IngressActor).IsEqualTo(principal.ActorId);
 
         var claim = await ClaimSupervisedAsync(fixture, intent);
         var workId = claim.WorkId;
@@ -93,7 +93,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(JsonSerializer.Serialize(request)).DoesNotContain(claim.LeaseId.ToString());
 
         var job = new CompiledJobIdentity("durable-proof", request.Executable.Job.Name, request.Executable.Job.Version);
-        var actor = observation == "wrong-actor" ? "impersonator" : request.IngressActor!;
+        var actor = observation == "wrong-actor" ? "impersonator" : TestValue.Required(request.IngressActor);
         var attemptId = observation == "wrong-launch" ? Guid.NewGuid() : request.LaunchId;
         var attempt = new AgentAttempt(job, new() { Tenant = request.Address.Tenant, Actor = actor, Grants = [] },
             request.Address.InvocationId.ToString("N"), request.Address.Generation, attemptId.ToString("N"));
@@ -111,16 +111,16 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
             await Assert.That(await fixture.FindOutcomeAsync(run.Tenant, workId, 1)).IsNull();
             await Assert.That((await SqlSupervisorAndBatchStore.ListInferenceEvidenceAsync(fixture.Documents)).Count).IsZero();
-            await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsNull();
+            await Assert.That(TestValue.Required(await fixture.ReadRunAsync(run)).TerminalOutcome).IsNull();
         }
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        var outcome = (await fixture.FindOutcomeAsync(run.Tenant, workId, 1))!;
+        var outcome = TestValue.Required(await fixture.FindOutcomeAsync(run.Tenant, workId, 1));
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
-        var saved = (await fixture.ReadRunAsync(run))!;
+        var saved = TestValue.Required(await fixture.ReadRunAsync(run));
         if (observation is "wrong-storage-tenant" or "wrong-storage-version")
         {
-            await Assert.That(authority!.Opened).IsNull();
+            await Assert.That(TestValue.Required(authority).Opened).IsNull();
         }
         else if (authority is not null)
         {
@@ -137,7 +137,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(recorded.Provenance.Actor).IsEqualTo(principal.ActorId);
             await Assert.That((recorded.Provenance.Retrieval ?? throw new InvalidOperationException("Expected non-null value.")).IndexVersion).IsEqualTo("index-v3");
             await Assert.That(recorded.Artifact).IsEqualTo(runner.VerifiedArtifact);
-            await Assert.That(recorded.Artifact!.ObjectVersion).IsEqualTo("inference-version-one");
+            await Assert.That(TestValue.Required(recorded.Artifact).ObjectVersion).IsEqualTo("inference-version-one");
         }
         else
         {

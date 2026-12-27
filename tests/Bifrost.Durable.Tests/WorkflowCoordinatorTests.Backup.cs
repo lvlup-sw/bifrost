@@ -64,7 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Task.Delay(limits.ExecutionTimeout + TimeSpan.FromMilliseconds(50), ct);
         await Assert.That((await supervisor.AdvanceAsync(first, ct)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That(runner.Reconciled).IsEqualTo(1);
-        var retry = (await supervisor.AdvanceAsync(first, ct)).LaunchId!.Value;
+        var retry = TestValue.Required((await supervisor.AdvanceAsync(first, ct)).LaunchId);
         await Assert.That(retry).IsNotEqualTo(original);
         await Assert.That(runner.EffectIdFor(retry)).IsEqualTo(key);
         await receiver.SendAsync(key, ct);
@@ -76,7 +76,7 @@ public sealed partial class WorkflowCoordinatorTests
             return current != first.Address.InvocationId ? current : null;
         }, ct);
         var next = await ClaimSupervisedAddressAsync(fixture, first.Address with { InvocationId = second }, ct);
-        var launch = (await supervisor.AdvanceAsync(next, ct)).LaunchId!.Value;
+        var launch = TestValue.Required((await supervisor.AdvanceAsync(next, ct)).LaunchId);
         await Assert.That(runner.EffectIdFor(launch)).IsNotEqualTo(key);
         runner.Succeed(original, 27);
         await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(first, original, ct)).IsFalse();

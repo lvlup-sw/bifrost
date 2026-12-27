@@ -65,10 +65,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         var first = (await client.OperateScheduleAsync(occurrences with { Limit = 2 }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(first.Outcome).IsEqualTo("Found");
-        await Assert.That(first.Occurrences!.Length).IsEqualTo(2);
+        await Assert.That(TestValue.Required(first.Occurrences).Length).IsEqualTo(2);
         await Assert.That(first.NextCursor).IsNotNull();
         var second = (await client.OperateScheduleAsync(occurrences with { Limit = 2, Cursor = first.NextCursor }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
-        await Assert.That(second.Occurrences!.Length).IsEqualTo(1);
+        await Assert.That(TestValue.Required(second.Occurrences).Length).IsEqualTo(1);
         await Assert.That(second.NextCursor).IsNull();
         var paged = first.Occurrences.Concat(second.Occurrences).ToArray();
         await Assert.That(paged.Select(o => o.OccurrenceId).SequenceEqual(Enumerable.Reverse(triggered))).IsTrue();
@@ -77,7 +77,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(paged.Count(o => o.Status == ScheduleOccurrenceStatusV1.Pending)).IsEqualTo(2);
 
         var delivered = (await client.OperateScheduleAsync(occurrences with { Status = ScheduleOccurrenceStatusV1.Delivered }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
-        await Assert.That(delivered.Occurrences!.Single().OccurrenceId).IsEqualTo(claim.Occurrence.Id);
+        await Assert.That(TestValue.Required(delivered.Occurrences).Single().OccurrenceId).IsEqualTo(claim.Occurrence.Id);
 
         foreach (var cursor in new[] { "not-a-cursor!", Convert.ToBase64String(Encoding.UTF8.GetBytes("1|-|0|x")) })
         {

@@ -89,7 +89,7 @@ public sealed partial class WorkflowCoordinatorTests
             var successor = peer.Supervisor;
             runner.VerifyAuthority = successor.VerifyLaunchAuthorityAsync;
             var claimed = (await successor.ClaimAsync(prefetched.Address, prefetched.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
-            var next = (await successor.AdvanceAsync(claimed)).LaunchId!.Value;
+            var next = TestValue.Required((await successor.AdvanceAsync(claimed)).LaunchId);
             runner.Succeed(next, 27);
             await Assert.That((await successor.AdvanceAsync(claimed)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
             await Assert.That(runner.StartCount).IsEqualTo(2);

@@ -153,6 +153,6 @@ public sealed class BifrostInstallationTests
             directory = directory.Parent;
         }
 
-        return Path.Combine(directory!.FullName, relative);
+        return Path.Combine(directory?.FullName ?? throw new DirectoryNotFoundException("Could not locate bifrost.slnx."), relative);
     }
 }

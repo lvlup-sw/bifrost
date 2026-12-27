@@ -307,7 +307,7 @@ public sealed partial class ServerDeploymentRegistryTests
                         Continuation = new SpeculativeContinuationV1
                         {
                             ExpectedRunRevision = 0,
-                            NextState = item.CurrentState!,
+                            NextState = TestValue.Required(item.CurrentState),
                             NextNode = null,
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                         },
@@ -510,7 +510,7 @@ public sealed partial class ServerDeploymentRegistryTests
                         Continuation = new SpeculativeContinuationV1
                         {
                             ExpectedRunRevision = 0,
-                            NextState = item.CurrentState!,
+                            NextState = TestValue.Required(item.CurrentState),
                             NextNode = null,
                             LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                         },

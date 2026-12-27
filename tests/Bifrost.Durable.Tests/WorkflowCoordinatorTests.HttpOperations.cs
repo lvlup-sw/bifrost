@@ -59,7 +59,7 @@ public sealed partial class WorkflowCoordinatorTests
             supervisedLimits: NewSupervisorLimits(), configureRoute: route => MeteredRoute(compiled, route, quota),
             configureProducer: services =>
             {
-                services.AddSingleton(_ => callbacks!.Services.GetRequiredService<HttpStepExecutor>());
+                services.AddSingleton(_ => TestValue.Required(callbacks).Services.GetRequiredService<HttpStepExecutor>());
                 services.AddSingleton(new BifrostServerOptions { HandlerTransportSigningKey = shared });
             },
             remoteOperations: (workers, handle, id) =>
@@ -209,7 +209,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         if (scenario is "unknown-send" or "lost-dispatch")
         {
-            await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            await Assert.That(TestValue.Required(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).Outcome.Kind)
                 .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
             var held = await fixture.Services.GetBifrostOperationAsync(claim.Address, result.LaunchId ?? throw new InvalidOperationException("Expected non-null value."), "first", token);
             await Assert.That((held ?? throw new InvalidOperationException("Expected non-null value.")).Holding).IsTrue();
@@ -217,13 +217,13 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await Assert.That(result.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
-        await Assert.That(await ProbeAsync(signed, captured!, "tenant-test", "supplier")).IsEqualTo(HttpStatusCode.Conflict);
-        var wait = await fixture.Services.GetBifrostOperationAsync(claim.Address, result.LaunchId!.Value, "blocked", token);
+        await Assert.That(await ProbeAsync(signed, TestValue.Required(captured), "tenant-test", "supplier")).IsEqualTo(HttpStatusCode.Conflict);
+        var wait = await fixture.Services.GetBifrostOperationAsync(claim.Address, TestValue.Required(result.LaunchId), "blocked", token);
         await Assert.That((wait ?? throw new InvalidOperationException("Expected non-null value.")).Reason).IsEqualTo("operation-rate");
         var replacement = await ReclaimDeferredAsync(fixture, fixture.Supervisor, claim, result.LaunchId.Value);
         var replay = await ObserveOperationAsync(fixture.Supervisor, replacement, token);
         await Assert.That(replay.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(TestValue.Required(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(executions).IsEqualTo(2);
         await Assert.That(sends.Count).IsEqualTo(1);

@@ -7,6 +7,7 @@ using Bifrost.Execution.Continuation;
 using Bifrost.Execution.Scheduling;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Testing.Tests;
 
@@ -55,7 +56,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(before.BudgetExhausted).IsFalse();
         await Assert.That(harness.NextTimer).IsEqualTo(Start.AddDays(10));
         var atDeadline = await harness.AdvanceAsync(TimeSpan.FromTicks(1), 1);
-        await Assert.That(atDeadline.Result!.Outcome).IsEqualTo(EdgeKind.TimedOut);
+        await Assert.That(TestValue.Required(atDeadline.Result).Outcome).IsEqualTo(EdgeKind.TimedOut);
         await Assert.That(await harness.SignalAsync(Payment, 12, "late")).IsEqualTo(WorkflowSignalDisposition.Ignored);
     }
 
@@ -72,7 +73,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(paid.NextTimer).IsNull();
         await harness.RestartAsync();
         var recovered = await harness.RunUntilIdleAsync(0);
-        await Assert.That(recovered.Result!.State).IsEqualTo(7);
+        await Assert.That(TestValue.Required(recovered.Result).State).IsEqualTo(7);
         await Assert.That(harness.Invocations(Send).Single()).IsEqualTo("invoice-10");
         await Assert.That(effects).IsEqualTo(1);
     }
@@ -174,7 +175,7 @@ public sealed class WorkflowHarnessTests
         var completed = await harness.RunUntilIdleAsync(1);
         await Assert.That((completed.Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(-12);
         await harness.RestartAsync();
-        await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(-12);
+        await Assert.That(TestValue.Required((await harness.RunUntilIdleAsync(0)).Result).State).IsEqualTo(-12);
         await Assert.That(harness.Invocations(Send).Length).IsEqualTo(1);
     }
 
@@ -200,7 +201,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(waiting.NextTimer).IsNull();
         await Assert.That(waiting.Result).IsNull();
         await Assert.That(await harness.SignalAsync(Payment, 12, "paid")).IsEqualTo(WorkflowSignalDisposition.Consumed);
-        await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(0);
+        await Assert.That(TestValue.Required((await harness.RunUntilIdleAsync(0)).Result).State).IsEqualTo(0);
     }
 
     [Test]
@@ -269,7 +270,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(requests.Length).IsEqualTo(2);
         await Assert.That(requests[1].Contains("11", StringComparison.Ordinal)).IsTrue();
         await harness.RestartAsync();
-        await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.RolledBack).IsTrue();
+        await Assert.That(TestValue.Required((await harness.RunUntilIdleAsync(0)).Result).RolledBack).IsTrue();
         await Assert.That(harness.Invocations(Other).Length).IsEqualTo(2);
     }
 
@@ -369,7 +370,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(((await harness.RunUntilIdleAsync(1)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(33);
         replay = true;
         await harness.RestartAsync();
-        await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(33);
+        await Assert.That(TestValue.Required((await harness.RunUntilIdleAsync(0)).Result).State).IsEqualTo(33);
         await Assert.That(effects).IsEqualTo(2);
     }
 
@@ -477,7 +478,7 @@ public sealed class WorkflowHarnessTests
             .Fake(Other, _ => 99))
         {
             var result = await generatedHarness.RunUntilIdleAsync(16);
-            await Assert.That(result.Result!.Outcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That(TestValue.Required(result.Result).Outcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(result.Result.State).IsEqualTo(42);
             await Assert.That(generatedHarness.Invocations(Other)).IsEmpty();
         }
@@ -540,7 +541,7 @@ public sealed class WorkflowHarnessTests
                 {
                     Key = "next",
                     Retry = null,
-                    Dispatch = send.Dispatch! with { Job = Other.Key },
+                    Dispatch = TestValue.Required(send.Dispatch) with { Job = Other.Key },
                     Edges = send.Edges.SetItem(0, send.Edges[0] with { Target = null }),
                 },
             ];

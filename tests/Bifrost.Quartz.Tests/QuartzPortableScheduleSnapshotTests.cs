@@ -85,14 +85,18 @@ public sealed partial class QuartzWakeTests
 
             var after = await reader.CaptureAsync(identity, sourceSettings, target, cancellationToken: ct);
             await Assert.That(after.Coverage).IsEqualTo(PortableScheduleSnapshotCoverage.RetainedCurrentRevision);
-            await Assert.That(after.Timing.Source!.Cursor!.Ordinal).IsEqualTo(4L);
+            Assert.NotNull(after.Timing.Source);
+            await Assert.That(after.Timing.Source.Cursor?.Ordinal).IsEqualTo(4L);
             await Assert.That(after.Timing.Source.WakeRevision).IsNotEqualTo(before.Timing.Source.WakeRevision);
-            await Assert.That(after.Deliveries!.Deliveries.Single().Link).IsEqualTo(PortableScheduleDeliveryLink.AwaitingAdmission);
-            await Assert.That(after.Deliveries.Deliveries.Single().NominalAt).IsEqualTo(anchor.AddMinutes(3));
+            Assert.NotNull(after.Deliveries);
+            var delivery = after.Deliveries.Deliveries.Single();
+            await Assert.That(delivery.Link).IsEqualTo(PortableScheduleDeliveryLink.AwaitingAdmission);
+            await Assert.That(delivery.NominalAt).IsEqualTo(anchor.AddMinutes(3));
 
             var bounded = await reader.CaptureAsync(identity, sourceSettings, target, 1, ct);
             await Assert.That(bounded.Coverage).IsEqualTo(PortableScheduleSnapshotCoverage.Truncated);
-            await Assert.That(bounded.Deliveries!.Next).IsNull();
+            Assert.NotNull(bounded.Deliveries);
+            await Assert.That(bounded.Deliveries.Next).IsNull();
             await Assert.That(bounded.Revisions.Single().Identity.Version).IsEqualTo(6L);
             await RunFixtureSqlAsync(writer, """
                 UPDATE bifrost_v3_handover_fixture.schedule SET ordinal = 5, nominal_at = '2026-01-01 00:05:00Z',
@@ -106,7 +110,8 @@ public sealed partial class QuartzWakeTests
                 """, ct);
             var deliveryBound = await reader.CaptureAsync(identity, sourceSettings, target, 1, ct);
             await Assert.That(deliveryBound.Coverage).IsEqualTo(PortableScheduleSnapshotCoverage.Truncated);
-            await Assert.That(deliveryBound.Deliveries!.Next).IsNotNull();
+            Assert.NotNull(deliveryBound.Deliveries);
+            await Assert.That(deliveryBound.Deliveries.Next).IsNotNull();
             await Assert.That(deliveryBound.Deliveries.Deliveries.Single().NominalAt).IsEqualTo(anchor.AddMinutes(4));
             var stale = await reader.CaptureAsync(identity with { Version = 6 }, sourceSettings, target, cancellationToken: ct);
             await Assert.That(stale.Coverage).IsEqualTo(PortableScheduleSnapshotCoverage.Unknown);

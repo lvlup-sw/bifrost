@@ -229,7 +229,7 @@ public sealed class RecoveryPartitionTests
             if (replace is not null) await Assert.That(worker.ExitCode).IsEqualTo(0);
             else if (name == "definitions") await Assert.That(worker.ExitCode).IsEqualTo(17);
             else await Assert.That(worker.ExitCode).IsNotEqualTo(0);
-            return JsonSerializer.Deserialize<RecoveryLease>(await File.ReadAllTextAsync(path, token))!;
+            return TestValue.Required(JsonSerializer.Deserialize<RecoveryLease>(await File.ReadAllTextAsync(path, token)));
         }
         finally
         {

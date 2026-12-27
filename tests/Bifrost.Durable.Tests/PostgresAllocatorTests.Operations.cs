@@ -99,7 +99,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(after.Pending).IsEqualTo(0);
         await Assert.That(after.Active).IsEqualTo(1);
         await Assert.That(after.OldestPendingAt).IsNull();
-        await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, one, lease!.LeaseId, Success));
+        await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, one, TestValue.Required(lease).LeaseId, Success));
         await Assert.That((await client.ObserveAsync(query)).Active).IsEqualTo(0);
     }
 
@@ -145,10 +145,11 @@ public sealed partial class PostgresAllocatorTests
         using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         var client = new BifrostClient(http);
         var receipt = await client.ObserveAsync(new() { View = "Event", Id = id });
-        await Assert.That(receipt.Targets!.SequenceEqual(race[0].Targets!)).IsTrue();
-        await Assert.That(string.Join(",", receipt.Targets!.Select(x => x.Disposition))).IsEqualTo("Admitted,Rejected,Deferred,Unmatched");
-        var accepted = await client.ObserveAsync(new() { View = "Operation", Id = receipt.Targets![0].OperationId });
-        var pending = await client.ObserveAsync(new() { View = "Operation", Id = receipt.Targets[2].OperationId });
+        var targets = TestValue.Required(receipt.Targets);
+        await Assert.That(targets.SequenceEqual(TestValue.Required(race[0].Targets))).IsTrue();
+        await Assert.That(string.Join(",", targets.Select(x => x.Disposition))).IsEqualTo("Admitted,Rejected,Deferred,Unmatched");
+        var accepted = await client.ObserveAsync(new() { View = "Operation", Id = targets[0].OperationId });
+        var pending = await client.ObserveAsync(new() { View = "Operation", Id = targets[2].OperationId });
         await Assert.That(accepted.WorkId).IsNotNull();
         await Assert.That(pending.WorkId).IsNull();
         await Assert.That(pending.Status).IsEqualTo("Pending");
@@ -160,7 +161,7 @@ public sealed partial class PostgresAllocatorTests
                 await this.allocator.AdmitAsync(tx, later, new() { Pool = 2, PerTenant = 2 }, token);
                 return target with { OperationId = Guid.NewGuid().ToString("D") };
             }));
-        await Assert.That((await client.ObserveAsync(new() { View = "Operation", Id = receipt.Targets![2].OperationId })).WorkId).IsNull();
+        await Assert.That((await client.ObserveAsync(new() { View = "Operation", Id = targets[2].OperationId })).WorkId).IsNull();
         await Assert.That(await store.RetryDeferredAsync(first.Tenant, delay, ResumeAsync)).IsFalse();
         await using var due = source.CreateCommand(
             "UPDATE operations_event_v1 SET retry_at=now() WHERE tenant=$1 AND event_id=$2");
@@ -179,10 +180,10 @@ public sealed partial class PostgresAllocatorTests
         var retries = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => store.RetryDeferredAsync(first.Tenant, delay, ResumeAsync)));
         await Assert.That(retries.Count(x => x)).IsEqualTo(1);
         var latest = await client.ObserveAsync(new() { View = "Event", Id = id });
-        await Assert.That(latest.Targets![2].Disposition).IsEqualTo("Admitted");
+        await Assert.That(TestValue.Required(latest.Targets)[2].Disposition).IsEqualTo("Admitted");
         await Assert.That((await client.ObserveAsync(new() { View = "Operation", Id = latest.Targets[2].OperationId })).WorkId).IsNotNull();
         var replay = await store.SubmitEventAsync(first.Tenant, id, "job.start", "digest", routes, AdmitTargetAsync);
-        await Assert.That(replay.Targets![2].Disposition).IsEqualTo("Deferred");
+        await Assert.That(TestValue.Required(replay.Targets)[2].Disposition).IsEqualTo("Deferred");
         await Assert.That(callbacks).IsEqualTo(3);
     }
 }

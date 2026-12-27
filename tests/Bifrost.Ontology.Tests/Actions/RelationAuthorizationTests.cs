@@ -4,6 +4,7 @@ using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Events;
 using Bifrost.Ontology.ObjectSets;
 using Bifrost.Ontology.Query;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Ontology.Tests.Actions;
 
@@ -58,7 +59,7 @@ public sealed class RelationAuthorizationTests
 
         await Assert.That(result.IsSuccess).IsTrue();
         await inner.Received(1).DispatchAsync(
-            Arg.Is<ActionContext>(value => value.ActionDescriptor!.Name == "update"),
+            Arg.Is<ActionContext>(value => value.ActionDescriptor != null && value.ActionDescriptor.Name == "update"),
             Arg.Any<object>(),
             Arg.Any<CancellationToken>());
     }
@@ -103,7 +104,7 @@ public sealed class RelationAuthorizationTests
 
         var holds = await resolver.HoldsAsync(Context(graph), RelationPrecondition());
 
-        var finalFilter = (FilterExpression)captured!;
+        var finalFilter = (FilterExpression)TestValue.Required(captured);
         await Assert.That(holds).IsFalse();
         await Assert.That(finalFilter.Predicate.Body.NodeType).IsEqualTo(System.Linq.Expressions.ExpressionType.Equal);
     }

@@ -233,7 +233,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(trace.RunId).IsEqualTo(WorkflowRunDocument.Key(run).ToString("D"));
         var visit = trace.Visits.Single();
         await Assert.That(visit.InvocationId).IsEqualTo(issued.InvocationId.ToString("D"));
-        await Assert.That(visit.LaunchId).IsEqualTo(launch.LaunchId!.Value.ToString("D"));
+        await Assert.That(visit.LaunchId).IsEqualTo(TestValue.Required(launch.LaunchId).ToString("D"));
         await Assert.That(visit.Role).IsEqualTo("durable.execute");
         await Assert.That(visit.Attempt).IsEqualTo(1);
         var byId = await client.ReadTraceAsync(new TraceQueryV1 { RunId = trace.RunId });

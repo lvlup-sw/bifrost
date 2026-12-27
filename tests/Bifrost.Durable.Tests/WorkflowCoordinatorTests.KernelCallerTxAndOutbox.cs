@@ -147,7 +147,7 @@ public sealed partial class WorkflowCoordinatorTests
                     return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
                 });
 
-                var finalSnap = (await fixture.ReadRunOrKernelAsync(committedRunIdentity))!;
+                var finalSnap = TestValue.Required(await fixture.ReadRunOrKernelAsync(committedRunIdentity));
                 await Assert.That(finalSnap.State.GetInt32()).IsEqualTo(52);
 
                 await using (var replayTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -200,7 +200,7 @@ public sealed partial class WorkflowCoordinatorTests
                     var snap = await restarted.ReadRunOrKernelAsync(crashRunIdentity);
                     return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
                 });
-                var recoveredSnap = (await restarted.ReadRunOrKernelAsync(crashRunIdentity))!;
+                var recoveredSnap = TestValue.Required(await restarted.ReadRunOrKernelAsync(crashRunIdentity));
                 await Assert.That(recoveredSnap.State.GetInt32()).IsEqualTo(70);
 
                 var restartedClient = new DurableWorkflowClient(restarted.Coordinator, policy, principal, JsonSerializerOptions.Web);
@@ -308,7 +308,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return doc?.TerminalOutcome == EdgeKind.Success ? doc.Id : null;
             });
 
-            var finished = (await fixture.ReadRunOrKernelAsync(runIdentity))!;
+            var finished = TestValue.Required(await fixture.ReadRunOrKernelAsync(runIdentity));
             await Assert.That(finished.State.GetInt32()).IsEqualTo(24);
         }
         finally
@@ -390,7 +390,7 @@ public sealed partial class WorkflowCoordinatorTests
                 fixture.Fault.Cut(ExecutionTransaction.Resume);
                 await Assert.ThrowsAsync<FixtureFault>(() =>
                     fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision));
-                var afterFault = (await fixture.ReadRunOrKernelAsync(approvalRun))!;
+                var afterFault = TestValue.Required(await fixture.ReadRunOrKernelAsync(approvalRun));
                 await Assert.That(afterFault.Revision).IsEqualTo(1L);
                 await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
                 long stagedOutboxRows = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
@@ -398,7 +398,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await Assert.That(stagedOutboxRows).IsEqualTo(0L);
             }
 
-            var resolved = await fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision);
+            var resolved = await fixture.Coordinator.DecideApprovalAsync(parked.Run, TestValue.Required(parked.CursorId), decision);
             await Assert.That((resolved.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
 
             var dispatchRun = fixture.NewRun() with { Workflow = new("dispatch-then-emit", 1) };

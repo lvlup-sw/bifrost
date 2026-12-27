@@ -114,7 +114,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(responses[winner].StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(responses[1 - winner].StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         var receipt = await responses[winner].Content.ReadFromJsonAsync<WorkflowStartReceipt>();
-        await Assert.That(receipt!.FirstInvocation).IsNotNull();
+        await Assert.That(TestValue.Required(receipt).FirstInvocation).IsNotNull();
         var identity = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation, new(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
         var single = (await fixture.ReadRunAsync(identity)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(single.FirstInvocation).IsEqualTo(receipt.FirstInvocation);

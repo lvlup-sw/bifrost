@@ -384,7 +384,7 @@ public sealed partial class WorkflowCoordinatorTests
             : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "simulated failure");
         var payload = succeeded ? new DurableTypedResult(Schema, Json(resultValue)) : null;
         var committed = await fixture.Writer.CompleteAsync(intent.Address, receipt.WorkId, lease.LeaseId, outcome, payload);
-        return new OutcomeNotification(intent.Address, receipt.WorkId, committed.Receipt!.Revision);
+        return new OutcomeNotification(intent.Address, receipt.WorkId, TestValue.Required(committed.Receipt).Revision);
     }
 
     private static JsonElement InferencePins() => JsonSerializer.SerializeToElement(new

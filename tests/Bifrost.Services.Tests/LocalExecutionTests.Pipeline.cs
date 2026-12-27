@@ -284,7 +284,7 @@ public sealed partial class LocalExecutionTests
             await Assert.That(calls).IsEqualTo(1);
             await Assert.That((queued.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.IsCompleted).IsFalse();
             exit.TrySetResult();
-            await Assert.ThrowsAsync<TimeoutException>(() => held.Ticket!.Completion.WaitAsync(Timeout));
+            await Assert.ThrowsAsync<TimeoutException>(() => TestValue.Required(held.Ticket).Completion.WaitAsync(Timeout));
             await Completion(queued);
             using var caller = new CancellationTokenSource();
             var abort = local.TryDispatch(typed, Request("tenant", "cancel", clock), caller.Token);
@@ -534,11 +534,11 @@ public sealed partial class LocalExecutionTests
             await Assert.That(local.TryRetirePoolWorker("shared", Guid.Empty)).IsFalse();
             await Assert.That(local.TryRetirePoolWorker("shared", first.WorkerId)).IsTrue();
             await Assert.That(local.TryRetirePoolWorker("shared", first.WorkerId)).IsFalse();
-            var retiring = local.ReadPoolWorkers("shared")!.Workers.Single();
+            var retiring = TestValue.Required(local.ReadPoolWorkers("shared")).Workers.Single();
             local.SetPoolConcurrencyTarget("shared", 1);
-            await Assert.That(local.ReadPoolWorkers("shared")!.Workers.Single().Retiring).IsTrue();
+            await Assert.That(TestValue.Required(local.ReadPoolWorkers("shared")).Workers.Single().Retiring).IsTrue();
             await Assert.That(retiring.WorkerId).IsEqualTo(first.WorkerId);
-            await Assert.That(retiring.WorkId).IsEqualTo(held.Ticket!.WorkId);
+            await Assert.That(retiring.WorkId).IsEqualTo(TestValue.Required(held.Ticket).WorkId);
             await Assert.That(retiring.Retiring && retiring.Completed == 2 && retiring.Attempts == 2 && retiring.Failed == 1).IsTrue();
             listener.RecordObservableInstruments();
             await Assert.That(metrics["orchestrator.dlq.depth"]).IsEqualTo(depth + 1);
@@ -550,7 +550,7 @@ public sealed partial class LocalExecutionTests
             release.TrySetResult();
             await Completion(held);
             await local.DisposeAsync();
-            await Assert.That(local.ReadPoolWorkers("shared")!.Workers.Count).IsEqualTo(0);
+            await Assert.That(TestValue.Required(local.ReadPoolWorkers("shared")).Workers.Count).IsEqualTo(0);
             listener.RecordObservableInstruments();
             await Assert.That(metrics["orchestrator.dlq.depth"]).IsEqualTo(depth);
         }

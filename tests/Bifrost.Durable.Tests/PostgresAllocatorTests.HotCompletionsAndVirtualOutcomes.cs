@@ -367,7 +367,7 @@ public sealed partial class PostgresAllocatorTests
                     "approved",
                     new AllocationOutcome(AllocationOutcomeKind.Succeeded, "res-approved"))));
         await Assert.That(decided.Status).IsEqualTo(OutcomeStatus.Applied);
-        await Assert.That(decided.Receipt!.Revision).IsEqualTo(2L);
+        await Assert.That(TestValue.Required(decided.Receipt).Revision).IsEqualTo(2L);
         await Assert.That(await CountOutcomeRowsAsync(connection, gReview.WorkId)).IsEqualTo(2L);
 
         await InTransactionAsync(connection, async tx =>
@@ -530,7 +530,7 @@ public sealed partial class PostgresAllocatorTests
                     tx,
                     cand.Address.Tenant,
                     cand.WorkId,
-                    reclaimed!.LeaseId,
+                    TestValue.Required(reclaimed).LeaseId,
                     new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "ExpiredSupervised")));
             await Assert.That(expiredOutcome.Status).IsEqualTo(OutcomeStatus.Applied);
         }

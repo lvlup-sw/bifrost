@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.Succeed(launched.LaunchId.Value, 27);
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(((await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.")).TerminalOutcome).IsEqualTo(EdgeKind.ReviewRequired);
-        await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(2);
+        await Assert.That(TestValue.Required(await fixture.ReadRunAsync(run)).State.GetInt32()).IsEqualTo(2);
         using var documents = fixture.Documents.QuerySession();
         await Assert.That(await documents.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(claim.WorkId, 1))).IsNull();
         await Assert.That(await fixture.ReadExactEffectAsync(new(claim.Address, claim.WorkId, 1))).IsNull();

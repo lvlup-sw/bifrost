@@ -13,8 +13,8 @@ namespace Bifrost.Architecture.Tests;
 /// Unit and forced-interleaving tests for Wave 2 shared primitives:
 /// <see cref="MonotonicWakeSignal"/>, <see cref="EpochStampedCache{TKey, TValue}"/>,
 /// <see cref="PoolReentrancyDetector"/>, <see cref="AsyncResourceStack"/>,
-/// <see cref="DeterministicLatch"/>, <see cref="RunScopedExchangeCounter"/>, and
-/// <see cref="StrictSequenceAssert"/>.
+/// <see cref="DeterministicLatch"/>, <see cref="RunScopedExchangeCounter"/>,
+/// <see cref="StrictSequenceAssert"/>, and <see cref="TestValue"/>.
 /// </summary>
 public sealed class Wave2PrimitivesTests
 {
@@ -127,5 +127,25 @@ public sealed class Wave2PrimitivesTests
     {
         await Assert.That(() => StrictSequenceAssert.Equal([1, 2, 3], [1, 2]))
             .Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task TestValue_PreservesReferencesAndPresentDefaultValues()
+    {
+        object? instance = new object();
+        int? count = 0;
+        await Assert.That(ReferenceEquals(TestValue.Required(instance), instance)).IsTrue();
+        await Assert.That(TestValue.Required(count)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task TestValue_NamesMissingReferencesAndNullableValues()
+    {
+        string? name = null;
+        int? count = null;
+        var missingName = Assert.Throws<InvalidOperationException>(() => TestValue.Required(name));
+        var missingCount = Assert.Throws<InvalidOperationException>(() => TestValue.Required(count));
+        await Assert.That(missingName?.Message).IsEqualTo("Expected a value for name.");
+        await Assert.That(missingCount?.Message).IsEqualTo("Expected a value for count.");
     }
 }

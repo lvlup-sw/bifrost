@@ -33,8 +33,7 @@ public sealed partial class BifrostServerTests
     [Arguments("connection")]
     public async Task WorkflowStreamFaultRecoversOnlyUnresolvedAttempts(string fault)
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        await using var db = await PrivateDatabase.CreateAsync(ConnectionOrSkip());
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
         var connections = new ConcurrentDictionary<string, ConnectionContext>();
@@ -185,8 +184,7 @@ public sealed partial class BifrostServerTests
     [Arguments("fragmented-multisegment")]
     public async Task UnaryStepExecutorDecodesSingleLineSpanAndStreamReaderFallbackFrames(string mode)
     {
-        Skip.When(GetBaseConnectionString() is null, "Set BIFROST_ALLOCATION_TEST_CONN to a disposable PostgreSQL server.");
-        await using var db = await PrivateDatabase.CreateAsync(GetBaseConnectionString()!);
+        await using var db = await PrivateDatabase.CreateAsync(ConnectionOrSkip());
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var token = timeout.Token;
 

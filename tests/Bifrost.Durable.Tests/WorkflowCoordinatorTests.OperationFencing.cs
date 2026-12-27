@@ -58,7 +58,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((duplicate.Result ?? throw new InvalidOperationException("Expected non-null value.")).GetInt32()).IsEqualTo(42);
         await Assert.ThrowsAsync<InvalidOperationException>(() => other.CompleteAsync(takeover, grant, Json(1), ct));
         var replay = await store.AcquireAsync(takeover, ct);
-        await Assert.That(replay.Result!.Value.GetInt32()).IsEqualTo(42);
+        await Assert.That(TestValue.Required(replay.Result).GetInt32()).IsEqualTo(42);
         var status = await fixture.Services.GetBifrostOperationAsync(claim.Address, first.Request.LaunchId, "send", ct);
         await Assert.That((status ?? throw new InvalidOperationException("Expected non-null value.")).Ordinal).IsEqualTo(1);
         await Assert.That(status.Holding).IsFalse();
@@ -78,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
         var route = new DurableJobRoute(service.Digest, intent.Job, fixture.PhysicalPool, saved.Route.Limits);
         var replacement = new DurableDispatchRoutes([service.Dispatcher], [MeteredRoute(service, route, quota, _ => "other")]);
         await Assert.That((replacement.CreateVisit(intent).Route.Operations ?? throw new InvalidOperationException("Expected non-null value."))["supplier"].Key).IsEqualTo("other");
-        await Assert.That(replacement.CreateVisit(intent, replay: saved).Route.Operations!["supplier"].Key).IsEqualTo("provider");
+        await Assert.That(TestValue.Required(replacement.CreateVisit(intent, replay: saved).Route.Operations)["supplier"].Key).IsEqualTo("provider");
     }
 
     [Test]

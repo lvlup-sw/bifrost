@@ -142,7 +142,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(snapshot.CurrentOutcome).IsEqualTo(original.Receipt);
 
         var duplicate = await InTransactionAsync(connection,
-            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, review));
+            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, TestValue.Required(lease).LeaseId, review));
         await Assert.That(duplicate.Status).IsEqualTo(OutcomeStatus.Duplicate);
         await Assert.That(duplicate.Receipt).IsEqualTo(original.Receipt);
     }
@@ -183,14 +183,14 @@ public sealed partial class PostgresAllocatorTests
         var lease = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
         await Assert.That(lease).IsNotNull();
         await InterruptAsync(ExecutionTransaction.Outcome, invocationId, "outcome",
-            tx => observed.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, Success));
+            tx => observed.CompleteAsync(tx, request.Tenant, work, TestValue.Required(lease).LeaseId, Success));
         await Assert.That(await InTransactionAsync(connection,
             tx => this.allocator.FindOutcomeAsync(tx, request.Tenant, work, 1))).IsNull();
 
         await InterruptAsync(ExecutionTransaction.Request, scopeId, "superseded-outcomes",
             tx => observed.AdvanceGenerationAsync(tx, request.Tenant, request.Scope, request.Generation + 1));
         var validLease = await InTransactionAsync(connection,
-            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, Success));
+            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, TestValue.Required(lease).LeaseId, Success));
         await Assert.That(validLease.Status).IsEqualTo(OutcomeStatus.Applied);
         await ExpireReceiptAsync(connection, request.Tenant, work);
 

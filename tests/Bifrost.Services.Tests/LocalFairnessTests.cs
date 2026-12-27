@@ -82,8 +82,8 @@ public sealed partial class LocalFairnessTests
             listener.RecordObservableInstruments();
             await Assert.That(blocked).IsEqualTo(3L);
             await Assert.That(await (Submit("B", 1).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout)).IsEqualTo(1);
-            await Assert.That(await Submit("A", 9, tenant: "second-tenant").Ticket!.Completion.WaitAsync(Timeout)).IsEqualTo(9);
-            await Assert.That(completed[0].Ticket!.Completion.IsCompleted).IsFalse();
+            await Assert.That(await TestValue.Required(Submit("A", 9, tenant: "second-tenant").Ticket).Completion.WaitAsync(Timeout)).IsEqualTo(9);
+            await Assert.That(TestValue.Required(completed[0].Ticket).Completion.IsCompleted).IsFalse();
             completed.Add(Submit("B", 2, holds: true));
             await secondStarted.Task.WaitAsync(Timeout);
             for (int number = 0; number < 13; number++)

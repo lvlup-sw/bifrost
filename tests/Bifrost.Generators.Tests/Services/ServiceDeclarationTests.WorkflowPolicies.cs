@@ -4,6 +4,7 @@ using Bifrost.Execution;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Bifrost.Services.Routes;
+using Bifrost.Tests.Shared;
 
 namespace Bifrost.Generators.Tests.Services;
 
@@ -281,7 +282,7 @@ public sealed partial class ServiceDeclarationTests
             foreach (var (kind, binding, target) in Outcomes)
             {
                 var edge = flow.FindEdge("dispatch", kind) ?? throw new InvalidOperationException("Expected non-null value.");
-                await Assert.That(edge.Function!.Id).IsEqualTo(binding);
+                await Assert.That(TestValue.Required(edge.Function).Id).IsEqualTo(binding);
                 await Assert.That(edge.Target).IsEqualTo(target);
             }
 
