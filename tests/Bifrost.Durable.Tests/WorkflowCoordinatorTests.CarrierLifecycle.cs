@@ -149,7 +149,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var host = await Fixture.StartAsync(
             service: Compile(terminalFirst: true), connectionString: db.ConnectionString,
             productionFastPath: true, useWorkflowKernel: true,
-            inProcessWorker: (input, _, _) => ValueTask.FromResult(input),
+            supervisedLimits: NewSupervisorLimits(), supervisedRunner: new SupervisorRunner(),
             configureProducer: services => services.AddBifrostWorkerDrain(TimeSpan.FromSeconds(1)));
         var kernel = host.Services.GetRequiredService<EmbeddedWorkflowKernelService>();
         var drain = host.Services.GetRequiredService<DurableWorkerDrain>();
