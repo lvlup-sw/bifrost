@@ -567,24 +567,36 @@ internal abstract partial class WorkflowKernel
     /// <param name="callerTransaction">The transaction of a caller that must see its own writes, or null.</param>
     /// <param name="cancellationToken">A token that cancels the read.</param>
     /// <returns>The snapshot, or null when the run does not exist or its state did not fit the byte limit.</returns>
-    internal async ValueTask<RunSnapshot?> ReadRunSnapshotAsync(RunKey run, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken)
+    internal async ValueTask<RunSnapshot?> ReadRunSnapshotAsync(RunKey run, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken) =>
+        (await this.ReadRunSnapshotsAsync([run], callerTransaction, cancellationToken))[0];
+
+    /// <summary>Reads the snapshots of several runs as <see cref="ReadRunSnapshotAsync"/> reads one: one exchange and one statement.</summary>
+    /// <param name="runs">The runs. All of them share the byte limit of the result.</param>
+    /// <param name="callerTransaction">The transaction of a caller that must see its own writes, or null.</param>
+    /// <param name="cancellationToken">A token that cancels the read.</param>
+    /// <returns>
+    /// One entry for each run, in the order of <paramref name="runs"/>. It is null when the run does not exist or its state
+    /// did not fit the byte limit. Such a run can fit when it is read alone.
+    /// </returns>
+    internal async ValueTask<RunSnapshot?[]> ReadRunSnapshotsAsync(
+        IReadOnlyList<RunKey> runs, NpgsqlTransaction? callerTransaction, CancellationToken cancellationToken)
     {
         NpgsqlConnection? owned = callerTransaction is null ? await this.DataSource.OpenConnectionAsync(cancellationToken) : null;
         try
         {
             await using var cmd = new NpgsqlCommand(ReadSnapshotsCallSql, owned ?? callerTransaction!.Connection, callerTransaction);
-            AddArray(cmd, NpgsqlDbType.Text, new[] { run.Tenant });
-            AddArray(cmd, NpgsqlDbType.Text, new[] { run.WorkflowName });
-            AddArray(cmd, NpgsqlDbType.Integer, new[] { run.WorkflowVersion });
-            AddArray(cmd, NpgsqlDbType.Text, new[] { run.Scope });
+            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.Tenant).ToArray());
+            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.WorkflowName).ToArray());
+            AddArray(cmd, NpgsqlDbType.Integer, runs.Select(static run => run.WorkflowVersion).ToArray());
+            AddArray(cmd, NpgsqlDbType.Text, runs.Select(static run => run.Scope).ToArray());
             AddArray<string>(cmd, NpgsqlDbType.Text, null);
             AddScalar(cmd, NpgsqlDbType.Integer, WaitInputByteLimit);
             await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            RunSnapshot? snapshot = null;
-            bool truncated = false;
-            var children = new List<SettledChild>();
-            var arms = new List<SettledArm>();
-            var ledger = new List<LedgerFact>();
+            var snapshots = new RunSnapshot?[runs.Count];
+            var truncated = new bool[runs.Count];
+            var children = new List<SettledChild>[runs.Count];
+            var arms = new List<SettledArm>[runs.Count];
+            var ledger = new List<LedgerFact>[runs.Count];
             while (await reader.ReadAsync(cancellationToken))
             {
                 short kind = reader.GetInt16(0);
@@ -593,15 +605,16 @@ internal abstract partial class WorkflowKernel
                     continue;
                 }
 
+                int at = reader.GetInt32(1) - 1;
                 if (reader.GetBoolean(30) && kind != SnapshotKindLedger)
                 {
-                    truncated = true;
+                    truncated[at] = true;
                     continue;
                 }
 
                 if (kind == SnapshotKindChild)
                 {
-                    children.Add(new SettledChild(
+                    (children[at] ??= []).Add(new SettledChild(
                         ChildCallId.From(reader.GetGuid(17)),
                         await reader.IsDBNullAsync(21, cancellationToken) ? null : reader.GetString(21),
                         await reader.IsDBNullAsync(27, cancellationToken) ? null : reader.GetString(27),
@@ -616,7 +629,7 @@ internal abstract partial class WorkflowKernel
 
                 if (kind == SnapshotKindArm)
                 {
-                    arms.Add(new SettledArm(
+                    (arms[at] ??= []).Add(new SettledArm(
                         VisitId.From(reader.GetGuid(17)),
                         reader.GetInt32(2),
                         reader.GetGuid(3),
@@ -628,7 +641,7 @@ internal abstract partial class WorkflowKernel
                 if (kind == SnapshotKindLedger)
                 {
                     string? fork = await reader.IsDBNullAsync(22, cancellationToken) ? null : reader.GetString(22);
-                    ledger.Add(new LedgerFact(
+                    (ledger[at] ??= []).Add(new LedgerFact(
                         reader.GetGuid(3),
                         reader.GetInt64(4),
                         await reader.IsDBNullAsync(5, cancellationToken) ? 0 : reader.GetInt32(5),
@@ -655,7 +668,7 @@ internal abstract partial class WorkflowKernel
                 {
                     string inputId = reader.GetString(22);
                     string? actor = await reader.IsDBNullAsync(25, cancellationToken) ? null : reader.GetString(25);
-                    DateTimeOffset? at = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken);
+                    DateTimeOffset? inputAt = await reader.IsDBNullAsync(26, cancellationToken) ? null : await reader.GetFieldValueAsync<DateTimeOffset>(26, cancellationToken);
                     if (visitKind == WaitKindSignal)
                     {
                         signal = new BufferedSignal(
@@ -663,15 +676,15 @@ internal abstract partial class WorkflowKernel
                             await reader.IsDBNullAsync(23, cancellationToken) ? string.Empty : reader.GetString(23),
                             await reader.IsDBNullAsync(24, cancellationToken) ? "null" : reader.GetString(24),
                             actor,
-                            at ?? default);
+                            inputAt ?? default);
                     }
                     else if (visitKind == WaitKindApproval && Guid.TryParse(inputId, out Guid decision) && decision != Guid.Empty)
                     {
-                        saved = new WaitSavedDecisionFacts(DecisionId.From(decision), actor, at);
+                        saved = new WaitSavedDecisionFacts(DecisionId.From(decision), actor, inputAt);
                     }
                 }
 
-                snapshot = new RunSnapshot(
+                snapshots[at] = new RunSnapshot(
                     RunGeneration.From(reader.GetInt64(4)),
                     reader.GetInt32(5),
                     reader.GetString(6),
@@ -695,12 +708,14 @@ internal abstract partial class WorkflowKernel
                     await reader.GetFieldValueAsync<DateTimeOffset>(31, cancellationToken));
             }
 
-            if (truncated || snapshot is null)
+            for (int index = 0; index < snapshots.Length; index++)
             {
-                return null;
+                snapshots[index] = truncated[index] || snapshots[index] is not { } snapshot
+                    ? null
+                    : snapshot with { Children = children[index] ?? [], Arms = arms[index] ?? [], Ledger = ledger[index] ?? [] };
             }
 
-            return snapshot with { Children = children, Arms = arms, Ledger = ledger };
+            return snapshots;
         }
         finally
         {

@@ -21,6 +21,9 @@ namespace Bifrost.Durable.Workflow;
 /// </summary>
 internal static partial class EmbeddedWorkflowKernelStore
 {
+    /// <summary>The largest number of waiting parents whose snapshots one read gives and whose wakes one commit applies.</summary>
+    internal const int ParentWakePageSize = 8;
+
     /// <summary>Delivers a signal in the transaction of a caller. The caller owns the commit.</summary>
     /// <returns>Null when the PostgreSQL kernel does not own the run. If not, the result and the work after the commit of the caller.</returns>
     /// <remarks>
@@ -870,8 +873,13 @@ internal static partial class EmbeddedWorkflowKernelStore
     /// <para>
     /// The call of a pool never waits for a locked run, and one item never changes the result of another. When a call
     /// fails for a reason that is not one item, the kernel sends its items one at a time. A successor that starts children
-    /// or a rollback, and a run-ready row, need more than one exchange, so each one is served alone, after the timers. In each pool the
+    /// or a rollback needs more than one exchange, so it is served alone, after the timers. In each pool the
     /// granted steps start, and the unused places are free, before a hint can start a sweep that needs the places.
+    /// </para>
+    /// <para>
+    /// The run-ready rows come last, in pages of at most <see cref="ParentWakePageSize"/>. One read gives the snapshots of a
+    /// page, and the parents that go on after their children or their join share one commit. A row that waits for another
+    /// input, a parent that needs more than one input, and a parent that another session holds are served alone.
     /// </para>
     /// <para>
     /// This is also the recovery of a host that stopped between a registration and the input that was ready for it: the
@@ -933,9 +941,9 @@ internal static partial class EmbeddedWorkflowKernelStore
                 }
             }
 
-            foreach (var due in page)
+            foreach (var ready in page.Where(static due => due.QueueKind == WorkflowKernel.QueueKindRunReady).Chunk(ParentWakePageSize))
             {
-                if (due.QueueKind == WorkflowKernel.QueueKindRunReady)
+                foreach (var due in ready.Length > 1 ? await ApplyParentWakesAsync(ready) : ready)
                 {
                     await ServeAloneAsync(() => ApplyKernelRunReadyAsync(host, due, cancellationToken));
                 }
@@ -963,7 +971,60 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
-        async Task ApplyGroupAsync(List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group, string pool)
+        async Task<IReadOnlyList<WorkflowKernel.DueSleepCursor>> ApplyParentWakesAsync(WorkflowKernel.DueSleepCursor[] ready)
+        {
+            var alone = new List<WorkflowKernel.DueSleepCursor>(ready.Length);
+            var wakes = new List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)>(ready.Length);
+            WorkflowKernel.RunSnapshot?[] views;
+            try
+            {
+                views = await host.Kernel.ReadRunSnapshotsAsync([.. ready.Select(static due => KeyOf(due.Tenant, due.Run))], null, cancellationToken);
+            }
+            catch (Exception error) when (IsItemFailure(error))
+            {
+                reportFailure(error);
+                return ready;
+            }
+
+            try
+            {
+                for (int index = 0; index < ready.Length; index++)
+                {
+                    var due = ready[index];
+                    try
+                    {
+                        if (views[index] is { } view && PlanPageableParentWake(host, due, view) is { } plan)
+                        {
+                            wakes.Add((due with { RunOriginJson = view.OriginJson }, plan));
+                            continue;
+                        }
+                    }
+                    catch (Exception error) when (IsItemFailure(error))
+                    {
+                        reportFailure(error);
+                    }
+
+                    alone.Add(due);
+                }
+
+                foreach (var group in wakes.GroupBy(static wake => wake.Plan.Pool, StringComparer.Ordinal))
+                {
+                    alone.AddRange(await ApplyGroupAsync([.. group], group.Key));
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+            }
+            finally
+            {
+                foreach (var (_, plan) in wakes)
+                {
+                    plan.ReleaseSlot();
+                }
+            }
+
+            return alone;
+        }
+
+        async Task<IEnumerable<WorkflowKernel.DueSleepCursor>> ApplyGroupAsync(List<(WorkflowKernel.DueSleepCursor Due, KernelInputPlan Plan)> group, string pool)
         {
             var results = await host.Kernel.ApplyWaitInputPageAsync(
                 group.ConvertAll(static timer => timer.Plan.Input), host.Options(pool, waitForLock: false), reportFailure, cancellationToken);
@@ -1002,6 +1063,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             {
                 await ServeAloneAsync(() => ConsumeAfterTimerAsync(due, outcome));
             }
+
+            return group.Where((_, index) => results[index] is { Code: WorkflowKernel.WaitInputCode.Busy }).Select(static item => item.Due);
         }
 
         Task ConsumeAfterTimerAsync(WorkflowKernel.DueSleepCursor due, KernelInputOutcome outcome) =>
@@ -1010,6 +1073,31 @@ internal static partial class EmbeddedWorkflowKernelStore
                     host, due.Tenant, due.Run, IdentityOf(due), applied.Revision.Value, nextNode, transition.StateElement, transition.LoopIterations,
                     due.RunOriginJson, next, applied.Now, cancellationToken, waitForLock: false)
                 : Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Plans the wake of a parent that can share a commit with the wakes of other parents: one wait input that carries its
+    /// successor. A rollback, a refill, a review, a probe and a successor that starts children need their own path, and so
+    /// does an end as failed, which can start a rollback.
+    /// </summary>
+    /// <returns>The plan, or null for a row that <see cref="ApplyKernelRunReadyAsync"/> must serve alone.</returns>
+    private static KernelInputPlan? PlanPageableParentWake(KernelWaitHost host, WorkflowKernel.DueSleepCursor due, WorkflowKernel.RunSnapshot view)
+    {
+        if (view is not { Status: "Waiting", Node: not null, StateJson: not null, VisitKind: WorkflowKernel.WaitKindChildren or WorkflowKernel.WaitKindFork }
+            || PlanKernelParentWakeOrReview(host, IdentityOf(due), view) is not KernelParentWake.Input wake
+            || wake.Transition is { Failure: null, NextNode: null, Status: "Failed" }
+            || PlanKernelInput(host, due.Tenant, due.Run, wake.Wake, view.Revision, view.OriginJson, wake.Transition) is not { } plan)
+        {
+            return null;
+        }
+
+        if (!plan.FollowsInput && plan.Transition is not { Failure: null, NextNode: null, Status: "Failed" })
+        {
+            return plan;
+        }
+
+        plan.ReleaseSlot();
+        return null;
     }
 
     private static WorkflowRunIdentity IdentityOf(WorkflowKernel.DueSleepCursor due) =>
