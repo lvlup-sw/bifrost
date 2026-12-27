@@ -840,21 +840,6 @@ internal abstract partial class WorkflowKernel<TPayload, TSnapshot> : WorkflowKe
     internal long BusyRetryCount => Interlocked.Read(ref this.busyRetryCount);
 
     /// <summary>
-    /// Gets the token that ends the life of this kernel. A busy retry that waits when it is cancelled sends nothing: its
-    /// waiter is cancelled, so no callback of a stopped host commits for the host that replaces it.
-    /// </summary>
-    protected virtual CancellationToken LifetimeToken => CancellationToken.None;
-
-    /// <summary>
-    /// Gives a detached task of this kernel (a lane drain or a busy retry) to the owner of the kernel, which waits for it
-    /// when it stops. The default owns nothing.
-    /// </summary>
-    /// <param name="task">The detached task.</param>
-    protected virtual void TrackDetached(Task task)
-    {
-    }
-
-    /// <summary>
     /// Waits the busy delay of <paramref name="attempt"/>, unless the life of the kernel ends first.
     /// </summary>
     /// <returns>False when the life of the kernel ended. The caller then sends nothing and cancels the waiter.</returns>

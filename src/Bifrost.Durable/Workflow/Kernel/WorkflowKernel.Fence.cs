@@ -722,7 +722,7 @@ internal abstract partial class WorkflowKernel
             return check;
         }
 
-        private static NpgsqlBatchCommand MoveToBatch(NpgsqlCommand command)
+        internal static NpgsqlBatchCommand MoveToBatch(NpgsqlCommand command)
         {
             var body = new NpgsqlBatchCommand(command.CommandText);
             var parameters = new NpgsqlParameter[command.Parameters.Count];

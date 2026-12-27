@@ -41,7 +41,8 @@ internal abstract partial class WorkflowKernel
     /// A child whose key exists already is <c>Conflict</c>, and nothing is written, also when that run appears between
     /// the check of the function and its insert. A start that PostgreSQL cannot store is <c>Invalid</c>. A refill of a
     /// child set (<see cref="ChildrenStart.Consumed"/>) whose child is not a settled member of the open set is
-    /// <c>Stale</c>, and nothing is written: the host reads the snapshot again.
+    /// <c>Stale</c>, and nothing is written: the host reads the snapshot again. A start under a step lease can share its
+    /// commit with the starts of other parents that wait at the same time; its result is its own.
     /// </remarks>
     internal async ValueTask<ChildrenStartResult> StartChildrenAsync(ChildrenStart start, CancellationToken cancellationToken)
     {
@@ -53,6 +54,14 @@ internal abstract partial class WorkflowKernel
             return new StoredChildrenStartResult(WaitInputCode.Invalid, default, null, new WaitInvalid(fault));
         }
 
+        return this.CanShareCommit(start)
+            ? await this.EnqueueChildrenStartAsync(start, cancellationToken)
+            : await this.SendChildrenStartAsync(start, cancellationToken);
+    }
+
+    /// <summary>Builds the call of <c>start_children_v1</c> for one composition.</summary>
+    private NpgsqlCommand CreateChildrenStartCommand(ChildrenStart start)
+    {
         string pool = start.Pool ?? this.DefaultPool;
         var sides = new KernelSideArrays();
         sides.Add(0, start.SideRecords);
@@ -105,7 +114,7 @@ internal abstract partial class WorkflowKernel
             anyCarrier |= child.Carrier is not null;
         }
 
-        await using var cmd = new NpgsqlCommand(StartChildrenCallSql);
+        var cmd = new NpgsqlCommand(StartChildrenCallSql);
         AddScalar(cmd, NpgsqlDbType.Text, this.ServiceSchema);
         AddScalar(cmd, NpgsqlDbType.Text, start.Parent.Tenant);
         AddScalar(cmd, NpgsqlDbType.Text, start.Parent.WorkflowName);
@@ -155,18 +164,18 @@ internal abstract partial class WorkflowKernel
             Value = anyCarrier ? carriers : DBNull.Value,
         });
         AddScalar(cmd, NpgsqlDbType.Uuid, start.LapsedCarrier?.Value);
+        return cmd;
+    }
 
+    /// <summary>Sends one composition as a call and a transaction of its own, or in the transaction of the caller.</summary>
+    private async ValueTask<ChildrenStartResult> SendChildrenStartAsync(ChildrenStart start, CancellationToken cancellationToken)
+    {
+        await using var cmd = this.CreateChildrenStartCommand(start);
         HashSet<string>? targetBuckets = null;
         if (this.IsBucketFencingActive)
         {
-            targetBuckets = new HashSet<string>(count + 1, StringComparer.Ordinal)
-            {
-                this.BucketIdFor(start.Parent.Tenant, start.Parent.Scope),
-            };
-            for (int index = 0; index < count; index++)
-            {
-                targetBuckets.Add(this.BucketIdFor(start.Parent.Tenant, scopes[index]));
-            }
+            targetBuckets = new HashSet<string>(start.Children.Count + 1, StringComparer.Ordinal);
+            this.AddTargetBuckets(start, targetBuckets);
         }
 
         try
