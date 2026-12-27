@@ -12,6 +12,7 @@ using Bifrost.Services.Scheduling;
 
 namespace Bifrost.Services.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class LocalScheduleRetentionTests
 {
     [Test]
@@ -28,7 +29,7 @@ public sealed class LocalScheduleRetentionTests
         var job = service.Job("report", 1, schema, schema).In(pool).Handler("report.worker");
         service.Schedule("report-schedule", 1, job, CadenceDefinition.Every(TimeSpan.FromMinutes(1)))
             .Input("project.request", Project);
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var definition = compiled.Dispatcher.Schedules.Single();
         var scope = new ScheduleScope("retention-proof", "tenant", "report-schedule");
         var otherScope = scope with { Tenant = "other-tenant" };
@@ -72,13 +73,13 @@ public sealed class LocalScheduleRetentionTests
         var automatic = history.Where(receipt => receipt.Occurrence.Id != early.OccurrenceId && receipt.Occurrence.Id != late.OccurrenceId)
             .Select(receipt => receipt.Occurrence.Id).ToArray();
         await Assert.That(automatic.Length).IsEqualTo(3);
-        var original = (await journal.ReadOccurrenceAsync(scope, early.OccurrenceId!, ct))!;
+        var original = (await journal.ReadOccurrenceAsync(scope, early.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(original.WorkId.HasValue).IsTrue();
 
         clock.Advance(TimeSpan.FromMinutes(2));
         await host.StartAsync(ct);
         await WaitArchivedAsync(automatic[0]);
-        await Assert.That(await IsHotAsync(scope, early.OccurrenceId!)).IsTrue();
+        await Assert.That(await IsHotAsync(scope, early.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         await Assert.That(await IsHotAsync(scope, automatic[1])).IsTrue();
         await Assert.That(await IsHotAsync(scope, late.OccurrenceId!)).IsTrue();
         await Assert.That(await IsHotAsync(otherScope, foreign.OccurrenceId!)).IsTrue();

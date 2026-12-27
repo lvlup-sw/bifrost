@@ -31,17 +31,20 @@ public sealed partial class WorkflowCoordinatorTests
         var started = await supervisor.AdvanceAsync(claim, ct);
         var attempt = await seen.Task.WaitAsync(ct);
         await Assert.That(attempt.WorkId).IsEqualTo(claim.WorkId);
-        await Assert.That(attempt.AttemptId).IsEqualTo(started.LaunchId!.Value);
+        await Assert.That(attempt.AttemptId).IsEqualTo(started.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
 
         var disposition = SupervisorDisposition.Waiting;
-        while (disposition == SupervisorDisposition.Waiting)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-            disposition = (await supervisor.AdvanceAsync(claim, ct)).Disposition;
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
+            {
+                disposition = (await supervisor.AdvanceAsync(claim, token)).Disposition;
+                return disposition != SupervisorDisposition.Waiting;
+            },
+            TimeSpan.FromSeconds(40),
+            ct);
 
         await Assert.That(disposition).IsEqualTo(SupervisorDisposition.Committed);
-        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
     }
 
@@ -58,7 +61,7 @@ public sealed partial class WorkflowCoordinatorTests
                 entered.TrySetResult();
                 try
                 {
-                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                     return input;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -68,12 +71,12 @@ public sealed partial class WorkflowCoordinatorTests
                 }
             });
         var claim = await StartSupervisedAsync(fixture);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         await entered.Task.WaitAsync(ct);
 
         await using var scope = fixture.OpenEffectScope();
         var launcher = scope.ServiceProvider.GetRequiredService<InProcessWorkerLauncher>();
-        var handed = new IsolatedWorkerLaunch((await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launch, ct))!.Request);
+        var handed = new IsolatedWorkerLaunch(((await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launch, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Request);
         var retire = new IsolatedWorkerStop { Scope = new(claim.Address.Tenant, claim.Address.Scope) };
         await Assert.That((await launcher.LookupAsync(handed, ct)).State).IsEqualTo(IsolatedWorkerState.Running);
         var stopped = await launcher.StopAsync(handed, retire, ct);
@@ -98,20 +101,21 @@ public sealed partial class WorkflowCoordinatorTests
                 return ValueTask.FromResult(27);
             });
         var claim = await StartSupervisedAsync(fixture);
-        var launchId = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
-        while (await FindOutputAsync(fixture, launchId, ct) is null)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-        }
+        var launchId = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId
+            ?? throw new InvalidOperationException("Expected non-null value.");
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => await FindOutputAsync(fixture, launchId, token) is not null,
+            TimeSpan.FromSeconds(40),
+            ct);
 
-        var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct))!;
+        var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         using var restarted = new InProcessWorkerLauncher(fixture.Services.GetRequiredService<DurableWorkerHandlers>(),
             fixture.Services.GetRequiredService<IServiceScopeFactory>(), fixture.Documents);
 
         var seen = await restarted.LookupAsync(new IsolatedWorkerLaunch(launch.Request), ct);
         await Assert.That(seen.State).IsEqualTo(IsolatedWorkerState.Succeeded);
         await Assert.That(seen.Result.GetInt32()).IsEqualTo(27);
-        await Assert.That(await restarted.VerifyAsync(launch.Request, seen.Artifact!, seen.Result, ct)).IsTrue();
+        await Assert.That(await restarted.VerifyAsync(launch.Request, seen.Artifact ?? throw new InvalidOperationException("Expected non-null value."), seen.Result, ct)).IsTrue();
         await Assert.That(await restarted.VerifyAsync(launch.Request with { EffectId = Guid.NewGuid() }, seen.Artifact!, seen.Result, ct)).IsFalse();
         await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
         await Assert.That((await restarted.LookupAsync(new IsolatedWorkerLaunch(launch.Request with { LaunchId = Guid.NewGuid() }), ct)).State)
@@ -143,11 +147,14 @@ public sealed partial class WorkflowCoordinatorTests
         var first = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
 
         var deferred = SupervisorDisposition.Waiting;
-        while (deferred == SupervisorDisposition.Waiting)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-            deferred = (await supervisor.AdvanceAsync(claim, ct)).Disposition;
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
+            {
+                deferred = (await supervisor.AdvanceAsync(claim, token)).Disposition;
+                return deferred != SupervisorDisposition.Waiting;
+            },
+            TimeSpan.FromSeconds(40),
+            ct);
 
         await Assert.That(deferred).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         var stored = await fixture.ReadSupervisorLaunchAsync(first);
@@ -163,11 +170,14 @@ public sealed partial class WorkflowCoordinatorTests
         var second = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
         await Assert.That(second).IsNotEqualTo(first);
         var disposition = SupervisorDisposition.Waiting;
-        while (disposition == SupervisorDisposition.Waiting)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-            disposition = (await supervisor.AdvanceAsync(claim, ct)).Disposition;
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
+            {
+                disposition = (await supervisor.AdvanceAsync(claim, token)).Disposition;
+                return disposition != SupervisorDisposition.Waiting;
+            },
+            TimeSpan.FromSeconds(40),
+            ct);
 
         await Assert.That(disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
@@ -208,7 +218,7 @@ public sealed partial class WorkflowCoordinatorTests
             effectPlan: new FixtureRerunEffectPlan(), configureProducer: services => services.AddSingleton<ILoggerProvider>(log),
             inProcessWorker: (_, _, _) => throw new InvalidOperationException(marker));
         var claim = await StartSupervisedAsync(fixture);
-        var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+        var launch = (await fixture.Supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         await faulted.Task.WaitAsync(ct);
 
         var disposition = SupervisorDisposition.Waiting;

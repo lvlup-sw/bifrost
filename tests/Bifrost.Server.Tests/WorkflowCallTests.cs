@@ -8,6 +8,7 @@ using Npgsql;
 
 namespace Bifrost.Server.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ServerRemediationClustersTests
 {
     // The server is still waiting for our lock. Release it to exercise the commit guard.
@@ -83,7 +84,7 @@ public sealed partial class ServerRemediationClustersTests
             await Assert.That(wire.Committed).IsEqualTo(3);
             await Assert.That(wire.Bodies.Distinct().Count()).IsEqualTo(1);
             await Assert.That(wire.Deadlines.Distinct().Single()).IsEqualTo(policy.DeadlineUtc);
-            await Assert.That((await client.QueryWorkflowAsync(start.WorkflowName, 1, start.Scope))!.RunId).IsEqualTo(result.RunId);
+            await Assert.That(((await client.QueryWorkflowAsync(start.WorkflowName, 1, start.Scope)) ?? throw new InvalidOperationException("Expected non-null value.")).RunId).IsEqualTo(result.RunId);
             var conflict = await Assert.ThrowsAsync<HttpRequestException>(() => client.StartWorkflowAsync(
                 start with { InitialState = MakeEnvelope("orders.state", 1, MakePayload(new { paid = true })) }, policy));
             await Assert.That(conflict!.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
@@ -94,7 +95,7 @@ public sealed partial class ServerRemediationClustersTests
             await using var connection = new NpgsqlConnection(db.ConnectionString);
             await connection.OpenAsync();
             await using var count = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_run", connection);
-            await Assert.That((long)(await count.ExecuteScalarAsync())!).IsEqualTo(1L);
+            await Assert.That((long)((await count.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."))).IsEqualTo(1L);
         });
     }
 
@@ -111,7 +112,7 @@ public sealed partial class ServerRemediationClustersTests
                     Continuation = new SpeculativeContinuationV1
                     {
                         ExpectedRunRevision = 0,
-                        NextState = item.CurrentState!,
+                        NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
                         NextNode = "step-1",
                         LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
                     },
@@ -155,10 +156,10 @@ public sealed partial class ServerRemediationClustersTests
             }
 
             this.Deadlines.Add(DateTimeOffset.Parse(request.Headers.GetValues("Bifrost-Call-Deadline").Single(), CultureInfo.InvariantCulture));
-            this.Bodies.Add(Convert.ToHexString(SHA256.HashData(await request.Content!.ReadAsByteArrayAsync(cancellationToken))));
+            this.Bodies.Add(Convert.ToHexString(SHA256.HashData(await (request.Content ?? throw new InvalidOperationException("Expected non-null value.")).ReadAsByteArrayAsync(cancellationToken))));
             if (this.StallConnection)
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
             }
 
             var response = await base.SendAsync(request, cancellationToken);
@@ -170,7 +171,7 @@ public sealed partial class ServerRemediationClustersTests
                     response.Dispose();
                     if (this.StallResponse)
                     {
-                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                        await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
                     }
 
                     throw new HttpRequestException(HttpRequestError.ResponseEnded, "Simulated reply loss.");

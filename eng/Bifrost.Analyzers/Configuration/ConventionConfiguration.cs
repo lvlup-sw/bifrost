@@ -145,7 +145,7 @@ internal sealed class ConventionConfiguration
     }
 
     /// <summary>Uses forward slashes and removes <c>.</c> and <c>..</c> segments, so an MSBuild path such as <c>eng/Bifrost.Analyzers/../conventions</c> compares equal to its plain form.</summary>
-    private static string Normalize(string path)
+    internal static string Normalize(string path)
     {
         var segments = new List<string>();
         foreach (var segment in path.Replace('\\', '/').Split('/'))

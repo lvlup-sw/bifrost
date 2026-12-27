@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
                 entered.TrySetResult();
                 try
                 {
-                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                     return input;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)

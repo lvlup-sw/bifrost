@@ -19,6 +19,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public Task CalendarConfigCarriesRetry() => ExerciseCalendarAttemptsAsync(replace: false);
 
+    [Bifrost.Conventions.LockWaitTimingControl]
     private static async Task ExerciseCalendarAttemptsAsync(bool replace)
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
@@ -59,7 +60,7 @@ public sealed partial class WorkflowCoordinatorTests
             original = await LaunchAsync(fixture, journal, calendar);
             first = runner.OnlyLaunch();
             cutoff = runner.RequestFor(first).ExecutionDeadline;
-            var state = (await journal.ReadScheduleAsync(scope, ct))!;
+            var state = (await journal.ReadScheduleAsync(scope, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var version = new ScheduleVersion(1, state.Revision);
             if (replace)
             {
@@ -70,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 var invalid = changed with { AttemptRetry = Retry.UpTo(4) };
                 await Assert.That(async () => await journal.ReplaceAsync(version, invalid, ct)).Throws<ArgumentException>();
-                var unchanged = (await journal.ReadScheduleAsync(scope, ct))!;
+                var unchanged = (await journal.ReadScheduleAsync(scope, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(unchanged.Schedule.Definition.Generation).IsEqualTo(1L);
                 await Assert.That(unchanged.Schedule.AttemptRetry).IsEqualTo(calendar.AttemptRetry);
                 var supervisor = fixture.Supervisor;
@@ -80,14 +81,14 @@ public sealed partial class WorkflowCoordinatorTests
                 await supervisor.AdvanceAsync(original, ct);
                 await Assert.That(runner.StartCount).IsEqualTo(1);
                 await Task.Delay(delay, ct);
-                var second = (await supervisor.AdvanceAsync(original, ct)).LaunchId!.Value;
+                var second = (await supervisor.AdvanceAsync(original, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
                 await Assert.That(Stopwatch.GetElapsedTime(started)).IsGreaterThanOrEqualTo(delay);
                 await Assert.That(second).IsNotEqualTo(first);
                 runner.Fail(second);
                 await Assert.That((await supervisor.AdvanceAsync(original, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
                 await Assert.That(runner.StartCount).IsEqualTo(2);
                 var outcome = await fixture.FindOutcomeAsync(scope.Tenant, original.WorkId, 1);
-                await Assert.That(outcome!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
+                await Assert.That((outcome ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
                 return;
             }
         }
@@ -97,14 +98,14 @@ public sealed partial class WorkflowCoordinatorTests
         var recovered = restartedScope.ServiceProvider.GetRequiredService<PostgresWorkflowScheduleJournal>();
         var replacement = restarted.Supervisor;
         runner.VerifyAuthority = replacement.VerifyLaunchAuthorityAsync;
-        var takeover = (await replacement.ClaimAsync(original.Address, original.WorkId, ct))!;
+        var takeover = (await replacement.ClaimAsync(original.Address, original.WorkId, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await replacement.AdvanceAsync(takeover, ct)).LaunchId).IsEqualTo(first);
         var stored = await restarted.ReadSupervisorLaunchAsync(first);
         await Assert.That(stored.GetProperty("Request").GetProperty("ExecutionDeadline").GetDateTimeOffset()).IsEqualTo(cutoff);
         runner.Succeed(first, 27);
         await Assert.That((await replacement.AdvanceAsync(takeover, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         var settled = await restarted.FindOutcomeAsync(scope.Tenant, original.WorkId, 1);
-        await Assert.That(settled!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
+        await Assert.That((settled ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
         var next = await LaunchAsync(restarted, recovered, changed);
         await Assert.That(next.Address.Generation).IsEqualTo(2L);
         await Assert.That(runner.StartCount).IsEqualTo(2);
@@ -117,14 +118,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var wake = (await journal.ReadDueAsync(key, DateTimeOffset.UtcNow.AddMinutes(1), 1, ct)).Single();
             await Assert.That(await journal.ReconcileAsync(wake, wake.DueAt, ct)).IsEqualTo(1);
-            var due = (await journal.ClaimAsync(key, DateTimeOffset.UtcNow, TimeSpan.FromMinutes(2), ct))!;
+            var due = (await journal.ClaimAsync(key, DateTimeOffset.UtcNow, TimeSpan.FromMinutes(2), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var admitted = await bindings.DeliverAsync(journal, due, DateTimeOffset.UtcNow, TimeSpan.FromSeconds(1), ct);
-            var visit = (await host.ReadVisitAsync(OccurrenceInvocation(due.Occurrence.Id)))!.Visit.Intent;
+            var visit = ((await host.ReadVisitAsync(OccurrenceInvocation(due.Occurrence.Id))) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent;
             await Assert.That(visit.ExecutionTimeout).IsEqualTo(spec.ExecutionTimeout);
             await Assert.That(visit.AuthoredRetry).IsEqualTo(spec.AttemptRetry);
             var supervisor = host.Supervisor;
             runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
-            var claim = (await supervisor.ClaimAsync(visit.Address, admitted!.Value.Receipt!.WorkId, ct))!;
+            var claim = (await supervisor.ClaimAsync(visit.Address, ((admitted ?? throw new InvalidOperationException("Expected non-null value.")).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var duration = spec.ExecutionTimeout!.Value < limits.ExecutionTimeout ? spec.ExecutionTimeout.Value : limits.ExecutionTimeout;
             var earliest = DateTimeOffset.UtcNow.Add(duration).AddMilliseconds(-1);
             var launch = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;

@@ -20,6 +20,7 @@ namespace Bifrost.Infrastructure.Tests.Selection;
 /// for <see cref="ThompsonSamplingAgentSelector"/> and <see cref="ContextualAgentSelector"/>.
 /// </summary>
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class AgentSelectorConcurrencyTests
 {
     private const int DefaultIterationsPerWorker = 20_000;

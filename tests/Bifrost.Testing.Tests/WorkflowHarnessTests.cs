@@ -38,7 +38,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(last.BudgetExhausted).IsFalse();
         await Assert.That(last.Steps).IsEqualTo(1);
         await Assert.That(last.NextTimer).IsNull();
-        await Assert.That(last.Result!.Outcome).IsEqualTo(EdgeKind.TimedOut);
+        await Assert.That((last.Result ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo(EdgeKind.TimedOut);
         await Assert.That(last.Result.State).IsEqualTo(-12);
         await Assert.That((await harness.RunUntilIdleAsync(0)).BudgetExhausted).IsFalse();
     }
@@ -68,7 +68,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(await harness.SignalAsync(Payment, 5, "payment")).IsEqualTo(WorkflowSignalDisposition.Duplicate);
         await Assert.That(await harness.SignalAsync(Payment, 6, "payment")).IsEqualTo(WorkflowSignalDisposition.Conflict);
         var paid = await harness.RunUntilIdleAsync(2);
-        await Assert.That(paid.Result!.State).IsEqualTo(7);
+        await Assert.That((paid.Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(7);
         await Assert.That(paid.NextTimer).IsNull();
         await harness.RestartAsync();
         var recovered = await harness.RunUntilIdleAsync(0);
@@ -98,14 +98,14 @@ public sealed class WorkflowHarnessTests
         await Assert.That(attempts).IsEqualTo(2);
         await Assert.That(resumed.NextTimer).IsEqualTo(Start.AddDays(10).AddMinutes(1));
         await Assert.That(await harness.SignalAsync(Payment, 15, "paid")).IsEqualTo(WorkflowSignalDisposition.Consumed);
-        await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(0);
+        await Assert.That(((await harness.RunUntilIdleAsync(0)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(0);
     }
 
     [Test]
     public async Task CompiledDependencyHasAPermit()
     {
         await using var harness = Create(dependency: "ledger").Fake(Send, _ => 12);
-        await Assert.That((await harness.RunUntilIdleAsync(3)).Result!.State).IsEqualTo(-12);
+        await Assert.That(((await harness.RunUntilIdleAsync(3)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(-12);
     }
 
     [Test]
@@ -127,7 +127,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(harness.NextTimer).IsEqualTo(Start.AddDays(10));
         await Assert.That(await harness.SignalAsync(Payment, 15, "paid")).IsEqualTo(WorkflowSignalDisposition.Consumed);
         var completed = await harness.RunUntilIdleAsync(0);
-        await Assert.That(completed.Result!.State).IsEqualTo(0);
+        await Assert.That((completed.Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(0);
         await Assert.That(completed.NextTimer).IsNull();
         await Assert.That(harness.Invocations(Send).Length).IsEqualTo(2);
         await Assert.That(attempts).IsEqualTo(2);
@@ -142,14 +142,14 @@ public sealed class WorkflowHarnessTests
     {
         await using var harness = Create(review: true).Fake(Send, _ => 12);
         var review = await harness.RunUntilIdleAsync(1);
-        await Assert.That(review.Approval!.Grant).IsEqualTo("billing.review");
+        await Assert.That((review.Approval ?? throw new InvalidOperationException("Expected non-null value.")).Grant).IsEqualTo("billing.review");
         await Assert.That(review.NextTimer).IsNull();
         await Assert.That(review.BudgetExhausted).IsFalse();
         await harness.DecideAsync(decision);
         await harness.RestartAsync();
         var completed = await harness.RunUntilIdleAsync(3);
         await Assert.That(completed.Approval).IsNull();
-        await Assert.That(completed.Result!.State).IsEqualTo(attempts == 1 ? -12 : 10);
+        await Assert.That((completed.Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(attempts == 1 ? -12 : 10);
         await Assert.That(harness.Invocations(Send).Length).IsEqualTo(attempts);
     }
 
@@ -172,7 +172,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(harness.Invocations(Send)).IsEmpty();
         release.SetResult(12);
         var completed = await harness.RunUntilIdleAsync(1);
-        await Assert.That(completed.Result!.State).IsEqualTo(-12);
+        await Assert.That((completed.Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(-12);
         await harness.RestartAsync();
         await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(-12);
         await Assert.That(harness.Invocations(Send).Length).IsEqualTo(1);
@@ -213,7 +213,7 @@ public sealed class WorkflowHarnessTests
             entered.SetResult();
             try
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                 return 1;
             }
             finally
@@ -241,7 +241,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(() => harness.RestartAsync()).Throws<InvalidOperationException>();
         changed = false;
         await harness.RestartAsync();
-        await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(-1);
+        await Assert.That(((await harness.RunUntilIdleAsync(0)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(-1);
         await Assert.That(calls).IsEqualTo(1);
     }
 
@@ -252,7 +252,7 @@ public sealed class WorkflowHarnessTests
         await Assert.That(() => harness.WithDependencyLimit("ledger", 0)).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => harness.WithDependencyLimit("other", 2)).Throws<ArgumentException>();
         harness.WithDependencyLimit("ledger", 2);
-        await Assert.That((await harness.RunUntilIdleAsync(3)).Result!.State).IsEqualTo(-12);
+        await Assert.That(((await harness.RunUntilIdleAsync(3)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(-12);
         await Assert.That(() => harness.WithDependencyLimit("ledger", 1)).Throws<InvalidOperationException>();
     }
 
@@ -264,7 +264,7 @@ public sealed class WorkflowHarnessTests
             .Fake(Other, request => request.StartsWith("invoice-", StringComparison.Ordinal)
                 ? throw new InvalidOperationException("declined") : 22);
         var original = await harness.RunUntilIdleAsync(2);
-        await Assert.That(original.Result!.RolledBack).IsTrue();
+        await Assert.That((original.Result ?? throw new InvalidOperationException("Expected non-null value.")).RolledBack).IsTrue();
         var requests = harness.Invocations(Other);
         await Assert.That(requests.Length).IsEqualTo(2);
         await Assert.That(requests[1].Contains("11", StringComparison.Ordinal)).IsTrue();
@@ -296,7 +296,7 @@ public sealed class WorkflowHarnessTests
         release.SetResult(22);
         await harness.RunUntilIdleAsync(0);
         await harness.RestartAsync();
-        await Assert.That((await harness.RunUntilIdleAsync(1)).Result!.State).IsEqualTo(33);
+        await Assert.That(((await harness.RunUntilIdleAsync(1)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(33);
         await Assert.That(harness.Invocations(Other).Length).IsEqualTo(1);
         await Assert.That(attempts).IsEqualTo(2);
     }
@@ -313,7 +313,7 @@ public sealed class WorkflowHarnessTests
                 entered.SetResult();
                 try
                 {
-                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
                     return 22;
                 }
                 finally
@@ -366,7 +366,7 @@ public sealed class WorkflowHarnessTests
                 Interlocked.Increment(ref effects);
                 return 22;
             });
-        await Assert.That((await harness.RunUntilIdleAsync(1)).Result!.State).IsEqualTo(33);
+        await Assert.That(((await harness.RunUntilIdleAsync(1)).Result ?? throw new InvalidOperationException("Expected non-null value.")).State).IsEqualTo(33);
         replay = true;
         await harness.RestartAsync();
         await Assert.That((await harness.RunUntilIdleAsync(0)).Result!.State).IsEqualTo(33);
@@ -386,7 +386,7 @@ public sealed class WorkflowHarnessTests
                 : ValueTask.FromResult(12));
 
         var progress = await harness.RunUntilIdleAsync(32);
-        await Assert.That(progress.Result!.Outcome).IsEqualTo(EdgeKind.TimedOut);
+        await Assert.That((progress.Result ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo(EdgeKind.TimedOut);
 
         var control = harness.Invocations(registered);
         var equivalent = harness.Invocations(equivalentHandle);
@@ -461,7 +461,7 @@ public sealed class WorkflowHarnessTests
             .Fake(Other, _ => 99))
         {
             var result = await explicitHarness.RunUntilIdleAsync(16);
-            await Assert.That(result.Result!.Outcome).IsEqualTo(EdgeKind.Success);
+            await Assert.That((result.Result ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo(EdgeKind.Success);
             await Assert.That(result.Result.State).IsEqualTo(42);
             await Assert.That(explicitHarness.Invocations(Send).Length).IsEqualTo(1);
             await Assert.That(explicitHarness.Invocations(Other)).IsEmpty();

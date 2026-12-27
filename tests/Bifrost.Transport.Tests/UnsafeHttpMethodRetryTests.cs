@@ -29,6 +29,7 @@ namespace Bifrost.Tests.Resilience;
 /// predicate and the default count stay on the production path.
 /// </remarks>
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public class UnsafeHttpMethodRetryTests
 {
     private const string ClientName = "mutating-client";
@@ -202,9 +203,7 @@ public class UnsafeHttpMethodRetryTests
         {
             if (synchronous)
             {
-#pragma warning disable VSTHRD103
                 using var response = client.Send(request, CancellationToken.None);
-#pragma warning restore VSTHRD103
             }
             else if (attemptClock is not null)
             {

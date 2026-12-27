@@ -15,6 +15,7 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task RetiredBackupRejectsLateResult()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
@@ -55,9 +56,9 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
-        var started = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var started = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var first = await ClaimSupervisedAsync(fixture, started, ct);
-        var original = (await supervisor.AdvanceAsync(first, ct)).LaunchId!.Value;
+        var original = (await supervisor.AdvanceAsync(first, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         var key = runner.EffectIdFor(original);
         await receiver.SendAsync(key, ct);
         await Task.Delay(limits.ExecutionTimeout + TimeSpan.FromMilliseconds(50), ct);

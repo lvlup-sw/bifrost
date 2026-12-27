@@ -30,6 +30,7 @@ namespace Bifrost.Server.Tests;
 /// one lane call, a failed decision goes to review after one handler call, and a worker graph that the server cannot
 /// run is refused at registration.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ServerDeploymentRegistryTests
 {
     private const string PortableTenant = "tenant-portable";
@@ -310,7 +311,7 @@ public sealed partial class ServerDeploymentRegistryTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 

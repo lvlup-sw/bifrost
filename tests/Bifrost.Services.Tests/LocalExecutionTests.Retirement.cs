@@ -67,24 +67,24 @@ public sealed partial class LocalExecutionTests
             var pending = local.TryDispatch(fixture.First, Request("c", "pending", clock), ct);
             await Assert.That(pending.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
             await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(0, 2, 2));
-            var snapshot = local.ReadPoolWorkers(pool)!;
+            var snapshot = local.ReadPoolWorkers(pool) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(snapshot.Idle).IsEqualTo(0);
             await Assert.That(snapshot.Draining).IsEqualTo(2);
             await Assert.That(snapshot.Active.Select(work => work.WorkId).ToHashSet()
-                .SetEquals([first.Ticket!.WorkId, second.Ticket!.WorkId])).IsTrue();
+                .SetEquals([(first.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId, (second.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId])).IsTrue();
             release.TrySetResult();
             await Assert.That(await Completion(first)).IsEqualTo("first");
             await Assert.That(await Completion(second)).IsEqualTo("second");
-            while (local.ReadPoolConcurrency(pool).Active != 0)
-            {
-                await Task.Delay(1, ct);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(local.ReadPoolConcurrency(pool).Active == 0),
+                Timeout,
+                ct);
 
             await Assert.That(pending.Ticket!.Completion.IsCompleted).IsFalse();
             await host.StopAsync(ct);
             await Assert.That(await Completion(pending)).IsEqualTo("pending");
             await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(0, 0, 2));
-            await Assert.That(local.ReadPoolWorkers(pool)!.Active.Count).IsEqualTo(0);
+            await Assert.That((local.ReadPoolWorkers(pool) ?? throw new InvalidOperationException("Expected non-null value.")).Active.Count).IsEqualTo(0);
             await Assert.That(local.TryDispatch(fixture.First, Request("d", "after-stop", clock), ct).Outcome)
                 .IsEqualTo(LocalAdmissionOutcome.Stopped);
             Assert.Throws<InvalidOperationException>(() => local.SetPoolConcurrencyTarget(pool, 1));
@@ -131,7 +131,7 @@ public sealed partial class LocalExecutionTests
         var limits = Limits(8, 8, 1);
         limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new() { SubscriberLimit = 2, BufferPerSubscriber = 8, DeadLetterCapacity = 4 } };
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
-        var observer = local.GetPoolObserver("shared")!;
+        var observer = local.GetPoolObserver("shared") ?? throw new InvalidOperationException("Expected non-null value.");
         using var subscription = observer.SubscribeWork("other");
         try
         {
@@ -144,7 +144,7 @@ public sealed partial class LocalExecutionTests
             await noticed.Task.WaitAsync(Timeout);
             await AssertCancelledAsync(queued);
             await Assert.That(finishing.IsCompleted).IsFalse();
-            var record = local.FindWork("shared", "other", queued.Ticket!.WorkId)!;
+            var record = local.FindWork("shared", "other", (queued.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(record.Current.State).IsEqualTo(LocalWorkState.Abandoned);
             await Assert.That(local.ReadWorkCounts("shared", "other").Abandoned).IsEqualTo(1L);
             await Assert.That(local.TryDispatch(fixture.First, Request("owner", "late", clock)).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
@@ -158,7 +158,7 @@ public sealed partial class LocalExecutionTests
             await Assert.That(handled).IsEqualTo(1);
             meter.RecordObservableInstruments();
             await Assert.That(abandoned).IsEqualTo(initial + 1);
-            await Assert.That(local.FindWork("shared", "owner", busy.Ticket!.WorkId)!.Current.State).IsEqualTo(LocalWorkState.Cancelled);
+            await Assert.That((local.FindWork("shared", "owner", (busy.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId) ?? throw new InvalidOperationException("Expected non-null value.")).Current.State).IsEqualTo(LocalWorkState.Cancelled);
             var events = new List<LocalPoolNotification>();
             await foreach (var item in subscription.ReadAllAsync()) events.Add(item);
             await Assert.That(events.OfType<LocalWorkNotification>().Any(n => n.State == LocalWorkState.Abandoned &&

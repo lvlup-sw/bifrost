@@ -131,7 +131,7 @@ public sealed class FirstChildConsumerTests
             started.TrySetResult();
             try
             {
-                await Task.Delay(Timeout.Infinite, ct);
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(ct);
                 return key;
             }
             finally

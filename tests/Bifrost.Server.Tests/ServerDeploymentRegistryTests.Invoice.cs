@@ -672,7 +672,7 @@ namespace Bifrost.Server.Tests
                         .AddRawJobHandler("pay", 1, (context, input, cancellationToken) => payer!.PayAsync(context, input, cancellationToken), InvoiceSchema, InvoiceSchema));
                 var app = builder.Build();
                 app.MapBifrostHandlerSdk();
-                await app.StartAsync();
+                await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
                 var running = new RunningApp(app, new Uri(app.Urls.First()));
                 payer = new InvoicePayer(null, running, running.BaseUri);
                 return payer;
@@ -753,7 +753,7 @@ namespace Bifrost.Server.Tests
                 if (id.Contains("crash", StringComparison.Ordinal) && this.Hold(id) is { Task.IsCompleted: false } hold)
                 {
                     hold.TrySetResult();
-                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(cancellationToken);
                 }
 
                 var paid = JsonNode.Parse(input.GetRawText())!.AsObject();

@@ -491,22 +491,19 @@ public sealed partial class WorkflowCoordinatorTests
     /// <summary>Waits until the database clock passes the lease of one run, as a host that starts after the expiry sees it.</summary>
     private static async Task WaitForExpiredLeaseAsync(NpgsqlDataSource source, string tenant, string scope)
     {
-        using var deadline = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(30)));
-        while (true)
-        {
-            await using (var command = source.CreateCommand(
-                "SELECT lease_expires_at < clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2"))
+        var budget = TestTiming.Deadline(TimeSpan.FromSeconds(30));
+        using var deadline = new CancellationTokenSource(budget);
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
+                await using var command = source.CreateCommand(
+                    "SELECT lease_expires_at < clock_timestamp() FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2");
                 command.Parameters.AddWithValue(tenant);
                 command.Parameters.AddWithValue(scope);
-                if (await command.ExecuteScalarAsync(deadline.Token) is true)
-                {
-                    return;
-                }
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
-        }
+                return await command.ExecuteScalarAsync(token) is true;
+            },
+            budget,
+            deadline.Token);
     }
 
     private static async Task<string?> RunStatusAsync(NpgsqlDataSource source, string tenant, string scope)

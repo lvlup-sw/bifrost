@@ -310,7 +310,7 @@ public sealed partial class BifrostServerTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new RunningApp(app, new Uri(app.Urls.First()));
     }
 

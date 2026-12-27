@@ -30,6 +30,9 @@
 
   <!-- Test and benchmark projects: suppress diagnostics not relevant to non-library code -->
   <PropertyGroup Condition="'$(IsTestProject)' == 'true' Or $(MSBuildProjectName.Contains('Benchmarks'))">
-    <NoWarn>$(NoWarn);CS0219;CS0414;TUnitAssertions0005;SA1600;SA1611;SA1615;VSTHRD103;VSTHRD002;CS0618</NoWarn>
+    <NoWarn>$(NoWarn);CS0219;CS0414;TUnitAssertions0005;SA1600;SA1611;SA1615;CS0618</NoWarn>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' And $(MSBuildProjectName.Contains('Benchmarks'))">
+    <NoWarn>$(NoWarn);VSTHRD103;VSTHRD002</NoWarn>
   </PropertyGroup>
 </Project>

@@ -25,6 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     // Admit through a separate producer so the stalled replica cannot prevent the enqueue itself.
     [Test]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task WatchdogDistinguishesIdleFromStuck()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

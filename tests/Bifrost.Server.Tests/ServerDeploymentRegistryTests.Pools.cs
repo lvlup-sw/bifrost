@@ -19,6 +19,7 @@ namespace Bifrost.Server.Tests;
 /// waits. A step of a published program runs in the pool that the program states for its job, and a run whose next
 /// step is in another pool moves there with one call of <c>hand_off_cross_pool_v1</c>.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed partial class ServerDeploymentRegistryTests
 {
     /// <summary>

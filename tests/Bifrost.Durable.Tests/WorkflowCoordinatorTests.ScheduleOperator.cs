@@ -31,7 +31,7 @@ public sealed partial class WorkflowCoordinatorTests
             new(scope.Key, 1, new("export", 1), CadenceDefinition.Once(now.AddHours(1)), "UTC", MissedOccurrencePolicy.Skip, null,
                 new("project", [PlatformSchemas.Occurrence], "job-input")), new string('a', 64), now, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
         var access = new CalendarOperatorAccess(definition);
-        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
         using var changes = new LocalScheduleEventLog(100);
         IWorkflowScheduleAdministration journal = durable ? new PostgresWorkflowScheduleJournal(db) :
             new InMemoryWorkflowScheduleJournal(new WorkflowScheduleLimits(), null, TimeProvider.System, changes);
@@ -59,56 +59,56 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await client.OperateScheduleAsync(register with { Schedule = "other" }, ct)).IsNull();
             await Assert.That(await client.OperateScheduleAsync(register with { Tenant = "other" }, ct)).IsNull();
             await Assert.That(await new BifrostClient(foreign).OperateScheduleAsync(register, ct)).IsNull();
-            await Assert.That((await client.OperateScheduleAsync(read, ct))!.Outcome).IsEqualTo("Missing");
-            await Assert.That((await client.OperateScheduleAsync(register, ct))!.Outcome).IsEqualTo("Registered");
+            await Assert.That(((await client.OperateScheduleAsync(read, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Missing");
+            await Assert.That(((await client.OperateScheduleAsync(register, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Registered");
             await Assert.That((await client.OperateScheduleAsync(register, ct))!.Outcome).IsEqualTo("Duplicate");
-            await Assert.That((await client.OperateScheduleAsync(register with { TargetGeneration = 2 }, ct))!.Outcome).IsEqualTo("Conflict");
-            var state = (await readerClient.OperateScheduleAsync(read, ct))!;
+            await Assert.That(((await client.OperateScheduleAsync(register with { TargetGeneration = 2 }, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Conflict");
+            var state = (await readerClient.OperateScheduleAsync(read, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var trigger = Command(ScheduleOperatorActionV1.Trigger, gen: 1, rev: state.Revision, request: "manual-1");
             var requests = await Task.WhenAll(client.OperateScheduleAsync(trigger, ct), client.OperateScheduleAsync(trigger, ct));
-            await Assert.That(requests.Select(r => r!.Outcome).Order(StringComparer.Ordinal).SequenceEqual(["Accepted", "Duplicate"])).IsTrue();
-            original = requests[0]!.OccurrenceId!;
+            await Assert.That(requests.Select(r => (r ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).Order(StringComparer.Ordinal).SequenceEqual(["Accepted", "Duplicate"])).IsTrue();
+            original = requests[0]!.OccurrenceId ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(requests[1]!.OccurrenceId).IsEqualTo(original);
             var worker = (IWorkflowScheduleJournal)journal;
-            var claim = (await worker.ClaimAsync(scope.Service, DateTimeOffset.UtcNow.AddSeconds(1), TimeSpan.FromMinutes(1), ct))!;
+            var claim = (await worker.ClaimAsync(scope.Service, DateTimeOffset.UtcNow.AddSeconds(1), TimeSpan.FromMinutes(1), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(claim.Occurrence.Id).IsEqualTo(original);
             var pause = Command(ScheduleOperatorActionV1.Pause, gen: 1, rev: state.Revision);
             var racing = await Task.WhenAll(client.OperateScheduleAsync(pause, ct), client.OperateScheduleAsync(pause, ct));
             await Assert.That(racing.Count(r => r!.Outcome == "Updated")).IsEqualTo(1);
             await Assert.That(racing.Count(r => r!.Outcome == "Conflict")).IsEqualTo(1);
             var paused = (await client.OperateScheduleAsync(read, ct))!;
-            var active = (await client.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Resume, gen: 1, rev: paused.Revision), ct))!;
+            var active = (await client.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Resume, gen: 1, rev: paused.Revision), ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             var removal = client.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Remove, gen: 1, rev: active.Revision), ct);
             var competingCreate = client.OperateScheduleAsync(register with { TargetGeneration = 2 }, ct);
             await Task.WhenAll(removal, competingCreate);
-            await Assert.That((await removal)!.Lifecycle).IsEqualTo("Removed");
-            var created = (await competingCreate)!.Outcome;
+            await Assert.That(((await removal) ?? throw new InvalidOperationException("Expected non-null value.")).Lifecycle).IsEqualTo("Removed");
+            var created = ((await competingCreate) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome;
             await Assert.That(created is "Conflict" or "Registered").IsTrue();
             await Assert.That((await client.OperateScheduleAsync(register, ct))!.Outcome).IsEqualTo("Conflict");
             await Assert.That((await client.OperateScheduleAsync(register with { TargetGeneration = 2 }, ct))!.Outcome)
                 .IsEqualTo(created == "Registered" ? "Duplicate" : "Registered");
-            var oldWake = new ScheduleWake(scope, 1, active.NextAt!.Value) { Revision = active.Revision!.Value };
+            var oldWake = new ScheduleWake(scope, 1, active.NextAt ?? throw new InvalidOperationException("Expected non-null value.")) { Revision = active.Revision ?? throw new InvalidOperationException("Expected non-null value.") };
             await Assert.That(await worker.ReconcileAsync(oldWake, now.AddHours(2), ct)).IsEqualTo(0);
             await Assert.That(await worker.SettleAsync(claim, ScheduleSettlement.Delivered, DateTimeOffset.UtcNow.AddSeconds(2), cancellationToken: ct)).IsFalse();
-            var replay = (await client.OperateScheduleAsync(trigger, ct))!;
+            var replay = (await client.OperateScheduleAsync(trigger, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(replay.Outcome).IsEqualTo("Duplicate");
             await Assert.That(replay.OccurrenceId).IsEqualTo(original);
-            await Assert.That((await client.OperateScheduleAsync(trigger with { ExpectedGeneration = 2 }, ct))!.Outcome).IsEqualTo("Conflict");
-            var old = (await client.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct))!;
+            await Assert.That(((await client.OperateScheduleAsync(trigger with { ExpectedGeneration = 2 }, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Conflict");
+            var old = (await client.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(old.Disposition).IsEqualTo("Superseded");
             await Assert.That(old.Generation).IsEqualTo(1L);
             state = (await client.OperateScheduleAsync(read, ct))!;
             var replace = Command(ScheduleOperatorActionV1.Replace, target: 3, gen: 2, rev: state.Revision);
-            await Assert.That((await client.OperateScheduleAsync(replace, ct))!.Outcome).IsEqualTo("Registered");
-            await Assert.That((await client.OperateScheduleAsync(pause, ct))!.Outcome).IsEqualTo("Conflict");
-            var all = (await readerClient.OperateScheduleAsync(history, ct))!;
-            var events = all.Changes!;
+            await Assert.That(((await client.OperateScheduleAsync(replace, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Registered");
+            await Assert.That(((await client.OperateScheduleAsync(pause, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Conflict");
+            var all = (await readerClient.OperateScheduleAsync(history, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
+            var events = all.Changes ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(events.Select(e => e.Sequence).SequenceEqual(Enumerable.Range(1, events.Length).Select(i => (long)i))).IsTrue();
             await Assert.That(events.Select(e => e.Kind).Where(k => k is not "Occurrence").SequenceEqual(
                 ["Registered", "Triggered", "Paused", "Resumed", "Removed", "Replaced", "Replaced"])).IsTrue();
             await Assert.That(events.Any(e => e.OccurrenceId == original && e.Disposition == "Superseded")).IsTrue();
-            await Assert.That((await readerClient.OperateScheduleAsync(history with { Limit = 1 }, ct))!.Changes!.Single().Kind).IsEqualTo("Registered");
-            checkpoint = all.Through!.Value;
+            await Assert.That((((await readerClient.OperateScheduleAsync(history with { Limit = 1 }, ct)) ?? throw new InvalidOperationException("Expected non-null value.")).Changes ?? throw new InvalidOperationException("Expected non-null value.")).Single().Kind).IsEqualTo("Registered");
+            checkpoint = all.Through ?? throw new InvalidOperationException("Expected non-null value.");
             historyId = all.HistoryId;
             access.Revoked = true;
             await Assert.That(await client.OperateScheduleAsync(history, ct)).IsNull();
@@ -123,15 +123,15 @@ public sealed partial class WorkflowCoordinatorTests
         await using var restart = await StartCalendar(fresh, access, ct);
         using var authenticated = ConnectCalendar(restart, "operator-fixture");
         var again = new BifrostClient(authenticated);
-        var restored = (await again.OperateScheduleAsync(read, ct))!;
+        var restored = (await again.OperateScheduleAsync(read, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(restored.Generation).IsEqualTo(durable ? 3L : (long?)null);
-        var resumed = (await again.OperateScheduleAsync(history with { After = checkpoint, HistoryId = historyId }, ct))!;
+        var resumed = (await again.OperateScheduleAsync(history with { After = checkpoint, HistoryId = historyId }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(resumed.PartialHistory).IsEqualTo(!durable);
         await Assert.That(resumed.Changes).IsEmpty();
         if (!durable)
         {
             await again.OperateScheduleAsync(register, ct);
-            var oldCursor = (await again.OperateScheduleAsync(history with { After = 1, HistoryId = historyId }, ct))!;
+            var oldCursor = (await again.OperateScheduleAsync(history with { After = 1, HistoryId = historyId }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(oldCursor.PartialHistory).IsTrue();
             await Assert.That(oldCursor.HistoryId).IsNotEqualTo(historyId);
             await Assert.That(oldCursor.Changes!.Single().Kind).IsEqualTo("Registered");
@@ -139,7 +139,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         if (durable)
         {
-            var retained = (await again.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct))!;
+            var retained = (await again.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(retained.Disposition).IsEqualTo("Superseded");
         }
     }
@@ -155,7 +155,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddBifrostScheduleOperator<CalendarOperatorAccess>();
         var app = builder.Build();
         app.MapBifrostScheduleOperator();
-        await app.StartAsync(ct);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app, ct);
         return app;
     }
 

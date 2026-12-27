@@ -18,6 +18,7 @@ namespace Bifrost.Infrastructure.Tests.Selection;
 /// Thompson Sampling implementation of agent selection.
 /// </summary>
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class ThompsonSamplingSelectorTests
 {
     // =============================================================================
@@ -1166,7 +1167,7 @@ file sealed class DelayingBeliefStore : IBeliefStore
         _delay = delay;
     }
 
-    // Track concurrent fetches to verify parallel execution
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async ValueTask<Result<AgentBelief>> GetBeliefAsync(
         string agentId,
         string taskCategory,

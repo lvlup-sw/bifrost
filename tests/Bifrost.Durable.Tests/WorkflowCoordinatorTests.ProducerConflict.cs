@@ -78,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
                         await using var read = new NpgsqlCommand(
                             "SELECT coalesce(max(version), 0) FROM application_stream WHERE stream = $1", transaction.Connection, transaction);
                         read.Parameters.AddWithValue(stream);
-                        return (long)(await read.ExecuteScalarAsync(token))!;
+                        return (long)((await read.ExecuteScalarAsync(token)) ?? throw new InvalidOperationException("Expected non-null value."));
                     }
 
                     async Task AppendAsync(NpgsqlTransaction transaction, CancellationToken token)
@@ -104,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
                 return Results.Conflict();
             }
         });
-        await host.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(host);
         using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
         var responses = await Task.WhenAll(Enumerable.Range(0, 2).Select(i =>
             http.PostAsync(new Uri($"/commands/{i}", UriKind.Relative), null)));
@@ -116,12 +116,12 @@ public sealed partial class WorkflowCoordinatorTests
         var receipt = await responses[winner].Content.ReadFromJsonAsync<WorkflowStartReceipt>();
         await Assert.That(receipt!.FirstInvocation).IsNotNull();
         var identity = new WorkflowRunIdentity(receipt.Tenant, receipt.Scope, receipt.Generation, new(receipt.Workflow, receipt.Version), receipt.GraphDigest) { ActivationId = receipt.ActivationId };
-        var single = (await fixture.ReadRunAsync(identity))!;
+        var single = (await fixture.ReadRunAsync(identity)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(single.FirstInvocation).IsEqualTo(receipt.FirstInvocation);
         await using var verify = fixture.Database.CreateCommand(
             "SELECT array_agg(revision ORDER BY version) FROM application_stream WHERE stream = $1");
         verify.Parameters.AddWithValue(stream);
-        var history = (int[])(await verify.ExecuteScalarAsync())!;
+        var history = (int[])((await verify.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That(history.Length).IsEqualTo(2);
         await Assert.That(history[1]).IsEqualTo(winner);
         await host.StopAsync();

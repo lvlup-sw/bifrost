@@ -979,7 +979,7 @@ public sealed partial class BifrostServerTests
 
         var app = builder.Build();
         app.MapBifrostServer();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return new LoggedHost(app, source, loggers);
     }
 

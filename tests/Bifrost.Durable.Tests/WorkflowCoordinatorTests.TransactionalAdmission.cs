@@ -102,11 +102,11 @@ public sealed partial class WorkflowCoordinatorTests
         {
             int blockingProducer = await staged.Task.WaitAsync(timeout.Token);
             duplicate = app.SubmitAsync(second.ServiceProvider, delivery, RecordUnexpectedEffect, cancellationToken: timeout.Token);
-            while (await app.Fixture.ExecuteEffectFixtureSqlAsync(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", blockingProducer) is false)
-            {
-                await Task.Delay(10, timeout.Token);
-            }
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async _ => await app.Fixture.ExecuteEffectFixtureSqlAsync(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", blockingProducer) is not false,
+                TimeSpan.FromSeconds(30),
+                timeout.Token);
 
             if (RuntimeObservations.Directory is not null) frames.Add(await app.CountsAsync());
         }
@@ -240,7 +240,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => app.SubmitAsync(first.ServiceProvider, delivery, StageAsync));
         var original = committed;
         var recovered = (JobStartResult.Accepted)await app.SubmitAsync(retry.ServiceProvider, delivery, StageAsync);
-        await Assert.That(recovered).IsEqualTo(new JobStartResult.Accepted(original!, true));
+        await Assert.That(recovered).IsEqualTo(new JobStartResult.Accepted(original ?? throw new InvalidOperationException("Expected non-null value."), true));
         await Assert.That(effects).IsEqualTo(1);
         await app.AssertCommittedAsync(retry.ServiceProvider, delivery, recovered);
         await app.AssertCountsAsync(remaining: 0, converted: 1, pinned: 1, work: 1);
@@ -272,7 +272,7 @@ public sealed partial class WorkflowCoordinatorTests
             var service = Service.Create("transactional-admission");
             var number = new Schema<int>(Schema);
             service.Job("execute", 1, number, number).In(service.Pool("logical")).Handler("durable.execute");
-            var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+            var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
             var worker = compiled.Worker.Jobs.Single();
             var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version);
             var handle = new JobHandle<int, int>(key, worker.InputSchema, worker.ResultSchema);
@@ -297,20 +297,20 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<Guid> ReserveAsync(string delivery, bool expired = false)
         {
-            return (Guid)(await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
+            return (Guid)((await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
                 INSERT INTO {schema}.reservation (delivery, fence, expires_at)
                 VALUES ($1, gen_random_uuid(), clock_timestamp() + CASE WHEN $2 THEN interval '-1 hour' ELSE interval '1 hour' END)
                 RETURNING fence
-                """, delivery, expired))!;
+                """, delivery, expired)) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         public async Task<Guid> ReclaimAsync(string delivery)
         {
-            return (Guid)(await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
+            return (Guid)((await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
                 UPDATE {schema}.reservation SET fence = gen_random_uuid(), expires_at = clock_timestamp() + interval '1 hour'
                 WHERE delivery = $1 AND expires_at <= clock_timestamp() AND work_id IS NULL
                 RETURNING fence
-                """, delivery))!;
+                """, delivery)) ?? throw new InvalidOperationException("Expected non-null value."));
         }
 
         public Task<JobStartResult> SubmitAsync(IServiceProvider producer, string delivery, Guid fence) =>
@@ -368,7 +368,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             var work = Guid.Parse(accepted.Receipt.WorkId);
             var visit = await this.Fixture.ReadVisitAsync(Guid.Parse(accepted.Receipt.InvocationId));
-            await Assert.That(visit!.Visit.WorkId).IsEqualTo(work);
+            await Assert.That((visit ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsEqualTo(work);
             var recovered = await this.RecoverAsync(producer, delivery);
             await Assert.That(recovered).IsEqualTo(new JobStartResult.Accepted(accepted.Receipt, true));
             var linked = await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
@@ -386,14 +386,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async Task<long[]> CountsAsync()
         {
-            var counts = (long[])(await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
+            var counts = (long[])((await this.Fixture.ExecuteEffectFixtureSqlAsync($"""
                 SELECT ARRAY[
                     (SELECT remaining FROM {schema}.quota),
                     (SELECT count(*) FROM {schema}.reservation WHERE work_id IS NOT NULL),
                     (SELECT count(*) FROM {schema}.input),
                     (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id IS NOT NULL)
                 ]
-                """, this.Principal.TenantId))!;
+                """, this.Principal.TenantId)) ?? throw new InvalidOperationException("Expected non-null value."));
             return counts;
         }
 

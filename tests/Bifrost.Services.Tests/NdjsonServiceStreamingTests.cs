@@ -33,7 +33,7 @@ public sealed partial class NdjsonServiceStreamingTests
         var definition = Service.Create("orders-ndjson");
         var schema = new Schema<ServiceOrderInput>("orders.input.v1");
         var job = definition.Job("export", 1, schema, schema).In(definition.Pool("shared")).Handler("orders.export");
-        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(definition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var typed = TypedJob<ServiceOrderInput, ServiceOrderInput>.From(job);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(typed, "orders.export", (_, value, _) => ValueTask.FromResult(value)).Build();
@@ -59,7 +59,7 @@ public sealed partial class NdjsonServiceStreamingTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
 
         var local = app.Services.GetRequiredService<LocalDispatcher>();
         local.SetPoolConcurrencyTarget("shared", 0);
@@ -79,7 +79,7 @@ public sealed partial class NdjsonServiceStreamingTests
         await Assert.That(await CollectAsync(client.StreamPoolAsync(poolQuery))).IsEmpty();
         await Assert.That(await CollectAsync(client.StreamScopeAsync(scopeQuery))).IsEmpty();
 
-        var firstId = local.TryDispatchRetained(
+        var firstId = (local.TryDispatchRetained(
             typed,
             new LocalDispatchRequest<ServiceOrderInput>(
                 "tenant-a",
@@ -92,13 +92,13 @@ public sealed partial class NdjsonServiceStreamingTests
                 Scope = "batch-42",
                 Generation = 4,
             },
-            NdjsonServiceJsonContext.Default.ServiceOrderInput).Ticket!.WorkId;
+            NdjsonServiceJsonContext.Default.ServiceOrderInput).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
 
         var single = await CollectAsync(client.StreamPoolAsync(poolQuery));
         await Assert.That(single.Count).IsEqualTo(1);
         await Assert.That(single[0].Receipt.WorkId).IsEqualTo(firstId.ToString("N"));
 
-        var secondId = local.TryDispatchRetained(
+        var secondId = (local.TryDispatchRetained(
             typed,
             new LocalDispatchRequest<ServiceOrderInput>(
                 "tenant-a",
@@ -111,15 +111,15 @@ public sealed partial class NdjsonServiceStreamingTests
                 Scope = "batch-42",
                 Generation = 4,
             },
-            NdjsonServiceJsonContext.Default.ServiceOrderInput).Ticket!.WorkId;
+            NdjsonServiceJsonContext.Default.ServiceOrderInput).Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
 
         var multiPoolNdjson = await CollectAsync(client.StreamPoolAsync(poolQuery));
-        var multiPoolJson = (await client.SearchPoolAsync(poolQuery))!;
+        var multiPoolJson = (await client.SearchPoolAsync(poolQuery)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(multiPoolNdjson.Count).IsEqualTo(2);
         await Assert.That(multiPoolNdjson).IsEquivalentTo(multiPoolJson.Items);
 
         var multiScopeNdjson = await CollectAsync(client.StreamScopeAsync(scopeQuery));
-        var multiScopeJson = (await client.SearchScopeAsync(scopeQuery))!;
+        var multiScopeJson = (await client.SearchScopeAsync(scopeQuery)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(multiScopeNdjson.Count).IsEqualTo(2);
         await Assert.That(multiScopeNdjson).IsEquivalentTo(multiScopeJson.Items);
 

@@ -53,7 +53,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.ExpireLeaseAsync(claim);
         var replacement = fixture.NewSupervisor(runner, limits);
         runner.VerifyAuthority = replacement.VerifyLaunchAuthorityAsync;
-        var takeover = (await replacement.ClaimAsync(claim.Address, claim.WorkId))!;
+        var takeover = (await replacement.ClaimAsync(claim.Address, claim.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(takeover.LeaseId).IsNotEqualTo(claim.LeaseId);
         await Assert.That(await supervisor.VerifyLaunchAuthorityAsync(claim, waiting.LaunchId!.Value)).IsFalse();
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.LeaseLost);
@@ -63,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.Succeed(waiting.LaunchId.Value, 27);
         var settled = await replacement.AdvanceAsync(takeover);
         await Assert.That(settled.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.Succeeded);
         await Assert.That(runner.VerifiedArtifact?.ObjectVersion).IsEqualTo("version-one");
     }
@@ -94,7 +94,7 @@ public sealed partial class WorkflowCoordinatorTests
         runner.Fail(concurrentlyActive.LaunchId!.Value);
         var failure = await supervisor.AdvanceAsync(second);
         await Assert.That(failure.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(second.Address.Tenant, second.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(second.Address.Tenant, second.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
         await Assert.That(runner.Reconciled).IsEqualTo(1);
         await Assert.That((await supervisor.AdvanceAsync(third)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
@@ -118,22 +118,22 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
+        var visit = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent;
         var job = ToWire(visit).Job;
         var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "producer" };
-        async Task<JobTenantCountsV1> CountsAsync() => (await client.ReadTenantCountsAsync(job, principal.TenantId, pool))!;
+        async Task<JobTenantCountsV1> CountsAsync() => (await client.ReadTenantCountsAsync(job, principal.TenantId, pool)) ?? throw new InvalidOperationException("Expected non-null value.");
         async Task FindAsync(JobStateV1 state)
         {
             var page = await client.SearchPoolAsync(new(1, job, principal.TenantId, pool, DateTimeOffset.UtcNow.AddHours(-1),
                 DateTimeOffset.UtcNow.AddHours(1), 10, state));
-            await Assert.That(Guid.Parse(page!.Items.Single().Receipt.WorkId)).IsEqualTo(claim.WorkId);
+            await Assert.That(Guid.Parse((page ?? throw new InvalidOperationException("Expected non-null value.")).Items.Single().Receipt.WorkId)).IsEqualTo(claim.WorkId);
             await Assert.That(page.Items.Single().State).IsEqualTo(state);
         }
 
         await fixture.ExecuteEffectFixtureSqlAsync("UPDATE bifrost_allocation.intent SET supervisor_waiting = NULL WHERE work_id = $1", claim.WorkId);
         await Assert.That((await CountsAsync()).Unclassified).IsEqualTo(1L);
         await FindAsync(JobStateV1.Unclassified);
-        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await CountsAsync()).Unclassified).IsEqualTo(0L);
         DateTimeOffset? deadline = null;
         for (int poll = 0; poll < 4; poll++)
@@ -149,7 +149,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
             await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.LeaseLost);
 
-            var waits = (await fixture.ExternalWaitHistory.ReadAsync(principal, job, claim.WorkId, 0, 5))!;
+            var waits = (await fixture.ExternalWaitHistory.ReadAsync(principal, job, claim.WorkId, 0, 5)) ?? throw new InvalidOperationException("Expected non-null value.");
             var observed = waits.Single();
             deadline ??= observed.Deadline;
             await Assert.That(observed.Deadline).IsEqualTo(deadline.Value);
@@ -166,7 +166,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(wired.RecheckAt).IsEqualTo(observed.RecheckAt);
             await Assert.That(wired.Reason).IsEqualTo("renderer busy");
             await Assert.That(wired.Closed).IsFalse();
-            await Assert.That((await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, after: wired.Number))!.Entries).IsEmpty();
+            await Assert.That(((await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, after: wired.Number)) ?? throw new InvalidOperationException("Expected non-null value.")).Entries).IsEmpty();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
             await Assert.That(await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId)).IsNull();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-tenant-fixture");
@@ -207,6 +207,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task ExpiredExternalWaitEntersReviewAndRetainsPermitUntilConfirmedStop()
     {
         var runner = new SupervisorRunner { LoseResponse = false, ConfirmStop = false };
@@ -217,13 +218,13 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var first = await StartSupervisedAsync(fixture);
         var second = await StartSupervisedAsync(fixture);
-        var original = (await supervisor.AdvanceAsync(first)).LaunchId!.Value;
+        var original = (await supervisor.AdvanceAsync(first)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.Wait(original, DateTimeOffset.UtcNow.AddMinutes(30));
         await Assert.That((await supervisor.AdvanceAsync(first)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         await Task.Delay(TimeSpan.FromMilliseconds(550));
-        var due = (await supervisor.ClaimAsync(first.Address, first.WorkId))!;
+        var due = (await supervisor.ClaimAsync(first.Address, first.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That((await supervisor.AdvanceAsync(due)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        var settled = (await fixture.FindOutcomeAsync(first.Address.Tenant, first.WorkId, 1))!;
+        var settled = (await fixture.FindOutcomeAsync(first.Address.Tenant, first.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(settled.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
         await Assert.That(await supervisor.SweepRetiredAsync(2)).IsZero();
         await Assert.That((await supervisor.AdvanceAsync(second)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
@@ -246,7 +247,7 @@ public sealed partial class WorkflowCoordinatorTests
         var sameTenant = await StartSupervisedAsync(fixture);
         var other = await StartSupervisedAsync(fixture, "other-tenant");
         var third = await StartSupervisedAsync(fixture, "third-tenant");
-        var launch = (await supervisor.AdvanceAsync(first)).LaunchId!.Value;
+        var launch = (await supervisor.AdvanceAsync(first)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         runner.Wait(launch, DateTimeOffset.UtcNow.AddMinutes(30));
         await Assert.That((await supervisor.AdvanceAsync(first)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         await Assert.That((await supervisor.AdvanceAsync(sameTenant)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
@@ -263,7 +264,7 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits());
         var run = fixture.NewRun();
-        var issued = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var issued = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var history = new WorkflowHistoryReader(fixture.Documents);
         var before = await history.ReadRunAsync(run);
         await Assert.That(before?.CurrentInvocation).IsEqualTo(issued.InvocationId);
@@ -274,7 +275,7 @@ public sealed partial class WorkflowCoordinatorTests
         var other = new WorkflowHistoryReader(new VisitAndResultStore(fixture.Database, "other_service"));
         await Assert.That(await other.ReadRunAsync(run)).IsNull();
 
-        var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool))!.Value;
+        var grant = (await fixture.Dispatcher.TryClaimNextAsync(fixture.PhysicalPool)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(grant.Claim.Address).IsEqualTo(issued.Address);
         await Assert.That(grant.Intent.Address).IsEqualTo(issued.Address);
         await Assert.That(grant.Intent.OperationKey).IsEqualTo(issued.OperationKey);
@@ -299,17 +300,17 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), window))!;
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), window)) ?? throw new InvalidOperationException("Expected non-null value.");
         var claim = await ClaimSupervisedAsync(fixture, intent);
         var started = await supervisor.AdvanceAsync(claim);
         await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
         await fixture.ExpireLeaseAsync(claim);
         await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
 
-        var replacement = (await fixture.Coordinator.StartAsync(run with { Generation = run.Generation + 1 }, Json(2), window))!;
+        var replacement = (await fixture.Coordinator.StartAsync(run with { Generation = run.Generation + 1 }, Json(2), window)) ?? throw new InvalidOperationException("Expected non-null value.");
         var nextClaim = await ClaimSupervisedAsync(fixture, replacement);
         await Assert.That((await supervisor.AdvanceAsync(nextClaim)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
-        await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(started.LaunchId!.Value)).IsTrue();
+        await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(started.LaunchId ?? throw new InvalidOperationException("Expected non-null value."))).IsTrue();
         await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(1);
         await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
         await Assert.That((await supervisor.AdvanceAsync(nextClaim)).LaunchId).IsNotEqualTo(started.LaunchId);
@@ -325,14 +326,14 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
+        var visit = ((await fixture.ReadVisitAsync(claim.Address.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.Intent;
         var principal = new RemoteJobPrincipal { TenantId = claim.Address.Tenant, ActorId = "producer" };
         var job = ToWire(visit).Job;
         var original = await supervisor.AdvanceAsync(claim);
-        runner.Fail(original.LaunchId!.Value);
+        runner.Fail(original.LaunchId ?? throw new InvalidOperationException("Expected non-null value."));
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
-        var retryPending = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25))!;
+        var retryPending = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(retryPending.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV2.Claimed);
         var next = await supervisor.AdvanceAsync(claim);
         await Assert.That(next.LaunchId).IsNotEqualTo(original.LaunchId);
@@ -344,7 +345,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.StartCount).IsEqualTo(2);
         var failed = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
         await Assert.That(failed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
-        var history = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25))!;
+        var history = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(history.Entries.Length).IsEqualTo(2);
         await Assert.That(history.Entries[^1]).IsEqualTo(new JobAttemptEventV2(
             2, 1, JobAttemptEventKindV2.Finished, failed.RecordedAt, failed.Revision));
@@ -361,10 +362,10 @@ public sealed partial class WorkflowCoordinatorTests
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var incomplete = await StartSupervisedAsync(fixture);
         var first = await supervisor.AdvanceAsync(incomplete);
-        await ExcludeSendAsync(incomplete, runner.EffectIdFor(first.LaunchId!.Value), "first");
+        await ExcludeSendAsync(incomplete, runner.EffectIdFor(first.LaunchId ?? throw new InvalidOperationException("Expected non-null value.")), "first");
         runner.Fail(first.LaunchId.Value);
         await Assert.That((await supervisor.AdvanceAsync(incomplete)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-        await Assert.That((await fixture.FindOutcomeAsync(incomplete.Address.Tenant, incomplete.WorkId, 1))!.Outcome.Kind)
+        await Assert.That(((await fixture.FindOutcomeAsync(incomplete.Address.Tenant, incomplete.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
             .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
 
         var complete = await StartSupervisedAsync(fixture);
@@ -386,7 +387,7 @@ public sealed partial class WorkflowCoordinatorTests
             var effect = SupervisorEffectPlan.Create(effectId, item);
             var allowed = await fixture.Effects.AuthorizeExternalAsync(authority, effect);
             await Assert.That(allowed.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
-            var excluded = await fixture.Effects.ObserveAsync(authority, allowed.Case!.Id, allowed.Case.Revision, Exclude(allowed.Case));
+            var excluded = await fixture.Effects.ObserveAsync(authority, (allowed.Case ?? throw new InvalidOperationException("Expected non-null value.")).Id, allowed.Case.Revision, Exclude(allowed.Case));
             await Assert.That(excluded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
         }
     }
@@ -408,9 +409,9 @@ public sealed partial class WorkflowCoordinatorTests
         var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(100), MaxOwned = 1, ScanBatch = 8 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, polling: polling);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var launch = await fixture.WaitForAsync("automatic launch", () => Task.FromResult(runner.LaunchFor(intent.Address)));
-        var work = (await fixture.ReadAssignedWorkAsync(intent))!.Value;
+        var work = (await fixture.ReadAssignedWorkAsync(intent)) ?? throw new InvalidOperationException("Expected non-null value.");
         runner.Succeed(launch, 27);
         var recorded = await fixture.WaitForAsync("automatic committed outcome", async () =>
             (await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1))?.Outcome.Kind == AllocationOutcomeKind.Succeeded
@@ -429,13 +430,13 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new() { Pool = 2, PerTenant = 2 }, terminalFirst: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
-        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window))!;
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window)) ?? throw new InvalidOperationException("Expected non-null value.");
         var launch = await fixture.WaitForAsync("provider permit", () => Task.FromResult(runner.LaunchFor(first.Address)));
-        var firstWork = (await fixture.ReadAssignedWorkAsync(first))!.Value;
+        var firstWork = (await fixture.ReadAssignedWorkAsync(first)) ?? throw new InvalidOperationException("Expected non-null value.");
         runner.Wait(launch, DateTimeOffset.UtcNow.AddSeconds(2));
         await fixture.WaitForAsync("durable timed wait", async () =>
             (await fixture.Supervisor.ReadProviderOccupancyAsync(first.Run.Tenant)).Waiting == 1 ? launch : null);
-        var other = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), window))!;
+        var other = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), window)) ?? throw new InvalidOperationException("Expected non-null value.");
         var otherWork = await fixture.WaitForAsync("admitted contender", async () => await fixture.ReadAssignedWorkAsync(other));
         await fixture.WaitForAsync("contender claimed", async () =>
             await fixture.HasAttemptAsync(other.Run.Tenant, otherWork) ? otherWork : null);
@@ -451,21 +452,21 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedLaunchParksOnlyOnAnObservationFromItsIssuedEpoch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"observation-{Guid.NewGuid():N}");
         var artifacts = new SupervisorArtifactAuthority(keyAvailable: true);
         var catalog = new PostgresRecoveryCatalog(control, new(artifacts));
         await using var system = workload.CreateCommand("SELECT system_identifier::text FROM pg_control_system()");
-        await catalog.InitializeAsync(new RecoveryPosition((string)(await system.ExecuteScalarAsync())!, 1, "0/0"));
+        await catalog.InitializeAsync(new RecoveryPosition((string)((await system.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")), 1, "0/0"));
         var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             recovery: new(gate, epoch), recoveryCatalog: catalog, recoveryArtifacts: artifacts);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
         var started = await fixture.Supervisor.AdvanceAsync(claim);
-        var id = started.LaunchId!.Value;
+        var id = started.LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
         var initialPhase = (await fixture.ReadSupervisorLaunchAsync(id)).GetProperty("Phase").GetRawText();
         var nextCheck = DateTimeOffset.UtcNow.AddSeconds(1);
         foreach (var other in new RecoveryEpoch?[] { null, epoch with { Value = epoch.Value + 1 } })
@@ -487,22 +488,22 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false)]
     public async Task ProtectedPollingRequiresIndependentWorkerArtifactRegistration(bool keyAvailable)
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"supervisor-{Guid.NewGuid():N}");
         var session = new RecoveryRuntimeSession(gate, epoch);
         var authority = new SupervisorArtifactAuthority(keyAvailable);
         var artifactCatalog = new PostgresRecoveryCatalog(control, new(authority));
         await using var systemQuery = workload.CreateCommand("SELECT (pg_control_system()).system_identifier::text");
-        var systemId = (string)(await systemQuery.ExecuteScalarAsync())!;
+        var systemId = (string)((await systemQuery.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
         await artifactCatalog.InitializeAsync(new RecoveryPosition(systemId, 1, "0/0"));
         var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
         var polling = new SupervisorPollingPolicy { Interval = TimeSpan.FromMilliseconds(100), MaxOwned = 1, ScanBatch = 8 };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
             terminalFirst: true, polling: polling, recovery: session, recoveryCatalog: artifactCatalog, recoveryArtifacts: authority);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))) ?? throw new InvalidOperationException("Expected non-null value.");
         var launch = await fixture.WaitForAsync("protected automatic launch", () => Task.FromResult(runner.LaunchFor(intent.Address)));
         runner.Succeed(launch, 27);
         await fixture.WaitForAsync("scoped launch and callback permits", async () =>
@@ -532,14 +533,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(settled.State.GetInt32()).IsEqualTo(keyAvailable ? 27 : 2);
         if (keyAvailable)
         {
-            var receipt = launchDocument.GetProperty("ArtifactRegistration").Deserialize<RecoveryArtifactRegistration>()!;
+            var receipt = launchDocument.GetProperty("ArtifactRegistration").Deserialize<RecoveryArtifactRegistration>() ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(receipt.Reference.Version).IsEqualTo("version-one");
             await Assert.That(receipt.Reference.KeyVersion).IsEqualTo("fixture-offsite-key");
             await Assert.That(receipt.Reference.Sha256).IsEqualTo(Digest("27"));
             await using var lookup = control.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_recovery.artifact_registration WHERE id = $1)");
             lookup.Parameters.AddWithValue(receipt.Id);
             await Assert.That(await lookup.ExecuteScalarAsync() is true).IsTrue();
-            var artifact = runner.VerifiedArtifact!;
+            var artifact = runner.VerifiedArtifact ?? throw new InvalidOperationException("Expected non-null value.");
             var registrar = new RecoveryWorkerArtifactRegistrar(workload, artifactCatalog, authority);
             var redirected = await registrar.RegisterAsync(runner.Assignment(launch), artifact with { ObjectVersion = "redirected-version" });
             await Assert.That(redirected.Failure?.Code).IsEqualTo("worker-artifact-retention-mismatch");
@@ -610,8 +611,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedSupervisorRefusesStartupWithoutAnIndependentArtifactRegistrar()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"no-registrar-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
@@ -627,8 +628,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedSupervisorStartupChecksTheResolvedSupervisorEpoch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"overridden-supervisor-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
@@ -652,8 +653,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments("catalog", "The catalog shares the protected PostgreSQL system identifier.")]
     public async Task ProtectedSupervisorChecksTheRunnerAndCatalogBeforeListeners(string scenario, string? failure)
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"listener-{Guid.NewGuid():N}");
         var authority = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -661,7 +662,7 @@ public sealed partial class WorkflowCoordinatorTests
         if (scenario != "catalog")
         {
             await using var query = workload.CreateCommand("SELECT (pg_control_system()).system_identifier::text");
-            await catalog.InitializeAsync(new RecoveryPosition((string)(await query.ExecuteScalarAsync())!, 1, "0/0"));
+            await catalog.InitializeAsync(new RecoveryPosition((string)((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value.")), 1, "0/0"));
         }
 
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = scenario == "launcher" ? null : epoch };
@@ -753,7 +754,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(address.InvocationId))?.Visit.WorkId, token);
-        return (await fixture.Supervisor.ClaimAsync(address, work, token))!;
+        return (await fixture.Supervisor.ClaimAsync(address, work, token)) ?? throw new InvalidOperationException("Expected non-null value.");
     }
 
     private sealed partial class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore

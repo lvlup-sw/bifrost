@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 
 namespace Bifrost.Ontology.Embeddings.Tests;
 
+[Bifrost.Conventions.LockWaitTimingControl]
 public class CachingEmbeddingProviderTests
 {
     [Test]

@@ -844,10 +844,50 @@
       "entryPoint": "BoundedIngress.ReadAsync or Http2RelayClient"
     },
     "BFI013": {
-      "projects": []
+      "projects": [
+        "Bifrost.Agents.AgentFramework.Npgsql.Tests",
+        "Bifrost.Agents.AgentFramework.Tests",
+        "Bifrost.Agents.Mcp.Tests",
+        "Bifrost.Agents.Tests",
+        "Bifrost.Analyzers.Tests",
+        "Bifrost.Architecture.Tests",
+        "Bifrost.Benchmarks.Tests",
+        "Bifrost.Caching.Fusion.Tests",
+        "Bifrost.Concurrency.Tests",
+        "Bifrost.Contracts.Tests",
+        "Bifrost.Durable.Redis.Tests",
+        "Bifrost.Durable.Tests",
+        "Bifrost.Durable.Wolverine.Tests",
+        "Bifrost.EnumJson.SourceGeneration.Tests",
+        "Bifrost.Generators.Tests",
+        "Bifrost.Infrastructure.Tests",
+        "Bifrost.Inspector.Tests",
+        "Bifrost.Ontology.Embeddings.Tests",
+        "Bifrost.Ontology.Generators.Tests",
+        "Bifrost.Ontology.MCP.Hosting.Tests",
+        "Bifrost.Ontology.MCP.Tests",
+        "Bifrost.Ontology.Npgsql.Tests",
+        "Bifrost.Ontology.Tests",
+        "Bifrost.Platform.Contracts.Tests",
+        "Bifrost.Quartz.Tests",
+        "Bifrost.Rag.Tests",
+        "Bifrost.SampleCatalogs.Tests",
+        "Bifrost.Scenarios",
+        "Bifrost.Server.Sdk.Tests",
+        "Bifrost.Server.Tests",
+        "Bifrost.Services.Tests",
+        "Bifrost.Templates.Tests",
+        "Bifrost.Testing.Tests",
+        "Bifrost.Tests",
+        "Bifrost.Transport.Tests",
+        "Bifrost.WorkerRunner.Docker.Tests",
+        "Bifrost.WorkerRunner.Testing.Tests"
+      ],
+      "entryPoint": "DeterministicLatch, async/await, StrictSequenceAssert, and AsyncResourceStack"
     },
     "BFI014": {
-      "projects": []
+      "projects": [],
+      "entryPoint": "declaration XML doc rationale, null-check guard, or eliminate postfix !"
     },
     "BFI015": {
       "projects": [

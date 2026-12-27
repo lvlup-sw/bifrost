@@ -11,6 +11,7 @@ namespace Bifrost.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    [Bifrost.Conventions.LockWaitTimingControl]
     public async Task StalledAttemptUsesOwnTimeout()
     {
         using var timeout = new CancellationTokenSource(TestTiming.Deadline(TimeSpan.FromSeconds(60)));
@@ -22,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
             LoseResponse = false,
             StartAnswer = _ =>
             {
-                started = child.Start();
+                started = Bifrost.Tests.Shared.AsyncResourceStack.StartTrackedProcess(child);
                 return null;
             },
             StopProcess = async (_, token) =>
@@ -38,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         var claim = await StartSupervisedAsync(fixture, token: ct);
         try
         {
-            var launch = (await supervisor.AdvanceAsync(claim, ct)).LaunchId!.Value;
+            var launch = (await supervisor.AdvanceAsync(claim, ct)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(child.HasExited).IsFalse();
             var remaining = runner.RequestFor(launch).ExecutionDeadline - DateTimeOffset.UtcNow;
             await Assert.That(remaining > TimeSpan.Zero && remaining <= limits.ExecutionTimeout).IsTrue();
@@ -49,7 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
             var late = await fixture.Writer.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
                 new(AllocationOutcomeKind.Succeeded), new(Schema, Json(99)));
             await Assert.That(late.Status == OutcomeStatus.Applied).IsFalse();
-            await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
                 .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
         }
         finally
@@ -90,7 +91,7 @@ public sealed partial class WorkflowCoordinatorTests
         try
         {
             await entered.Task.WaitAsync(ct);
-            work = (await fixture.ReadAssignedWorkAsync(intent))!.Value;
+            work = (await fixture.ReadAssignedWorkAsync(intent)) ?? throw new InvalidOperationException("Expected non-null value.");
             if (shutdown) fixture.Services.GetRequiredService<DurableWorkerDrain>().BeginDrain();
             await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             await fixture.WaitForAsync("noncooperative execution to enter review",

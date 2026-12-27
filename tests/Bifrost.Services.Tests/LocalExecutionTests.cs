@@ -36,21 +36,21 @@ public sealed partial class LocalExecutionTests
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
         local.SetPoolConcurrencyTarget("shared", 0);
         var request = Request("a", "original input", clock);
-        var parent = local.TryDispatchRetained(fixture.First, request, LocalCommandJson.Default.String).Ticket!;
+        var parent = local.TryDispatchRetained(fixture.First, request, LocalCommandJson.Default.String).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         var stop = new LocalWorkDecision(Guid.NewGuid(), 1, "operator", "withdraw");
-        var stopped = local.StopQueuedWork("shared", "a", parent.WorkId, stop)!;
+        var stopped = local.StopQueuedWork("shared", "a", parent.WorkId, stop) ?? throw new InvalidOperationException("Expected non-null value.");
         var decision = new LocalWorkDecision(Guid.NewGuid(), stopped.Current.Revision, "operator", "reviewed before launch");
-        var other = local.TryDispatch(fixture.First, Request("a", "occupy", clock)).Ticket!;
+        var other = local.TryDispatch(fixture.First, Request("a", "occupy", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(local.TryRerunStoppedWork("shared", "a", parent.WorkId, decision).Status).IsEqualTo(LocalWorkRerunStatus.Full);
         await Assert.That(local.RerunStoppedWork("shared", "a", parent.WorkId, decision)).IsNull();
         local.StopQueuedWork("shared", "a", other.WorkId, stop with { ActionId = Guid.NewGuid() });
         var child = local.RerunStoppedWork("shared", "a", parent.WorkId, decision)!;
         await Assert.That(local.RerunStoppedWork("shared", "a", parent.WorkId, decision)).IsEqualTo(child);
         await Assert.That(local.RerunStoppedWork("shared", "b", parent.WorkId, decision)).IsNull();
-        await Assert.That(local.FindWork("shared", "a", child.Child)!.Lineage).IsEqualTo(new LocalWorkLineage(parent.WorkId, parent.WorkId));
+        await Assert.That((local.FindWork("shared", "a", child.Child) ?? throw new InvalidOperationException("Expected non-null value.")).Lineage).IsEqualTo(new LocalWorkLineage(parent.WorkId, parent.WorkId));
         var lateRequest = Request("late", "expired", clock);
         var late = local.TryDispatchRetained(fixture.First, lateRequest, LocalCommandJson.Default.String).Ticket!;
-        var lateStop = local.StopQueuedWork("shared", "late", late.WorkId, stop with { ActionId = Guid.NewGuid() })!;
+        var lateStop = local.StopQueuedWork("shared", "late", late.WorkId, stop with { ActionId = Guid.NewGuid() }) ?? throw new InvalidOperationException("Expected non-null value.");
         clock.SetUtcNow(lateRequest.Deadline);
         var expired = local.TryRerunStoppedWork("shared", "late", late.WorkId, decision with { ExpectedRevision = lateStop.Current.Revision });
         await Assert.That(expired.Status).IsEqualTo(LocalWorkRerunStatus.DeadlineElapsed);
@@ -74,9 +74,9 @@ public sealed partial class LocalExecutionTests
         var worker = Bind(fixture, (_, input, _) => ValueTask.FromResult(input));
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
         local.SetPoolConcurrencyTarget("shared", 0);
-        var first = local.TryDispatch(fixture.First, Request("a", "first", clock)).Ticket!;
-        var second = local.TryDispatch(fixture.First, Request("a", "second", clock)).Ticket!;
-        var other = local.TryDispatch(fixture.First, Request("b", "other", clock)).Ticket!;
+        var first = local.TryDispatch(fixture.First, Request("a", "first", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
+        var second = local.TryDispatch(fixture.First, Request("a", "second", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
+        var other = local.TryDispatch(fixture.First, Request("b", "other", clock)).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
         var query = new LocalWorkQuery(State: LocalWorkState.Pending);
         var page = local.SearchWork("shared", "a", query, 1);
         await Assert.That(page.Items.Single().WorkId).IsEqualTo(second.WorkId);
@@ -84,7 +84,7 @@ public sealed partial class LocalExecutionTests
         await Assert.That(local.FindWork("shared", "a", other.WorkId)).IsNull();
         var action = new LocalWorkDecision(Guid.NewGuid(), 1, "operator", "Withdraw queued work");
         await Assert.That(local.StopQueuedWork("shared", "b", first.WorkId, action)).IsNull();
-        var stopped = local.StopQueuedWork("shared", "a", first.WorkId, action)!;
+        var stopped = local.StopQueuedWork("shared", "a", first.WorkId, action) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(stopped.Current.State).IsEqualTo(LocalWorkState.Cancelled);
         await Assert.That(stopped.Decision).IsEqualTo(action);
         await Assert.That(local.StopQueuedWork("shared", "a", first.WorkId, action)).IsEqualTo(stopped);
@@ -93,7 +93,7 @@ public sealed partial class LocalExecutionTests
         await second.Completion.WaitAsync(Timeout);
         await other.Completion.WaitAsync(Timeout);
         await Assert.That(local.FindWork("shared", "a", first.WorkId)).IsNull();
-        var history = local.FindWork("shared", "a", second.WorkId)!.History;
+        var history = (local.FindWork("shared", "a", second.WorkId) ?? throw new InvalidOperationException("Expected non-null value.")).History;
         await Assert.That(history.Select(e => e.State)).IsEquivalentTo([LocalWorkState.Pending, LocalWorkState.Running, LocalWorkState.Succeeded]);
         await Assert.That(history[^1].Revision).IsEqualTo(3L);
     }
@@ -129,7 +129,7 @@ public sealed partial class LocalExecutionTests
         await Assert.That(seenFirst.EffectId).IsEqualTo(first.InvocationId);
         await Assert.That(seenFirst.AttemptId).IsNotEqualTo(first.InvocationId);
         await Assert.That(seenFirst.Operation).IsEqualTo(first.Operation);
-        await Assert.That(seenFirst.WorkId).IsEqualTo(alpha.Ticket!.WorkId);
+        await Assert.That(seenFirst.WorkId).IsEqualTo((alpha.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).WorkId);
         await host.StopAsync();
         await Assert.That(local.TryDispatch(fixture.First, first).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
     }
@@ -224,7 +224,7 @@ public sealed partial class LocalExecutionTests
             if (input == "b-running")
             {
                 bStarted.TrySetResult();
-                await Task.Delay(Timeout, token);
+                await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             }
 
             return input;
@@ -255,7 +255,7 @@ public sealed partial class LocalExecutionTests
         await AssertCancelledAsync(activeB);
         await Assert.That(await Completion(waitingC)).IsEqualTo("c-waiting");
         await Assert.That(await Completion(waitingD)).IsEqualTo("d-waiting");
-        await Assert.That(activeA.Ticket!.Completion.IsCompleted).IsFalse();
+        await Assert.That((activeA.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.IsCompleted).IsFalse();
         aRelease.TrySetResult();
         await Assert.That(await Completion(activeA)).IsEqualTo("a-running");
         await Assert.That(observed.Contains("a-waiting")).IsFalse();
@@ -443,7 +443,7 @@ public sealed partial class LocalExecutionTests
             var second = local.TryDispatch(fixture.First, timed);
             await Assert.That(second.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
             clock.Advance(TimeSpan.FromSeconds(2));
-            await Assert.That(second.Ticket!.Completion.IsCompleted).IsFalse();
+            await Assert.That((second.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.IsCompleted).IsFalse();
             releaseFirst.TrySetResult();
             await Completion(first);
             await started.Task.WaitAsync(Timeout);
@@ -527,13 +527,13 @@ public sealed partial class LocalExecutionTests
     private static async Task<string> Completion(LocalAdmission<string> result)
     {
         await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-        return await result.Ticket!.Completion.WaitAsync(Timeout);
+        return await (result.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(Timeout);
     }
 
     private static async Task AssertCancelledAsync(LocalAdmission<string> result)
     {
         await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-        var task = result.Ticket!.Completion;
+        var task = (result.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion;
         try
         {
             await task.WaitAsync(Timeout);

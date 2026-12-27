@@ -434,17 +434,17 @@ public sealed partial class WorkflowCoordinatorTests
                 count.Parameters.AddWithValue(runId);
                 long outcomes = 0;
                 long keyed = 0;
-                while (outcomes < 4)
-                {
-                    await using var rows = await count.ExecuteReaderAsync(ct);
-                    _ = await rows.ReadAsync(ct);
-                    outcomes = rows.GetInt64(0);
-                    keyed = rows.GetInt64(1);
-                    if (outcomes < 4)
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token =>
                     {
-                        await Task.Delay(20, ct);
-                    }
-                }
+                        await using var rows = await count.ExecuteReaderAsync(token);
+                        _ = await rows.ReadAsync(token);
+                        outcomes = rows.GetInt64(0);
+                        keyed = rows.GetInt64(1);
+                        return outcomes >= 4;
+                    },
+                    TimeSpan.FromMinutes(1),
+                    ct);
 
                 await Assert.That(keyed).IsEqualTo(0L);
                 await Assert.That((await ReadWithSqlAsync(source, EmbeddedWorkflowKernelStore.KernelHistorySql, runId, 0, ct))
@@ -552,17 +552,17 @@ public sealed partial class WorkflowCoordinatorTests
                 count.Parameters.AddWithValue(runId);
                 long outcomes = 0;
                 long keyed = 0;
-                while (outcomes < 4)
-                {
-                    await using var rows = await count.ExecuteReaderAsync(ct);
-                    _ = await rows.ReadAsync(ct);
-                    outcomes = rows.GetInt64(0);
-                    keyed = rows.GetInt64(1);
-                    if (outcomes < 4)
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    async token =>
                     {
-                        await Task.Delay(20, ct);
-                    }
-                }
+                        await using var rows = await count.ExecuteReaderAsync(token);
+                        _ = await rows.ReadAsync(token);
+                        outcomes = rows.GetInt64(0);
+                        keyed = rows.GetInt64(1);
+                        return outcomes >= 4;
+                    },
+                    TimeSpan.FromMinutes(1),
+                    ct);
 
                 await Assert.That(keyed).IsEqualTo(0L).Because("each arm found its parent held, so it has no key yet");
                 await holderTx.RollbackAsync(ct);
@@ -803,10 +803,10 @@ public sealed partial class WorkflowCoordinatorTests
             """,
             connection);
         count.Parameters.AddWithValue(parentRunId);
-        while ((long)(await count.ExecuteScalarAsync(ct))! < arms)
-        {
-            await Task.Delay(20, ct);
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token => (long)(await count.ExecuteScalarAsync(token))! >= arms,
+            TimeSpan.FromMinutes(1),
+            ct);
     }
 
     private static async Task<(int Pid, string Query)> WaitForBlockedBackendAsync(
@@ -816,18 +816,22 @@ public sealed partial class WorkflowCoordinatorTests
         await using var find = new NpgsqlCommand(
             "SELECT pid, query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", connection);
         find.Parameters.AddWithValue(blockerPid);
-        while (true)
-        {
-            await using (var rows = await find.ExecuteReaderAsync(ct))
+        (int Pid, string Query) found = default;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                if (await rows.ReadAsync(ct))
+                await using var rows = await find.ExecuteReaderAsync(token);
+                if (await rows.ReadAsync(token))
                 {
-                    return (rows.GetInt32(0), rows.GetString(1));
+                    found = (rows.GetInt32(0), rows.GetString(1));
+                    return true;
                 }
-            }
 
-            await Task.Delay(20, ct);
-        }
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return found;
     }
 
     private static async Task AssertDerivedWithoutWriteOrStateReadAsync(DerivedHistoryObservation observed)

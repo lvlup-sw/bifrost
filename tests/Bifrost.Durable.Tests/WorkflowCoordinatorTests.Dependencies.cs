@@ -28,7 +28,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var producer = await Fixture.StartAsync(providerSchema: schema, supervisedRunner: runner,
                 supervisedLimits: limits, terminalFirst: true);
-            var intent = (await producer.Coordinator.StartAsync(producer.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token))!;
+            var intent = (await producer.Coordinator.StartAsync(producer.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), token)) ?? throw new InvalidOperationException("Expected non-null value.");
             var original = await ClaimSupervisedAsync(producer, intent, token);
             var work = original.WorkId;
             await producer.ExpireLeaseAsync(original);
@@ -44,9 +44,12 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await supervisor.ClaimAsync(intent.Address, work, token)).IsNull();
             await Assert.That(runner.StartCount).IsZero();
             ready.SetResult("inventory");
-            while (!drain.IsAccepting) await Task.Delay(10, token);
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                _ => Task.FromResult(drain.IsAccepting),
+                TimeSpan.FromSeconds(30),
+                token);
             var recovered = (await supervisor.ClaimAsync(intent.Address, work, token))!;
-            var launch = (await supervisor.AdvanceAsync(recovered, token)).LaunchId!.Value;
+            var launch = (await supervisor.AdvanceAsync(recovered, token)).LaunchId ?? throw new InvalidOperationException("Expected non-null value.");
             runner.Succeed(launch, 27);
             await Assert.That((await supervisor.AdvanceAsync(recovered, token)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
             await Assert.That(runner.StartCount).IsEqualTo(1);

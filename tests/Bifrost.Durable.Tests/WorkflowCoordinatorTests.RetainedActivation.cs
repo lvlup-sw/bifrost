@@ -124,7 +124,7 @@ public sealed partial class WorkflowCoordinatorTests
         var otherDefinition = Service.Create("other-service");
         var number = new Schema<int>(Schema);
         otherDefinition.Job("execute", 1, number, number).In(otherDefinition.Pool("logical")).Handler("durable.execute");
-        var other = ServiceCompiler.Compile(otherDefinition.Build()).Service!;
+        var other = ServiceCompiler.Compile(otherDefinition.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
 
         await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(workers.Retain(other.Worker, WorkerActivation(other), WorkerActivation(other).Workers)));
         await Assert.ThrowsAsync<ArgumentException>(() => Task.FromResult(workers.Retain(older.Worker, currentActivation, currentActivation.Workers)));
@@ -150,7 +150,7 @@ public sealed partial class WorkflowCoordinatorTests
             using var scope = original.OpenEffectScope();
             retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
             intent = await original.StageDispatchAsync(original.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct, actor: "producer");
-            work = (await original.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: ct)).Receipt!.WorkId;
+            work = ((await original.Dispatcher.AdmitAsync(new(intent.Address), cancellationToken: ct)).Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId;
         }
 
         var seen = new TaskCompletionSource<JobAttemptContext>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -161,18 +161,22 @@ public sealed partial class WorkflowCoordinatorTests
                 seen.TrySetResult(attempt);
                 return ValueTask.FromResult(input + 25);
             });
-        var claim = (await upgraded.Supervisor.ClaimAsync(intent.Address, work, ct))!;
+        var claim = (await upgraded.Supervisor.ClaimAsync(intent.Address, work, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
         var disposition = (await upgraded.Supervisor.AdvanceAsync(claim, ct)).Disposition;
-        while (disposition == SupervisorDisposition.Waiting)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(20), ct);
-            disposition = (await upgraded.Supervisor.AdvanceAsync(claim, ct)).Disposition;
-        }
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
+            {
+                if (disposition != SupervisorDisposition.Waiting) return true;
+                disposition = (await upgraded.Supervisor.AdvanceAsync(claim, token)).Disposition;
+                return disposition != SupervisorDisposition.Waiting;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
 
         var attempt = await seen.Task.WaitAsync(ct);
         await Assert.That(disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(attempt.ActivationId).IsEqualTo(retained.Manifest.Identity);
-        var outcome = (await upgraded.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        var outcome = (await upgraded.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
     }
 

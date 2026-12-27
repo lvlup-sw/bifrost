@@ -15,6 +15,7 @@ namespace Bifrost.Tests.Execution;
 /// custom <see cref="ResettableWakeSignal"/> boundaries under both <c>net10.0</c>
 /// state machines and <c>net11.0</c> <c>runtime-async=on</c>.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class RuntimeAsyncContextPropagationTests
 {
     private const string ActivitySourceName = "Bifrost.Tests.RuntimeAsyncContext";

@@ -47,7 +47,7 @@ public sealed class LocalPoolHealthTests
             .AddBifrostLocalPoolHealth("missing", unknown);
         await using var app = builder.Build();
         app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = registration => registration.Name == readiness });
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var dispatcher = app.Services.GetRequiredService<LocalDispatcher>();
         var checks = app.Services.GetRequiredService<HealthCheckService>();
@@ -159,7 +159,7 @@ public sealed class LocalPoolHealthTests
             app.MapHealthChecks("/" + tag, new HealthCheckOptions { Predicate = registration => registration.Tags.Contains(tag) });
         }
 
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var checks = app.Services.GetRequiredService<HealthCheckService>();
         var dispatcher = app.Services.GetRequiredService<LocalDispatcher>();

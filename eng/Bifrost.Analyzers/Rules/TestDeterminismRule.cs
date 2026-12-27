@@ -37,17 +37,42 @@ internal static class TestDeterminismRule
         RuleScope scope,
         BfiSymbolCache symbols,
         RuleReporter reporter,
+        string? repositoryRoot,
         List<string> problems)
     {
         _ = problems;
+        var templatesPrefix = BuildTemplatesPrefix(repositoryRoot);
         SyncOverAsyncChecker.Register(start, symbols, BfiCatalog.TestDeterminism, reporter);
 
         start.RegisterOperationAction(
-            context => CheckInvocation(context, (IInvocationOperation)context.Operation, symbols, scope.EntryPoint, reporter),
+            context => CheckInvocation(context, (IInvocationOperation)context.Operation, symbols, scope.EntryPoint, templatesPrefix, reporter),
             OperationKind.Invocation);
         start.RegisterOperationAction(
-            context => CheckLiteral(context, (ILiteralOperation)context.Operation, scope.EntryPoint, reporter),
+            context => CheckLiteral(context, (ILiteralOperation)context.Operation, scope.EntryPoint, templatesPrefix, reporter),
             OperationKind.Literal);
+    }
+
+    private static string? BuildTemplatesPrefix(string? repositoryRoot)
+    {
+        if (string.IsNullOrEmpty(repositoryRoot))
+        {
+            return null;
+        }
+
+        var normalized = ConventionConfiguration.Normalize(repositoryRoot!).TrimEnd('/');
+        return normalized + "/templates/";
+    }
+
+    private static bool IsTemplatePayload(SyntaxTree tree, string? templatesPrefix)
+    {
+        var path = tree.FilePath;
+        if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(templatesPrefix))
+        {
+            return false;
+        }
+
+        var normalized = ConventionConfiguration.Normalize(path);
+        return normalized.StartsWith(templatesPrefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void CheckInvocation(
@@ -55,8 +80,14 @@ internal static class TestDeterminismRule
         IInvocationOperation invocation,
         BfiSymbolCache symbols,
         string entryPoint,
+        string? templatesPrefix,
         RuleReporter reporter)
     {
+        if (IsTemplatePayload(invocation.Syntax.SyntaxTree, templatesPrefix))
+        {
+            return;
+        }
+
         var target = invocation.TargetMethod;
         var place = context.ContainingSymbol?.Name ?? "test";
 
@@ -138,10 +169,12 @@ internal static class TestDeterminismRule
         OperationAnalysisContext context,
         ILiteralOperation literal,
         string entryPoint,
+        string? templatesPrefix,
         RuleReporter reporter)
     {
         if (literal.ConstantValue is not { HasValue: true, Value: string text }
-            || IsInsideAsyncResourceStack(context.ContainingSymbol))
+            || IsInsideAsyncResourceStack(context.ContainingSymbol)
+            || IsTemplatePayload(literal.Syntax.SyntaxTree, templatesPrefix))
         {
             return;
         }

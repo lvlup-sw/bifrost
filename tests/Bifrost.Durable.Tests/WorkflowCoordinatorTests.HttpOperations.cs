@@ -32,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments("lost-completion")]
     public async Task OperationHttpWorkerRequiresSignedGrantAndReplaysAcrossStreams(string scenario)
     {
-        var database = await ManagedRecoveryFixture.CreateDatabaseAsync(Environment.GetEnvironmentVariable(ConnectionVariable)!, effects: true);
+        var database = await ManagedRecoveryFixture.CreateDatabaseAsync(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."), effects: true);
         try
         {
             await RunHttpOperationAsync(scenario, new Npgsql.NpgsqlConnectionStringBuilder(database) { Pooling = true }.ConnectionString);
@@ -104,7 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
             await next(context);
         });
         server.MapBifrostServer();
-        await server.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(server, token);
         var sdk = HttpOperationHost();
         HandlerAttemptContext? captured = null;
         using var signed = new HttpClient(new BifrostTransportSigningHandler(new SocketsHttpHandler(), shared));
@@ -163,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
             }));
         await using var worker = sdk.Build();
         worker.MapBifrostHandlerSdk();
-        await worker.StartAsync(token);
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(worker, token);
         server.Services.GetRequiredService<ServerHandlerEndpointRegistry>()
             .RegisterDeployment("tenant-test", activation, new Uri(worker.Urls.Single()));
 
@@ -197,7 +197,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await Assert.That(operation.Phase).IsEqualTo(OperationPhase.Completed);
                 await Assert.That(result.Disposition).IsEqualTo(SupervisorDisposition.Committed);
-                await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+                await Assert.That(((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.")).Outcome.Kind)
                     .IsEqualTo(AllocationOutcomeKind.Succeeded);
                 return;
             }
@@ -211,15 +211,15 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
                 .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
-            var held = await fixture.Services.GetBifrostOperationAsync(claim.Address, result.LaunchId!.Value, "first", token);
-            await Assert.That(held!.Holding).IsTrue();
+            var held = await fixture.Services.GetBifrostOperationAsync(claim.Address, result.LaunchId ?? throw new InvalidOperationException("Expected non-null value."), "first", token);
+            await Assert.That((held ?? throw new InvalidOperationException("Expected non-null value.")).Holding).IsTrue();
             return;
         }
 
         await Assert.That(result.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
         await Assert.That(await ProbeAsync(signed, captured!, "tenant-test", "supplier")).IsEqualTo(HttpStatusCode.Conflict);
         var wait = await fixture.Services.GetBifrostOperationAsync(claim.Address, result.LaunchId!.Value, "blocked", token);
-        await Assert.That(wait!.Reason).IsEqualTo("operation-rate");
+        await Assert.That((wait ?? throw new InvalidOperationException("Expected non-null value.")).Reason).IsEqualTo("operation-rate");
         var replacement = await ReclaimDeferredAsync(fixture, fixture.Supervisor, claim, result.LaunchId.Value);
         var replay = await ObserveOperationAsync(fixture.Supervisor, replacement, token);
         await Assert.That(replay.Disposition).IsEqualTo(SupervisorDisposition.Committed);

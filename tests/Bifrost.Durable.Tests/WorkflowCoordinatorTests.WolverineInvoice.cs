@@ -23,9 +23,9 @@ public sealed partial class WorkflowCoordinatorTests
             allocationLimits: new AllocationLimits { Pool = 1, PerTenant = 1, ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
         await fixture.Coordinator.StartAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
-        var approval = (await fixture.ReadRunAsync(run))!;
+        var approval = (await fixture.ReadRunAsync(run)) ?? throw new InvalidOperationException("Expected non-null value.");
         var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" });
-        var visit = (await fixture.Coordinator.DecideApprovalAsync(approval.Run, approval.CursorId!.Value, decision, ct)).NextIntent!;
+        var visit = (await fixture.Coordinator.DecideApprovalAsync(approval.Run, approval.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision, ct)).NextIntent ?? throw new InvalidOperationException("Expected non-null value.");
         await StageIssuedIntentAsync(fixture, visit);
         var request = ToWire(visit);
         int submits = 0;
@@ -56,14 +56,14 @@ public sealed partial class WorkflowCoordinatorTests
                 try
                 {
                     await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Waiting, 0, ct);
-                    var receipt = (await fixture.FindReceiptAsync(visit))!;
+                    var receipt = (await fixture.FindReceiptAsync(visit)) ?? throw new InvalidOperationException("Expected non-null value.");
                     workId = receipt.WorkId;
                     await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
                         .IsEqualTo(workId.ToString("N"));
-                    var lease = (await fixture.ClaimAsync(run.Tenant, workId))!;
+                    var lease = (await fixture.ClaimAsync(run.Tenant, workId)) ?? throw new InvalidOperationException("Expected non-null value.");
                     var review = await fixture.Writer.CompleteAsync(visit.Address, workId, lease.LeaseId,
                         new(AllocationOutcomeKind.ReviewRequired, Reason: "verify invoice provider evidence"), cancellationToken: ct);
-                    reviewRevision = review.Receipt!.Revision;
+                    reviewRevision = (review.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Revision;
                     checkNumber = await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Review, reviewRevision, ct);
                 }
                 finally
@@ -139,18 +139,24 @@ public sealed partial class WorkflowCoordinatorTests
     private static async Task<long> WaitForInvoiceAsync(string sqlite, ApprovedInvoicePhase phase, long revision, CancellationToken ct,
         long minimumCheck = 0)
     {
-        while (true)
-        {
-            if (await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM sqlite_master WHERE name = 'ApprovedInvoices'", ct) is 1L &&
-                await ReadProducerSqliteAsync(sqlite, "SELECT CheckNumber FROM ApprovedInvoices WHERE Phase = " +
-                    FormattableString.Invariant($"{(int)phase} AND Revision = {revision} AND CheckNumber >= {minimumCheck}"), ct)
-                    is long checkNumber)
+        long found = 0;
+        await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+            async token =>
             {
-                return checkNumber;
-            }
+                if (await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM sqlite_master WHERE name = 'ApprovedInvoices'", token) is 1L &&
+                    await ReadProducerSqliteAsync(sqlite, "SELECT CheckNumber FROM ApprovedInvoices WHERE Phase = " +
+                        FormattableString.Invariant($"{(int)phase} AND Revision = {revision} AND CheckNumber >= {minimumCheck}"), token)
+                        is long checkNumber)
+                {
+                    found = checkNumber;
+                    return true;
+                }
 
-            await Task.Delay(50, ct);
-        }
+                return false;
+            },
+            TimeSpan.FromMinutes(1),
+            ct);
+        return found;
     }
 
     private static async Task CreateLegacyPreviewDatabaseAsync(string sqlite, CancellationToken ct)

@@ -59,7 +59,7 @@ internal static class SyncOverAsyncChecker
         if (method.Name == "GetResult" && IsAwaiterType(containing, symbols))
         {
             var receiver = UnwrapAwaitableReceiver(invocation.Instance);
-            if (receiver is not null && IsDominatedByCompletionCheck(invocation.Syntax, receiver, context.Operation.SemanticModel!))
+            if (receiver is { } target && IsDominatedByCompletionCheck(invocation.Syntax, target, context.Operation.SemanticModel!))
             {
                 return;
             }
@@ -95,7 +95,7 @@ internal static class SyncOverAsyncChecker
         BfiRule rule,
         RuleReporter reporter)
     {
-        if (propertyRef.Property.Name != "Result")
+        if (propertyRef.Property.Name != "Result" || propertyRef.Parent is INameOfOperation)
         {
             return;
         }
@@ -107,8 +107,8 @@ internal static class SyncOverAsyncChecker
             return;
         }
 
-        var receiver = ExtractReceiverSymbol(propertyRef.Instance);
-        if (receiver is not null && IsDominatedByCompletionCheck(propertyRef.Syntax, receiver, context.Operation.SemanticModel!))
+        var receiver = ExtractReceiver(propertyRef.Instance);
+        if (receiver is { } target && IsDominatedByCompletionCheck(propertyRef.Syntax, target, context.Operation.SemanticModel!))
         {
             return;
         }
@@ -132,7 +132,7 @@ internal static class SyncOverAsyncChecker
         || BfiSymbolCache.IsOriginal(type, symbols.ConfiguredValueTaskAwaiter)
         || BfiSymbolCache.IsOriginal(type, symbols.ConfiguredValueTaskAwaiterOfT);
 
-    private static ISymbol? UnwrapAwaitableReceiver(IOperation? instance)
+    private static (ISymbol Symbol, ExpressionSyntax Expression)? UnwrapAwaitableReceiver(IOperation? instance)
     {
         if (instance is IInvocationOperation { TargetMethod.Name: "GetAwaiter" } getAwaiter)
         {
@@ -142,20 +142,25 @@ internal static class SyncOverAsyncChecker
                 awaitable = configureAwait.Instance;
             }
 
-            return ExtractReceiverSymbol(awaitable);
+            return ExtractReceiver(awaitable);
         }
 
         return null;
     }
 
-    private static ISymbol? ExtractReceiverSymbol(IOperation? operation)
+    private static (ISymbol Symbol, ExpressionSyntax Expression)? ExtractReceiver(IOperation? operation)
     {
         while (operation is IConversionOperation conversion)
         {
             operation = conversion.Operand;
         }
 
-        return operation switch
+        if (operation?.Syntax is not ExpressionSyntax expr)
+        {
+            return null;
+        }
+
+        ISymbol? symbol = operation switch
         {
             ILocalReferenceOperation local => local.Local,
             IParameterReferenceOperation parameter => parameter.Parameter,
@@ -163,9 +168,14 @@ internal static class SyncOverAsyncChecker
             IPropertyReferenceOperation property => property.Property,
             _ => null,
         };
+
+        return symbol is not null ? (symbol, expr) : null;
     }
 
-    private static bool IsDominatedByCompletionCheck(SyntaxNode usage, ISymbol receiver, SemanticModel model)
+    private static bool IsDominatedByCompletionCheck(
+        SyntaxNode usage,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
     {
         for (var current = usage; current is not null; current = current.Parent)
         {
@@ -176,14 +186,24 @@ internal static class SyncOverAsyncChecker
 
             if (current is ConditionalExpressionSyntax conditional
                 && conditional.WhenTrue.Span.Contains(usage.Span)
-                && IsPositiveCompletionGuard(conditional.Condition, receiver, model))
+                && IsPositiveCompletionGuard(conditional.Condition, receiver, model)
+                && !IsReassignedBetween(conditional.WhenTrue, usage, receiver, model))
             {
                 return true;
             }
 
             if (current is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalAndExpression } logicalAnd
                 && logicalAnd.Right.Span.Contains(usage.Span)
-                && IsPositiveCompletionGuard(logicalAnd.Left, receiver, model))
+                && IsPositiveCompletionGuard(logicalAnd.Left, receiver, model)
+                && !IsReassignedBetween(logicalAnd.Right, usage, receiver, model))
+            {
+                return true;
+            }
+
+            if (current is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalOrExpression } logicalOr
+                && logicalOr.Right.Span.Contains(usage.Span)
+                && IsNegatedCompletionGuard(logicalOr.Left, receiver, model)
+                && !IsReassignedBetween(logicalOr.Right, usage, receiver, model))
             {
                 return true;
             }
@@ -221,7 +241,7 @@ internal static class SyncOverAsyncChecker
 
                 for (var i = usageIndex - 1; i >= 0; i--)
                 {
-                    if (AssignsSymbol(statements[i], receiver, model))
+                    if (AssignsReceiverChain(statements[i], receiver, model))
                     {
                         break;
                     }
@@ -240,7 +260,10 @@ internal static class SyncOverAsyncChecker
         return false;
     }
 
-    private static bool IsPositiveCompletionGuard(ExpressionSyntax condition, ISymbol receiver, SemanticModel model)
+    private static bool IsPositiveCompletionGuard(
+        ExpressionSyntax condition,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
     {
         condition = UnwrapParens(condition);
         if (condition is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalAndExpression } and)
@@ -252,7 +275,10 @@ internal static class SyncOverAsyncChecker
         return IsDirectCompletionPropertyCheck(condition, receiver, model);
     }
 
-    private static bool IsNegatedCompletionGuard(ExpressionSyntax condition, ISymbol receiver, SemanticModel model)
+    private static bool IsNegatedCompletionGuard(
+        ExpressionSyntax condition,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
     {
         condition = UnwrapParens(condition);
         if (condition is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.LogicalNotExpression } notExpr)
@@ -269,7 +295,10 @@ internal static class SyncOverAsyncChecker
         return false;
     }
 
-    private static bool IsDirectCompletionPropertyCheck(ExpressionSyntax expr, ISymbol receiver, SemanticModel model)
+    private static bool IsDirectCompletionPropertyCheck(
+        ExpressionSyntax expr,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
     {
         if (expr is not MemberAccessExpressionSyntax memberAccess)
         {
@@ -282,9 +311,53 @@ internal static class SyncOverAsyncChecker
             return false;
         }
 
-        var targetSymbol = model.GetSymbolInfo(memberAccess.Expression).Symbol;
-        return targetSymbol is not null && SymbolEqualityComparer.Default.Equals(targetSymbol, receiver);
+        return AreSameReceiverExpression(memberAccess.Expression, receiver.Expression, model);
     }
+
+    private static bool AreSameReceiverExpression(ExpressionSyntax left, ExpressionSyntax right, SemanticModel model)
+    {
+        left = UnwrapParens(left);
+        right = UnwrapParens(right);
+
+        var leftSymbol = model.GetSymbolInfo(left).Symbol;
+        var rightSymbol = model.GetSymbolInfo(right).Symbol;
+        if (leftSymbol is null || rightSymbol is null || !SymbolEqualityComparer.Default.Equals(leftSymbol, rightSymbol))
+        {
+            return false;
+        }
+
+        var leftQualifier = GetQualifier(left);
+        var rightQualifier = GetQualifier(right);
+        if (leftQualifier is null && rightQualifier is null)
+        {
+            return true;
+        }
+
+        if (leftQualifier is ThisExpressionSyntax && rightQualifier is null)
+        {
+            return true;
+        }
+
+        if (rightQualifier is ThisExpressionSyntax && leftQualifier is null)
+        {
+            return true;
+        }
+
+        if (leftQualifier is ThisExpressionSyntax && rightQualifier is ThisExpressionSyntax)
+        {
+            return true;
+        }
+
+        if (leftQualifier is not null && rightQualifier is not null)
+        {
+            return AreSameReceiverExpression(leftQualifier, rightQualifier, model);
+        }
+
+        return false;
+    }
+
+    private static ExpressionSyntax? GetQualifier(ExpressionSyntax expr) =>
+        expr is MemberAccessExpressionSyntax member ? UnwrapParens(member.Expression) : null;
 
     private static bool AlwaysExits(StatementSyntax statement) => statement switch
     {
@@ -296,17 +369,21 @@ internal static class SyncOverAsyncChecker
         _ => false,
     };
 
-    private static bool IsReassignedBetween(SyntaxNode scope, SyntaxNode usage, ISymbol receiver, SemanticModel model)
+    private static bool IsReassignedBetween(
+        SyntaxNode scope,
+        SyntaxNode usage,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
     {
         foreach (var node in scope.DescendantNodes())
         {
             if (node.SpanStart >= usage.SpanStart)
             {
-                break;
+                continue;
             }
 
             if (node is AssignmentExpressionSyntax assignment
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(assignment.Left).Symbol, receiver))
+                && MatchesAnySymbolInChain(assignment.Left, receiver.Expression, model))
             {
                 return true;
             }
@@ -315,12 +392,34 @@ internal static class SyncOverAsyncChecker
         return false;
     }
 
-    private static bool AssignsSymbol(StatementSyntax statement, ISymbol receiver, SemanticModel model)
+    private static bool AssignsReceiverChain(
+        SyntaxNode scope,
+        (ISymbol Symbol, ExpressionSyntax Expression) receiver,
+        SemanticModel model)
     {
-        foreach (var node in statement.DescendantNodes())
+        foreach (var assignment in scope.DescendantNodesAndSelf().OfType<AssignmentExpressionSyntax>())
         {
-            if (node is AssignmentExpressionSyntax assignment
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(assignment.Left).Symbol, receiver))
+            if (MatchesAnySymbolInChain(assignment.Left, receiver.Expression, model))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesAnySymbolInChain(ExpressionSyntax target, ExpressionSyntax chain, SemanticModel model)
+    {
+        var targetSymbol = model.GetSymbolInfo(UnwrapParens(target)).Symbol;
+        if (targetSymbol is null)
+        {
+            return false;
+        }
+
+        for (ExpressionSyntax? current = UnwrapParens(chain); current is not null; current = GetQualifier(current))
+        {
+            var chainSymbol = model.GetSymbolInfo(current).Symbol;
+            if (chainSymbol is not null && SymbolEqualityComparer.Default.Equals(targetSymbol, chainSymbol))
             {
                 return true;
             }

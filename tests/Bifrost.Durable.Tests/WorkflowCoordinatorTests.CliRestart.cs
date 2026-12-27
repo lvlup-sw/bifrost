@@ -54,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
             context.Response.ContentType = "application/json";
             await context.Response.Body.WriteAsync(body, context.RequestAborted);
         });
-        await proxy.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(proxy);
         var result = await ToolAsync(true, "task-log", proxy.Urls.Single(), task.LaunchId.ToString("D"));
         await Assert.That(result.Exit).IsZero();
         await Assert.That(pages).IsEqualTo(5);

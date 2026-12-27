@@ -13,6 +13,7 @@ namespace Bifrost.Tests.Selection;
 /// partial credit belief updates.
 /// </summary>
 [Property("Category", "Unit")]
+[Bifrost.Conventions.LockWaitTimingControl]
 public class AgentBeliefPartialCreditTests
 {
     // =============================================================================

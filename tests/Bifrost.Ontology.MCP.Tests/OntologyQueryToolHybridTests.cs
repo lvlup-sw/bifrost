@@ -12,6 +12,7 @@ namespace Bifrost.Ontology.MCP.Tests;
 /// PR-C Tasks 29–40: <see cref="OntologyQueryTool.QueryAsync"/> hybrid path wiring.
 /// Tests are organized by behavior-tree leaf (design §6.4).
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class OntologyQueryToolHybridTests
 {
     private OntologyGraph _graph = null!;

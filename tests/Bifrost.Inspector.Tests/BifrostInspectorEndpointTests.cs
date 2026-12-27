@@ -389,7 +389,7 @@ public sealed class BifrostInspectorEndpointTests
             new InspectorApprovalDecisionRequest("Approved", Reason: "CFO verified"),
             matchingPrincipal);
         await Assert.That(committedResult.Disposition).IsEqualTo(InspectorApprovalDisposition.Committed);
-        await Assert.That(committedResult.Receipt!.Outcome).IsEqualTo("Approved");
+        await Assert.That((committedResult.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Approved");
         await Assert.That(committedResult.Receipt.NextNode).IsEqualTo("fulfilled");
     }
 
@@ -421,7 +421,7 @@ public sealed class BifrostInspectorEndpointTests
                         var ticket = dispatcher.TryDispatch(
                             job,
                             new LocalDispatchRequest<OrderRequest>("tenant-a", inv, new($"a-{inv:N}"), deadline, req, PoolWorkClass.Batch),
-                            ct).Ticket!;
+                            ct).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
                         tasks.Add(RecordOrderAsync(ticket.Completion, $"tenant-a:{req.OrderId}", completionOrder, ct));
                     }
 
@@ -434,7 +434,7 @@ public sealed class BifrostInspectorEndpointTests
                         var ticket = dispatcher.TryDispatch(
                             job,
                             new LocalDispatchRequest<OrderRequest>("tenant-b", inv, new($"b-{inv:N}"), deadline, req, PoolWorkClass.Interactive),
-                            ct).Ticket!;
+                            ct).Ticket ?? throw new InvalidOperationException("Expected non-null value.");
                         tasks.Add(RecordOrderAsync(ticket.Completion, $"tenant-b:{req.OrderId}", completionOrder, ct));
                     }
 
@@ -476,7 +476,7 @@ public sealed class BifrostInspectorEndpointTests
             Json);
         await Assert.That(rejectResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var receipt = await rejectResponse.Content.ReadFromJsonAsync<InspectorApprovalDecisionReceipt>(Json);
-        await Assert.That(receipt!.Outcome).IsEqualTo("Rejected");
+        await Assert.That((receipt ?? throw new InvalidOperationException("Expected non-null value.")).Outcome).IsEqualTo("Rejected");
         await Assert.That(receipt.NextNode).IsEqualTo("rejected");
     }
 
@@ -606,7 +606,7 @@ public sealed class BifrostInspectorEndpointTests
         }
 
         app.MapBifrostInspector("/bifrost");
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
 
         var address = new Uri(app.Urls.Single());
         return new RunningInspectorHost(app, address);

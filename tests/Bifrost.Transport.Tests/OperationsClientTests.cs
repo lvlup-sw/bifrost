@@ -25,8 +25,9 @@ public sealed class OperationsClientTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            using var json = JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(cancellationToken));
-            if (request.RequestUri!.AbsolutePath == "/prefix/bifrost/v1/operations/runs" && json.RootElement.GetProperty("limit").GetInt32() == 50)
+            var content = request.Content ?? throw new InvalidOperationException("Expected request content.");
+            using var json = JsonDocument.Parse(await content.ReadAsByteArrayAsync(cancellationToken));
+            if ((request.RequestUri ?? throw new InvalidOperationException("Expected non-null value.")).AbsolutePath == "/prefix/bifrost/v1/operations/runs" && json.RootElement.GetProperty("limit").GetInt32() == 50)
             {
                 return new(HttpStatusCode.Forbidden);
             }

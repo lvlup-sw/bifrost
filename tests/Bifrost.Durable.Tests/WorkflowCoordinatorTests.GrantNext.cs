@@ -39,8 +39,8 @@ public sealed partial class WorkflowCoordinatorTests
         for (int i = 0; i < 2; i++)
         {
             var visit = await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs);
-            var receipt = (await fixture.Dispatcher.DispatchNextAsync(new(visit.Address), null, default)).Receipt!;
-            var lease = (await fixture.ClaimAsync(visit.Run.Tenant, receipt.WorkId))!;
+            var receipt = (await fixture.Dispatcher.DispatchNextAsync(new(visit.Address), null, default)).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+            var lease = (await fixture.ClaimAsync(visit.Run.Tenant, receipt.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
             work.Add(receipt.WorkId);
             finish.Add(() => fixture.Writer.CompleteAsync(visit.Address, receipt.WorkId, lease.LeaseId,
                 new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
@@ -112,7 +112,10 @@ public sealed partial class WorkflowCoordinatorTests
                 await File.WriteAllTextAsync(Path.Combine(crashSignals, "ready"), "staged outcomes and replacements", cancellationToken);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromMinutes(1));
-                while (!File.Exists(Path.Combine(crashSignals, "restarted"))) await Task.Delay(50, timeout.Token);
+                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                    _ => Task.FromResult(File.Exists(Path.Combine(crashSignals, "restarted"))),
+                    TimeSpan.FromMinutes(1),
+                    timeout.Token);
             }
 
             if (checkpoint.Transaction == ExecutionTransaction.Outcome && checkpoint.Moment == TransactionMoment.BeforeBegin)
@@ -147,7 +150,7 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Admit);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default));
         await Assert.That(await fixture.FindReceiptAsync(first)).IsNull();
-        var claim = (await fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default))!;
+        var claim = (await fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(claim.Address).IsEqualTo(first.Address);
         await Assert.That(await fixture.ClaimAsync(first.Run.Tenant, claim.WorkId)).IsNull();
         await Assert.That(await fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default)).IsNull();
@@ -177,12 +180,12 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Admit);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.DispatchNextAsync(wake, null, default));
         await Assert.That(await fixture.FindReceiptAsync(winner)).IsNull();
-        await Assert.That((await fixture.ReadVisitAsync(source.InvocationId))!.WakeToken).IsNull();
+        await Assert.That(((await fixture.ReadVisitAsync(source.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).WakeToken).IsNull();
 
         var result = await fixture.Dispatcher.DispatchNextAsync(wake, null, default);
         await Assert.That(result.Status).IsEqualTo(AdmissionStatus.Full);
         await Assert.That(result.Receipt).IsNull();
-        var linked = (await fixture.ReadVisitAsync(winner.InvocationId))!.Visit.WorkId;
+        var linked = ((await fixture.ReadVisitAsync(winner.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId;
         await Assert.That(linked).IsEqualTo((await fixture.FindReceiptAsync(winner))!.WorkId);
         var retry = (await fixture.ReadVisitAsync(source.InvocationId))!;
         await Assert.That(retry.WakeToken).IsNotNull();
@@ -201,15 +204,15 @@ public sealed partial class WorkflowCoordinatorTests
             configureProducer: services => services.AddSingleton<DurableCapacityWakes>());
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
         var active = await fixture.StageDispatchAsync(fixture.NewRun(), Json(0), window);
-        var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt!;
+        var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
         var waiting = await fixture.StageDispatchAsync(fixture.NewRun(), Json(1), window);
         var source = await fixture.StageDispatchAsync(fixture.NewRun(), Json(2), window);
         var first = paused
             ? await fixture.Dispatcher.DeferAdmissionAsync(new(waiting.Address), TimeSpan.FromMinutes(1))
             : await fixture.Dispatcher.DispatchNextAsync(new(waiting.Address), null, default);
         await Assert.That(first.Status).IsEqualTo(AdmissionStatus.Full);
-        await Assert.That((await fixture.ReadVisitAsync(waiting.InvocationId))!.CapacityRetry).IsEqualTo(!paused);
-        var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId))!;
+        await Assert.That(((await fixture.ReadVisitAsync(waiting.InvocationId)) ?? throw new InvalidOperationException("Expected non-null value.")).CapacityRetry).IsEqualTo(!paused);
+        var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
         fixture.Fault.Cut(ExecutionTransaction.Outcome, "capacity-wake");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
@@ -238,8 +241,8 @@ public sealed partial class WorkflowCoordinatorTests
         for (int i = 0; i < 2; i++)
         {
             var active = await fixture.StageDispatchAsync(fixture.NewRun(), Json(i), inputs);
-            var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt!;
-            var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId))!;
+            var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt ?? throw new InvalidOperationException("Expected non-null value.");
+            var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId)) ?? throw new InvalidOperationException("Expected non-null value.");
             completed.Add(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
                 new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
             releases.Add(new(active.Address) { ReleasedWorkId = work.WorkId });
@@ -262,15 +265,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(first.Receipt!.InvocationId).IsEqualTo(waiting[0]);
         await Assert.That(second.Receipt!.InvocationId).IsEqualTo(waiting[1]);
         await Assert.That((await fixture.Dispatcher.DispatchNextAsync(releases[0], null, default)).Status).IsEqualTo(AdmissionStatus.Full);
-        await Assert.That((await fixture.ReadVisitAsync(waiting[2]))!.Visit.WorkId).IsNull();
+        await Assert.That(((await fixture.ReadVisitAsync(waiting[2])) ?? throw new InvalidOperationException("Expected non-null value.")).Visit.WorkId).IsNull();
     }
 
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task GrantNextCommitsClaimPermitForTheActualWinner()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable) ?? throw new InvalidOperationException("Expected non-null value."));
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN") ?? throw new InvalidOperationException("Expected non-null value."));
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"grant-next-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(pending: new() { Pool = 4, PerTenant = 4 }, allocationLimits: new() { Pool = 1, PerTenant = 1 }, recovery: new(gate, epoch));
@@ -289,7 +292,7 @@ public sealed partial class WorkflowCoordinatorTests
             query.Parameters.AddWithValue(intent.Run.Scope);
             query.Parameters.AddWithValue(intent.InvocationId);
             query.Parameters.AddWithValue((short)RecoveryMutation.Claim);
-            var permit = (Guid)(await query.ExecuteScalarAsync())!;
+            var permit = (Guid)((await query.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Expected non-null value."));
             await using var receipt = workload.CreateCommand("""
                 SELECT operation_id FROM bifrost_allocation.workload_receipt WHERE permit_id=$1 AND tenant=$2 AND scope=$3 AND mutation=$4
                 """);

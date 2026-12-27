@@ -53,7 +53,7 @@ public sealed partial class WorkflowCoordinatorTests
         var service = Service.Create("import-invoices");
         var schema = new Schema<int>(Schema);
         service.Job("invoice", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute");
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var compiled = ServiceCompiler.Compile(service.Build()).Service ?? throw new InvalidOperationException("Expected non-null value.");
         var job = compiled.Worker.Jobs.Single();
         var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
         var runner = new SupervisorRunner { LoseResponse = false };
@@ -84,18 +84,18 @@ public sealed partial class WorkflowCoordinatorTests
                 new(1, key, "import-" + original.Work.WorkId.ToString("N"), job.InputSchema, Json(2)), ct);
             var id = Guid.Parse(admission.Receipt.InvocationId);
             var work = Guid.Parse(admission.Receipt.WorkId);
-            var issued = (await fixture.ReadVisitAsync(id))!;
+            var issued = (await fixture.ReadVisitAsync(id)) ?? throw new InvalidOperationException("Expected non-null value.");
             var intent = issued.Visit.Intent;
             Guid? effect = null;
             if (original == historical[1])
             {
-                active = (await supervisor.ClaimAsync(intent.Address, work, ct))!;
+                active = (await supervisor.ClaimAsync(intent.Address, work, ct)) ?? throw new InvalidOperationException("Expected non-null value.");
                 activeLaunch = (await supervisor.AdvanceAsync(active, ct)).LaunchId;
                 effect = runner.EffectIdFor(activeLaunch!.Value);
             }
 
-            bindings.Add(new(original, key, intent.Address, work, intent.Run.GraphDigest, intent.Run.ActivationId!,
-                intent.Executable!, intent.InputSchema, intent.ResultSchema, intent.AdmissionDeadline, issued.Route.Pool,
+            bindings.Add(new(original, key, intent.Address, work, intent.Run.GraphDigest, intent.Run.ActivationId ?? throw new InvalidOperationException("Expected non-null value."),
+                intent.Executable ?? throw new InvalidOperationException("Expected non-null value."), intent.InputSchema, intent.ResultSchema, intent.AdmissionDeadline, issued.Route.Pool,
                 original == historical[2] ? Guid.NewGuid() : effect));
         }
 
@@ -147,7 +147,7 @@ public sealed partial class WorkflowCoordinatorTests
         var competing = await Stop(1, actor);
         await completion;
         await Assert.That(competing.Status is RemoteJobWorkStopStatus.Recorded or RemoteJobWorkStopStatus.Conflict).IsTrue();
-        var terminal = (await fixture.FindOutcomeAsync("tenant-test", bindings[1].WorkId, 1))!;
+        var terminal = (await fixture.FindOutcomeAsync("tenant-test", bindings[1].WorkId, 1)) ?? throw new InvalidOperationException("Expected non-null value.");
         await Assert.That(terminal.Outcome.Kind).IsEqualTo(competing.Status == RemoteJobWorkStopStatus.Recorded
             ? AllocationOutcomeKind.ReviewRequired : AllocationOutcomeKind.Succeeded);
         await Assert.That(await fixture.FindOutcomeAsync("tenant-test", bindings[1].WorkId, 2)).IsNull();
@@ -167,7 +167,7 @@ public sealed partial class WorkflowCoordinatorTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostImportedWorkStop();
-        await app.StartAsync();
+        await Bifrost.Tests.Shared.AsyncResourceStack.StartWebApplicationAsync(app);
         return app;
     }
 

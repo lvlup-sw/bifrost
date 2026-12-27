@@ -15,6 +15,7 @@ namespace Bifrost.Services.Tests.Portable;
 /// Tests of the cache of compiled programs (task 2.8, DR-4): one compile for concurrent misses, a warm lookup that
 /// allocates nothing, byte limits for the host and the tenant, and no eviction of a plan in use.
 /// </summary>
+[Bifrost.Conventions.LockWaitTimingControl]
 public sealed class PortableProgramCacheTests
 {
     private const int Misses = 500;

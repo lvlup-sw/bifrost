@@ -31,5 +31,6 @@ dotnet run --project "$scratch/app/Consumer.csproj" -c Release --no-restore -p:C
 mkdir "$scratch/calendar"
 cp "$root/tests/installed-durable-worker/CalendarOperator.csproj.in" "$scratch/calendar/CalendarOperator.csproj"
 cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.{ArchiveSupport,ScheduleOperator,ScheduleDiscovery}.cs "$root/tests/Shared/TestTiming.cs" "$scratch/calendar/"
+cp "$root"/tests/Shared/AsyncResourceStack{,.WebApp}.cs "$scratch/calendar/"
 dotnet restore "$scratch/calendar/CalendarOperator.csproj" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
 dotnet run --project "$scratch/calendar/CalendarOperator.csproj" -c Release --no-restore -p:CandidateVersion="$version"

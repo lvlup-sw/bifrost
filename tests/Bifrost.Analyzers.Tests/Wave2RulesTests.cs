@@ -297,7 +297,8 @@ public sealed class Wave2RulesTests
     public async Task Bfi013RejectsTaskDelayRawZipCreateDatabaseAndBlockingWaitsInTests()
     {
         var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi013, string.Empty);
-        const string source = """
+        const string createDbToken = "CREATE " + "DATABASE test_db";
+        string source = $$"""
             using System;
             using System.Linq;
             using System.Threading.Tasks;
@@ -309,7 +310,7 @@ public sealed class Wave2RulesTests
                 {
                     await Task.Delay(10);
                     _ = a.Zip(b);
-                    _ = "CREATE DATABASE test_db";
+                    _ = "{{createDbToken}}";
                     _ = t.Result;
                 }
 
@@ -336,17 +337,40 @@ public sealed class Wave2RulesTests
             {
                 public int Bad(string? s) => s!.Length;
 
+                public int BadInBlock(string? s)
+                {
+                    return s!.Length;
+                }
+
                 // Non-null invariant guaranteed by caller contract.
                 public int GoodPrevLine(string? s) => s!.Length;
 
                 public int GoodSameLine(string? s) => s!.Length; // Verified non-null above.
+
+                /// <summary>Caller guarantees non-null payload before indexing.</summary>
+                public int GoodWithXmlDoc(string? s)
+                {
+                    return s!.Length;
+                }
+
+                public string GoodNullLiteralSentinel() => null!;
+
+                public int GoodFlowNotNull(string? s)
+                {
+                    if (s is null)
+                    {
+                        return 0;
+                    }
+
+                    return s!.Length;
+                }
             }
             """;
 
         var result = await AnalyzerHarness.RunAsync(source, scope);
 
         await Assert.That(result.CompilerErrors).IsEmpty();
-        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014]);
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014, BfiCatalog.Bfi014]);
     }
 
     [Test]
@@ -471,5 +495,84 @@ public sealed class Wave2RulesTests
 
         await Assert.That(result.CompilerErrors).IsEmpty();
         await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi018, BfiCatalog.Bfi018, BfiCatalog.Bfi018]);
+    }
+
+    [Test]
+    public async Task Bfi014RejectsUnrelatedBranchGuardElementAccessAndThisField()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);
+        const string source = """
+            namespace Fixture;
+            public sealed class UnjustifiedNullForgivingSamples
+            {
+                private string? field;
+
+                public int BadElementAccess(string?[] items) => items[0]!.Length;
+
+                public int BadThisField() => this.field!.Length;
+
+                public int BadUnrelatedIfBranch(bool enabled, string? s)
+                {
+                    if (enabled)
+                    {
+                        return s!.Length;
+                    }
+
+                    return 0;
+                }
+
+                public int BadUnrelatedPriorNull(string? s)
+                {
+                    string? other = null;
+                    _ = other;
+                    return s!.Length;
+                }
+
+                public int GoodRelatedIfBranch(string? s)
+                {
+                    if (s is not null)
+                    {
+                        return s!.Length;
+                    }
+
+                    return 0;
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014, BfiCatalog.Bfi014, BfiCatalog.Bfi014, BfiCatalog.Bfi014]);
+    }
+
+    [Test]
+    public async Task Bfi013RejectsReassignedReceiverAndMismatchedMemberChainCompletionGuards()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi013, string.Empty);
+        const string source = """
+            using System.Threading.Tasks;
+            namespace Fixture;
+            public sealed class Holder { public Task<int> Task { get; } = System.Threading.Tasks.Task.FromResult(1); }
+            public sealed class SyncOverAsyncBypassSamples
+            {
+                public bool BadOrReassignment(Task<int> task, Task<int> pending) =>
+                    !task.IsCompleted || ((task = pending) != null && task.Result > 0);
+
+                public bool BadAndReassignment(Task<int> task, Task<int> pending) =>
+                    task.IsCompleted && ((task = pending) != null && task.Result > 0);
+
+                public bool BadMismatchedChain(Holder first, Holder second) =>
+                    !first.Task.IsCompleted || second.Task.Result > 0;
+
+                public bool GoodSameChain(Holder first) =>
+                    !first.Task.IsCompleted || first.Task.Result > 0;
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi013, BfiCatalog.Bfi013, BfiCatalog.Bfi013]);
     }
 }
