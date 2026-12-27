@@ -32,8 +32,10 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
 
 ### Cross-product breaking changes
 
+See the [consumer notice](docs/handoffs/2026-12-27-package-contents-consumer-upgrade.md).
+
 - **Breaking: the priority queue ships in `LevelUp.Bifrost`.** `ConcurrentPriorityQueue<TElement, TPriority>` and the other `Bifrost.Concurrency` types are no longer in `LevelUp.Bifrost.Contracts`, and there is no type forwarder.
-  Install `LevelUp.Bifrost` to keep using the queue, and recompile. The namespace and the members do not change. The license of this code is now the Business Source License 1.1 of the runtime.
+  Install `LevelUp.Bifrost` 4.2.0 or later to keep using the queue, and recompile. The namespace and the members do not change. Update both packages in one change: with Contracts 0.32.0, `LevelUp.Bifrost` 4.1.0 restores and builds, but its local pool fails with `TypeLoadException`. The license of this code is now the Business Source License 1.1 of the runtime.
 - **Breaking: `LevelUp.Bifrost.Agents` no longer ships `Bifrost.Rag.dll`.** The obsolete `IVectorSearchAdapter` and `VectorSearchResult`, `IVectorSearchAdapter<TCollection>`, `IRagCollection`, `AddRagCollection` and both in-memory adapters are removed with no replacement shim.
   Implement `IObjectSetProvider.ExecuteSimilarityAsync` and return `ScoredObjectSetResult<T>`. See the [migration page](docs/src/content/docs/reference/api/rag.md).
 

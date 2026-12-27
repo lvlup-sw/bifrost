@@ -35,7 +35,7 @@ Before you push, follow the "PR shape" section of the same skill: one feature in
 
 ## Static Conventions & Primitives
 
-All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `contracts/`, `scripts/`, `verification/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
+All Ring 1–3 projects (`src/`, `tests/`, `samples/`, `eng/`, `scripts/`, `verification/`) compile with `BFI000`–`BFI018` as errors (`eng/Bifrost.Analyzers/scopes.json`), `contracts/sdk` enforces `BFT001`–`BFT004` (`npm --prefix contracts/sdk run conventions:check`), and SQL protocol checks enforce `PG001`–`PG007`. `eng/conventions/exceptions.json` is permanently locked empty (`allowNew: false`); `BFI000` rejects `#pragma warning disable` and `[SuppressMessage]` for `BFI*`, `VSTHRD002`, and `VSTHRD103`; `lvlup-policy` forbids `//` comments inside function bodies.
 
 Reach for these canonical owners first rather than raw APIs:
 
@@ -73,12 +73,13 @@ src/                              # product projects only
 ├── Bifrost.Server/, .Server.Sdk/ # durable HTTP/2 service and its handler SDK
 ├── Bifrost.Schema/, .Schema.Tool/  # PostgreSQL migrations and their CLI
 ├── Bifrost.Client/, .AspNetCore/, .Aspire/, .Inspector/, .Quartz/, .Testing/, .Caching.Fusion/, .WorkerRunner.*/
+├── Bifrost.Contracts/            # the shipping LevelUp.Bifrost.Contracts project: handwritten wire C# and Generated/ records
 ├── Bifrost.Platform.Contracts/   # TypeSpec for the workflow IR, SDLC events and AGWF catalog; bundled into LevelUp.Bifrost.Contracts
 ├── Bifrost.Contracts.Codegen/    # TypeSpec -> C# / JSON Schema / docs emitter
 ├── Bifrost.Ontology*/            # descriptor model, analyzers (never a generator), MCP, Npgsql, embeddings
-├── Bifrost.Agents*/, .Infrastructure/, .Rag/, .Benchmarks/
+├── Bifrost.Agents*/, .Infrastructure/, .Benchmarks/
 └── Shared/                       # source-shared helpers
-contracts/                        # wire TypeSpec, the shipping Bifrost.Contracts project and the npm package
+contracts/                        # wire TypeSpec, JSON Schema and the npm package; no C#
 └── sdk/                          # @lvlup-sw/bifrost, the TypeScript SDK (private)
 tests/                            # test projects, package smoke consumers and Shared/ test helpers
 samples/, templates/              # runnable examples; dotnet new templates
@@ -125,7 +126,7 @@ bash scripts/contracts-codegen.sh          # platform TypeSpec -> JSON Schema, C
 npm --prefix contracts run generate        # wire TypeSpec -> C# records, JSON Schema, TypeScript types
 ```
 
-- The package version is `<Version>` in `contracts/Bifrost.Contracts.csproj`, and `contracts/package.json` must match it. CI compares the platform schemas with the published package through `scripts/ci/schema-diff.sh`. Before 1.0, a breaking schema change advances the minor and needs an entry in `src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json`.
+- The package version is `<Version>` in `src/Bifrost.Contracts/Bifrost.Contracts.csproj`, and `contracts/package.json` must match it. CI compares the platform schemas with the published package through `scripts/ci/schema-diff.sh`. Before 1.0, a breaking schema change advances the minor and needs an entry in `src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json`.
 - Never hand-edit `Generated/` or `schemas/`. `AGWF` ids come from `AgwfCatalog.tsp`; never quote one as a literal in production code.
 - Declare a referential rule that JSON Schema cannot express with `@references` in the TypeSpec. The Zod emitter fails closed on a keyword that it does not lower.
 - The format 4 fixtures are `src/Bifrost.Platform.Contracts/fixtures/service-definition-v4/cases.json`: a valid and a wrong-type document for each slot. After a change to a document, run `contracts/sdk/test/fixtures/canonical/oracle.py`, which writes `canonical` and `digest` and shares no code with the SDK.

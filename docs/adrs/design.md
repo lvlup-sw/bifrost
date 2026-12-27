@@ -109,8 +109,8 @@ The following features were intentionally deferred from the MVP. They are the co
 | Feature | Workaround |
 |---------|------------|
 | AgentStep base class | Implement `IWorkflowStep<T>` with custom LLM integration |
-| Context Assembly DSL | Manual assembly in step implementations using `IVectorSearchAdapter` |
-| RAG DSL | Use `IVectorSearchAdapter` via DI |
+| Context Assembly DSL | Manual assembly in step implementations, with a similarity query on an object set |
+| RAG DSL | Query an object set through `IObjectSetProvider` |
 | Conversation History Management | `[Append]` attribute + manual windowing/summarization |
 | OnFailure Handler Emitter | Manual Wolverine handlers for compensation |
 | Auto Projections | Manual Marten projection registration |
@@ -559,46 +559,13 @@ If the agent's confidence is below the threshold, execution routes to human revi
 
 > **Deferred Feature:** Context assembly DSL was deferred from MVP. Implement manually in step classes.
 
-Agent steps require context assembly. Use `IVectorSearchAdapter` via dependency injection:
-
-```csharp
-public class AnalyzeDocumentStep : IWorkflowStep<ClaimState>
-{
-    private readonly IVectorSearchAdapter _vectorSearch;
-    private readonly IChatClient _chatClient;
-
-    public async Task<ClaimState> ExecuteAsync(ClaimState state, CancellationToken ct)
-    {
-        // Manual context assembly
-        var retrievedDocs = await _vectorSearch.SearchAsync(
-            state.SearchQuery, topK: 10, minRelevance: 0.7);
-
-        var context = $"""
-            Document: {state.Document}
-            Related: {string.Join("\n", retrievedDocs.Select(d => d.Content))}
-            """;
-
-        // Use assembled context with LLM
-        var response = await _chatClient.GetResponseAsync(context, ct);
-        return state with { Analysis = response };
-    }
-}
-```
+Agent steps require context assembly. In the step, run a similarity query on an object set and put the results in the prompt.
 
 ### Consumer Responsibility: RAG Integration
 
-> **Deferred Feature:** RAG DSL was deferred from MVP. Use `IVectorSearchAdapter` directly.
+> **Deferred Feature:** RAG DSL was deferred from MVP.
 
-Register vector search adapter at startup:
-
-```csharp
-services.AddSingleton<IVectorSearchAdapter, YourVectorSearchAdapter>();
-```
-
-The `IVectorSearchAdapter` interface supports:
-- Vector similarity search
-- Hybrid search (combine vector + keyword)
-- Filtering by metadata
+Vector retrieval uses the object sets of the ontology. A provider implements `IObjectSetProvider.ExecuteSimilarityAsync` and returns `ScoredObjectSetResult<T>`. The [similarity search guide](../src/content/docs/guide/ontology/similarity-search.md) has examples. The older `IVectorSearchAdapter` is removed in 4.2.0. See the [migration page](../src/content/docs/reference/api/rag.md).
 
 ### Consumer Responsibility: Conversation History
 
