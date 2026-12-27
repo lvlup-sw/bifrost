@@ -53,10 +53,10 @@ public sealed class RepositoryEnrollmentInventoryTests
         await Assert.That(report.StaleExclusions).IsEmpty()
             .Because("stale Ring 4 exclusions must be removed immediately:\n" + string.Join("\n", report.StaleExclusions));
         await Assert.That(report.Ring1.Count).IsEqualTo(36);
-        await Assert.That(report.Ring2.Count).IsEqualTo(42);
+        await Assert.That(report.Ring2.Count).IsEqualTo(43);
         await Assert.That(report.Ring3.Count).IsEqualTo(32);
         await Assert.That(report.Ring4.Count).IsEqualTo(21);
-        await Assert.That(tracked.Count).IsEqualTo(131);
+        await Assert.That(tracked.Count).IsEqualTo(132);
     }
 
     /// <summary>Broken controls: an unclassified .csproj and a stale Ring 4 exclusion both fail classification.</summary>
