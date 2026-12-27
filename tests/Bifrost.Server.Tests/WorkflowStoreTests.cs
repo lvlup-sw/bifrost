@@ -31,7 +31,7 @@ public sealed class WorkflowStoreTests
 
         var plan = await PlanAsync(dataSource);
         await Assert.That(plan.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(12L);
+        await Assert.That(await ScalarAsync<long>(dataSource, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(14L);
         await Assert.That(await ScalarAsync<long>(
             dataSource,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 'bifrost_server'::regnamespace AND proname IN (" +
@@ -73,7 +73,7 @@ public sealed class WorkflowStoreTests
 
         var before = await PlanAsync(dataSource);
         await Assert.That(before.State).IsEqualTo("legacy");
-        await Assert.That(before.Adopt.Count).IsEqualTo(12);
+        await Assert.That(before.Adopt.Count).IsEqualTo(14);
         await Assert.That(before.Apply.Count).IsEqualTo(0);
 
         await ServerWorkflowRuntime.InitializeStorageAsync(dataSource);
@@ -90,6 +90,8 @@ public sealed class WorkflowStoreTests
     [Arguments("ALTER TABLE bifrost_server.workflow_run ADD COLUMN extra integer NULL")]
     [Arguments("CREATE FUNCTION bifrost_server.extra() RETURNS integer LANGUAGE sql AS 'SELECT 1'")]
     [Arguments("ALTER FUNCTION bifrost_server.lower_pool_counts_v1(text[], text[]) RESET jit")]
+    [Arguments("CREATE INDEX workflow_run_later_idx ON bifrost_server.workflow_run (run_id)")]
+    [Arguments("DROP INDEX bifrost_server.workflow_run_delivery_idx")]
     public async Task UnknownSchemaShapeStopsTheServer(string change)
     {
         string? baseConn = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN");

@@ -20,6 +20,8 @@ public sealed class WorkflowStoreUpgradeTests
 {
     private const string LastReleasedMigration = "20261204000003_IndexPinnedWorkflowRunPlans";
 
+    private const string LastMigrationWithoutTheDeliveryIndex = "20261225000011_OperationsRunTrigger";
+
     /// <summary>Installing the wake reader preserves the physical workflow run table.</summary>
     [Test]
     public async Task InstallingTheWakeReaderKeepsTheExistingWorkflowRunHeap()
@@ -59,7 +61,7 @@ public sealed class WorkflowStoreUpgradeTests
 
         var current = await PlanAsync(source);
         await Assert.That(current.State).IsEqualTo("current");
-        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(12L);
+        await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_workflow_history.history")).IsEqualTo(14L);
         await Assert.That(await ScalarAsync<bool>(
             source,
             """
@@ -90,6 +92,51 @@ public sealed class WorkflowStoreUpgradeTests
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_operator_event")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.workflow_slot")).IsEqualTo(1L);
         await Assert.That(await ScalarAsync<long>(source, "SELECT count(*) FROM bifrost_server.deployment WHERE deployment_id = 'dep-1'")).IsEqualTo(1L);
+    }
+
+    /// <summary>
+    /// A store with runs takes the delivery index and the pinned lookups (#657). The index is not unique, and it holds only
+    /// the runs with a delivery id: two runs of one delivery id, a value that is no id, and runs without one all upgrade.
+    /// A server start refuses the older store and leaves it as it was.
+    /// </summary>
+    /// <param name="installed">The last migration of the store before the upgrade.</param>
+    /// <returns>A task that completes when the test ends.</returns>
+    [Test]
+    [Arguments(LastReleasedMigration)]
+    [Arguments(LastMigrationWithoutTheDeliveryIndex)]
+    public async Task StoreWithDeliveriesTakesTheDeliveryIndexAndKeepsItsRows(string installed)
+    {
+        await using var db = await UpgradeDatabase.CreateAsync();
+        await using var source = NpgsqlDataSource.Create(db.ConnectionString);
+        await InstallReleasedStoreAsync(source, installed);
+        await ExecuteAsync(source, Seed);
+        await ExecuteAsync(source, """
+            INSERT INTO bifrost_server.workflow_run
+                (tenant, workflow_name, workflow_version, scope, run_id, deployment_id, graph_digest, generation, revision, status, run_origin)
+            SELECT 'tenant-a', 'orders', 1, 'delivered-' || g, gen_random_uuid(), 'dep-1', 'digest', 1, 1, 'Completed',
+                   CASE WHEN g <= 2 THEN '{"d":"00000000-0000-0000-0000-0000000000d1"}'::jsonb
+                        WHEN g = 3 THEN '{"d":"no id"}'::jsonb
+                        WHEN g = 4 THEN '{"s":"orders"}'::jsonb END
+            FROM generate_series(1, 100) AS g
+            """);
+        const string runs = "SELECT md5(string_agg(scope || run_id || revision || COALESCE(run_origin::text, ''), ',' ORDER BY scope)) FROM bifrost_server.workflow_run";
+        string before = await ScalarAsync<string>(source, runs);
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ServerWorkflowRuntime.InitializeStorageAsync(source));
+        await Assert.That(refused!.Message).Contains("A server start does not upgrade it");
+        await Assert.That(await ScalarAsync<bool>(source, "SELECT to_regclass('bifrost_server.workflow_run_delivery_idx') IS NULL")).IsTrue();
+        await ApplyCurrentAsync(source, "workflow");
+        await ServerWorkflowRuntime.InitializeStorageAsync(source);
+
+        await Assert.That((await PlanAsync(source)).State).IsEqualTo("current");
+        await Assert.That(await ScalarAsync<string>(source, runs)).IsEqualTo(before);
+        await Assert.That(await ScalarAsync<string>(
+            source,
+            """
+            SELECT i.indisunique || ':' || i.indisvalid || ':' || c.reltuples || ':' || (SELECT count(*) FROM bifrost_server.workflow_run)
+            FROM pg_index AS i JOIN pg_class AS c ON c.oid = i.indexrelid
+            WHERE c.oid = 'bifrost_server.workflow_run_delivery_idx'::regclass
+            """)).IsEqualTo("false:true:3:102");
     }
 
     /// <summary>
@@ -127,7 +174,7 @@ public sealed class WorkflowStoreUpgradeTests
         await Assert.That(error.Message).Contains("sent 2 exchanges");
     }
 
-    private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source, string version = LastReleasedMigration)
+    private static async Task InstallReleasedStoreAsync(NpgsqlDataSource source, string migration = LastReleasedMigration)
     {
         await using var connection = await source.OpenConnectionAsync();
         await using (var allocatorTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -143,7 +190,7 @@ public sealed class WorkflowStoreUpgradeTests
         }
 
         await using var workflowTx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-        await SchemaMigrator.ApplyAsync("workflow", version, workflowTx);
+        await SchemaMigrator.ApplyAsync("workflow", migration, workflowTx);
         await workflowTx.CommitAsync();
     }
 
