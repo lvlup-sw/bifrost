@@ -1,0 +1,475 @@
+// =============================================================================
+// <copyright file="Wave2RulesTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Bifrost.Analyzers.Tests.Fixtures;
+
+namespace Bifrost.Analyzers.Tests;
+
+/// <summary>
+/// Positive and broken-control unit tests for all Wave 2 Roslyn rules:
+/// <c>BFI000</c> (VSTHRD002/VSTHRD103 suppression guard), <c>BFI002</c>, <c>BFI003</c>,
+/// widened <c>BFI004</c> (32-bit duration narrowing), <c>BFI006</c>, <c>BFI008</c> (detached
+/// launches, discard catches, and AST-dominance sync-over-async), <c>BFI010</c>, and
+/// <c>BFI011</c>–<c>BFI018</c>.
+/// </summary>
+public sealed class Wave2RulesTests
+{
+    [Test]
+    public async Task Bfi002RejectsEnlistedCommitAndAllowsOwner()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi002, """
+            "participants": ["Fixture.Participant"],
+            "owners": ["Fixture.TxOwner"]
+            """);
+        const string source = """
+            namespace Fixture;
+            public sealed class FakeTransaction { public void Commit() { } }
+            public sealed class Participant { public void Bad(FakeTransaction tx) => tx.Commit(); }
+            public sealed class TxOwner { public void Good(FakeTransaction tx) => tx.Commit(); }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi002]);
+    }
+
+    [Test]
+    public async Task Bfi003RejectsStagedPublicationWithoutReceiptAndAllowsWithReceipt()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi003, """
+            "stagingTypes": ["Fixture.Stager"],
+            "receipts": ["Fixture.CommittedMoveReceipt"],
+            "symbols": ["Fixture.Gate.Open"]
+            """);
+        const string source = """
+            namespace Fixture;
+            public readonly struct CommittedMoveReceipt { }
+            public static class Gate
+            {
+                public static void Open() { }
+                public static void Open(CommittedMoveReceipt receipt) { }
+            }
+            public sealed class Stager
+            {
+                public void Bad() => Gate.Open();
+                public void Good(CommittedMoveReceipt receipt) => Gate.Open(receipt);
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi003]);
+    }
+
+    [Test]
+    public async Task Bfi004RejectsLossyInt32MillisecondNarrowingOnTimeSpan()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi004, """
+            "boundaries": [],
+            "identityTypes": [],
+            "checkDurationNarrowing": true
+            """);
+        const string source = """
+            using System;
+            namespace Fixture;
+            public sealed class SleepPlanner
+            {
+                public int BadCast(TimeSpan delay) => (int)delay.TotalMilliseconds;
+                public int BadConvert(TimeSpan delay) => Convert.ToInt32(delay.TotalMilliseconds);
+                public double BadClamp(TimeSpan delay) => Math.Min(delay.TotalMilliseconds, int.MaxValue);
+                public long Good(TimeSpan delay) => (long)delay.TotalMilliseconds;
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi004, BfiCatalog.Bfi004, BfiCatalog.Bfi004]);
+    }
+
+    [Test]
+    public async Task Bfi006RejectsBoundedWriterBypassWithoutReservation()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi006, """
+            "owners": ["Fixture.PoolOwner"],
+            "receipts": ["Fixture.SlotReservation"],
+            "symbols": ["Fixture.Lane.Execute"]
+            """);
+        const string source = """
+            namespace Fixture;
+            public readonly struct SlotReservation { }
+            public static class Lane
+            {
+                public static void Execute() { }
+                public static void Execute(SlotReservation reservation) { }
+            }
+            public sealed class Caller
+            {
+                public void Bad() => Lane.Execute();
+                public void Good(SlotReservation r) => Lane.Execute(r);
+            }
+            public sealed class PoolOwner
+            {
+                public void GoodOwner() => Lane.Execute();
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi006]);
+    }
+
+    [Test]
+    public async Task Bfi008RejectsDetachedLaunchDiscardCatchAndSyncOverAsyncWhileAllowingIsCompletedDominatedFastPath()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi008, """
+            "owners": ["Fixture.TrackedLoopOwner"]
+            """);
+        const string source = """
+            using System;
+            using System.Threading.Tasks;
+            namespace Fixture;
+            public sealed class Worker
+            {
+                public void BadDetached() => _ = Task.Run(() => 1);
+                public int BadBlocking(Task<int> t) => t.GetAwaiter().GetResult();
+                public int BadBlockingResult(ValueTask<int> vt) => vt.Result;
+                public void BadEventHandler(Task t)
+                {
+                    Action handler = () => t.GetAwaiter().GetResult();
+                    handler();
+                }
+                public void BadDiscardCatch()
+                {
+                    try { throw new InvalidOperationException(); }
+                    catch (Exception ex) { _ = ex; }
+                }
+                public int GoodFastPath(ValueTask<int> vt)
+                {
+                    if (vt.IsCompletedSuccessfully)
+                    {
+                        return vt.Result;
+                    }
+                    return 0;
+                }
+                public int GoodEarlyExit(Task<int> t)
+                {
+                    if (!t.IsCompleted)
+                    {
+                        return 0;
+                    }
+                    return t.GetAwaiter().GetResult();
+                }
+            }
+            public sealed class TrackedLoopOwner
+            {
+                public Task GoodRun() => Task.Run(() => 1);
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([
+            BfiCatalog.Bfi008,
+            BfiCatalog.Bfi008,
+            BfiCatalog.Bfi008,
+            BfiCatalog.Bfi008,
+            BfiCatalog.Bfi008,
+            BfiCatalog.Bfi008,
+        ]);
+    }
+
+    [Test]
+    public async Task Bfi000RejectsVsthrd002AndVsthrd103SuppressionsWhenBfi008IsActive()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi008, string.Empty);
+        const string source = """
+            using System.Diagnostics.CodeAnalysis;
+            namespace Fixture;
+            public sealed class Suppressed
+            {
+                [SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits", Justification = "test")]
+                public void One() { }
+
+                public void Two()
+                {
+            #pragma warning disable VSTHRD103
+                    _ = 1;
+            #pragma warning restore VSTHRD103
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi000, BfiCatalog.Bfi000]);
+    }
+
+    [Test]
+    public async Task Bfi010ValidatesProviderCapabilityMembersUniquenessAndTestBinding()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi010, string.Empty);
+        const string source = """
+            using Bifrost.Conventions;
+            namespace Fixture;
+
+            [ProviderCapability("Deliver", RequiredMember = "DeliverAsync", TestBinding = "DeliveryTests")]
+            public sealed class GoodProvider
+            {
+                public void DeliverAsync() { }
+            }
+
+            [ProviderCapability("Deliver", RequiredMember = "MissingAsync")]
+            public sealed class BadProvider
+            {
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi010, BfiCatalog.Bfi010]);
+    }
+
+    [Test]
+    public async Task Bfi011RejectsUnscopedSlotReservationAndAllowsUsingOrTransfer()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi011, string.Empty);
+        const string source = """
+            using System;
+            namespace Fixture;
+            public readonly struct SlotReservation : IDisposable { public void Dispose() { } }
+            public sealed class Reservations
+            {
+                public static SlotReservation Acquire() => default;
+                public void Bad()
+                {
+                    var leaked = Acquire();
+                    _ = leaked;
+                }
+                public void GoodUsing()
+                {
+                    using var scoped = Acquire();
+                }
+                public SlotReservation GoodTransfer() => Acquire();
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi011]);
+    }
+
+    [Test]
+    public async Task Bfi012RejectsRawHttpClientAndAllowsHttp2RelayClient()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi012, string.Empty);
+        const string source = """
+            using System.Net.Http;
+            namespace Fixture;
+            public sealed class BadCaller
+            {
+                public HttpClient Create() => new HttpClient();
+                public HttpRequestMessage Req() => new HttpRequestMessage();
+            }
+            public sealed class Http2RelayClient
+            {
+                public HttpClient Create() => new HttpClient();
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi012, BfiCatalog.Bfi012]);
+    }
+
+    [Test]
+    public async Task Bfi013RejectsTaskDelayRawZipCreateDatabaseAndBlockingWaitsInTests()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi013, string.Empty);
+        const string source = """
+            using System;
+            using System.Linq;
+            using System.Threading.Tasks;
+            using Bifrost.Conventions;
+            namespace Fixture;
+            public sealed class SampleTests
+            {
+                public async Task Bad(Task<int> t, int[] a, int[] b)
+                {
+                    await Task.Delay(10);
+                    _ = a.Zip(b);
+                    _ = "CREATE DATABASE test_db";
+                    _ = t.Result;
+                }
+
+                [LockWaitTimingControl]
+                public Task GoodLockProbe() => Task.Delay(10);
+
+                public Task GoodFakeTime(TimeProvider time) => Task.Delay(TimeSpan.FromSeconds(1), time);
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi013, BfiCatalog.Bfi013, BfiCatalog.Bfi013, BfiCatalog.Bfi013]);
+    }
+
+    [Test]
+    public async Task Bfi014RejectsUnexplainedPostfixNullForgivingAndAllowsJustifiedOne()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi014, string.Empty);
+        const string source = """
+            namespace Fixture;
+            public sealed class NullForgivingSample
+            {
+                public int Bad(string? s) => s!.Length;
+
+                // Non-null invariant guaranteed by caller contract.
+                public int GoodPrevLine(string? s) => s!.Length;
+
+                public int GoodSameLine(string? s) => s!.Length; // Verified non-null above.
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi014]);
+    }
+
+    [Test]
+    public async Task Bfi015RejectsOptionalInitOnCanonicalTransitionAndUnannotatedOutcome()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi015, string.Empty);
+        const string source = """
+            using Bifrost.Conventions;
+            namespace Fixture;
+
+            [CanonicalTransition]
+            public sealed record BadTransition(string Pool, int Retries = 0)
+            {
+                public string? SideChannel { get; init; }
+            }
+
+            [CanonicalTransition]
+            public sealed record GoodTransition(string Pool, int Retries);
+
+            public enum UnannotatedOutcome { A, B }
+
+            [ClosedOutcome]
+            public enum AnnotatedOutcome { A, B }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope, markers: true);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi015, BfiCatalog.Bfi015, BfiCatalog.Bfi015]);
+    }
+
+    [Test]
+    public async Task Bfi016RejectsBareReplayKeyAndAllowsContentCheckedOperation()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi016, """
+            "boundaries": ["Fixture.Store"]
+            """);
+        const string source = """
+            using System;
+            namespace Fixture;
+            public readonly record struct ContentCheckedOperation<T>(string Key);
+            public sealed class Store
+            {
+                public void BadString(string operationKey) { }
+                public void BadGuid(Guid idempotencyKey) { }
+                public void Good(ContentCheckedOperation<int> op) { }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi016, BfiCatalog.Bfi016]);
+    }
+
+    [Test]
+    public async Task Bfi017RejectsRawEndpointMappingOutsideAuthenticatedRouteBuilders()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi017, string.Empty);
+        const string source = """
+            namespace Microsoft.AspNetCore.Builder
+            {
+                public interface IEndpointRouteBuilder { }
+                public static class EndpointRouteBuilderExtensions
+                {
+                    public static void MapPost(this IEndpointRouteBuilder app, string pattern) { }
+                }
+            }
+            namespace Fixture
+            {
+                using Microsoft.AspNetCore.Builder;
+                public static class Routes
+                {
+                    public static void MapBad(IEndpointRouteBuilder app) => app.MapPost("/v1/unauth");
+                    public static void MapPeerAuthenticatedPost(IEndpointRouteBuilder app, string path) => app.MapPost(path);
+                }
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi017]);
+    }
+
+    [Test]
+    public async Task Bfi018RejectsSplitTryRemoveVolatileWakeFlagAndUnorderedDictionaryFirst()
+    {
+        var scope = AnalyzerHarness.Scope(BfiCatalog.Bfi018, string.Empty);
+        const string source = """
+            using System.Collections.Concurrent;
+            using System.Collections.Generic;
+            using System.Linq;
+            namespace Fixture;
+            public sealed class BadConcurrency
+            {
+                private volatile bool wakePending;
+
+                public void SplitRemove(ConcurrentDictionary<string, int> map, string k)
+                {
+                    if (map.TryGetValue(k, out var existing))
+                    {
+                        map.TryRemove(k, out _);
+                    }
+                    _ = this.wakePending;
+                }
+
+                public void AtomicRemove(ConcurrentDictionary<string, int> map, string k)
+                {
+                    if (map.TryGetValue(k, out var existing))
+                    {
+                        map.TryRemove(KeyValuePair.Create(k, existing));
+                    }
+                }
+
+                public int BadUnordered(Dictionary<string, int> map) => map.Values.First();
+                public int GoodOrdered(Dictionary<string, int> map) => map.Values.OrderBy(x => x).First();
+            }
+            """;
+
+        var result = await AnalyzerHarness.RunAsync(source, scope);
+
+        await Assert.That(result.CompilerErrors).IsEmpty();
+        await Assert.That(result.Ids).IsEquivalentTo([BfiCatalog.Bfi018, BfiCatalog.Bfi018, BfiCatalog.Bfi018]);
+    }
+}

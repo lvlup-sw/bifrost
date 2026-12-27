@@ -25,9 +25,9 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc --project tsconfig.json",
-    "test": "npm run conventions:comments && npm run build && node --test test/*.test.mjs",
+    "test": "npm run conventions:check && npm run conventions:comments && npm run build && node --test test/*.test.mjs",
     "golden:write": "npm run build && node test/write-golden.mjs",
-    "conventions:check": "node ../../tools/conventions/typescript/run.mjs check --project bifrost-sdk",
+    "conventions:check": "node ../../tools/conventions/typescript/run.mjs check --project bifrost-sdk && node --test ../../tools/conventions/bifrost-ts-rules.test.mjs && node ../../tools/conventions/bifrost-ts-rules.mjs contracts/sdk/src",
     "conventions:fix": "node ../../tools/conventions/typescript/run.mjs fix --project bifrost-sdk",
     "conventions:comments": "node ../../tools/conventions/typescript/check-comments.mjs --root ../.. --typescript ./contracts/sdk/node_modules/typescript --enrollment tools/conventions/enrollment.json --project bifrost-sdk"
   },

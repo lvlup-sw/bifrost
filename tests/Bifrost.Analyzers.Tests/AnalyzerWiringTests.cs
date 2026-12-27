@@ -42,7 +42,7 @@ public sealed class AnalyzerWiringTests
 
         var import = XDocument.Load(RepoRoot.File("Directory.Build.targets")).Root!.Elements("Import")
             .Single(element => ((string?)element.Attribute("Project"))!.EndsWith("Bifrost.Analyzers.targets", StringComparison.Ordinal));
-        await Assert.That((string?)import.Attribute("Condition")).IsEqualTo("$(_BifrostProjectPath.StartsWith('src/'))");
+        await Assert.That((string?)import.Attribute("Condition")).IsEqualTo("'$(_BifrostIsRing4Exclusion)' != 'true'");
     }
 
     /// <summary>
@@ -119,6 +119,29 @@ public sealed class AnalyzerWiringTests
             .Select(result => result.Project)
             .ToList();
         await Assert.That(missing).IsEmpty().Because("every product project loads the analyzer with its scope file and exception list, and runs analyzers in the build");
+    }
+
+    [Test]
+    public async Task Ring2AndRing3ProjectsEvaluateAnalyzerReferenceAndRingProperty()
+    {
+        var samples = new (string Path, string ExpectedRing)[]
+        {
+            ("tests/Bifrost.Tests/Bifrost.Tests.csproj", "Test"),
+            ("samples/AgenticCoder.Tests/AgenticCoder.Tests.csproj", "Test"),
+            ("eng/Bifrost.Recovery/Bifrost.Recovery.csproj", "Tool"),
+            ("contracts/Bifrost.Contracts.csproj", "Tool"),
+            ("verification/benchmarks/postgres-dispatch/BifrostBench/BifrostBench.csproj", "Tool"),
+        };
+
+        foreach (var (rel, expectedRing) in samples)
+        {
+            var run = await Cli.RunAsync("dotnet", $"msbuild \"{RepoRoot.File(rel)}\" {EvaluateArguments} -getProperty:BifrostConventionRing");
+            await Assert.That(run.ExitCode).IsEqualTo(0).Because(rel + ": " + run.Output);
+            await Assert.That(run.Output).Contains("Bifrost.Analyzers.csproj").Because(rel);
+            await Assert.That(run.Output).Contains("scopes.json").Because(rel);
+            await Assert.That(run.Output).Contains("exceptions.json").Because(rel);
+            await Assert.That(run.Output).Contains($"\"BifrostConventionRing\": \"{expectedRing}\"").Because(rel + ": " + run.Output);
+        }
     }
 
     /// <summary>

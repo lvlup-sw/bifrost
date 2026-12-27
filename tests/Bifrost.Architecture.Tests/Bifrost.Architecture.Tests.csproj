@@ -10,6 +10,13 @@
   <ItemGroup>
     <PackageReference Include="TUnit" />
     <Compile Include="../Shared/WorkflowVocabularyChecker.cs" Link="Shared/WorkflowVocabularyChecker.cs" />
+    <Compile Include="../Shared/AsyncResourceStack.cs" Link="Shared/AsyncResourceStack.cs" />
+    <Compile Include="../Shared/DeterministicLatch.cs" Link="Shared/DeterministicLatch.cs" />
+    <Compile Include="../Shared/RunScopedExchangeCounter.cs" Link="Shared/RunScopedExchangeCounter.cs" />
+    <Compile Include="../Shared/StrictSequenceAssert.cs" Link="Shared/StrictSequenceAssert.cs" />
+    <Compile Include="../../src/Shared/Conventions/MonotonicWakeSignal.cs" Link="Shared/MonotonicWakeSignal.cs" />
+    <Compile Include="../../src/Shared/Conventions/EpochStampedCache.cs" Link="Shared/EpochStampedCache.cs" />
+    <Compile Include="../../src/Shared/Conventions/PoolReentrancyDetector.cs" Link="Shared/PoolReentrancyDetector.cs" />
   </ItemGroup>
 
   <!-- The symbol tests verify that every public API inventory has a corresponding compiled assembly. -->

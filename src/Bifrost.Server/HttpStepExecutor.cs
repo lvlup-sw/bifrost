@@ -480,11 +480,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         activity?.SetTag("bifrost.job", jobKey);
         activity?.SetTag("bifrost.attempt", attemptNumber);
 
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, executeUri)
-        {
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        };
+        using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, executeUri);
         _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 
@@ -1016,12 +1012,7 @@ public sealed class HttpStepExecutor : IStepExecutor, IDisposable
         var duplexContent = new DuplexPipeHttpContent(requestPipe.Reader);
         duplexContent.Headers.ContentType = JsonContentTypeHeader;
 
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, sessionUri)
-        {
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Content = duplexContent,
-        };
+        var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, sessionUri, duplexContent);
         _ = httpRequest.Headers.TryAddWithoutValidation("Accept", "application/x-ndjson");
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out string? traceparent, out string? tracestate);
 

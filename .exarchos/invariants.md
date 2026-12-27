@@ -672,4 +672,38 @@ invariants:
         case, consume a protected outcome with a catch-all switch or default, accept
         a contradictory external value, or treat an unknown commit as a new request?
         Cite the offending file + line.
+
+  - id: U-20
+    dimension: benchmark-parity
+    axis: substrate
+    cost-of-load: always-load
+    integrity-class: user
+    applies-to:
+      - verification/benchmarks/**
+      - scripts/benchmarks/**
+      - benchmarks/**
+    summary: >
+      Owner: The benchmark harness owner for each workflow arm and publication
+      pipeline. Cross-engine and internal workflow benchmarks compare equivalent
+      durability semantics, symmetric transport and runtime configurations
+      (zero per-invocation diagnostic logging and matched HTTP/2 concurrency
+      ceilings), and fail-closed publication gates. Every workflow arm proves a
+      per-step durability barrier via a black-box BarrierProbe and passes
+      validate_parity_preflight before results are published.
+    references:
+      - docs/architecture/invariants/U-20-benchmark-parity.md
+      - docs/architecture/invariants/deterministic-checks.md
+      - scripts/ci/fast-gates.sh
+      - scripts/benchmarks/postgres-dispatch-site-data.py
+      - verification/benchmarks/postgres-dispatch/test_compare.py
+    severity:
+      default: blocking
+    enforcement:
+      mode: audit
+      audit-prompt: >
+        Does the diff introduce a workflow benchmark arm without a black-box
+        BarrierProbe, leave per-invocation diagnostic logging enabled or HTTP/2
+        stream limits asymmetric across harnesses, weaken test_compare.py or
+        fast-gates.sh coverage, or bypass validate_parity_preflight during
+        benchmark publication? Cite the offending file + line.
 ---

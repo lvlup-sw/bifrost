@@ -3297,9 +3297,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                     return this.AwaitFastHandlerAsync(pendingTask, started, measureTime, linkedSignal, abort);
                 }
 
-#pragma warning disable VSTHRD103
                 TResult result = pendingTask.Result;
-#pragma warning restore VSTHRD103
                 linkedSignal?.Dispose();
                 linkedSignal = null;
                 if (abort.IsCancellationRequested || cancellationToken.IsCancellationRequested)

@@ -21,7 +21,7 @@ public class InvariantCatalogTests
 {
     private const string ProseDirectory = "docs/architecture/invariants";
 
-    private static readonly string[] ExpectedIds = ["U-1", "U-2", "U-3", "U-4", "U-5", "U-6", "U-7", "U-8", "U-9", "U-10", "U-11", "U-12", "U-13", "U-14", "U-15", "U-16", "U-17", "U-18", "U-19"];
+    private static readonly string[] ExpectedIds = ["U-1", "U-2", "U-3", "U-4", "U-5", "U-6", "U-7", "U-8", "U-9", "U-10", "U-11", "U-12", "U-13", "U-14", "U-15", "U-16", "U-17", "U-18", "U-19", "U-20"];
 
     private static readonly Regex ProseFileName = new(@"^(U-\d+)-.+\.md$", RegexOptions.CultureInvariant);
 
@@ -29,9 +29,9 @@ public class InvariantCatalogTests
 
     private static readonly Regex CatalogRegistration = new(@"^-\s*path:\s*\.exarchos/invariants\.md$", RegexOptions.CultureInvariant);
 
-    /// <summary>(a) The catalog carries exactly U-1..U-19, each once.</summary>
+    /// <summary>(a) The catalog carries exactly U-1..U-20, each once.</summary>
     [Test]
-    public async Task Catalog_Ids_AreExactlyU1ThroughU19_WithNoDuplicates()
+    public async Task Catalog_Ids_AreExactlyU1ThroughU20_WithNoDuplicates()
     {
         var catalog = InvariantCatalogParser.Load();
         var ids = catalog.Invariants.Select(e => e.Id).ToList();

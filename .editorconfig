@@ -35,3 +35,9 @@ trim_trailing_whitespace = false
 # Shell scripts
 [*.sh]
 end_of_line = lf
+
+# Sync-over-async is enforced by un-suppressible BFI008 (with AST-dominance proof for
+# IsCompletedSuccessfully fast paths) in enrolled projects; BFI000 bans VSTHRD002/103 suppressions.
+[src/{Bifrost,Bifrost.Durable,Bifrost.Server,Bifrost.Quartz,Bifrost.Durable.Redis,Bifrost.WorkerRunner.Hosting,Bifrost.WorkerRunner.Docker,Bifrost.Caching.Fusion,Bifrost.Agents.AgentFramework.Npgsql,Bifrost.Ontology.Npgsql,Bifrost.Schema,Bifrost.Schema.Tool}/**.cs]
+dotnet_diagnostic.VSTHRD002.severity = none
+dotnet_diagnostic.VSTHRD103.severity = none

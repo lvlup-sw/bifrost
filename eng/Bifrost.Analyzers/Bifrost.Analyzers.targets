@@ -18,6 +18,7 @@
                       Private="false" />
     <AdditionalFiles Include="$(MSBuildThisFileDirectory)scopes.json" Visible="false" />
     <AdditionalFiles Include="$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)../conventions/exceptions.json'))" Visible="false" />
+    <CompilerVisibleProperty Include="BifrostConventionRing" />
   </ItemGroup>
   <!-- The projects that declare durable positions or closed outcomes compile the marker attributes as internal source.
        The list lives here, beside scopes.json, so that no product project file changes to take part. -->

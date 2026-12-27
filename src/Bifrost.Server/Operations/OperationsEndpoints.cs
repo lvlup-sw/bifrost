@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -11,6 +12,8 @@ namespace Bifrost.Server;
 /// <summary>Authenticated operations reads scoped to one tenant and named actor.</summary>
 public static class OperationsEndpoints
 {
+    private const long MaxOperationsBodyBytes = 32768;
+
     /// <summary>Maps the versioned run search endpoint. Requires tenant, subject and bifrost.operations=read claims.</summary>
     public static RouteGroupBuilder MapBifrostOperations(this IEndpointRouteBuilder endpoints, OperationsStore store)
     {
@@ -19,20 +22,20 @@ public static class OperationsEndpoints
         var group = endpoints.MapGroup("/bifrost/v1/operations");
         foreach (var path in new[] { "/runs", "/jobs" })
         {
-            group.MapPost(path, (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
+            group.MapOperatorRoute(path, (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
             {
-                var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.RunSearchV1, token);
-                if (query is null) return Results.BadRequest();
-                var page = await store.SearchAsync(tenant, actor, query, token, jobs: path == "/jobs");
+                var (query, failure) = await ReadBoundedJsonAsync(context, OperationsHttpJson.Default.RunSearchV1, token);
+                if (failure is not null) return failure;
+                var page = await store.SearchAsync(tenant, actor, query!, token, jobs: path == "/jobs");
                 return Results.Json(page, OperationsHttpJson.Default.RunSearchPageV1);
             })));
         }
 
-        group.MapPost("/observe", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
+        group.MapOperatorRoute("/observe", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
         {
-            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.OperationsQueryV1, token);
-            if (query is null) return Results.BadRequest();
-            if (query.View == "Fleet" && context.User.Identity is ClaimsIdentity identity && !identity.HasClaim("bifrost.operations", "fleet"))
+            var (query, failure) = await ReadBoundedJsonAsync(context, OperationsHttpJson.Default.OperationsQueryV1, token);
+            if (failure is not null) return failure;
+            if (query!.View == "Fleet" && context.User.Identity is ClaimsIdentity identity && !identity.HasClaim("bifrost.operations", "fleet"))
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
@@ -45,7 +48,7 @@ public static class OperationsEndpoints
             var result = await store.ObserveAsync(tenant, query, token);
             return Results.Json(result, OperationsHttpJson.Default.OperationsObservationV1);
         })));
-        group.MapPost("/ready", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (_, _, token) =>
+        group.MapOperatorRoute("/ready", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (_, _, token) =>
         {
             var checks = context.RequestServices.GetService<HealthCheckService>();
             if (checks is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
@@ -53,37 +56,39 @@ public static class OperationsEndpoints
             return report.Entries.Count > 0 && report.Status == HealthStatus.Healthy
                 ? Results.NoContent() : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         })));
-        group.MapPost("/trace", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
+        group.MapOperatorRoute("/trace", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
         {
             if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.TraceQueryV1, token);
-            if (query is null) return Results.BadRequest();
-            var trace = await store.TraceAsync(tenant, query, token);
+            var (query, failure) = await ReadBoundedJsonAsync(context, OperationsHttpJson.Default.TraceQueryV1, token);
+            if (failure is not null) return failure;
+            var trace = await store.TraceAsync(tenant, query!, token);
             return trace is null ? Results.NotFound() : Results.Json(trace, OperationsHttpJson.Default.RunTraceV1);
         })));
-        group.MapPost("/failure", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
+        group.MapOperatorRoute("/failure", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, _, token) =>
         {
             if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.FailureQueryV1, token);
-            if (!Guid.TryParseExact(query?.LaunchId, "D", out var id)) return Results.BadRequest();
+            var (query, failure) = await ReadBoundedJsonAsync(context, OperationsHttpJson.Default.FailureQueryV1, token);
+            if (failure is not null) return failure;
+            if (!Guid.TryParseExact(query!.LaunchId, "D", out var id)) return Results.BadRequest();
             var detail = await store.ReadFailureAsync(tenant, id, token);
             return detail is null ? Results.NotFound() : Results.Json(detail, OperationsHttpJson.Default.FailureDetailV1);
         })));
-        group.MapPost("/logs", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
+        group.MapOperatorRoute("/logs", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
         {
             if (context.User.Identity is not ClaimsIdentity identity || !identity.HasClaim("bifrost.operations", "diagnostics"))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.TaskLogQueryV1, token);
-            if (query is null) return Results.BadRequest();
-            var page = await store.ReadTaskLogAsync(tenant, actor, query, token);
+            var (query, failure) = await ReadBoundedJsonAsync(context, OperationsHttpJson.Default.TaskLogQueryV1, token);
+            if (failure is not null) return failure;
+            var page = await store.ReadTaskLogAsync(tenant, actor, query!, token);
             return page is null ? Results.NotFound() : Results.Json(page, OperationsHttpJson.Default.TaskLogPageV1);
         })));
-        group.MapPost("/queue", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
+        group.MapOperatorRoute("/queue", (Func<HttpContext, Task<IResult>>)(context => ReadAsync(context, async (tenant, actor, token) =>
         {
-            var query = await context.Request.ReadFromJsonAsync(OperationsHttpJson.Default.QueueCommandV1, token);
-            if (string.IsNullOrEmpty(query?.Action) || !Guid.TryParseExact(query.Environment, "D", out var environment)) return Results.BadRequest();
+            var (query, failure) = await ReadBoundedJsonAsync(context, OperationsHttpJson.Default.QueueCommandV1, token);
+            if (failure is not null) return failure;
+            if (string.IsNullOrEmpty(query!.Action) || !Guid.TryParseExact(query.Environment, "D", out var environment)) return Results.BadRequest();
             if (context.User.Identity is not ClaimsIdentity identity ||
                 !identity.HasClaim("bifrost.environment", environment.ToString("D")) ||
                 !identity.HasClaim("bifrost.queue", query.Action) || context.Request.Headers["X-Bifrost-Command"] != "1" ||
@@ -96,6 +101,19 @@ public static class OperationsEndpoints
         return group;
     }
 
+    private static async ValueTask<(T? Body, IResult? Failure)> ReadBoundedJsonAsync<T>(
+        HttpContext context,
+        JsonTypeInfo<T> typeInfo,
+        CancellationToken token)
+        where T : class
+    {
+        var read = await BoundedIngress.ReadAsync(context, typeInfo, MaxOperationsBodyBytes, token);
+        return read.Match<(T?, IResult?)>(
+            accepted => (accepted.Value, null),
+            _ => (null, Results.BadRequest()),
+            _ => (null, Results.StatusCode(StatusCodes.Status413PayloadTooLarge)));
+    }
+
     private static async Task<IResult> ReadAsync(HttpContext context, Func<string, string, CancellationToken, Task<IResult>> read)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -105,9 +123,9 @@ public static class OperationsEndpoints
         if (tenants.Length != 1 || string.IsNullOrWhiteSpace(tenants[0].Value) || string.IsNullOrWhiteSpace(actor) ||
             !identity.HasClaim("bifrost.operations", "read")) return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (!context.Request.HasJsonContentType()) return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
-        if (context.Request.ContentLength > 32768) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        if (context.Request.ContentLength > MaxOperationsBodyBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         var size = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
-        if (size is { IsReadOnly: false }) size.MaxRequestBodySize = Math.Min(size.MaxRequestBodySize ?? 32768, 32768);
+        if (size is { IsReadOnly: false }) size.MaxRequestBodySize = Math.Min(size.MaxRequestBodySize ?? MaxOperationsBodyBytes, MaxOperationsBodyBytes);
         try
         {
             return await read(tenants[0].Value, actor, context.RequestAborted);

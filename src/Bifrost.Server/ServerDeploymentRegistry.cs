@@ -1046,7 +1046,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
 
                 if (!candidate.Draining)
                 {
-                    if (bestReady is null || candidate.RegisteredAt > bestReady.RegisteredAt)
+                    if (IsNewerDeployment(candidate, bestReady))
                     {
                         bestReady = candidate;
                     }
@@ -1054,7 +1054,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                     continue;
                 }
 
-                if (bestDraining is null || candidate.RegisteredAt > bestDraining.RegisteredAt)
+                if (IsNewerDeployment(candidate, bestDraining))
                 {
                     bestDraining = candidate;
                 }
@@ -1479,7 +1479,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
                 {
                     string candidateId = candidates[i];
                     if (this.byId.TryGetValue((tenant, candidateId), out var dep) && !dep.Draining &&
-                        (best is null || dep.RegisteredAt > best.RegisteredAt))
+                        IsNewerDeployment(dep, best))
                     {
                         best = dep;
                     }
@@ -2191,11 +2191,7 @@ public sealed class ServerDeploymentRegistry : IDisposable
     {
         Uri discoveryUri = new(new Uri(NormalizeBaseUri(baseUri), UriKind.Absolute), "/bifrost/v1/discovery");
         using var activity = BifrostServerTelemetry.StartOutboundActivity("bifrost.server.deployment.discover");
-        using var req = new HttpRequestMessage(HttpMethod.Get, discoveryUri)
-        {
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        };
+        using var req = Http2RelayClient.CreateRequest(HttpMethod.Get, discoveryUri);
         BifrostServerTelemetry.InjectTraceContext(req, activity, out _, out _);
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -2792,6 +2788,18 @@ public sealed class ServerDeploymentRegistry : IDisposable
         public TaskCompletionSource<bool>? ActiveGeneration { get; set; }
 
         public TaskCompletionSource<bool>? NextGeneration { get; set; }
+    }
+
+    private static bool IsNewerDeployment(CachedDeployment candidate, CachedDeployment? current)
+    {
+        if (current is null)
+        {
+            return true;
+        }
+
+        int registeredCompare = candidate.RegisteredAt.CompareTo(current.RegisteredAt);
+        return registeredCompare > 0
+            || (registeredCompare == 0 && string.CompareOrdinal(candidate.DeploymentId, current.DeploymentId) > 0);
     }
 
     private sealed record CachedDeployment(

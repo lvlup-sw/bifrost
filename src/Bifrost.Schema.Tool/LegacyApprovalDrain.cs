@@ -1,8 +1,10 @@
 using Npgsql;
 
+namespace Bifrost.Schema.Tool;
+
 internal static class LegacyApprovalDrain
 {
-    // The old approval row does not name its successor. Refuse ambiguous multi-visit lineages.
+    /// <summary>The old approval row does not name its successor. Refuse ambiguous multi-visit lineages.</summary>
     internal static async Task<object> VerifyAsync(NpgsqlConnection connection, string schema, Guid run, Guid cursor,
         string graphDigest, CancellationToken cancellationToken)
     {

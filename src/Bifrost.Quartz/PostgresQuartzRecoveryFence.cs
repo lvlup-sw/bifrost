@@ -5,6 +5,10 @@ using Bifrost.Durable.Workflow.Recovery;
 namespace Bifrost.Quartz;
 
 /// <summary>Enforces the issued Quartz login epoch in the independent PostgreSQL control database.</summary>
+[Bifrost.Conventions.ProviderCapability(
+    "quartz-recovery-fence",
+    RequiredMember = nameof(EnrollAsync),
+    TestBinding = "Bifrost.Quartz.Tests.QuartzWakeTests")]
 public static class PostgresQuartzRecoveryFence
 {
     private static readonly string[] RequiredTables =

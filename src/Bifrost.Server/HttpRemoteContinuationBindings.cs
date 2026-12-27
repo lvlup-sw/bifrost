@@ -343,11 +343,7 @@ public sealed class HttpRemoteContinuationBindings : IAsyncDisposable
         activity?.SetTag("bifrost.deployment.id", request.DeploymentId);
         activity?.SetTag("bifrost.batch.size", request.Items.Count);
 
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, targetUri)
-        {
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        };
+        using var httpRequest = Http2RelayClient.CreateRequest(HttpMethod.Post, targetUri);
         BifrostServerTelemetry.InjectTraceContext(httpRequest, activity, out _, out _);
         using var pooledBody = new HttpStepExecutor.PooledUtf8BufferWriter(4096, returnToPoolOnDispose: false);
         if (!HttpStepExecutor.TryWriteFastBindingBatchRequest(pooledBody, request))

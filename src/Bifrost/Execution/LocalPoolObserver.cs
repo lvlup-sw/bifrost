@@ -270,7 +270,9 @@ public sealed class LocalPoolObserver
             {
                 if (state == LocalWorkState.Running)
                 {
-                    var slot = this.workers.Values.FirstOrDefault(worker => worker.WorkId is null && !worker.Retiring)
+                    var slot = this.workers.Values
+                        .Where(static worker => worker.WorkId is null && !worker.Retiring)
+                        .MinBy(static worker => worker.WorkerId)
                         ?? new LocalWorkerRegistration(Guid.NewGuid(), null, this.workerTarget == 0, 0, 0, 0, TimeSpan.Zero);
                     this.workers[slot.WorkerId] = slot with { WorkId = workId };
                     this.assigned.Add(workId, slot.WorkerId);

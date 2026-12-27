@@ -291,54 +291,43 @@ public sealed partial class ServerWorkflowRuntime
         bool fromDispatcherWorker,
         CancellationToken cancellationToken)
     {
-        bool reserved = target.Dispatcher.TryReserveDirectSlots(1, out object? token) == 1;
-        bool placeUsed = false;
-        try
+        using var reservation = target.Dispatcher.ReserveDirectSlots(1);
+        bool reserved = !reservation.IsEmpty;
+        var handoff = await lane.Kernel.EnqueueCrossPoolHandoffAsync(
+            currentGrant,
+            currentLease,
+            run,
+            planned,
+            new CrossPoolTarget(target.Name, target.PendingLimits, target.AllocationLimits, reserved),
+            reservation.Token,
+            cancellationToken);
+        var (applied, admitted) = handoff.Match<(bool Applied, ServerKernel.FusedNextStepGrant? Admitted)>(
+            admitted: static next => (true, next),
+            queued: static () => (true, null),
+            carried: static _ => (true, null),
+            refused: static _ => (false, null),
+            notApplied: static () => (false, null));
+        if (!applied)
         {
-            var handoff = await lane.Kernel.EnqueueCrossPoolHandoffAsync(
-                currentGrant,
-                currentLease,
-                run,
-                planned,
-                new CrossPoolTarget(target.Name, target.PendingLimits, target.AllocationLimits, reserved),
-                reserved ? token : null,
-                cancellationToken);
-            var (applied, admitted) = handoff.Match<(bool Applied, ServerKernel.FusedNextStepGrant? Admitted)>(
-                admitted: static next => (true, next),
-                queued: static () => (true, null),
-                carried: static _ => (true, null),
-                refused: static _ => (false, null),
-                notApplied: static () => (false, null));
-            if (!applied)
-            {
-                return false;
-            }
-
-            grant.CompletedInline = true;
-            lane.Dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
-            if (admitted is { } next && reserved)
-            {
-                placeUsed = true;
-                if (!target.Dispatcher.TryDispatchReservedDirectGrant(token!, next.NextGrant))
-                {
-                    this.StartRecoveredGrantTask(next.NextLease.LeaseId, next.NextGrant, next.NextLease.LeaseId, this.RuntimeStopToken(), target);
-                }
-            }
-            else
-            {
-                target.Kernel.RecordQueuedWaiterAdded();
-                this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, target.Name);
-            }
-
-            return true;
+            return false;
         }
-        finally
+
+        grant.CompletedInline = true;
+        lane.Dispatcher.RecordInlineDispatcherCompletion(grant.DirectSingleSlotRunToken, fromDispatcherWorker);
+        if (admitted is { } next && !reservation.IsEmpty)
         {
-            if (reserved && !placeUsed)
+            if (!target.Dispatcher.TryDispatchReservedDirectGrant(reservation, next.NextGrant))
             {
-                target.Dispatcher.ReleaseReservedDirectSlot(token!);
+                this.StartRecoveredGrantTask(next.NextLease.LeaseId, next.NextGrant, next.NextLease.LeaseId, this.RuntimeStopToken(), target);
             }
         }
+        else
+        {
+            target.Kernel.RecordQueuedWaiterAdded();
+            this.ArmLocalWakeTimer(this.clock.GetUtcNow(), notifyPeers: true, target.Name);
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -459,8 +448,8 @@ public sealed partial class ServerWorkflowRuntime
         }
 
         TimeSpan? sleepDelay = planned.WaitKind == KernelWaitKind.Sleep ? planned.WaitDelay : null;
-        int? sleepMs = sleepDelay is { } delay
-            ? (int)Math.Clamp(Math.Ceiling(delay.TotalMilliseconds), 0, int.MaxValue)
+        int? sleepMs = sleepDelay is { } delay && delay >= TimeSpan.Zero && delay <= TimeSpan.FromMilliseconds(int.MaxValue)
+            ? checked((int)((delay.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond))
             : null;
         var continuation = new SpeculativeContinuationV1
         {
@@ -471,11 +460,16 @@ public sealed partial class ServerWorkflowRuntime
             NextDispatch = dispatch,
             SleepDurationMs = sleepMs,
         };
-        return new ServerTransition(this, continuation, this.ValidateAndPrepareStateEnvelope(next), status, planned.Failure, planned.SideRecords)
-        {
-            Pool = planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
-            SleepDelay = sleepDelay,
-        };
+        return new ServerTransition(
+            this,
+            continuation,
+            this.ValidateAndPrepareStateEnvelope(next),
+            status,
+            planned.Failure,
+            planned.SideRecords,
+            planned.NextIntent is { } nextIntent ? this.ServedPoolOf(program, nextIntent.Job) : null,
+            sleepDelay,
+            admissionDeadline: null);
     }
 
     /// <summary>

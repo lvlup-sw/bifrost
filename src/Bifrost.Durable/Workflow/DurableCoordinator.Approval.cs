@@ -3,6 +3,7 @@ using Bifrost.Execution.Continuation;
 namespace Bifrost.Durable.Workflow;
 
 /// <summary>A committed terminal disposition for an approval cursor.</summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum DurableApprovalOutcome
 {
     /// <summary>An authorized operator approved the request.</summary>

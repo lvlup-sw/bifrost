@@ -36,6 +36,10 @@ namespace Bifrost.Server;
 /// driving standalone jobs and multi-step workflows over <see cref="PostgresWorkDispatcher"/>,
 /// <see cref="HttpStepExecutor"/>, and <see cref="HttpRemoteContinuationBindings"/>.
 /// </summary>
+[Bifrost.Conventions.WorkflowVerb(
+    "recover-in-flight",
+    RequiredMember = nameof(RecoverInFlightWorkflowsAsync),
+    TestBinding = "Bifrost.Server.Tests.BifrostServerTests")]
 public sealed partial class ServerWorkflowRuntime
 {
     internal const string EmptyGraphDigest = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -1922,7 +1926,7 @@ public sealed partial class ServerWorkflowRuntime
                             currentGrant,
                             currentLease,
                             DescribeRun(currentPayload),
-                            new ServerTransition(this, speculative!, validatedNext),
+                            ServerTransition.FromContinuation(this, speculative!, validatedNext),
                             cancellationToken);
                         if (fused is { } nextStep)
                         {
@@ -1956,7 +1960,7 @@ public sealed partial class ServerWorkflowRuntime
                                 currentLease,
                                 DescribeRun(currentPayload),
                                 resultText ?? string.Empty,
-                                new ServerTransition(this, speculative, validatedNext),
+                                ServerTransition.FromContinuation(this, speculative, validatedNext),
                                 fromDispatcherWorker,
                                 cancellationToken))
                         {
@@ -2332,7 +2336,7 @@ public sealed partial class ServerWorkflowRuntime
     private ServerTransition ValidatedTransition(SpeculativeContinuationV1 continuation)
     {
         var validated = this.ValidateAndPrepareStateEnvelope(continuation.NextState);
-        return new ServerTransition(this, continuation, validated);
+        return ServerTransition.FromContinuation(this, continuation, validated);
     }
 
     private void ValidateStateEnvelope(StateEnvelopeV1 envelope)
@@ -2475,12 +2479,17 @@ public sealed partial class ServerWorkflowRuntime
         if (initialSignal is null && !startsInWait)
         {
             var startTransition = planned is null
-                ? new ServerTransition(this, continuation, validatedNext) { AdmissionDeadline = admissionDeadline }
-                : new ServerTransition(this, continuation, validatedNext, planned.RunStatus, planned.Failure, planned.SideRecords)
-                {
-                    AdmissionDeadline = admissionDeadline,
-                    Pool = planned.Pool,
-                };
+                ? ServerTransition.FromContinuation(this, continuation, validatedNext, admissionDeadline)
+                : new ServerTransition(
+                    this,
+                    continuation,
+                    validatedNext,
+                    planned.RunStatus,
+                    planned.Failure,
+                    planned.SideRecords,
+                    planned.Pool,
+                    planned.SleepDelay,
+                    admissionDeadline);
             return await this.LaneOf(planned?.Pool).Kernel.EnqueueNewWorkflowRunCommitAsync(
                 tenant,
                 new WorkflowKernel.Run(workflowName, workflowVersion, scope, binding.DeploymentId, binding.GraphDigest, 1),

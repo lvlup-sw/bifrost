@@ -1,6 +1,7 @@
 namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>An exact outcome backed by an independent receipt or destination fence.</summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum RecoveryEvidenceDisposition
 {
     /// <summary>An independently witnessed commit or destination application.</summary>
@@ -157,7 +158,8 @@ internal static class RuntimeRewindReconciliation
             RecoveryEvidenceDisposition.Applied => effect.FirstSendAt is not null,
             RecoveryEvidenceDisposition.Excluded => effect.ExclusionProtectedThrough is { Offset: var offset } through
                 && offset == TimeSpan.Zero && (effect.OriginalHorizon is null || through >= effect.OriginalHorizon.Value),
-            _ => false,
+            RecoveryEvidenceDisposition.Uncertain => false,
+            _ => throw new ArgumentOutOfRangeException(nameof(effect), effect.Disposition, "Unknown recovery evidence disposition."),
         };
     }
 }

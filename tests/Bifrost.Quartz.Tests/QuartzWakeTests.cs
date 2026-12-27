@@ -144,6 +144,12 @@ public sealed partial class QuartzWakeTests
         }
     }
 
+    private static async Task RunFixtureSqlAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     internal sealed class QuartzPostgresRequiredAttribute()
         : SkipAttribute($"Set {ConnectionVariable} to a disposable PostgreSQL fixture")
     {

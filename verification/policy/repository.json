@@ -2,7 +2,8 @@
   "schemaVersion": 1,
   "profile": "strict",
   "languages": [
-    "csharp"
+    "csharp",
+    "typescript"
   ],
   "exclusions": []
 }

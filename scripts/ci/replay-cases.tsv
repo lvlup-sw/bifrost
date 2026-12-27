@@ -1,0 +1,21 @@
+# PG004 3-way content-checked replay matrix (U-17, DR-26, BFI016).
+# Every durable receipt / idempotency / inbox table in Bifrost.Schema and producer adapters must be listed here
+# with its table name, replay mode (content-checked or identity-only), and owning verifier test assembly.
+# Format: <table><TAB><mode><TAB><verifier>
+bifrost_allocation.capacity_resize_decision	content-checked	Bifrost.Durable.Tests
+bifrost_allocation.capacity_transfer_receipt	content-checked	Bifrost.Durable.Tests
+bifrost_allocation.inline_operation	content-checked	Bifrost.Durable.Tests
+bifrost_producer.command	identity-only	Bifrost.Durable.Tests
+bifrost_producer.inbox	identity-only	Bifrost.Durable.Tests
+bifrost_producer.ordered_receipt	content-checked	Bifrost.Durable.Tests
+bifrost_recovery_control.bucket_promotion_receipt	content-checked	Bifrost.Durable.Tests
+bifrost_server.domain_invocation_inbox	content-checked	Bifrost.Server.Tests
+bifrost_server.workflow_compensation_ledger	content-checked	Bifrost.Durable.Tests
+bifrost_server.workflow_compensation_receipt	content-checked	Bifrost.Durable.Tests
+bifrost_server.workflow_decision_failure	content-checked	Bifrost.Server.Tests
+bifrost_server.workflow_delivery_receipt	content-checked	Bifrost.Durable.Tests
+bifrost_server.workflow_emission_receipt	content-checked	Bifrost.Durable.Tests
+bifrost_server.workflow_lane_receipt	content-checked	Bifrost.Server.Tests
+bifrost_server.workflow_rollback	content-checked	Bifrost.Durable.Tests
+bifrost_server.workflow_signal	content-checked	Bifrost.Server.Tests
+bifrost_server.workflow_work_rerun	content-checked	Bifrost.Durable.Tests

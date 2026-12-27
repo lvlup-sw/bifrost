@@ -133,10 +133,6 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
 
     /// <inheritdoc/>
     /// <remarks>An open still in flight disposes its multiplexer when it completes.</remarks>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage(
-        "Usage",
-        "VSTHRD002:Synchronously waiting on tasks or awaiters",
-        Justification = "Result is read only after IsCompletedSuccessfully, so it does not block.")]
     public void Dispose()
     {
         if (TakeOwnedConnection() is not { } connection)
@@ -151,7 +147,13 @@ internal sealed class SharedRedisConnection : IAsyncDisposable, IDisposable
         }
 
         _ = connection.ContinueWith(
-            static completed => completed.Result.Dispose(),
+            static completed =>
+            {
+                if (completed.IsCompletedSuccessfully)
+                {
+                    completed.Result.Dispose();
+                }
+            },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);

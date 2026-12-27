@@ -17,13 +17,11 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace Bifrost.Analyzers;
 
 /// <summary>
-/// The internal BFI analyzer (DR-18). It reads <c>scopes.json</c> and
-/// <c>exceptions.json</c> from the additional files once per compilation, reports
-/// <c>BFI000</c> when either is missing or invalid or when a build setting lowers the
-/// severity of a BFI id, and otherwise registers only the
-/// rules that the scope file activates for this project, with the guard that turns a
-/// source suppression of a BFI id into <c>BFI000</c>. With no project in scope it
-/// registers nothing after the configuration read.
+/// The internal BFI analyzer (DR-18, DR-20). Reads <c>scopes.json</c> and
+/// <c>exceptions.json</c> from the additional files once per compilation, constructs one shared
+/// <see cref="BfiSymbolCache"/> per compilation, reports <c>BFI000</c> on configuration errors,
+/// severity downgrades, or forbidden source suppressions, and registers all rules activated for
+/// the project.
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ConventionAnalyzer : DiagnosticAnalyzer
@@ -55,21 +53,36 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
 
         var suppressions = new ConcurrentQueue<string>();
         var active = false;
+        var blockVsthrd = false;
         if (!configuration.Problems.Any())
         {
             var project = start.Compilation.AssemblyName;
             var reporter = new RuleReporter(configuration);
+            var symbols = new BfiSymbolCache(start.Compilation);
             var ruleProblems = new List<string>();
+
             if (configuration.ActiveFor(BfiCatalog.Bfi001, project) is { } raw)
             {
                 active = true;
                 RawPersistenceRule.Register(start, raw, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi002, project) is { } enlisted)
+            {
+                active = true;
+                EnlistedCommitRule.Register(start, enlisted, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi003, project) is { } staged)
+            {
+                active = true;
+                StagedPublicationRule.Register(start, staged, reporter, ruleProblems);
+            }
+
             if (configuration.ActiveFor(BfiCatalog.Bfi004, project) is { } identity)
             {
                 active = true;
-                IdentityBoundaryRule.Register(start, identity, reporter, ruleProblems);
+                IdentityBoundaryRule.Register(start, identity, symbols, reporter, ruleProblems);
             }
 
             if (configuration.ActiveFor(BfiCatalog.Bfi005, project) is { } time)
@@ -78,16 +91,84 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
                 AmbientTimeRule.Register(start, time, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi006, project) is { } bounded)
+            {
+                active = true;
+                BoundedWriterRule.Register(start, bounded, reporter, ruleProblems);
+            }
+
             if (configuration.ActiveFor(BfiCatalog.Bfi007, project) is { } position)
             {
                 active = true;
                 DurablePositionRule.Register(start, position, reporter, ruleProblems);
             }
 
+            if (configuration.ActiveFor(BfiCatalog.Bfi008, project) is { } detached)
+            {
+                active = true;
+                blockVsthrd = true;
+                DetachedLaunchAndDrainRule.Register(start, detached, symbols, reporter, ruleProblems);
+            }
+
             if (configuration.ActiveFor(BfiCatalog.Bfi009, project) is { } outcome)
             {
                 active = true;
                 ClosedOutcomeRule.Register(start, outcome, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi010, project) is { } capability)
+            {
+                active = true;
+                ProviderCapabilityRule.Register(start, capability, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi011, project) is { } reservation)
+            {
+                active = true;
+                ReservationAndConnectionScopeRule.Register(start, reservation, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi012, project) is { } http)
+            {
+                active = true;
+                RawHttpBoundaryRule.Register(start, http, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi013, project) is { } determinism)
+            {
+                active = true;
+                blockVsthrd = true;
+                TestDeterminismRule.Register(start, determinism, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi014, project) is { } nullForgiving)
+            {
+                active = true;
+                JustifiedNullForgivingRule.Register(start, nullForgiving, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi015, project) is { } shape)
+            {
+                active = true;
+                OutcomeAndTransitionShapeRule.Register(start, shape, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi016, project) is { } replay)
+            {
+                active = true;
+                ContentCheckedReplayRule.Register(start, replay, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi017, project) is { } endpoints)
+            {
+                active = true;
+                RawEndpointMappingRule.Register(start, endpoints, symbols, reporter, ruleProblems);
+            }
+
+            if (configuration.ActiveFor(BfiCatalog.Bfi018, project) is { } concurrency)
+            {
+                active = true;
+                ConcurrentMutationAndOrderingRule.Register(start, concurrency, symbols, reporter, ruleProblems);
             }
 
             foreach (var problem in ruleProblems)
@@ -97,7 +178,7 @@ public sealed class ConventionAnalyzer : DiagnosticAnalyzer
 
             if (active)
             {
-                SuppressionGuard.Register(start, suppressions);
+                SuppressionGuard.Register(start, suppressions, blockVsthrd);
             }
         }
 

@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+#nullable enable
+
 namespace Bifrost.Conventions;
 
 /// <summary>
@@ -19,6 +21,119 @@ namespace Bifrost.Conventions;
 [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct | System.AttributeTargets.Enum | System.AttributeTargets.Interface, Inherited = false)]
 internal sealed class ClosedOutcomeAttribute : System.Attribute
 {
+}
+
+/// <summary>
+/// Marks an enum or abstract outcome type as intentionally open-ended on wire or protocol
+/// boundaries, exempting it from BFI015's <c>[ClosedOutcome]</c> requirement.
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct | System.AttributeTargets.Enum | System.AttributeTargets.Interface, Inherited = false)]
+internal sealed class OpenProtocolValueAttribute : System.Attribute
+{
+    /// <summary>Gets or sets the documented reason the protocol value is intentionally open.</summary>
+    public string Reason { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Marks a transition record as canonical (DR-25, BFI015): every routing, limit, side-record,
+/// and failure-evidence field must be a required primary-constructor parameter without optional
+/// <c>{ init; }</c> side-channels or default values.
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
+internal sealed class CanonicalTransitionAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a resource type (such as <c>SlotReservation</c> or <c>FencedReader</c>) as requiring
+/// lexical <c>using</c>/<c>await using</c> scoping or immediate ownership transfer (DR-26, BFI011).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
+internal sealed class MustScopeResourceAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a method or type where a specific transient exception is intentionally handled without
+/// emitting a warning log (DR-27, BFI008).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Class | System.AttributeTargets.Struct, Inherited = false)]
+internal sealed class ExpectedTransientExceptionAttribute : System.Attribute
+{
+    /// <summary>Gets or sets the reason the transient exception is expected.</summary>
+    public string Reason { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Declares a provider capability binding checked by BFI010 (U-15).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, AllowMultiple = true, Inherited = false)]
+internal sealed class ProviderCapabilityAttribute : System.Attribute
+{
+    /// <summary>Initializes a new instance of the <see cref="ProviderCapabilityAttribute"/> class.</summary>
+    /// <param name="capability">The capability identifier.</param>
+    public ProviderCapabilityAttribute(string capability)
+    {
+        this.Capability = capability;
+    }
+
+    /// <summary>Gets the capability identifier.</summary>
+    public string Capability { get; }
+
+    /// <summary>Gets or sets the required member name on the declaring type.</summary>
+    public string? RequiredMember { get; set; }
+
+    /// <summary>Gets or sets the test adapter type verifying this capability against the oracle.</summary>
+    public string? TestBinding { get; set; }
+}
+
+/// <summary>
+/// Declares a workflow verb binding checked by BFI010 across <c>RunArtifactOrigin x RunScopeKind x LeaseForm</c> (DR-25).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, AllowMultiple = true, Inherited = false)]
+internal sealed class WorkflowVerbAttribute : System.Attribute
+{
+    /// <summary>Initializes a new instance of the <see cref="WorkflowVerbAttribute"/> class.</summary>
+    /// <param name="verb">The workflow verb name.</param>
+    public WorkflowVerbAttribute(string verb)
+    {
+        this.Verb = verb;
+    }
+
+    /// <summary>Gets the workflow verb name.</summary>
+    public string Verb { get; }
+
+    /// <summary>Gets or sets the required handler member name.</summary>
+    public string? RequiredMember { get; set; }
+
+    /// <summary>Gets or sets the conformance test binding verifying this verb.</summary>
+    public string? TestBinding { get; set; }
+}
+
+/// <summary>
+/// Marks a store type or method as a content-checked replay boundary (DR-23, BFI016).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct | System.AttributeTargets.Method, Inherited = false)]
+internal sealed class ReplayBoundaryAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a test helper method or class that intentionally controls lock-wait timing probes (DR-31, BFI013).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Method, Inherited = false)]
+internal sealed class LockWaitTimingControlAttribute : System.Attribute
+{
+}
+
+/// <summary>
+/// Marks a SQL function definition as intentionally exempt from <c>SET plan_cache_mode = force_custom_plan</c> (PG006).
+/// </summary>
+[System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Method | System.AttributeTargets.Field, Inherited = false)]
+internal sealed class StaticGenericPlanSafeAttribute : System.Attribute
+{
+    /// <summary>Gets or sets the reason generic plans are safe for this function.</summary>
+    public string Reason { get; set; } = string.Empty;
 }
 
 /// <summary>

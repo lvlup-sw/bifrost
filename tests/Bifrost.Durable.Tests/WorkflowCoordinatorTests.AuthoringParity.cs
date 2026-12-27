@@ -447,20 +447,6 @@ public sealed partial class WorkflowCoordinatorTests
             this.AllowsAsync(principal, intent, decisionId, ct);
     }
 
-    private sealed class FixtureLegacyStatusAliases(JobKeyV1 job, string pool) : ILegacyWorkStatusAliasResolver
-    {
-        public bool Allowed { get; set; } = true;
-
-        public ValueTask<LegacyWorkStatusTarget?> ResolveAsync(JobHttpPrincipal principal, string alias, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<LegacyWorkStatusTarget?>(this.Allowed ? alias switch
-            {
-                "invoice-v2" => new(job, pool),
-                "incorrect-pool" => new(job, "unrelated-pool"),
-                "incorrect-job" => new(job with { Version = job.Version + 1 }, pool),
-                _ => null,
-            } : null);
-    }
-
     private static void RequireTool()
     {
         if (!File.Exists(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_TOOL")))

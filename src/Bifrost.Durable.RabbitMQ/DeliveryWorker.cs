@@ -6,6 +6,10 @@ using RabbitMQ.Client.Exceptions;
 namespace Bifrost.Durable.RabbitMQ;
 
 /// <summary>Claims the oldest outstanding delivery per ordering key in one trusted tenant store.</summary>
+[Bifrost.Conventions.ProviderCapability(
+    "ordered-delivery",
+    RequiredMember = nameof(DispatchOneAsync),
+    TestBinding = "Bifrost.Durable.Tests.ProducerTests")]
 public sealed class DeliveryWorker
 {
     private readonly NpgsqlDataSource source;

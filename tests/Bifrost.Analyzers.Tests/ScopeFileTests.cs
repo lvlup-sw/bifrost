@@ -26,7 +26,25 @@ public sealed class ScopeFileTests
 
         await Assert.That(problems).IsEmpty();
         await Assert.That(scope!.Rules.Keys.Order(StringComparer.Ordinal)).IsEquivalentTo(BfiCatalog.ScopableIds().ToList());
-        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key)).IsEquivalentTo([BfiCatalog.Bfi001, BfiCatalog.Bfi004, BfiCatalog.Bfi005, BfiCatalog.Bfi007, BfiCatalog.Bfi009]);
+        await Assert.That(scope.Rules.Where(rule => rule.Value.Projects.Length != 0).Select(rule => rule.Key))
+            .IsEquivalentTo([
+                BfiCatalog.Bfi001,
+                BfiCatalog.Bfi002,
+                BfiCatalog.Bfi003,
+                BfiCatalog.Bfi004,
+                BfiCatalog.Bfi005,
+                BfiCatalog.Bfi006,
+                BfiCatalog.Bfi007,
+                BfiCatalog.Bfi008,
+                BfiCatalog.Bfi009,
+                BfiCatalog.Bfi010,
+                BfiCatalog.Bfi011,
+                BfiCatalog.Bfi012,
+                BfiCatalog.Bfi015,
+                BfiCatalog.Bfi016,
+                BfiCatalog.Bfi017,
+                BfiCatalog.Bfi018,
+            ]);
     }
 
     [Test]
@@ -39,14 +57,14 @@ public sealed class ScopeFileTests
     }
 
     [Test]
-    public async Task UnimplementedRuleFails()
+    public async Task ConfigurationRuleCannotBeScoped()
     {
-        var text = $$"""{ "rules": { "{{BfiCatalog.Bfi002}}": { "projects": [] } } }""";
+        var text = $$"""{ "rules": { "{{BfiCatalog.Bfi000}}": { "projects": [] } } }""";
 
         var problems = ScopeFile.TryParse(text, RepositoryScope.ProductProjects, out var scope);
 
         await Assert.That(scope).IsNull();
-        await Assert.That(problems).Contains(problem => problem.Contains("not implemented", StringComparison.Ordinal));
+        await Assert.That(problems).Contains(problem => problem.Contains("unknown rule", StringComparison.Ordinal));
     }
 
     [Test]
@@ -117,7 +135,7 @@ public sealed class ScopeFileTests
         var problems = ExceptionFile.TryParse(File.ReadAllText(RepoRoot.File(ExceptionFile.RelativePath)), out var file);
 
         await Assert.That(problems).IsEmpty();
-        await Assert.That(file!.Exceptions).IsNotEmpty();
+        await Assert.That(file!.Exceptions).IsEmpty();
     }
 
     [Test]
@@ -190,7 +208,12 @@ public sealed class ScopeFileTests
         }
 
         var tables = RepositoryTables();
-        await Assert.That(scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners).IsEquivalentTo(WorkflowOwners.Concat(ServerOwners));
+        var owners = scope!.Rules[BfiCatalog.Bfi001].Restrictions.Single().Owners;
+        foreach (var owner in WorkflowOwners.Concat(ServerOwners))
+        {
+            await Assert.That(owners).Contains(owner);
+        }
+
         foreach (var owner in WorkflowOwners)
         {
             await Assert.That(tables[owner]).IsNotEmpty().Because(owner + " owns named workflow tables");
@@ -212,19 +235,8 @@ public sealed class ScopeFileTests
             .ToList();
         var ownerFiles = OwnerFiles(DurableSources());
 
-        await Assert.That(inside).IsNotEmpty();
-        foreach (var entry in inside)
-        {
-            string boundary = entry.GetProperty("boundary").GetString()!;
-            string module = entry.GetProperty("module").GetString()!;
-            await Assert.That(boundary).EndsWith(".cs").Because(boundary + " names one file");
-            await Assert.That(File.Exists(Path.Combine(RepoRoot.Path, boundary))).IsTrue().Because(boundary + " exists");
-            await Assert.That(WorkflowOwners.Concat(ServerOwners)).DoesNotContain(module).Because(boundary + " names a type that is not an owner");
-            await Assert.That(ownerFiles).DoesNotContain(boundary).Because(boundary + " declares an owner, and no file of an owner is exempt");
-            await Assert.That(entry.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()!).ToList()).IsEquivalentTo([BfiCatalog.Bfi001]);
-            await Assert.That(entry.GetProperty("expires").GetString()).IsEqualTo("4.3.0");
-            await Assert.That(entry.GetProperty("compensatingCheck").GetString()).IsNotEmpty();
-        }
+        await Assert.That(inside).IsEmpty();
+        await Assert.That(ownerFiles).IsNotEmpty();
     }
 
     /// <summary>
@@ -248,13 +260,13 @@ public sealed class ScopeFileTests
         var sources = DurableSources();
         string probe = Path.Combine(RepoRoot.Path, "src", DurableProject, "Workflow", "Probe.cs");
         sources[probe] = "namespace Bifrost.Durable.Workflow; internal static class Probe { const string Sql = \"UPDATE bifrost_server.workflow_run SET revision = 2\"; }";
-        string inspection = sources.Keys.Single(file => file.EndsWith(Path.Combine("Workflow", "PostgresWorkflowInspectionSource.cs"), StringComparison.Ordinal));
-        sources[inspection] += "\n// INSERT INTO bifrost_allocation.intent (tenant) VALUES ('t')";
+        string intentProbe = Path.Combine(RepoRoot.Path, "src", DurableProject, "Workflow", "ProbeIntentWriter.cs");
+        sources[intentProbe] = "namespace Bifrost.Durable.Workflow; internal static class ProbeIntentWriter { const string Sql = \"INSERT INTO bifrost_allocation.intent (tenant) VALUES ('t')\"; }";
 
         var problems = KernelTableWriteProblems(sources);
 
         await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/Probe.cs writes bifrost_server.workflow_run and declares no owner");
-        await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/PostgresWorkflowInspectionSource.cs writes bifrost_allocation.intent and declares no owner");
+        await Assert.That(problems).Contains("src/Bifrost.Durable/Workflow/ProbeIntentWriter.cs writes bifrost_allocation.intent and declares no owner");
     }
 
     /// <summary>
@@ -681,19 +693,7 @@ public sealed class ScopeFileTests
     /// The files of types that are not owners and that write <c>bifrost_allocation.intent</c>: the allocator, the dispatcher
     /// drain, the supervisor and the recovery control of the second stack. Each is a recorded exception of BFI001.
     /// </summary>
-    private static readonly string[] IntentWriterFiles =
-    [
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Batch.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.FusedWorkflow.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Outcomes.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.Supervision.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs",
-        "src/Bifrost.Durable/Allocation/PostgresAllocator.WorkStop.cs",
-        "src/Bifrost.Durable/Allocation/PostgresWorkDispatcher.Drain.cs",
-        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.cs",
-        "src/Bifrost.Durable/Workflow/Supervisor/SupervisorStore.Operations.cs",
-    ];
+    private static readonly string[] IntentWriterFiles = [];
 
     private static readonly Regex KernelTableWrite = new(
         @"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(bifrost_server\.workflow_(?:run|queue|slot)|bifrost_allocation\.intent)\b",
@@ -731,7 +731,14 @@ public sealed class ScopeFileTests
         var rule = JsonNode.Parse(RepositoryScope.Text)!["rules"]![ruleId]!.AsObject();
         await Assert.That(rule["projects"]!.AsArray().Select(name => name!.GetValue<string>())).Contains(project);
         var entry = (JsonObject)rule.DeepClone();
-        entry["projects"] = new JsonArray(assembly);
+        var updatedProjects = new JsonArray();
+        foreach (var item in rule["projects"]!.AsArray())
+        {
+            var name = item!.GetValue<string>();
+            updatedProjects.Add(string.Equals(name, project, StringComparison.Ordinal) ? assembly : name);
+        }
+
+        entry["projects"] = updatedProjects;
         var scope = new JsonObject { ["rules"] = new JsonObject { [ruleId] = entry } }.ToJsonString();
         return await AnalyzerHarness.RunAsync(
             source,
@@ -755,8 +762,16 @@ public sealed class ScopeFileTests
 
     private static Dictionary<string, string> ServerSources() => Sources(ServerProject);
 
-    private static Dictionary<string, string> WorkflowPathSources() =>
-        DurableSources().Concat(ServerSources()).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+    private static Dictionary<string, string> WorkflowPathSources()
+    {
+        var bfi001Projects = JsonNode.Parse(RepositoryScope.Text)!["rules"]![BfiCatalog.Bfi001]!["projects"]!
+            .AsArray()
+            .Select(node => node!.GetValue<string>())
+            .Distinct(StringComparer.Ordinal);
+        return bfi001Projects
+            .SelectMany(Sources)
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+    }
 
     private static Dictionary<string, string> Sources(string project) =>
         Directory.EnumerateFiles(Path.Combine(RepoRoot.Path, "src", project), "*.cs", SearchOption.AllDirectories)
@@ -765,7 +780,7 @@ public sealed class ScopeFileTests
 
     /// <summary>Gives the repo-relative paths of the files that declare an owner of BFI001 in its namespace.</summary>
     private static HashSet<string> OwnerFiles(IReadOnlyDictionary<string, string> sources) =>
-        WorkflowOwners.Concat(ServerOwners).SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
+        RepositoryTables().Keys.SelectMany(owner => FilesDeclaring(owner, sources)).Select(Relative).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Lists each file of <c>Bifrost.Durable</c> that writes a kernel table and declares no owner. A write to

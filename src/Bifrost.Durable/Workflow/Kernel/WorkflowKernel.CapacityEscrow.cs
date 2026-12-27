@@ -320,16 +320,30 @@ internal sealed class CapacityEscrowCoordinator
         EscrowTransferCertificate certificate,
         CancellationToken ct = default)
     {
-        if (!this.VerifyCertificate(certificate))
+        if (!this.TryAuthorizeCertificate(certificate, out var authorized))
         {
             return EscrowCreditStatus.Conflict;
         }
 
         await using var conn = await targetCellDb.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
-        EscrowCreditStatus status = await WorkflowKernel.EscrowCreditTransferAsync(tx, certificate, ct);
+        EscrowCreditStatus status = await WorkflowKernel.EscrowCreditTransferAsync(tx, authorized, ct);
         await tx.CommitAsync(ct);
         return status;
+    }
+
+    internal bool TryAuthorizeCertificate(
+        EscrowTransferCertificate certificate,
+        out AuthorizedEscrowCertificate authorized)
+    {
+        if (this.VerifyCertificate(certificate))
+        {
+            authorized = new AuthorizedEscrowCertificate(certificate);
+            return true;
+        }
+
+        authorized = default;
+        return false;
     }
 
     /// <summary>
@@ -977,9 +991,15 @@ internal abstract partial class WorkflowKernel
 
     internal static async Task<EscrowCreditStatus> EscrowCreditTransferAsync(
         NpgsqlTransaction tx,
-        EscrowTransferCertificate cert,
+        AuthorizedEscrowCertificate authorized,
         CancellationToken ct = default)
     {
+        if (!authorized.IsValid)
+        {
+            throw new ArgumentException("AuthorizedEscrowCertificate must be verified via TryAuthorizeCertificate.", nameof(authorized));
+        }
+
+        EscrowTransferCertificate cert = authorized.Certificate;
         await using var cmd = new NpgsqlCommand(
             "SELECT bifrost_allocation.escrow_credit_transfer($1, $2, $3, $4, $5, $6, $7)",
             RequireOpenConnection(tx),

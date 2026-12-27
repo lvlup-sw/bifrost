@@ -107,7 +107,7 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         await using var connection = await database.OpenConnectionAsync(cancellationToken);
-        await using var tx = await BeginLegacyWorkReadAsync(connection, cancellationToken);
+        await using var tx = await VisitAndResultStore.BeginReadOnlySnapshotAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(tx);
         var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, cancellationToken);
         if (visit is null)

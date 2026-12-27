@@ -35,6 +35,7 @@ public sealed record DurableDependencyQuota
 }
 
 /// <summary>What a supervised step records when its external deadline passes before its provider work settles.</summary>
+[Bifrost.Conventions.ClosedOutcome]
 public enum ExternalDeadlineOutcome
 {
     /// <summary>The work goes to review, and an operator decides. This is the default.</summary>
@@ -540,7 +541,11 @@ public sealed class DurableDispatchRoutes
     public RelaxedDispatchTopology? GetRelaxedTopology(string physicalPool)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
-        var route = this.routes.Values.FirstOrDefault(route => route.Pool == physicalPool)
+        var route = this.routes.Values
+            .Where(route => route.Pool == physicalPool)
+            .OrderBy(static route => route.GraphDigest, StringComparer.Ordinal)
+            .ThenBy(static route => route.Job.Name, StringComparer.Ordinal)
+            .FirstOrDefault()
             ?? throw new ArgumentException("The dispatcher has no registered route in this physical pool.", nameof(physicalPool));
         return route.Limits.RelaxedPriority?.Bind();
     }

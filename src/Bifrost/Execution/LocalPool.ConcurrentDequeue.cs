@@ -1197,9 +1197,7 @@ internal sealed partial class LocalPool
                     return this.AwaitHandlerAsync(pendingTask, clock, started, abort, default, null, null, 0);
                 }
 
-#pragma warning disable VSTHRD103
                 TResult result = pendingTask.Result;
-#pragma warning restore VSTHRD103
                 if (abort.IsCancellationRequested)
                 {
                     TimeSpan? cancelElapsed = clock?.GetElapsedTime(started);
@@ -1312,9 +1310,7 @@ internal sealed partial class LocalPool
                     return this.AwaitHandlerAsync(pendingTask, clock, started, abort, caller, linkedSignal, relay, relayShard);
                 }
 
-#pragma warning disable VSTHRD103
                 TResult result = pendingTask.Result;
-#pragma warning restore VSTHRD103
                 linkedSignal?.Dispose();
                 linkedSignal = null;
                 relay?.Release(relayShard);

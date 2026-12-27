@@ -358,9 +358,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             route.Pool.Observer?.CapturePayload(request.Input) ?? default);
         if (pending.IsCompletedSuccessfully)
         {
-#pragma warning disable VSTHRD103
             var immediate = pending.Result;
-#pragma warning restore VSTHRD103
             ExecutionTelemetry.ObserveAdmission(request.Class, immediate.Outcome);
             return new(immediate);
         }
@@ -391,9 +389,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             var fastPending = route.Pool.AdmitValueAsync(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>(), cancellationToken);
             if (fastPending.IsCompletedSuccessfully)
             {
-#pragma warning disable VSTHRD103
                 var immediateValue = fastPending.Result;
-#pragma warning restore VSTHRD103
                 ExecutionTelemetry.ObserveAdmission(request.Class, immediateValue.Outcome);
                 return new(immediateValue);
             }
@@ -405,9 +401,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             route.Pool.Observer?.CapturePayload(request.Input) ?? default);
         if (pending.IsCompletedSuccessfully)
         {
-#pragma warning disable VSTHRD103
             var immediate = pending.Result;
-#pragma warning restore VSTHRD103
             ExecutionTelemetry.ObserveAdmission(request.Class, immediate.Outcome);
             return new(immediate.Ticket is { } ticket
                 ? new LocalValueAdmission<TResult>(immediate.Outcome, new(ticket.WorkId, new ValueTask<TResult>(ticket.Completion)))

@@ -711,13 +711,20 @@ internal sealed partial class DirectStepExecutionService(
         var candidates = await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], after, ReclaimPageSize, cancellationToken);
         if (candidates.Count == 0)
         {
-            this.reclaimCursors.TryRemove(pool, out _);
+            if (after != Guid.Empty)
+            {
+                this.reclaimCursors.TryRemove(KeyValuePair.Create(pool, after));
+            }
+
             return null;
         }
 
         if (candidates.Count < ReclaimPageSize)
         {
-            this.reclaimCursors.TryRemove(pool, out _);
+            if (after != Guid.Empty)
+            {
+                this.reclaimCursors.TryRemove(KeyValuePair.Create(pool, after));
+            }
         }
         else
         {

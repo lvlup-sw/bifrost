@@ -24,6 +24,10 @@ namespace Bifrost.Durable.Redis;
 /// in Redis. On Redis disconnect or transient errors, publishes and subscriptions degrade gracefully while
 /// dispatchers fall back to periodic PostgreSQL polling.
 /// </remarks>
+[Bifrost.Conventions.ProviderCapability(
+    "wake-backplane",
+    RequiredMember = nameof(NotifyAsync),
+    TestBinding = "Bifrost.Durable.Redis.Tests.RedisAdvisoryWakeNotifierTests")]
 public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
 {
     private readonly string channelPrefix;

@@ -357,7 +357,7 @@ public sealed partial class ServerWorkflowRuntime
             cancellationToken);
         if (evaluated.Succeeded && evaluated.Continuation is { } continuation && this.TryPrepareStateEnvelope(continuation.NextState, out var validated, out _))
         {
-            return (new ServerTransition(this, continuation, validated), false);
+            return (ServerTransition.FromContinuation(this, continuation, validated), false);
         }
 
         return (null, evaluated.ErrorCode is "InvalidSignal" or "RejectedSignal");
@@ -464,7 +464,8 @@ public sealed partial class ServerWorkflowRuntime
                     if (decided.Reserved > 0 && decided.ReservedToken is { } token)
                     {
                         usedReservedPlace = true;
-                        _ = decided.Lane.Dispatcher.TryDispatchReservedDirectGrant(token, grant);
+                        using var dispatchReservation = new Bifrost.Durable.Workflow.SlotReservation(decided.Lane.Dispatcher, token, decided.Reserved);
+                        _ = decided.Lane.Dispatcher.TryDispatchReservedDirectGrant(dispatchReservation, grant);
                     }
                     else
                     {

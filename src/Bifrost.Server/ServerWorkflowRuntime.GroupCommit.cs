@@ -121,10 +121,9 @@ public sealed partial class ServerWorkflowRuntime
                 await this.EnsureScopeCachedAsync(tenant, scope, cancellationToken);
             }
 
-            if (this.dispatcher.TryReserveSingleDirectSlot(out var runToken))
+            using (var reservation = this.dispatcher.ReserveDirectSlots(1))
             {
-                bool handedOff = false;
-                try
+                if (!reservation.IsEmpty)
                 {
                     var workId = Guid.CreateVersion7();
                     var leaseId = Guid.CreateVersion7();
@@ -154,29 +153,18 @@ public sealed partial class ServerWorkflowRuntime
                             lease);
                         if (deferLocalWorkerDispatch)
                         {
-                            var capturedToken = runToken!;
-                            handedOff = true;
+                            var capturedToken = reservation.Transfer(1);
                             return (IntentStatus.Recorded, () =>
                             {
-                                if (!this.dispatcher.TryDispatchReservedDirectGrant(capturedToken, grant))
-                                {
-                                    this.dispatcher.ReleaseReservedDirectSlot(capturedToken);
-                                }
+                                using var deferred = new Bifrost.Durable.Workflow.SlotReservation(this.dispatcher, capturedToken, 1);
+                                _ = this.dispatcher.TryDispatchReservedDirectGrant(deferred, grant);
                             });
                         }
 
-                        if (this.dispatcher.TryDispatchReservedDirectGrant(runToken!, grant))
+                        if (this.dispatcher.TryDispatchReservedDirectGrant(reservation, grant))
                         {
-                            handedOff = true;
                             return (IntentStatus.Recorded, null);
                         }
-                    }
-                }
-                finally
-                {
-                    if (!handedOff)
-                    {
-                        this.dispatcher.ReleaseReservedDirectSlot(runToken!);
                     }
                 }
             }

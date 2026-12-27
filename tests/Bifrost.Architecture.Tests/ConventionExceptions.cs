@@ -38,13 +38,29 @@ internal static class ConventionExceptions
     /// <summary>Repo-relative path of the exception list.</summary>
     public const string Path = "eng/conventions/exceptions.json";
 
-    /// <summary>The projects that are the workflow path and therefore need no exception.</summary>
-    public static readonly IReadOnlyList<string> WorkflowPath =
-    [
-        "src/Bifrost",
-        "src/Bifrost.Durable",
-        "src/Bifrost.Server",
-    ];
+    /// <summary>The projects converted behind BFI001 owners in <c>scopes.json</c> (plus <c>src/Bifrost</c>) that therefore need no exception.</summary>
+    public static readonly IReadOnlyList<string> WorkflowPath = LoadConvertedProjects();
+
+    private static IReadOnlyList<string> LoadConvertedProjects()
+    {
+        var projects = new HashSet<string>(StringComparer.Ordinal) { "src/Bifrost" };
+        using var document = JsonDocument.Parse(File.ReadAllText(RepoTree.RequireFile("eng/Bifrost.Analyzers/scopes.json")));
+        if (document.RootElement.TryGetProperty("rules", out var rules)
+            && rules.TryGetProperty("BFI001", out var bfi001)
+            && bfi001.TryGetProperty("projects", out var scoped))
+        {
+            foreach (var item in scoped.EnumerateArray())
+            {
+                var name = item.GetString();
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    projects.Add("src/" + name);
+                }
+            }
+        }
+
+        return projects.Order(StringComparer.Ordinal).ToList();
+    }
 
     private static readonly Regex NpgsqlReference = new(
         @"<PackageReference\s+Include=""Npgsql",
@@ -169,17 +185,22 @@ internal static class ConventionExceptions
     /// <param name="projects">The discovered Npgsql projects.</param>
     /// <param name="exceptions">The exception list.</param>
     /// <param name="usesNpgsql">Tells whether a project names Npgsql in its own source.</param>
+    /// <param name="convertedProjects">Optional override for the converted workflow-path project set.</param>
     /// <returns>One message per unlisted project.</returns>
     public static IReadOnlyList<string> Unlisted(
         IEnumerable<string> projects,
         IReadOnlyList<ConventionException> exceptions,
-        Func<string, bool> usesNpgsql) =>
-        projects
-            .Where(project => !WorkflowPath.Contains(project, StringComparer.Ordinal))
+        Func<string, bool> usesNpgsql,
+        IEnumerable<string>? convertedProjects = null)
+    {
+        var converted = convertedProjects ?? WorkflowPath;
+        return projects
+            .Where(project => !converted.Contains(project, StringComparer.Ordinal))
             .Where(project => !IsCoveredByExceptions(project, exceptions))
             .Where(usesNpgsql)
             .Select(project => $"{project} references Npgsql, uses it in its source, is not in the workflow path and has no exception")
             .ToList();
+    }
 
     private static bool IsCoveredByExceptions(string project, IReadOnlyList<ConventionException> exceptions)
     {

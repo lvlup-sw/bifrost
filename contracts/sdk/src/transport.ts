@@ -190,26 +190,104 @@ type NonDestroyingIterable = AsyncIterable<Buffer | string> & {
   iterator?: (options?: { destroyOnReturn?: boolean }) => AsyncIterableIterator<Buffer | string>;
 };
 
+/**
+ * Single owner of bounded HTTP/2 stream reading and UTF-8 decoding (DR-28, BFT001).
+ * Uses `stream.iterator({ destroyOnReturn: false })` so early returns never destroy an active response stream.
+ */
+export class BoundedUtf8StreamReader {
+  /** Reads an entire inbound stream up to `maxBytes`. */
+  static async readBuffer(
+    stream: AsyncIterable<Buffer | string>,
+    maxBytes: number = defaultMaxInboundBytes,
+  ): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const source =
+      typeof (stream as NonDestroyingIterable).iterator === "function"
+        ? (stream as NonDestroyingIterable).iterator!({ destroyOnReturn: false })
+        : stream;
+    for await (const chunk of source) {
+      const part = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      total += part.byteLength;
+      if (total > maxBytes) {
+        throw new RequestBodyTooLargeError(maxBytes);
+      }
+      chunks.push(part);
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  /** Sends an optional request body on a client HTTP/2 stream and collects its bounded answer. */
+  static readClientReply(
+    stream: ReturnType<ClientHttp2Session["request"]>,
+    origin: string,
+    body: Uint8Array | undefined,
+    maxBytes: number = defaultMaxInboundBytes,
+  ): Promise<TransportReply> {
+    return new Promise<TransportReply>((resolve, reject) => {
+      let status = 0;
+      let ended = false;
+      let total = 0;
+      const chunks: Buffer[] = [];
+      stream.on("response", (responseHeaders) => {
+        status = Number(responseHeaders[constants.HTTP2_HEADER_STATUS]);
+      });
+      stream.on("data", (chunk: Buffer) => {
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          ended = true;
+          stream.close(constants.NGHTTP2_CANCEL);
+          reject(new RequestBodyTooLargeError(maxBytes));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on("end", () => {
+        if (!ended) {
+          ended = true;
+          resolve({ status, body: Buffer.concat(chunks, total) });
+        }
+      });
+      stream.on("error", reject);
+      stream.on("close", () => {
+        if (!ended) {
+          reject(new Error(`The HTTP/2 stream to ${origin} closed without a complete answer.`));
+        }
+      });
+      if (body !== undefined) {
+        stream.end(body);
+      }
+    });
+  }
+}
+
+/** Binds a session lifecycle listener that detaches cleanly when `signal` aborts or the session closes (BFT003). */
+export function bindSessionListener(
+  session: {
+    on: (event: string, listener: () => void) => unknown;
+    off?: (event: string, listener: () => void) => unknown;
+  },
+  event: string,
+  listener: () => void,
+  signal?: AbortSignal,
+): () => void {
+  const detach = (): void => {
+    session.off?.(event, listener);
+  };
+  if (signal?.aborted) {
+    return detach;
+  }
+  session.on(event, listener);
+  signal?.addEventListener("abort", detach, { once: true });
+  return detach;
+}
+
 /** Reads a whole stream into one buffer, refusing payloads larger than `maxBytes`. */
-export async function readAll(
+export function readAll(
   stream: AsyncIterable<Buffer | string>,
   maxBytes: number = defaultMaxInboundBytes,
 ): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const source =
-    typeof (stream as NonDestroyingIterable).iterator === "function"
-      ? (stream as NonDestroyingIterable).iterator!({ destroyOnReturn: false })
-      : stream;
-  for await (const chunk of source) {
-    const part = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-    total += part.byteLength;
-    if (total > maxBytes) {
-      throw new RequestBodyTooLargeError(maxBytes);
-    }
-    chunks.push(part);
-  }
-  return Buffer.concat(chunks, total);
+  return BoundedUtf8StreamReader.readBuffer(stream, maxBytes);
 }
 
 /**
@@ -257,32 +335,7 @@ export class Http2Peer {
     const stream = session.request(outgoing, { endStream: body === undefined, signal });
     this.pending += 1;
     session.ref();
-    const settled = new Promise<TransportReply>((resolve, reject) => {
-      let status = 0;
-      let ended = false;
-      const chunks: Buffer[] = [];
-      stream.on("response", (responseHeaders) => {
-        status = Number(responseHeaders[constants.HTTP2_HEADER_STATUS]);
-      });
-      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-      stream.on("end", () => {
-        ended = true;
-        resolve({ status, body: Buffer.concat(chunks) });
-      });
-      stream.on("error", reject);
-      stream.on("close", () => {
-        if (!ended) {
-          reject(
-            new Error(
-              `The HTTP/2 stream to ${this.origin.origin} closed without a complete answer.`,
-            ),
-          );
-        }
-      });
-      if (body !== undefined) {
-        stream.end(body);
-      }
-    });
+    const settled = BoundedUtf8StreamReader.readClientReply(stream, this.origin.origin, body);
     return settled.finally(() => {
       this.pending -= 1;
       if (this.pending === 0) {
@@ -298,8 +351,11 @@ export class Http2Peer {
 
   /** Closes the connection. A later request opens a new one. */
   close(): void {
-    this.session?.close();
+    const current = this.session;
     this.session = undefined;
+    if (current !== undefined && !current.closed && !current.destroyed) {
+      current.close();
+    }
   }
 
   /** Gives the open connection, or opens one. */
@@ -309,14 +365,19 @@ export class Http2Peer {
       return current;
     }
     const session = this.tls === undefined ? connect(this.origin) : connect(this.origin, this.tls);
-    const clearCurrent = (): void => {
+    const controller = new AbortController();
+    const detachSession = (): void => {
       if (this.session === session) {
         this.session = undefined;
       }
     };
-    session.on("error", clearCurrent);
-    session.on("close", clearCurrent);
-    session.on("goaway", clearCurrent);
+    const onClose = (): void => {
+      detachSession();
+      controller.abort();
+    };
+    bindSessionListener(session, "error", detachSession, controller.signal);
+    bindSessionListener(session, "goaway", detachSession, controller.signal);
+    bindSessionListener(session, "close", onClose, controller.signal);
     session.unref();
     this.session = session;
     return session;

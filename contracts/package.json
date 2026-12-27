@@ -39,7 +39,7 @@
     "generate": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --write",
     "check:generated": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --check",
     "build": "tsc --project tsconfig.json && npm --prefix ../src/Bifrost.Platform.Contracts run build:package && node scripts/stage-platform.mjs",
-    "test": "npm run conventions:comments && npm run check:generated && npm run build && node --test tests/wire.test.mjs tests/workflow.test.mjs",
+    "test": "npm run conventions:check && npm run conventions:comments && npm run check:generated && npm run build && node --test tests/wire.test.mjs tests/workflow.test.mjs",
     "prepack": "npm run check:generated 1>&2 && npm run build 1>&2",
     "conventions:check": "node ../tools/conventions/typescript/run.mjs check --project bifrost-wire",
     "conventions:fix": "node ../tools/conventions/typescript/run.mjs fix --project bifrost-wire",
