@@ -37,6 +37,9 @@ internal abstract partial class WorkflowKernel
         /// <summary>Gets a value indicating whether the record settles the run on its parent.</summary>
         internal bool IsSettlement => this.Kind is 2 or 3;
 
+        /// <summary>Gets a value indicating whether the record is the compensation ledger entry of a job that applied.</summary>
+        internal bool IsLedgerEntry => this.Kind == 1;
+
         /// <summary>Gets the first id column.</summary>
         internal Guid? Uuid1 { get; private init; }
 
