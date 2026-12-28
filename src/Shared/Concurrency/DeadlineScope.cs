@@ -1,0 +1,339 @@
+// =============================================================================
+// <copyright file="DeadlineScope.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+#nullable enable
+
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Bifrost.Conventions;
+
+namespace Bifrost.Concurrency;
+
+/// <summary>
+/// Zero-delegate, <see cref="CancellationTokenSource.TryReset"/>-pooled deadline and linked-cancellation
+/// RAII scope with <see cref="TimeProvider"/> awareness, <c>49.7d</c> timer clamping, and mandatory
+/// <see cref="OperationCanceledException"/> timeout discrimination (BFI011, BFI023, BFI026).
+/// </summary>
+[MustScopeResource]
+[ResourcePrimitive]
+internal struct DeadlineScope : IDisposable
+{
+    /// <summary>Maximum timer duration accepted by <see cref="Timer"/> and <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> (<c>uint.MaxValue - 2</c> ms).</summary>
+    public static readonly TimeSpan MaxTimerDuration = TimeSpan.FromMilliseconds(uint.MaxValue - 2L);
+
+    [ThreadStatic]
+    private static CancellationTokenSource? cachedCts;
+
+    private CancellationToken callerToken;
+    private CancellationToken effectiveToken;
+    private CancellationTokenSource? cts;
+    private CancellationTokenRegistration firstRegistration;
+    private CancellationTokenRegistration secondRegistration;
+    private ITimer? clockTimer;
+    private TimeoutFlag? timeoutFlag;
+    private bool preExpired;
+
+    private DeadlineScope(
+        CancellationToken callerToken,
+        CancellationToken effectiveToken,
+        CancellationTokenSource? cts,
+        CancellationTokenRegistration firstRegistration,
+        CancellationTokenRegistration secondRegistration,
+        ITimer? clockTimer,
+        TimeoutFlag? timeoutFlag,
+        bool preExpired)
+    {
+        this.callerToken = callerToken;
+        this.effectiveToken = effectiveToken;
+        this.cts = cts;
+        this.firstRegistration = firstRegistration;
+        this.secondRegistration = secondRegistration;
+        this.clockTimer = clockTimer;
+        this.timeoutFlag = timeoutFlag;
+        this.preExpired = preExpired;
+    }
+
+    /// <summary>Gets the effective <see cref="CancellationToken"/> for the scoped operation.</summary>
+    public readonly CancellationToken Token => this.effectiveToken;
+
+    /// <summary>Gets a value indicating whether the deadline expired without caller cancellation.</summary>
+    public readonly bool IsDeadlineExpired
+    {
+        get
+        {
+            if (this.callerToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            if (this.preExpired)
+            {
+                return true;
+            }
+
+            if (this.timeoutFlag is { } flag && flag.IsFired)
+            {
+                return true;
+            }
+
+            return this.cts is { IsCancellationRequested: true };
+        }
+    }
+
+    /// <summary>
+    /// Starts a zero-delegate deadline scope combining <paramref name="callerToken"/> with <paramref name="timeout"/>
+    /// on <paramref name="timeProvider"/> (defaulting to <see cref="TimeProvider.System"/>).
+    /// </summary>
+    /// <param name="callerToken">The ambient caller cancellation token.</param>
+    /// <param name="timeout">The deadline duration, or <see cref="Timeout.InfiniteTimeSpan"/> for no deadline.</param>
+    /// <param name="timeProvider">Optional clock provider for deterministic deadline testing.</param>
+    /// <returns>A scoped <see cref="DeadlineScope"/>.</returns>
+    public static DeadlineScope Start(
+        CancellationToken callerToken,
+        TimeSpan timeout,
+        TimeProvider? timeProvider = null)
+    {
+        if (timeout != Timeout.InfiniteTimeSpan && timeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "Timeout must be non-negative or Timeout.InfiniteTimeSpan.");
+        }
+
+        if (callerToken.IsCancellationRequested || timeout == Timeout.InfiniteTimeSpan)
+        {
+            return new DeadlineScope(callerToken, callerToken, null, default, default, null, null, preExpired: false);
+        }
+
+        if (timeout == TimeSpan.Zero)
+        {
+            return new DeadlineScope(callerToken, new CancellationToken(canceled: true), null, default, default, null, null, preExpired: true);
+        }
+
+        TimeSpan clamped = timeout > MaxTimerDuration ? MaxTimerDuration : timeout;
+        TimeProvider clock = timeProvider ?? TimeProvider.System;
+        var rented = RentCts();
+        var registration = RegisterCallerCancel(callerToken, rented);
+        if (ReferenceEquals(clock, TimeProvider.System))
+        {
+            rented.CancelAfter(clamped);
+            return new DeadlineScope(callerToken, rented.Token, rented, registration, default, null, null, preExpired: false);
+        }
+
+        var flag = new TimeoutFlag(rented);
+        ITimer timer = clock.CreateTimer(TimeoutFlag.OnTimerElapsed, flag, clamped, Timeout.InfiniteTimeSpan);
+        return new DeadlineScope(callerToken, rented.Token, rented, registration, default, timer, flag, preExpired: false);
+    }
+
+    /// <summary>
+    /// Links two <see cref="CancellationToken"/> instances using a pooled <see cref="CancellationTokenSource"/>
+    /// without allocating when either token cannot be canceled or is already canceled.
+    /// </summary>
+    /// <param name="primaryToken">The primary caller cancellation token.</param>
+    /// <param name="secondaryToken">The secondary cancellation token (e.g. host shutdown).</param>
+    /// <returns>A scoped <see cref="DeadlineScope"/>.</returns>
+    public static DeadlineScope Link(CancellationToken primaryToken, CancellationToken secondaryToken)
+    {
+        if (!secondaryToken.CanBeCanceled || primaryToken == secondaryToken || primaryToken.IsCancellationRequested)
+        {
+            return new DeadlineScope(primaryToken, primaryToken, null, default, default, null, null, preExpired: false);
+        }
+
+        if (!primaryToken.CanBeCanceled || secondaryToken.IsCancellationRequested)
+        {
+            return new DeadlineScope(primaryToken, secondaryToken, null, default, default, null, null, preExpired: false);
+        }
+
+        var rented = RentCts();
+        var reg1 = RegisterCallerCancel(primaryToken, rented);
+        var reg2 = RegisterCallerCancel(secondaryToken, rented);
+        return new DeadlineScope(primaryToken, rented.Token, rented, reg1, reg2, null, null, preExpired: false);
+    }
+
+    /// <summary>
+    /// Discriminates <paramref name="exception"/> between caller cancellation (returning <paramref name="exception"/>)
+    /// and deadline expiration (invoking <paramref name="timeoutExceptionFactory"/> or creating a <see cref="TimeoutException"/>).
+    /// </summary>
+    /// <param name="exception">The caught <see cref="OperationCanceledException"/>.</param>
+    /// <param name="timeoutExceptionFactory">Optional factory producing the domain timeout exception.</param>
+    /// <returns>The exception to throw or propagate.</returns>
+    public readonly Exception Translate(
+        OperationCanceledException exception,
+        Func<Exception>? timeoutExceptionFactory = null)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (!this.IsDeadlineExpired)
+        {
+            return exception;
+        }
+
+        return timeoutExceptionFactory is not null
+            ? timeoutExceptionFactory()
+            : new TimeoutException("The operation exceeded its configured deadline.", exception);
+    }
+
+    /// <summary>
+    /// Discriminates <paramref name="exception"/> between caller cancellation and deadline expiration using
+    /// a <paramref name="timeoutMessage"/> without allocating a closure delegate.
+    /// </summary>
+    /// <param name="exception">The caught <see cref="OperationCanceledException"/>.</param>
+    /// <param name="timeoutMessage">The message for the <see cref="TimeoutException"/> when the deadline expired.</param>
+    /// <returns>The <see cref="TimeoutException"/> on deadline expiry, or <paramref name="exception"/> on caller cancellation.</returns>
+    public readonly Exception Translate(OperationCanceledException exception, string timeoutMessage)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        if (!this.IsDeadlineExpired)
+        {
+            return exception;
+        }
+
+        return new TimeoutException(timeoutMessage, exception);
+    }
+
+    /// <summary>
+    /// Executes <paramref name="action"/> under a deadline scope and translates deadline expiration via
+    /// <paramref name="onTimeout"/> while rethrowing caller cancellation untouched.
+    /// </summary>
+    /// <typeparam name="TState">Caller state passed without closure capture.</typeparam>
+    /// <typeparam name="TResult">The asynchronous result type.</typeparam>
+    /// <param name="state">The caller state value.</param>
+    /// <param name="timeout">The deadline duration.</param>
+    /// <param name="callerToken">The caller cancellation token.</param>
+    /// <param name="action">The asynchronous body receiving <paramref name="state"/> and the scoped token.</param>
+    /// <param name="onTimeout">Optional factory producing the timeout exception from <paramref name="state"/>.</param>
+    /// <param name="timeProvider">Optional clock provider.</param>
+    /// <returns>The result of <paramref name="action"/>.</returns>
+    public static async ValueTask<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        TimeSpan timeout,
+        CancellationToken callerToken,
+        Func<TState, CancellationToken, ValueTask<TResult>> action,
+        Func<TState, OperationCanceledException, Exception>? onTimeout = null,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        using var scope = Start(callerToken, timeout, timeProvider);
+        try
+        {
+            return await action(state, scope.Token);
+        }
+        catch (OperationCanceledException ex)
+        {
+            if (!scope.IsDeadlineExpired)
+            {
+                throw;
+            }
+
+            throw onTimeout is not null
+                ? onTimeout(state, ex)
+                : new TimeoutException("The operation exceeded its configured deadline.", ex);
+        }
+    }
+
+    /// <summary>Disposes registrations and timers and returns the <see cref="CancellationTokenSource"/> to the thread-local pool when resettable.</summary>
+    public void Dispose()
+    {
+        var activeTimer = this.clockTimer;
+        var activeFlag = this.timeoutFlag;
+        var reg1 = this.firstRegistration;
+        var reg2 = this.secondRegistration;
+        var activeCts = this.cts;
+
+        this.clockTimer = null;
+        this.timeoutFlag = null;
+        this.firstRegistration = default;
+        this.secondRegistration = default;
+        this.cts = null;
+
+        activeFlag?.Detach();
+        activeTimer?.Dispose();
+        reg1.Dispose();
+        reg2.Dispose();
+
+        if (activeCts is null)
+        {
+            return;
+        }
+
+        if (activeCts.TryReset() && cachedCts is null)
+        {
+            cachedCts = activeCts;
+            return;
+        }
+
+        activeCts.Dispose();
+    }
+
+    private static CancellationTokenSource RentCts()
+    {
+        var cts = cachedCts;
+        if (cts is not null)
+        {
+            cachedCts = null;
+            return cts;
+        }
+
+        return new CancellationTokenSource();
+    }
+
+    private static CancellationTokenRegistration RegisterCallerCancel(
+        CancellationToken token,
+        CancellationTokenSource target)
+    {
+        if (!token.CanBeCanceled)
+        {
+            return default;
+        }
+
+        return token.UnsafeRegister(
+            static state =>
+            {
+                if (state is CancellationTokenSource cts)
+                {
+                    cts.Cancel();
+                }
+            },
+            target);
+    }
+
+    private sealed class TimeoutFlag
+    {
+        public static readonly TimerCallback OnTimerElapsed = static state =>
+        {
+            if (state is TimeoutFlag flag)
+            {
+                flag.Fire();
+            }
+        };
+
+        private CancellationTokenSource? target;
+        private int fired;
+
+        public TimeoutFlag(CancellationTokenSource target) => this.target = target;
+
+        public bool IsFired => Volatile.Read(ref this.fired) != 0;
+
+        public void Detach() => Interlocked.Exchange(ref this.target, null);
+
+        [ExpectedTransientException(Reason = "Timer callback can race with concurrent DeadlineScope disposal.")]
+        private void Fire()
+        {
+            var cts = Interlocked.Exchange(ref this.target, null);
+            if (cts is null)
+            {
+                return;
+            }
+
+            Volatile.Write(ref this.fired, 1);
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+}

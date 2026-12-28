@@ -1,0 +1,359 @@
+// =============================================================================
+// <copyright file="ZeroArrowPrimitivesTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+#nullable enable
+
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using Bifrost.Buffers;
+using Bifrost.Collections;
+using Bifrost.Concurrency;
+using Bifrost.Numerics;
+using Bifrost.Postgres;
+using Bifrost.Tests.Shared;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace Bifrost.Architecture.Tests;
+
+/// <summary>
+/// Deterministic unit and regression tests for Layer 1 shared zero-allocation primitives
+/// across <c>Bifrost.Buffers</c>, <c>Bifrost.Collections</c>, <c>Bifrost.Concurrency</c>,
+/// <c>Bifrost.Numerics</c>, and <c>Bifrost.Postgres</c>.
+/// </summary>
+public sealed class ZeroArrowPrimitivesTests
+{
+    [Test]
+    public async Task PooledArrayLease_SlicesExactLengthAndClearsReferencesOnDispose()
+    {
+        string[] backing;
+        using (var lease = PooledArrayLease<string>.Rent(3))
+        {
+            await Assert.That(lease.Length).IsEqualTo(3);
+            await Assert.That(lease.Span.Length).IsEqualTo(3);
+            lease[0] = "alpha";
+            lease[1] = "beta";
+            lease[2] = "gamma";
+            backing = lease.RawArray;
+        }
+
+        await Assert.That(backing[0]).IsNull();
+        await Assert.That(backing[1]).IsNull();
+        await Assert.That(backing[2]).IsNull();
+    }
+
+    [Test]
+    public async Task ValueByteBuffer_StaysOnStackScratchAndSpillsToPoolCleanly()
+    {
+        var (initialCap, grownCap, b0, b7) = ExerciseValueByteBuffer();
+        await Assert.That(initialCap).IsEqualTo(16);
+        await Assert.That(grownCap >= 128).IsTrue();
+        await Assert.That(b0).IsEqualTo((byte)0x2A);
+        await Assert.That(b7).IsEqualTo((byte)0x2A);
+    }
+
+    private static (int InitialCap, int GrownCap, byte First, byte Eighth) ExerciseValueByteBuffer()
+    {
+        Span<byte> scratch = stackalloc byte[16];
+        using var buf = new ValueByteBuffer(scratch);
+        var initial = buf.AllocateSpan(8);
+        initial.Fill(0x2A);
+        int initialCap = buf.Capacity;
+        buf.EnsureCapacity(128);
+        return (initialCap, buf.Capacity, buf.WrittenSpan[0], buf.WrittenSpan[7]);
+    }
+
+    [Test]
+    public async Task BoundedStreamReader_EnforcesMaxBytesCeilingAndStripsUtf8Bom()
+    {
+        byte[] payload = [0xEF, 0xBB, 0xBF, (byte)'o', (byte)'k'];
+        using var okStream = new MemoryStream(payload);
+        byte[] read = await BoundedStreamReader.ReadToByteArrayAsync(okStream, maxBytes: 16, stripUtf8Bom: true);
+        await Assert.That(Encoding.UTF8.GetString(read)).IsEqualTo("ok");
+
+        using var bigStream = new MemoryStream(new byte[64]);
+        await Assert.That(async () => await BoundedStreamReader.ReadToByteArrayAsync(bigStream, maxBytes: 32))
+            .Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task BoundedNdjsonFrameReader_ReadsTrimmedFramesAndRejectsOversizedLine()
+    {
+        byte[] raw = Encoding.UTF8.GetBytes("\uFEFF{\"a\":1}\r\n\n   \n{\"b\":2}");
+        using var stream = new MemoryStream(raw);
+        using var reader = new BoundedNdjsonFrameReader(stream, maxFrameBytes: 32, initialCapacity: 8);
+
+        var first = await reader.ReadNextFrameAsync() ?? throw new InvalidOperationException("Expected first frame.");
+        await Assert.That(Encoding.UTF8.GetString(first.Span)).IsEqualTo("{\"a\":1}");
+
+        var second = await reader.ReadNextFrameAsync() ?? throw new InvalidOperationException("Expected second frame.");
+        await Assert.That(Encoding.UTF8.GetString(second.Span)).IsEqualTo("{\"b\":2}");
+
+        var third = await reader.ReadNextFrameAsync();
+        await Assert.That(third).IsNull();
+
+        using var oversizedStream = new MemoryStream(Encoding.UTF8.GetBytes("{\"too\":\"long-line\"}\n"));
+        using var strictReader = new BoundedNdjsonFrameReader(oversizedStream, maxFrameBytes: 8, initialCapacity: 4);
+        await Assert.That(async () => await strictReader.ReadNextFrameAsync())
+            .Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task NdjsonPipeReader_FramesMultiSegmentSequenceAndEnforcesLineLimit()
+    {
+        var pipe = new Pipe();
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes("\uFEFF{\"x\":"));
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes("10}\r\n{\"y\":20}"));
+        await pipe.Writer.CompleteAsync();
+
+        await using var reader = new NdjsonPipeReader(pipe.Reader, maxLineBytes: 64);
+        var line1 = await reader.ReadNextLineAsync() ?? throw new InvalidOperationException("Expected first line.");
+        await Assert.That(Encoding.UTF8.GetString(line1.Span)).IsEqualTo("{\"x\":10}");
+
+        var line2 = await reader.ReadNextLineAsync() ?? throw new InvalidOperationException("Expected second line.");
+        await Assert.That(Encoding.UTF8.GetString(line2.Span)).IsEqualTo("{\"y\":20}");
+
+        await Assert.That(await reader.ReadNextLineAsync()).IsNull();
+    }
+
+    [Test]
+    public async Task PooledJsonWriterScope_IsReentrancySafeAndSupportsStreamingTargets()
+    {
+        using var outer = PooledJsonWriterScope.RentRelaxed();
+        outer.Writer.WriteStartObject();
+        outer.Writer.WriteNumber("outer", 1);
+
+        using (var inner = PooledJsonWriterScope.RentRelaxed())
+        {
+            inner.Writer.WriteStartObject();
+            inner.Writer.WriteNumber("inner", 2);
+            inner.Writer.WriteEndObject();
+            inner.Writer.Flush();
+            await Assert.That(Encoding.UTF8.GetString(inner.WrittenSpan)).IsEqualTo("{\"inner\":2}");
+        }
+
+        outer.Writer.WriteEndObject();
+        outer.Writer.Flush();
+        await Assert.That(Encoding.UTF8.GetString(outer.WrittenSpan)).IsEqualTo("{\"outer\":1}");
+
+        using var targetWriter = new PooledByteBufferWriter();
+        using (var streamed = PooledJsonWriterScope.RentForTarget(targetWriter))
+        {
+            streamed.Writer.WriteStartArray();
+            streamed.Writer.WriteStringValue("direct");
+            streamed.Writer.WriteEndArray();
+            streamed.Writer.Flush();
+        }
+
+        await Assert.That(Encoding.UTF8.GetString(targetWriter.WrittenSpan)).IsEqualTo("[\"direct\"]");
+    }
+
+    [Test]
+    public async Task DetachedJson_AndUtf8Sha256_ProduceExactDigestsAndElements()
+    {
+        JsonElement element = DetachedJson.ParseElement("{\"k\":\"v\"}"u8);
+        await Assert.That(element.GetProperty("k").GetString()).IsEqualTo("v");
+        await Assert.That(DetachedJson.TryParseElement("{bad", out _)).IsFalse();
+
+        string expectedHex = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("bifrost-🚀"u8));
+        await Assert.That(Utf8Sha256.HexLower("bifrost-🚀")).IsEqualTo(expectedHex);
+    }
+
+    [Test]
+    public async Task BitMask64_IteratesSingleAndMultiWordRotatedSetBitsInExactOrder()
+    {
+        var single = new List<int>();
+        foreach (int bit in BitMask64.SetBitsRotated((1UL << 1) | (1UL << 5) | (1UL << 60), startBit: 4))
+        {
+            single.Add(bit);
+        }
+
+        StrictSequenceAssert.Equal([5, 60, 1], single);
+
+        ulong[] words = [(1UL << 2) | (1UL << 63), 1UL << 4];
+        var rotated = new List<int>();
+        foreach (int idx in BitMask64.SetBitsRotated(words, startBitIndex: 63))
+        {
+            rotated.Add(idx);
+        }
+
+        StrictSequenceAssert.Equal([63, 68, 2], rotated);
+    }
+
+    [Test]
+    public async Task BoundedGraphWalk_AndDirectedCycleDetector_DeduplicateAtEnqueueAndExtractCycles()
+    {
+        using var walk = BoundedGraphWalk<string>.Create(StringComparer.Ordinal, maxVisited: 4, maxDepth: 2);
+        await Assert.That(walk.TryEnqueue("A", depth: 0)).IsTrue();
+        await Assert.That(walk.TryEnqueue("A", depth: 0)).IsFalse();
+        await Assert.That(walk.EnqueueAll(["B", "C", "B"], depth: 1)).IsEqualTo(2);
+        await Assert.That(walk.TryEnqueue("TOO_DEEP", depth: 3)).IsFalse();
+        await Assert.That(walk.DepthLimitExceeded).IsTrue();
+
+        var edges = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["n1"] = ["n2"],
+            ["n2"] = ["n3"],
+            ["n3"] = ["n2"],
+        };
+        bool cyclic = DirectedCycleDetector.TryFindCycle(
+            ["n1", "n2", "n3"],
+            node => edges.TryGetValue(node, out var next) ? next : [],
+            out var witness,
+            StringComparer.Ordinal);
+        await Assert.That(cyclic).IsTrue();
+        StrictSequenceAssert.Equal(["n2", "n3", "n2"], witness);
+
+        var diamond = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["root"] = ["left", "right"],
+            ["left"] = ["leaf"],
+            ["right"] = ["leaf"],
+            ["leaf"] = [],
+        };
+        var closure = DirectedCycleDetector.ComputeTransitiveClosure(
+            ["root", "left", "right", "leaf"],
+            n => diamond[n],
+            StringComparer.Ordinal);
+        await Assert.That(closure["root"].Count).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task DeadlineScope_DiscriminatesClockExpiryFromCallerCancellationAndClampsLongTimeouts()
+    {
+        var clock = new ManualClock();
+        using var callerCts = new CancellationTokenSource();
+
+        using (var expiredScope = DeadlineScope.Start(callerCts.Token, TimeSpan.FromSeconds(10), clock))
+        {
+            await Assert.That(expiredScope.Token.IsCancellationRequested).IsFalse();
+            clock.FireAll();
+            await Assert.That(expiredScope.Token.IsCancellationRequested).IsTrue();
+            await Assert.That(expiredScope.IsDeadlineExpired).IsTrue();
+
+            var translated = expiredScope.Translate(new OperationCanceledException(expiredScope.Token), "tool timed out");
+            await Assert.That(translated is TimeoutException).IsTrue();
+        }
+
+        using (var callerCanceledScope = DeadlineScope.Start(callerCts.Token, TimeSpan.FromDays(365), clock))
+        {
+            callerCts.Cancel();
+            await Assert.That(callerCanceledScope.Token.IsCancellationRequested).IsTrue();
+            await Assert.That(callerCanceledScope.IsDeadlineExpired).IsFalse();
+
+            var oce = new OperationCanceledException(callerCts.Token);
+            await Assert.That(ReferenceEquals(callerCanceledScope.Translate(oce, "ignored"), oce)).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task KeyedAsyncMutex_AndAsyncMonotonicWakeSignal_EvictIdleKeysAndPreventLostWakes()
+    {
+        using var keyed = new KeyedAsyncMutex<string>(StringComparer.Ordinal);
+        using (var lease = await keyed.AcquireAsync("bucket-7"))
+        {
+            await Assert.That(keyed.ActiveKeyCount).IsEqualTo(1);
+        }
+
+        await Assert.That(keyed.ActiveKeyCount).IsEqualTo(0);
+
+        using var wake = new AsyncMonotonicWakeSignal();
+        long observed = wake.Observe();
+        wake.Notify();
+        long woken = await wake.WaitForNextAsync(observed);
+        await Assert.That(woken).IsEqualTo(1L);
+
+        var channel = Channel.CreateUnbounded<int>();
+        channel.Writer.TryWrite(10);
+        channel.Writer.TryWrite(20);
+        var batch = new List<int>();
+        bool hasItems = await ChannelCoalesceReader.ReadCoalescedBatchAsync(
+            channel.Reader,
+            batch,
+            maxBatchSize: 8,
+            coalesceWindow: TimeSpan.Zero,
+            CancellationToken.None);
+        await Assert.That(hasItems).IsTrue();
+        StrictSequenceAssert.Equal([10, 20], batch);
+    }
+
+    [Test]
+    public async Task VectorMath_ComputesExactCosineSimilarityAndRejectsDimensionMismatch()
+    {
+        double identical = VectorMath.CosineSimilarity([1.0f, 2.0f, 3.0f], [2.0f, 4.0f, 6.0f]);
+        await Assert.That(Math.Abs(identical - 1.0) < 1e-6).IsTrue();
+        await Assert.That(VectorMath.CosineSimilarity([0.0f, 0.0f], [1.0f, 1.0f])).IsEqualTo(0.0);
+        await Assert.That(() => VectorMath.CosineSimilarity([1.0f], [1.0f, 2.0f])).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task PostgresPrimitives_QuoteIdentifiersBindTypedParametersAndConfigureDataSource()
+    {
+        QuotedPgIdentifier quoted = PgIdentifier.Quote("weird\"table");
+        await Assert.That(quoted.Sql).IsEqualTo("\"weird\"\"table\"");
+        await Assert.That(() => PgIdentifier.Quote("bad\0name")).Throws<ArgumentException>();
+
+        var builder = new NpgsqlDataSourceBuilder("Host=localhost;Database=bifrost_test");
+        BifrostNpgsqlDataSourceDefaults.ConfigurePooledWorkload(builder);
+        await Assert.That(builder.ConnectionStringBuilder.MaxAutoPrepare).IsEqualTo(64);
+        await Assert.That(builder.ConnectionStringBuilder.AutoPrepareMinUsages).IsEqualTo(2);
+        await Assert.That(builder.ConnectionStringBuilder.NoResetOnClose).IsTrue();
+
+        await using var command = new NpgsqlCommand();
+        using var col = PooledUnnestColumn<int>.CopyFrom([7, 8, 9]);
+        PgParamBuilder.For(command.Parameters)
+            .Text("tenant", "acme")
+            .Int(42)
+            .Int(null)
+            .Array(NpgsqlDbType.Integer, col);
+
+        await Assert.That(command.Parameters.Count).IsEqualTo(4);
+        await Assert.That(command.Parameters[0].NpgsqlDbType).IsEqualTo(NpgsqlDbType.Text);
+        await Assert.That(command.Parameters[0].ParameterName).IsEqualTo("tenant");
+        await Assert.That(command.Parameters[2].Value).IsEqualTo(DBNull.Value);
+        await Assert.That(command.Parameters[3].NpgsqlDbType).IsEqualTo(NpgsqlDbType.Array | NpgsqlDbType.Integer);
+        var segment = (ArraySegment<int>)(command.Parameters[3].Value ?? throw new InvalidOperationException("Expected array segment."));
+        StrictSequenceAssert.Equal([7, 8, 9], segment.ToArray());
+
+        var retry = PostgresTransientRetry.Start(maxAttempts: 3);
+        var deadlock = new PostgresException("deadlock", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
+        await Assert.That(retry.ShouldRetry(deadlock)).IsTrue();
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        private readonly List<(TimerCallback Callback, object? State)> callbacks = [];
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            this.callbacks.Add((callback, state));
+            return new NoopTimer();
+        }
+
+        public void FireAll()
+        {
+            for (int i = 0; i < this.callbacks.Count; i++)
+            {
+                var (cb, state) = this.callbacks[i];
+                cb(state);
+            }
+        }
+
+        private sealed class NoopTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+}

@@ -119,6 +119,48 @@ const bodyLimit = 96 * 1024;
 /** Small bounded pages prevent a single deployment from monopolizing a probe. */
 const page = 16;
 
+const expiryTimestampDigits = 16;
+const expiryKeyPrefix = "expires/";
+
+/** Canonical zero-padded KV expiry index key codec (`expires/<16-digit-ms>/<id>`, BFT007). */
+export const ExpiryIndexKey = {
+  /** Key prefix used for ascending lexicographical expiry range scans. */
+  prefix: expiryKeyPrefix,
+
+  /** Formats a deterministic lexicographically-ordered expiry index key. */
+  format(expiresAtMs: number, id: string): string {
+    if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs < 0) {
+      throw new RangeError("Expiry timestamp must be a non-negative safe integer.");
+    }
+    if (id.length === 0) {
+      throw new RangeError("Expiry key id must be non-empty.");
+    }
+    return `${expiryKeyPrefix}${String(expiresAtMs).padStart(expiryTimestampDigits, "0")}/${id}`;
+  },
+
+  /** Parses the Unix millisecond deadline from a formatted expiry index key. */
+  parseTimestamp(indexKey: string): number {
+    if (!indexKey.startsWith(expiryKeyPrefix)) {
+      throw new RangeError(`Invalid expiry index key '${indexKey}'.`);
+    }
+    const separatorAt = expiryKeyPrefix.length + expiryTimestampDigits;
+    if (indexKey.length <= separatorAt + 1 || indexKey[separatorAt] !== "/") {
+      throw new RangeError(`Invalid expiry index key '${indexKey}'.`);
+    }
+    const digits = indexKey.slice(expiryKeyPrefix.length, separatorAt);
+    if (!/^[0-9]{16}$/.test(digits)) {
+      throw new RangeError(`Invalid expiry timestamp in '${indexKey}'.`);
+    }
+    return Number(digits);
+  },
+
+  /** Extracts the trailing receipt identifier from a formatted expiry index key. */
+  extractId(indexKey: string): string {
+    ExpiryIndexKey.parseTimestamp(indexKey);
+    return indexKey.slice(expiryKeyPrefix.length + expiryTimestampDigits + 1);
+  },
+} as const;
+
 /** Refuse invalid configuration instead of silently weakening retention or retry bounds. */
 function positive(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1)
@@ -187,8 +229,11 @@ export function createHostController(options: HostControllerOptions): HostContro
 
   async function sweep(tx: ControllerTransaction, state: State): Promise<void> {
     if (state.receipts === state.pending) return;
-    for (const [expiry, key] of await tx.list<string>({ prefix: "expires/", limit: page })) {
-      if (Number(expiry.slice(8, 24)) > now()) break;
+    for (const [expiry, key] of await tx.list<string>({
+      prefix: ExpiryIndexKey.prefix,
+      limit: page,
+    })) {
+      if (ExpiryIndexKey.parseTimestamp(expiry) > now()) break;
       if (await tx.delete("receipt/" + key)) state.receipts--;
       await tx.delete(expiry);
     }
@@ -308,10 +353,7 @@ export function createHostController(options: HostControllerOptions): HostContro
             return;
           const committedAt = now();
           await tx.put("receipt/" + key, { digest: receipt.digest, committedAt });
-          await tx.put(
-            "expires/" + String(committedAt + retention).padStart(16, "0") + "/" + key,
-            key,
-          );
+          await tx.put(ExpiryIndexKey.format(committedAt + retention, key), key);
           state.pending--;
           if (state.resumeAfter === pending || state.pending === 0) delete state.resumeAfter;
         });

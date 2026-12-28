@@ -9,6 +9,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <Compile Include="../Bifrost.Durable/Concurrency/PoolReentrancyDetector.cs" Link="Shared/PoolReentrancyDetector.cs" />
+    <Compile Include="../Shared/Postgres/*.cs" Link="Shared/Postgres/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

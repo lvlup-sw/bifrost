@@ -1,6 +1,7 @@
 import type { ClientHttp2Session } from "node:http2";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
+import { StringDecoder } from "node:string_decoder";
 
 /**
  * The HMAC keys of the transport. The signing key signs each request that this side
@@ -31,6 +32,20 @@ export interface TransportReply {
   readonly body: Buffer;
 }
 
+/** Disposable subscription handle returned by `bindAbort` and `linkAbortController`. */
+export interface DisposableSubscription {
+  /** Detaches any active event listener idempotently. */
+  dispose(): void;
+}
+
+/** Linked child `AbortController` paired with deterministic listener teardown. */
+export interface LinkedAbortScope extends DisposableSubscription {
+  /** The child abort controller. */
+  readonly controller: AbortController;
+  /** The child abort signal. */
+  readonly signal: AbortSignal;
+}
+
 /** The names of the transport headers. HTTP/2 header names are lowercase. */
 export const transportHeaders = {
   tenant: "x-bifrost-tenant",
@@ -47,6 +62,66 @@ const smallestKeyLength = 32;
 
 /** A key id has 1 to 64 ASCII letters, digits, `.`, `_` or `-`. */
 const keyIdPattern = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** Shared UTF-8 encoder for NDJSON wire framing. */
+const sharedTextEncoder = new TextEncoder();
+
+/** Shared UTF-8 decoder for validated UTF-8 buffers. */
+const sharedTextDecoder = new TextDecoder("utf-8");
+
+const noopSubscription: DisposableSubscription = {
+  dispose() {},
+};
+
+/**
+ * Attaches an abort callback to `signal`, firing synchronously when `signal.aborted` is already
+ * true (preventing pre-aborted race windows) and detaching automatically via `.dispose()` (BFT006, BFT008).
+ */
+export function bindAbort(
+  signal: AbortSignal | undefined,
+  onAbort: (reason: unknown) => void,
+): DisposableSubscription {
+  if (signal === undefined) {
+    return noopSubscription;
+  }
+  if (signal.aborted) {
+    onAbort(signal.reason);
+    return noopSubscription;
+  }
+  const listener = (): void => {
+    onAbort(signal.reason);
+  };
+  signal.addEventListener("abort", listener, { once: true });
+  return {
+    dispose() {
+      signal.removeEventListener("abort", listener);
+    },
+  };
+}
+
+/**
+ * Creates a child `AbortController` linked to `parentSignal` with race-free pre-abort propagation
+ * and deterministic listener cleanup via `.dispose()` (BFT006, BFT008).
+ */
+export function linkAbortController(
+  parentSignal: AbortSignal | undefined,
+  mapReason?: (reason: unknown) => unknown,
+): LinkedAbortScope {
+  const controller = new AbortController();
+  const binding = bindAbort(parentSignal, (reason) => {
+    if (controller.signal.aborted) {
+      return;
+    }
+    controller.abort(mapReason ? mapReason(reason) : reason);
+  });
+  return {
+    controller,
+    signal: controller.signal,
+    dispose() {
+      binding.dispose();
+    },
+  };
+}
 
 /** Refuses a key set that the C# transport would refuse. */
 export function checkTransportKeys(keys: TransportKeys): void {
@@ -72,16 +147,20 @@ export function checkTransportKeys(keys: TransportKeys): void {
     );
   }
   for (const [id, key] of verificationEntries) {
-    if (!keyIdPattern.test(id) || key.length < smallestKeyLength) {
-      throw new RangeError(`The verification key '${id}' has a bad id or fewer than 32 bytes.`);
-    }
-    if (
-      keys.signingKeyId !== undefined &&
-      id === keys.signingKeyId &&
-      Buffer.compare(Buffer.from(key), Buffer.from(keys.signingKey)) !== 0
-    ) {
-      throw new RangeError(`The verification key '${id}' conflicts with signingKey.`);
-    }
+    validateVerificationEntry(keys, id, key);
+  }
+}
+
+function validateVerificationEntry(keys: TransportKeys, id: string, key: Uint8Array): void {
+  if (!keyIdPattern.test(id) || key.length < smallestKeyLength) {
+    throw new RangeError(`The verification key '${id}' has a bad id or fewer than 32 bytes.`);
+  }
+  if (
+    keys.signingKeyId !== undefined &&
+    id === keys.signingKeyId &&
+    Buffer.compare(Buffer.from(key), Buffer.from(keys.signingKey)) !== 0
+  ) {
+    throw new RangeError(`The verification key '${id}' conflicts with signingKey.`);
   }
 }
 
@@ -132,7 +211,23 @@ export function headerText(
   name: string,
 ): string | undefined {
   const value = headers[name];
-  return Array.isArray(value) ? (value.length === 1 ? value[0] : undefined) : value;
+  if (!Array.isArray(value)) {
+    return value;
+  }
+  return value.length === 1 ? value[0] : undefined;
+}
+
+function resolveVerificationKey(
+  keys: TransportKeys,
+  keyId: string | undefined,
+): Uint8Array | undefined {
+  if (keyId === undefined || keyId === "" || keyId === keys.signingKeyId) {
+    return keys.signingKey;
+  }
+  if (keys.verificationKeys !== undefined && Object.hasOwn(keys.verificationKeys, keyId)) {
+    return keys.verificationKeys[keyId];
+  }
+  return undefined;
 }
 
 /** True when the signature headers of a request are valid for its method, path and body. */
@@ -146,12 +241,7 @@ export function verifyTransport(
   const keyId = headerText(headers, transportHeaders.keyId);
   if (keyId !== undefined && !keyIdPattern.test(keyId)) return false;
   if (Array.isArray(headers[transportHeaders.keyId])) return false;
-  const key =
-    keyId === undefined || keyId === "" || keyId === keys.signingKeyId
-      ? keys.signingKey
-      : keys.verificationKeys !== undefined && Object.hasOwn(keys.verificationKeys, keyId)
-        ? keys.verificationKeys[keyId]
-        : undefined;
+  const key = resolveVerificationKey(keys, keyId);
   const timestamp = headerText(headers, transportHeaders.timestamp)?.trim();
   const signature = headerText(headers, transportHeaders.signature)?.trim();
   if (key === undefined || key.length < smallestKeyLength || !timestamp || !signature) {
@@ -170,6 +260,40 @@ export function verifyTransport(
   const provided = Buffer.from(signature);
   return expected.length === provided.length && timingSafeEqual(expected, provided);
 }
+
+/** Verifies transport HMAC headers directly from a Fetch `Headers` instance (BFT007). */
+export function verifyFetchTransport(
+  keys: TransportKeys,
+  headers: Headers,
+  method: string,
+  pathAndQuery: string,
+  body: Uint8Array,
+): boolean {
+  const bag: Record<string, string> = {};
+  for (const name of Object.values(transportHeaders)) {
+    const value = headers.get(name);
+    if (value !== null) {
+      bag[name] = value;
+    }
+  }
+  return verifyTransport(keys, bag, method, pathAndQuery, body);
+}
+
+/** Canonical NDJSON frame serializer reusing a shared UTF-8 encoder. */
+export const NdjsonFrameEncoder = {
+  /** Formats `frame` (or `preformattedLine`) as a newline-terminated NDJSON string. */
+  encodeLine(frame: unknown, preformattedLine?: string): string {
+    if (preformattedLine !== undefined) {
+      return preformattedLine.endsWith("\n") ? preformattedLine : `${preformattedLine}\n`;
+    }
+    return `${JSON.stringify(frame)}\n`;
+  },
+
+  /** Encodes `frame` (or `preformattedLine`) as UTF-8 NDJSON bytes. */
+  encodeBytes(frame: unknown, preformattedLine?: string): Uint8Array {
+    return sharedTextEncoder.encode(NdjsonFrameEncoder.encodeLine(frame, preformattedLine));
+  },
+} as const;
 
 /** The default byte limit of one inbound worker request or session command (16 MiB). */
 export const defaultMaxInboundBytes = 16 * 1024 * 1024;
@@ -192,10 +316,19 @@ type NonDestroyingIterable = AsyncIterable<Buffer | string> & {
 };
 
 /**
- * Single owner of bounded HTTP/2 and Fetch stream reading and UTF-8 decoding (DR-28, BFT001).
+ * Single owner of bounded HTTP/2 and Fetch stream reading and UTF-8 decoding (DR-28, BFT001, BFT004).
  * Uses `stream.iterator({ destroyOnReturn: false })` so early returns never destroy an active response stream.
  */
 export class BoundedUtf8StreamReader {
+  /** Decodes a complete UTF-8 byte buffer to string, stripping a leading UTF-8 BOM if present. */
+  static decodeUtf8Text(bytes: Uint8Array): string {
+    const clean =
+      bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+        ? bytes.subarray(3)
+        : bytes;
+    return sharedTextDecoder.decode(clean);
+  }
+
   /** Reads an entire inbound stream up to `maxBytes`. */
   static async readBuffer(
     stream: AsyncIterable<Buffer | string>,
@@ -203,10 +336,7 @@ export class BoundedUtf8StreamReader {
   ): Promise<Buffer> {
     const chunks: Buffer[] = [];
     let total = 0;
-    const source =
-      typeof (stream as NonDestroyingIterable).iterator === "function"
-        ? (stream as NonDestroyingIterable).iterator!({ destroyOnReturn: false })
-        : stream;
+    const source = BoundedUtf8StreamReader.nonDestroyingSource(stream);
     for await (const chunk of source) {
       const part = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
       total += part.byteLength;
@@ -218,6 +348,36 @@ export class BoundedUtf8StreamReader {
     return Buffer.concat(chunks, total);
   }
 
+  /**
+   * Reads non-empty trimmed NDJSON lines from `stream`, preserving split multi-byte UTF-8
+   * code points across chunk boundaries and enforcing `maxLineBytes` per frame (BFT001, BFT004).
+   */
+  static async *readNdjsonLines(
+    stream: AsyncIterable<Buffer | string>,
+    maxLineBytes: number = defaultMaxInboundBytes,
+  ): AsyncGenerator<string> {
+    const state = {
+      decoder: new StringDecoder("utf8"),
+      pending: "",
+      pendingBytes: 0,
+      maxLineBytes,
+    };
+    const readyLines: string[] = [];
+    const source = BoundedUtf8StreamReader.nonDestroyingSource(stream);
+    for await (const chunk of source) {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      BoundedUtf8StreamReader.extractChunkLines(buf, state, readyLines);
+      for (const line of readyLines) {
+        yield line;
+      }
+      readyLines.length = 0;
+    }
+    const tail = BoundedUtf8StreamReader.flushRemainingLine(state);
+    if (tail.length > 0) {
+      yield tail;
+    }
+  }
+
   /** Sends an optional request body on a client HTTP/2 stream and collects its bounded answer. */
   static readClientReply(
     stream: ReturnType<ClientHttp2Session["request"]>,
@@ -227,38 +387,15 @@ export class BoundedUtf8StreamReader {
     maxBytes: number = defaultMaxInboundBytes,
   ): Promise<TransportReply> {
     return new Promise<TransportReply>((resolve, reject) => {
-      let status = 0;
-      let ended = false;
-      let total = 0;
-      const chunks: Buffer[] = [];
-      stream.on("response", (responseHeaders) => {
-        status = Number(responseHeaders[constants.HTTP2_HEADER_STATUS]);
-      });
-      stream.on("data", (chunk: Buffer) => {
-        total += chunk.byteLength;
-        if (total > maxBytes) {
-          ended = true;
-          stream.close(constants.NGHTTP2_CANCEL);
-          reject(new RequestBodyTooLargeError(maxBytes));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      stream.on("end", () => {
-        if (!ended) {
-          ended = true;
-          resolve({ status, body: Buffer.concat(chunks, total) });
-        }
-      });
-      stream.on("error", reject);
-      stream.on("close", () => {
-        if (!ended) {
-          reject(new Error(`The HTTP/2 stream to ${origin} closed without a complete answer.`));
-        }
-      });
-      if (body !== undefined) {
-        stream.end(body);
-      }
+      BoundedUtf8StreamReader.attachClientReplyHandlers(
+        stream,
+        constants,
+        origin,
+        body,
+        maxBytes,
+        resolve,
+        reject,
+      );
     });
   }
 
@@ -270,21 +407,135 @@ export class BoundedUtf8StreamReader {
     }
     const reader = message.body?.getReader();
     if (reader === undefined) return Buffer.alloc(0);
-    const chunks: Uint8Array[] = [];
-    let size = 0;
     try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) return Buffer.concat(chunks, size);
-        size += chunk.value.byteLength;
-        if (size > limit) {
-          await reader.cancel();
-          throw new RequestBodyTooLargeError(limit);
-        }
-        chunks.push(chunk.value);
-      }
+      return await BoundedUtf8StreamReader.drainFetchReader(reader, limit);
     } finally {
       reader.releaseLock();
+    }
+  }
+
+  private static nonDestroyingSource(
+    stream: AsyncIterable<Buffer | string>,
+  ): AsyncIterable<Buffer | string> {
+    const candidate = stream as NonDestroyingIterable;
+    return typeof candidate.iterator === "function"
+      ? candidate.iterator({ destroyOnReturn: false })
+      : stream;
+  }
+
+  private static extractChunkLines(
+    buf: Buffer,
+    state: {
+      decoder: StringDecoder;
+      pending: string;
+      pendingBytes: number;
+      maxLineBytes: number;
+    },
+    output: string[],
+  ): void {
+    let offset = 0;
+    let nl = buf.indexOf(0x0a, offset);
+    while (nl >= 0) {
+      const sliceLen = nl - offset;
+      if (state.pendingBytes + sliceLen > state.maxLineBytes) {
+        throw new RequestBodyTooLargeError(state.maxLineBytes);
+      }
+      const rawLine =
+        state.pending + state.decoder.write(buf.subarray(offset, nl)) + state.decoder.end();
+      state.pending = "";
+      state.pendingBytes = 0;
+      offset = nl + 1;
+      const trimmed = rawLine.replace(/^\uFEFF/, "").trim();
+      if (trimmed.length > 0) {
+        output.push(trimmed);
+      }
+      nl = buf.indexOf(0x0a, offset);
+    }
+    if (offset >= buf.length) {
+      return;
+    }
+    const tailSlice = buf.subarray(offset);
+    state.pendingBytes += tailSlice.byteLength;
+    if (state.pendingBytes > state.maxLineBytes) {
+      throw new RequestBodyTooLargeError(state.maxLineBytes);
+    }
+    state.pending += state.decoder.write(tailSlice);
+  }
+
+  private static flushRemainingLine(state: {
+    decoder: StringDecoder;
+    pending: string;
+    pendingBytes: number;
+    maxLineBytes: number;
+  }): string {
+    const rest = state.decoder.end();
+    if (rest.length > 0) {
+      state.pending += rest;
+    }
+    if (Buffer.byteLength(state.pending, "utf8") > state.maxLineBytes) {
+      throw new RequestBodyTooLargeError(state.maxLineBytes);
+    }
+    return state.pending.replace(/^\uFEFF/, "").trim();
+  }
+
+  private static attachClientReplyHandlers(
+    stream: ReturnType<ClientHttp2Session["request"]>,
+    constants: typeof import("node:http2").constants,
+    origin: string,
+    body: Uint8Array | undefined,
+    maxBytes: number,
+    resolve: (reply: TransportReply) => void,
+    reject: (reason?: unknown) => void,
+  ): void {
+    let status = 0;
+    let ended = false;
+    let total = 0;
+    const chunks: Buffer[] = [];
+    stream.on("response", (responseHeaders) => {
+      status = Number(responseHeaders[constants.HTTP2_HEADER_STATUS]);
+    });
+    stream.on("data", (chunk: Buffer) => {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        ended = true;
+        stream.close(constants.NGHTTP2_CANCEL);
+        reject(new RequestBodyTooLargeError(maxBytes));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on("end", () => {
+      if (ended) return;
+      ended = true;
+      resolve({ status, body: Buffer.concat(chunks, total) });
+    });
+    stream.on("error", reject);
+    stream.on("close", () => {
+      if (ended) return;
+      reject(new Error(`The HTTP/2 stream to ${origin} closed without a complete answer.`));
+    });
+    if (body !== undefined) {
+      stream.end(body);
+    }
+  }
+
+  private static async drainFetchReader(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    limit: number,
+  ): Promise<Buffer> {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        return Buffer.concat(chunks, size);
+      }
+      size += chunk.value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new RequestBodyTooLargeError(limit);
+      }
+      chunks.push(chunk.value);
     }
   }
 }
