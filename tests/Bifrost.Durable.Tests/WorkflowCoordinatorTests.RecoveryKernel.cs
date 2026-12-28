@@ -375,6 +375,55 @@ public sealed partial class WorkflowCoordinatorTests
         @"require_recovery_epoch_v1\(.*status = 'Waiting' FOR NO KEY UPDATE",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.Singleline);
 
+    [Test]
+    public async Task CompensationDatesTheReceiptAndCheckpointAfterTheRunLock()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        await using var bench = await CountBench.StartAsync(evidence: true, clock: clock);
+        var token = bench.Token;
+        var run = await bench.StartAsync("comp");
+        await bench.WaitForStatusAsync(run.Receipt.Scope, "Succeeded");
+        var (invocation, work) = await ReadLedgerVisitAsync(bench, run.Receipt.Scope);
+        var proof = new OutcomeNotification(
+            new DispatchAddress(bench.Tenant, run.Receipt.Scope, run.Receipt.Generation, invocation), work, 1);
+        var request = new DurableCompensationRequest(Guid.NewGuid(), "operator",
+            new HashSet<string>(StringComparer.Ordinal) { DurableCoordinator.CompensationGrant }, proof);
+        var coordinator = bench.Services.GetRequiredService<DurableCoordinator>();
+
+        await using var holder = await WorkflowConnectionScope.OpenAsync(bench.Observer, token);
+        var blocker = holder.Connection;
+        await using var tx = await blocker.BeginTransactionAsync(token);
+        await using var hold = new NpgsqlCommand(
+            "SELECT run_id FROM bifrost_server.workflow_run WHERE tenant = $1 AND scope = $2 FOR UPDATE", blocker, tx);
+        PgParamBuilder.For(hold.Parameters).Text(bench.Tenant).Text(run.Receipt.Scope);
+        var runId = (Guid)(await hold.ExecuteScalarAsync(token) ?? throw new InvalidOperationException("Run missing."));
+
+        var pending = coordinator.CancelAndCompensateAsync(run.Identity, request, token);
+        var blocked = await WaitForBlockedBackendAsync(bench.Observer, blocker.ProcessID, token);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await tx.RollbackAsync(token);
+        var result = await pending;
+        await Assert.That(blocked.Query).Contains("FOR UPDATE");
+        await Assert.That(result.Applied).IsTrue().Because(result.Reason ?? string.Empty);
+        var receipt = result.Receipt ?? throw new InvalidOperationException("Expected a compensation receipt.");
+        var expected = clock.GetUtcNow();
+        await Assert.That(receipt.RecordedAt).IsEqualTo(expected);
+
+        await using var read = bench.Observer.CreateCommand("""
+            SELECT c.recorded_at, r.updated_at, p.recorded_at
+            FROM bifrost_server.workflow_run AS r
+            JOIN bifrost_server.workflow_checkpoint AS p ON p.run_id = r.run_id AND p.revision = r.revision
+            JOIN bifrost_server.workflow_compensation_receipt AS c ON c.compensation_id = $2
+            WHERE r.run_id = $1
+            """);
+        PgParamBuilder.For(read.Parameters).Uuid(runId).Uuid(receipt.Id);
+        await using var reader = await read.ExecuteReaderAsync(token);
+        await Assert.That(await reader.ReadAsync(token)).IsTrue();
+        var row = PgRowReader.Over(reader);
+        var persisted = (Receipt: row.DateTimeOffset(0), Run: row.DateTimeOffset(1), Checkpoint: row.DateTimeOffset(2));
+        await Assert.That(persisted).IsEqualTo((expected, expected, expected));
+    }
+
     private static async Task<(Guid Invocation, Guid Work)> ReadLedgerVisitAsync(CountBench bench, string scope)
     {
         await using var command = bench.Observer.CreateCommand("""

@@ -1516,7 +1516,7 @@ internal static partial class EmbeddedWorkflowKernelStore
             compensation.Compensation,
             compState,
             snap.LoopsJson,
-            transactions.Clock.GetUtcNow(),
+            transactions.Clock,
             cancellationToken);
     }
 
@@ -1757,7 +1757,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         string compensationKey,
         JsonElement compState,
         string loopsJson,
-        DateTimeOffset recordedAt,
+        TimeProvider clock,
         CancellationToken cancellationToken)
     {
         await using var fence = await EnterFenceAsync(dataSource, cancellationToken);
@@ -1778,6 +1778,8 @@ internal static partial class EmbeddedWorkflowKernelStore
             }
         }
 
+        // Both the recovery fence and the run lock can wait. Date the receipt at the locked revision.
+        var recordedAt = clock.GetUtcNow();
         string compStateText = compState.GetRawText();
         await using (var insRec = new NpgsqlCommand(
             """
