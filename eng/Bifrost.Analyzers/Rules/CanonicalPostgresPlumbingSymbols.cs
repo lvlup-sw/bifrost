@@ -6,6 +6,7 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 
 namespace Bifrost.Analyzers.Rules;
@@ -227,13 +228,7 @@ internal sealed class CanonicalPostgresPlumbingSymbols
         var members = ImmutableArray.CreateBuilder<IFieldSymbol>(dbTypes.Length);
         foreach (var dbType in dbTypes)
         {
-            foreach (var member in dbType.GetMembers(ArrayMember))
-            {
-                if (member is IFieldSymbol field)
-                {
-                    members.Add(field);
-                }
-            }
+            members.AddRange(dbType.GetMembers(ArrayMember).OfType<IFieldSymbol>());
         }
 
         return members.ToImmutable();

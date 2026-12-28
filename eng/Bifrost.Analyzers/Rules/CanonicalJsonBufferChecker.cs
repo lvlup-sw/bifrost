@@ -75,11 +75,13 @@ internal sealed partial class CanonicalJsonBufferChecker
 
         foreach (var member in property.ContainingType.GetMembers())
         {
-            if (member is IFieldSymbol backing && SymbolEqualityComparer.Default.Equals(backing.AssociatedSymbol, property))
+            if (member is not IFieldSymbol backing || !SymbolEqualityComparer.Default.Equals(backing.AssociatedSymbol, property))
             {
-                this.CheckThreadAffine(context, backing, property);
-                return;
+                continue;
             }
+
+            this.CheckThreadAffine(context, backing, property);
+            return;
         }
     }
 

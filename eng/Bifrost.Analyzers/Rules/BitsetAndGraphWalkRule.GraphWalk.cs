@@ -373,11 +373,13 @@ internal static partial class BitsetAndGraphWalkRule
     {
         foreach (var parameter in Parameters(callable))
         {
-            if (model.GetDeclaredSymbol(parameter, cancellation) is { } symbol && walks.Membership(symbol.Type) == BitsetAndGraphWalkCollection.Set)
+            if (model.GetDeclaredSymbol(parameter, cancellation) is not { } symbol || walks.Membership(symbol.Type) != BitsetAndGraphWalkCollection.Set)
             {
-                visited = new VisitedSet(symbol.Name, symbol.Type);
-                return true;
+                continue;
             }
+
+            visited = new VisitedSet(symbol.Name, symbol.Type);
+            return true;
         }
 
         visited = default;

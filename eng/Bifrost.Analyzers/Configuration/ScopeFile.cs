@@ -197,21 +197,7 @@ internal sealed class ScopeFile
             problems.Add("rule '" + id + "' lists project '" + duplicate.Key + "' more than once");
         }
 
-        var restrictions = ImmutableArray.CreateBuilder<Restriction>();
-        if (body.TryGetValue("restrictions", out var restrictionValue))
-        {
-            if (restrictionValue is not List<object?> list)
-            {
-                problems.Add("rule '" + id + "' property 'restrictions' must be an array");
-            }
-            else
-            {
-                foreach (var item in list)
-                {
-                    restrictions.Add(ParseRestriction(id, rule, item, problems));
-                }
-            }
-        }
+        var restrictions = ParseRestrictions(id, rule, body, problems);
 
         var entryPoint = Text(body, "entryPoint", id, problems) ?? rule.EntryPoint;
         var checkDurationNarrowing = Bool(body, "checkDurationNarrowing", id, problems);
@@ -227,7 +213,7 @@ internal sealed class ScopeFile
             id,
             entryPoint,
             projects,
-            restrictions.ToImmutable(),
+            restrictions,
             Strings(body, "boundaries", id, problems, required: false),
             Strings(body, "identityTypes", id, problems, required: false),
             Strings(body, "deterministic", id, problems, required: false),
@@ -322,6 +308,32 @@ internal sealed class ScopeFile
         }
 
         return settings.ToImmutable();
+    }
+
+    private static ImmutableArray<Restriction> ParseRestrictions(
+        string id,
+        BfiRule rule,
+        Dictionary<string, object?> body,
+        List<string> problems)
+    {
+        if (!body.TryGetValue("restrictions", out var value))
+        {
+            return ImmutableArray<Restriction>.Empty;
+        }
+
+        if (value is not List<object?> list)
+        {
+            problems.Add("rule '" + id + "' property 'restrictions' must be an array");
+            return ImmutableArray<Restriction>.Empty;
+        }
+
+        var restrictions = ImmutableArray.CreateBuilder<Restriction>(list.Count);
+        foreach (var item in list)
+        {
+            restrictions.Add(ParseRestriction(id, rule, item, problems));
+        }
+
+        return restrictions.MoveToImmutable();
     }
 
     private static Restriction ParseRestriction(string id, BfiRule rule, object? item, List<string> problems)

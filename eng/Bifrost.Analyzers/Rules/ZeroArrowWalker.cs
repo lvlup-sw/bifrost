@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using Bifrost.Analyzers.Shared;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -192,34 +193,16 @@ internal readonly struct ZeroArrowWalker
 
     private static bool IsLiteral(ExpressionSyntax expression)
     {
-        while (true)
+        var literal = RoslynUnwrap.TransparentSyntax(expression);
+        while (literal is PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.UnaryMinusExpression or (int)SyntaxKind.UnaryPlusExpression } signed)
         {
-            switch (expression)
-            {
-                case ParenthesizedExpressionSyntax parenthesized:
-                    expression = parenthesized.Expression;
-                    continue;
-                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } forgiven:
-                    expression = forgiven.Operand;
-                    continue;
-                case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.UnaryMinusExpression or (int)SyntaxKind.UnaryPlusExpression } signed:
-                    expression = signed.Operand;
-                    continue;
-                default:
-                    return expression is LiteralExpressionSyntax or DefaultExpressionSyntax;
-            }
-        }
-    }
-
-    private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-        {
-            expression = parenthesized.Expression;
+            literal = RoslynUnwrap.TransparentSyntax(signed.Operand);
         }
 
-        return expression;
+        return literal is LiteralExpressionSyntax or DefaultExpressionSyntax;
     }
+
+    private static ExpressionSyntax Unwrap(ExpressionSyntax expression) => RoslynUnwrap.Parens(expression) ?? expression;
 
     private static bool TakesLambda(InvocationExpressionSyntax invocation)
     {

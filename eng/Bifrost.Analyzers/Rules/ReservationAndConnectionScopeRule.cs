@@ -55,24 +55,28 @@ internal static class ReservationAndConnectionScopeRule
         BfiSymbolCache symbols,
         RuleReporter reporter)
     {
-        if ((invocation.TargetMethod.Name == "OpenConnectionAsync" || invocation.TargetMethod.Name == "OpenConnection")
-            && (BfiSymbolCache.IsOriginal(invocation.TargetMethod.ContainingType, symbols.NpgsqlDataSource)
-                || BfiSymbolCache.IsOriginal(invocation.Type, symbols.NpgsqlConnection)
-                || (invocation.Type is INamedTypeSymbol taskType && taskType.TypeArguments.Length == 1
-                    && BfiSymbolCache.IsOriginal(taskType.TypeArguments[0], symbols.NpgsqlConnection))))
+        if (invocation.TargetMethod.Name is not ("OpenConnectionAsync" or "OpenConnection")
+            || invocation.SemanticModel is not { } model
+            || !OpensConnection(invocation, symbols)
+            || !HasLiveOuterConnectionLocal(invocation.Syntax, model, symbols))
         {
-            if (HasLiveOuterConnectionLocal(invocation.Syntax, invocation.SemanticModel!, symbols))
-            {
-                reporter.Report(
-                    context.ReportDiagnostic,
-                    BfiCatalog.ReservationAndConnectionScope,
-                    invocation.Syntax.GetLocation(),
-                    invocation.TargetMethod.Name,
-                    context.ContainingSymbol?.Name ?? "caller",
-                    "pass the existing WorkflowConnectionScope instead of opening a nested pooled connection");
-            }
+            return;
         }
+
+        reporter.Report(
+            context.ReportDiagnostic,
+            BfiCatalog.ReservationAndConnectionScope,
+            invocation.Syntax.GetLocation(),
+            invocation.TargetMethod.Name,
+            context.ContainingSymbol?.Name ?? "caller",
+            "pass the existing WorkflowConnectionScope instead of opening a nested pooled connection");
     }
+
+    private static bool OpensConnection(IInvocationOperation invocation, BfiSymbolCache symbols) =>
+        BfiSymbolCache.IsOriginal(invocation.TargetMethod.ContainingType, symbols.NpgsqlDataSource)
+        || BfiSymbolCache.IsOriginal(invocation.Type, symbols.NpgsqlConnection)
+        || (invocation.Type is INamedTypeSymbol { TypeArguments.Length: 1 } taskType
+            && BfiSymbolCache.IsOriginal(taskType.TypeArguments[0], symbols.NpgsqlConnection));
 
     private static bool HasLiveOuterConnectionLocal(SyntaxNode openCall, SemanticModel model, BfiSymbolCache symbols)
     {
@@ -93,23 +97,35 @@ internal static class ReservationAndConnectionScopeRule
                 return true;
             }
 
-            if (node is BlockSyntax block)
+            if (node is BlockSyntax block && HasEarlierConnection(block, openCall, innerReceiver, model, symbols))
             {
-                foreach (var statement in block.Statements)
-                {
-                    if (statement.SpanStart >= openCall.SpanStart || statement.Span.Contains(openCall.Span))
-                    {
-                        break;
-                    }
+                return true;
+            }
+        }
 
-                    if (statement is LocalDeclarationStatementSyntax localDecl
-                        && !localDecl.UsingKeyword.IsKind(SyntaxKind.None)
-                        && IsConnectionType(model.GetTypeInfo(localDecl.Declaration.Type).Type, symbols)
-                        && MatchesOuterReceiver(localDecl.Declaration, innerReceiver, model))
-                    {
-                        return true;
-                    }
-                }
+        return false;
+    }
+
+    private static bool HasEarlierConnection(
+        BlockSyntax block,
+        SyntaxNode openCall,
+        ISymbol? innerReceiver,
+        SemanticModel model,
+        BfiSymbolCache symbols)
+    {
+        foreach (var statement in block.Statements)
+        {
+            if (statement.SpanStart >= openCall.SpanStart || statement.Span.Contains(openCall.Span))
+            {
+                break;
+            }
+
+            if (statement is LocalDeclarationStatementSyntax localDecl
+                && !localDecl.UsingKeyword.IsKind(SyntaxKind.None)
+                && IsConnectionType(model.GetTypeInfo(localDecl.Declaration.Type).Type, symbols)
+                && MatchesOuterReceiver(localDecl.Declaration, innerReceiver, model))
+            {
+                return true;
             }
         }
 
