@@ -69,3 +69,72 @@ Bifrost.Services.Compilation.HostActivationCheck.WorkerGraphDigest.get -> string
 Bifrost.Services.Compilation.HostActivationCheck.WorkerGraphDigest.init -> void
 Bifrost.Execution.Continuation.WorkflowActivationCatalog.FindPinned(string? activationId, string! graphDigest) -> Bifrost.Execution.Continuation.WorkflowActivation?
 Bifrost.Execution.Continuation.WorkflowActivation.WorkflowActivation(Bifrost.Services.Compilation.ActivationManifest! manifest, Bifrost.Services.Compilation.CompiledService! service, Bifrost.Execution.Continuation.IActivatedContinuationBindings! bindings) -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.BufferCapacity.get -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Capacity.get -> int?
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Clear() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Comparer.get -> System.Collections.Generic.IComparer<TPriority>!
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.ConcurrentPriorityQueue() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.ConcurrentPriorityQueue(System.Collections.Generic.IComparer<TPriority>? comparer) -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Count.get -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.CreateSession() -> Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enqueue(TElement element, TPriority priority) -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.EnqueueRange(System.ReadOnlySpan<(TElement Element, TPriority Priority)> items) -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator.Current.get -> (TElement Element, TPriority Priority)
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator.Dispose() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator.Enumerator() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator.MoveNext() -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator.Reset() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.GetEnumerator() -> Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Enumerator
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.IsEmpty.get -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.IsLocalityActive.get -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.IsStickinessAdaptive.get -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.LocalityMode.get -> Bifrost.Concurrency.PriorityQueueLocalityMode
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.MaxStripeCount.get -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Stickiness.get -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.StripeAllocation.get -> Bifrost.Concurrency.PriorityQueueStripeAllocation
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.StripeCount.get -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.ToArray() -> (TElement Element, TPriority Priority)[]!
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.TryDequeue(out TElement element, out TPriority priority) -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.TryDequeueBestObserved(out TElement element, out TPriority priority) -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.TryDequeueRange(System.Span<(TElement Element, TPriority Priority)> destination) -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.TryEnqueue(TElement element, TPriority priority) -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.TryEnqueueRange(System.ReadOnlySpan<(TElement Element, TPriority Priority)> items) -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.TryPeekBestObserved(out TElement element, out TPriority priority) -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.Enqueue(TElement element, TPriority priority) -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.EnqueueRange(System.ReadOnlySpan<(TElement Element, TPriority Priority)> items) -> void
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.TryDequeue(out TElement element, out TPriority priority) -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.TryDequeueRange(System.Span<(TElement Element, TPriority Priority)> destination) -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.TryEnqueue(TElement element, TPriority priority) -> bool
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.TryEnqueueRange(System.ReadOnlySpan<(TElement Element, TPriority Priority)> items) -> int
+Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.WorkerSession.WorkerSession() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.BufferCapacity.get -> int?
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.BufferCapacity.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.Capacity.get -> int?
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.Capacity.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.Comparer.get -> System.Collections.Generic.IComparer<TPriority>?
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.Comparer.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.ConcurrencyLevel.get -> int?
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.ConcurrencyLevel.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.ConcurrentPriorityQueueOptions() -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.LocalityMode.get -> Bifrost.Concurrency.PriorityQueueLocalityMode
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.LocalityMode.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.Stickiness.get -> int?
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.Stickiness.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.StripeAllocation.get -> Bifrost.Concurrency.PriorityQueueStripeAllocation
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.StripeAllocation.init -> void
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.StripeCount.get -> int?
+Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>.StripeCount.init -> void
+Bifrost.Concurrency.NonThrowingComparableAttribute
+Bifrost.Concurrency.NonThrowingComparableAttribute.NonThrowingComparableAttribute() -> void
+Bifrost.Concurrency.PriorityQueueLocalityMode
+Bifrost.Concurrency.PriorityQueueLocalityMode.Auto = 0 -> Bifrost.Concurrency.PriorityQueueLocalityMode
+Bifrost.Concurrency.PriorityQueueLocalityMode.Disabled = 2 -> Bifrost.Concurrency.PriorityQueueLocalityMode
+Bifrost.Concurrency.PriorityQueueLocalityMode.Enabled = 1 -> Bifrost.Concurrency.PriorityQueueLocalityMode
+Bifrost.Concurrency.PriorityQueueStripeAllocation
+Bifrost.Concurrency.PriorityQueueStripeAllocation.Eager = 0 -> Bifrost.Concurrency.PriorityQueueStripeAllocation
+Bifrost.Concurrency.PriorityQueueStripeAllocation.Lazy = 1 -> Bifrost.Concurrency.PriorityQueueStripeAllocation
+static Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>.Create(Bifrost.Concurrency.ConcurrentPriorityQueueOptions<TPriority>! options) -> Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>!

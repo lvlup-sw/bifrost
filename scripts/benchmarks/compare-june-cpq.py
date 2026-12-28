@@ -51,7 +51,7 @@ def prepare(folder, legacy, variant, dotnet):
             if name.endswith(".cs"):
                 (folder / name).write_bytes(legacy_file(f"{legacy_dir}/{name}"))
     else:
-        for source in (ROOT / "contracts/Concurrency").glob("*.cs"):
+        for source in (ROOT / "src/Bifrost/Concurrency").glob("*.cs"):
             shutil.copyfile(source, folder / source.name)
         (folder / "LockingPriorityQueue.cs").write_bytes(legacy_file(f"{legacy_dir}/LockingPriorityQueue.cs"))
 

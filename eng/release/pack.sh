@@ -63,7 +63,7 @@ case "$profile" in
     dotnet run -c Release --project tests/Bifrost.Tests -- --treenode-filter '/*/*/FixtureExportTests/*'
     jq -e '.count | type == "number" and . >= 100' artifacts/builder-fixtures/index.json >/dev/null
     dotnet run -c Release --project tests/Bifrost.Contracts.Tests
-    dotnet pack contracts/Bifrost.Contracts.csproj -c Release -o "$scratch"
+    dotnet pack src/Bifrost.Contracts/Bifrost.Contracts.csproj -c Release -o "$scratch"
     npm --prefix contracts test
     (cd contracts && npm pack --pack-destination "$scratch")
     ;;

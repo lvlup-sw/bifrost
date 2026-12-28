@@ -76,3 +76,13 @@ carry a work ID. The bounded dead-letter buffer retains the latest failed
 attempts and rejections. The default payload setting records only metadata.
 Enabling `IncludePayload` retains the submitted object reference until
 eviction. Configure this only for observers trusted to inspect the work.
+
+## Standalone priority queue
+
+The package also contains the public
+`Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>`. It can be
+used without registering a job or starting a host. Its relaxed dequeue samples
+striped queues. Use the best-observed operations when inspecting or removing
+the smallest observed priority under a caller-provided comparer. Enumeration
+copies one stripe at a time. Bounded queues reject new entries when all slots
+are reserved.

@@ -331,7 +331,7 @@ for csproj in $(find src -name '*.csproj'); do
 done
 ```
 
-Expected: empty. `contracts/` is exempt: its records are generated from TypeSpec and gated by `scripts/contracts-schema-diff.mjs`.
+Expected: empty.
 
 ### Check 9.2: No PublicAPI tracking rule is silenced
 

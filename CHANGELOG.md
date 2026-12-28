@@ -30,6 +30,21 @@ Each release candidate has its own section. `[Unreleased]` holds the changes on 
   - Use `WorkflowHistoryReader.ReadRunAsync` to read the pinned generation. On a host with manual supervision,
     call `DurableDispatcher.TryClaimNextAsync` with the pool name to receive the eligible intent and its claim.
 
+### Cross-product breaking changes
+
+See the [consumer notice](docs/handoffs/2026-12-27-package-contents-consumer-upgrade.md).
+
+- **Breaking: the priority queue ships in `LevelUp.Bifrost`.** `ConcurrentPriorityQueue<TElement, TPriority>` and the other `Bifrost.Concurrency` types are no longer in `LevelUp.Bifrost.Contracts`, and there is no type forwarder.
+  Install `LevelUp.Bifrost` 4.2.0 or later to keep using the queue, and recompile. The namespace and the members do not change. Update both packages in one change: with Contracts 0.32.0, `LevelUp.Bifrost` 4.1.0 restores and builds, but its local pool fails with `TypeLoadException`. The license of this code is now the Business Source License 1.1 of the runtime.
+- **Breaking: `LevelUp.Bifrost.Agents` no longer ships `Bifrost.Rag.dll`.** The obsolete `IVectorSearchAdapter` and `VectorSearchResult`, `IVectorSearchAdapter<TCollection>`, `IRagCollection`, `AddRagCollection` and both in-memory adapters are removed with no replacement shim.
+  Implement `IObjectSetProvider.ExecuteSimilarityAsync` and return `ScoredObjectSetResult<T>`. See the [migration page](docs/src/content/docs/reference/api/rag.md).
+
+### Contracts package
+
+- `LevelUp.Bifrost.Contracts` tracks its whole public C# API in PublicAPI baselines, generated records included. The package ID, the namespaces and the packed files do not change.
+- `RemoteJobInput.Accepts`, `ArchivedWorkDiscovery.IsValid`, `EffectReviewCommand.IsValid`, `ScheduleOperatorRules.IsValid`, `ScheduleOperatorRules.IsValidDiscovery` and `WorkflowUnionConverter<TUnion>.Write` throw `ArgumentNullException` for a null argument. Before, they threw `NullReferenceException`.
+- The bundled `Bifrost.Platform.Contracts.dll` now has the version of the package. It was `0.20.0`.
+
 ### Diagnostic ids
 
 - **Breaking: `BF120` has one meaning.** It reports a direct call of a `[DurableBody]` method only. Invalid or cyclic launch and operation dependencies now report `BF127`, a `[DurableBody]` class or method with the wrong signature reports `BF128`, and a construct in a durable body that is not an explicit workflow operation reports `BF129` (it was `BF121`, which keeps its batch meaning). `eng/diagnostics/bf-catalog.json` lists each `BF` id with its one meaning.

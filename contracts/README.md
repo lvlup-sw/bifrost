@@ -1,6 +1,8 @@
 # Bifrost wire contracts
 
-`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the repository root, run `npm --prefix src/Bifrost.Platform.Contracts ci` to install the platform generator. Then run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records, JSON Schema documents, and TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Bifrost.Contracts.Tests` to check the shared fixtures.
+This folder holds the *wire* contracts, which cross HTTP: their TypeSpec, the JSON Schema documents, the npm package and the TypeScript SDK. The C# project is in `src/Bifrost.Contracts`. The *platform* contracts are the workflow IR, the SDLC events and the diagnostics. They have their own TypeSpec in `src/Bifrost.Platform.Contracts`, and both packages ship them too.
+
+`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the repository root, run `npm --prefix src/Bifrost.Platform.Contracts ci` to install the platform generator. Then run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records in `src/Bifrost.Contracts/Generated`, the JSON Schema documents, and the TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Bifrost.Contracts.Tests` to check the shared fixtures.
 
 ## Read and write contracts
 
@@ -52,17 +54,7 @@ The opt-in lineage and effect-free rerun endpoints use `JobRerunLineageWireV1`, 
 
 An effect-free rerun request must leave room for the committed revision within JavaScript's safe integer range. The maximum expected revision is 9,007,199,254,740,990. The operator's reason must also contain non-whitespace text, contain no NUL characters, and fit within 1,024 UTF-8 bytes.
 
-
-## Standalone priority queue
-
-The dependency-free .NET package also contains the public
-`Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>`. It can be
-used without registering a job or starting a host. Its relaxed dequeue samples
-striped queues. Use the best-observed operations when inspecting or removing
-the smallest observed priority under a caller-provided comparer. Enumeration
-copies one stripe at a time. Bounded queues reject new entries when all slots
-are reserved. The npm wire contracts have no queue dependency.
-### Starting work
+## Starting work
 
 A standalone client starts work with a generated `JobHandle<TRequest, TResult>`, a typed input and a stable delivery key. Register `JobClient` with the authenticated transport and the application's JSON metadata. `JobStartV1` carries the versioned job, input schema, input and delivery key. The host derives the actor and tenant from its authenticated scope. The application supplies its grants and result schema.
 

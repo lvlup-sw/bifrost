@@ -3,14 +3,14 @@ set -euo pipefail
 
 archives=$(realpath -- "${1:?Pass the candidate archive directory}")
 shopt -s nullglob
-packages=("$archives"/LevelUp.Bifrost.Contracts.*.nupkg)
+packages=("$archives"/LevelUp.Bifrost.[0-9]*.nupkg)
 if (( ${#packages[@]} != 1 )); then
-  echo 'Expected exactly one Bifrost.Contracts archive.' >&2
+  echo 'Expected exactly one LevelUp.Bifrost archive.' >&2
   exit 1
 fi
 
 filename=${packages[0]##*/}
-version=${filename#LevelUp.Bifrost.Contracts.}
+version=${filename#LevelUp.Bifrost.}
 version=${version%.nupkg}
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
@@ -22,8 +22,8 @@ export BIFROST_PRIMITIVE_DEPENDENCIES="${BIFROST_NUGET_SOURCE:-https://api.nuget
 cd "$probe"
 rid=${BIFROST_NATIVE_RID:-linux-x64}
 dotnet restore QueueConsumer.csproj --runtime "$rid" --packages "$probe/packages" \
-  -p:ContractsPackageVersion="$version" --configfile NuGet.Config
-cmp -- "${packages[0]}" "$probe/packages/levelup.bifrost.contracts/${version,,}/${filename,,}"
+  -p:BifrostPackageVersion="$version" --configfile NuGet.Config
+cmp -- "${packages[0]}" "$probe/packages/levelup.bifrost/${version,,}/${filename,,}"
 dotnet publish QueueConsumer.csproj --no-restore -c Release -r "$rid" \
-  -p:ContractsPackageVersion="$version" -o "$probe/native"
+  -p:BifrostPackageVersion="$version" -o "$probe/native"
 "$probe/native/QueueConsumer"

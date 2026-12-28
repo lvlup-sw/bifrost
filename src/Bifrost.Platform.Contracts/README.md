@@ -1,7 +1,12 @@
-# LevelUp.Bifrost.Contracts
+# Bifrost platform contracts
 
-Cross-product schema substrate. **TypeSpec is the single canonical source.** The
-build emits three artifacts from it:
+This project holds the *platform* contracts: the workflow IR, the SDLC events and
+the diagnostics. The *wire* contracts, which cross HTTP, have their own TypeSpec in
+[`contracts/`](../../contracts/README.md) and their C# project in
+`src/Bifrost.Contracts`. This assembly is not a package of its own:
+`LevelUp.Bifrost.Contracts` and `@lvlup-sw/bifrost-contracts` ship both sets.
+
+**TypeSpec is the single canonical source.** The build emits three artifacts from it:
 
 - **JSON Schema** (`schemas/json-schema/*.json`) — language-neutral, embedded as
   NuGet content (`contentFiles/any/any/schemas/`).
@@ -446,7 +451,7 @@ The workflow runs **two arms**, and both must pass:
 1. **Published baseline** — the schema tree inside the latest package actually
    published to NuGet.
 2. **Merge base** — the schema tree at the pull request's base commit, compared
-   using the base and head `ContractsVersion` values. When the two versions are
+   using the base and head versions in `contracts/package.json`. When the two versions are
    equal, any BREAKING change fails: the narrowing needs a version bump.
 
 **The version increment alone does not accept a narrowing.** A pre-1.0 minor bump
@@ -530,11 +535,11 @@ isolation. Enforcement lives with the *consumers of the schema*, not the schema:
 
 ## Versioning & publishing (T32)
 
-The current version is pinned in `Bifrost.Contracts.csproj`. Per the repo convention, MinVer derives versions from the `v*` release tag; to pin the
-contracts version explicitly — independent of the product line — we set
-`<MinVerSkip>true</MinVerSkip>` + `<Version>` + `<PackageVersion>` (MinVer
-silently overwrites a bare `<Version>` otherwise), driven by the single
-`<ContractsVersion>` property and the `contracts-v*` publish tag.
+`contracts/package.json` and `<Version>` in `src/Bifrost.Contracts/Bifrost.Contracts.csproj`
+pin the current version, and `NpmPackageParityTests` keeps them equal. This project
+reads its version from `contracts/package.json`, so the platform assembly has the version
+of the package that ships it. The version is independent of the product line, so both
+projects set `<MinVerSkip>true</MinVerSkip>`: MinVer replaces a bare `<Version>` otherwise.
 
 Buildkite checks that the tag, NuGet project and TypeScript manifest agree on
 one version. It tests and packs the public npm and NuGet archives, then hands

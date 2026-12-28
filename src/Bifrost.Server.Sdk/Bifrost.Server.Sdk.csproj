@@ -12,7 +12,7 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
     <ProjectReference Include="../Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
     <ProjectReference Include="../Bifrost.Client/Bifrost.Client.csproj" />
   </ItemGroup>

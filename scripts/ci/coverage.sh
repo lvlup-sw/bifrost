@@ -72,7 +72,6 @@ PROJECTS=(
   tests/Bifrost.Ontology.Npgsql.Tests/Bifrost.Ontology.Npgsql.Tests.csproj
   tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj
   tests/Bifrost.Quartz.Tests/Bifrost.Quartz.Tests.csproj
-  tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj
   tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
   tests/Bifrost.Server.Sdk.Tests/Bifrost.Server.Sdk.Tests.csproj
   tests/Bifrost.Server.Tests/Bifrost.Server.Tests.csproj
@@ -289,7 +288,7 @@ LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Durable.Wolverine.Tests Bifrost.Quar
 LANE_ROSLYN=(Bifrost.Generators.Tests Bifrost.Analyzers.Tests)
 LANE_BEHAVIORAL=(Bifrost.Agents.AgentFramework.Npgsql.Tests Bifrost.Agents.AgentFramework.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
   Bifrost.Architecture.Tests Bifrost.Caching.Fusion.Tests Bifrost.Durable.Redis.Tests Bifrost.EnumJson.SourceGeneration.Tests
-  Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests
+  Bifrost.Inspector.Tests Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests
   Bifrost.Server.Sdk.Tests Bifrost.Testing.Tests
   Bifrost.WorkerRunner.Docker.Tests Bifrost.WorkerRunner.Testing.Tests)
 LANE_CORE=(Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests

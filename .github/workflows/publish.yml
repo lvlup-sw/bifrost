@@ -154,7 +154,7 @@ jobs:
           version=${RELEASE_TAG#v}
           [[ "$RELEASE_TAG" == "$GITHUB_REF_NAME" ]] || { echo "::error::Input tag '$RELEASE_TAG' is not the workflow ref."; exit 1; }
           [[ "$RELEASE_TAG" == "v$version" && "$version" =~ $semver ]] || { echo "::error::Tag '$RELEASE_TAG' has no exact version."; exit 1; }
-          contracts=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' contracts/Bifrost.Contracts.csproj)
+          contracts=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Bifrost.Contracts/Bifrost.Contracts.csproj)
           [[ "$contracts" =~ $semver ]] || { echo "::error::Contracts version '$contracts' is not exact."; exit 1; }
           payload=$(jq -cn --arg version "$version" --arg contracts "$contracts" '{version: $version, contracts: $contracts}')
           failed=0

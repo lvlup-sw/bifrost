@@ -15,7 +15,7 @@
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
     <PackageReference Include="Aspire.Hosting.Dotnet" />
     <PackageReference Include="YamlDotNet" />
-    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../Bifrost.Contracts/Bifrost.Contracts.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

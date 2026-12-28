@@ -40,7 +40,7 @@ public class PackagingTests
     [Property("Category", "Pack")]
     public async Task Nupkg_Contains_SchemasUnderContentFiles()
     {
-        var projectDir = Path.Combine(RepoLayout.RepoRoot, "contracts");
+        var projectDir = Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts");
         var outputDir = Directory.CreateTempSubdirectory("contracts-pack-").FullName;
 
         try
@@ -92,8 +92,8 @@ public class PackagingTests
     [Property("Category", "Pack")]
     public async Task Package_MatchesNpmVersionAndIncludesKernelSlotsAndExistingContent()
     {
-        var projectDir = Path.Combine(RepoLayout.RepoRoot, "contracts");
-        await using var npmManifest = File.OpenRead(Path.Combine(projectDir, "package.json"));
+        var projectDir = Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts");
+        await using var npmManifest = File.OpenRead(Path.Combine(RepoLayout.RepoRoot, "contracts", "package.json"));
         using var npmMetadata = await JsonDocument.ParseAsync(npmManifest);
         var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
         await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
@@ -238,7 +238,7 @@ public class PackagingTests
     [Property("Category", "Pack")]
     public async Task Packaging_SmqSchemas_EmbeddedAsContent()
     {
-        var projectDir = Path.Combine(RepoLayout.RepoRoot, "contracts");
+        var projectDir = Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts");
         var outputDir = Directory.CreateTempSubdirectory("contracts-pack-smq-").FullName;
 
         try

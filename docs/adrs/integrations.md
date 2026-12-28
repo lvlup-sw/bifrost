@@ -237,19 +237,19 @@ public class StreamingStep : IAgentStep<ChatState>
 
 ---
 
-## Planned Integrations
+## Vector search
 
 ### pgvector (PostgreSQL Vector Extension)
 
-Status: Planned for `Bifrost.Rag`
+Status: Shipped in `LevelUp.Bifrost.Knowledge.Npgsql`
 
-Will provide `PgVectorAdapter` implementing `IVectorSearchAdapter` for vector similarity search using the same PostgreSQL database.
+The PostgreSQL provider implements `IObjectSetProvider.ExecuteSimilarityAsync` over `pgvector`. The `Bifrost.Rag` project, which held the earlier `IVectorSearchAdapter` plan, is removed in 4.2.0. See the [migration page](https://lvlup-sw.github.io/bifrost/reference/api/rag/).
 
 ### Azure AI Search
 
-Status: Planned for `Bifrost.Rag`
+Status: No Bifrost package
 
-Will provide `AzureAISearchAdapter` for enterprise-scale vector and hybrid search.
+A host can implement `IObjectSetProvider` over Azure AI Search.
 
 ---
 

@@ -142,7 +142,7 @@ public sealed class WorkflowOutcomeTests
                   </ItemGroup>
                 </Project>
                 """);
-            string reference = "-p:ContractsProject=" + Path.Combine(RepositoryRoot(), "contracts", "Bifrost.Contracts.csproj");
+            string reference = "-p:ContractsProject=" + Path.Combine(RepositoryRoot(), "src", "Bifrost.Contracts", "Bifrost.Contracts.csproj");
             await File.WriteAllTextAsync(source, Consumer);
             var complete = await DotnetAsync("build", project, "-c", "Debug", "--configfile", Path.Combine(RepositoryRoot(), "nuget.config"), reference);
             await Assert.That(complete.ExitCode).IsEqualTo(0).Because(complete.Output);

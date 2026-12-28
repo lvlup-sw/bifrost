@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 using Bifrost.Contracts;
 using Bifrost.Execution;
 
@@ -34,6 +36,7 @@ public sealed class ArchivedWorkPosition
 }
 
 /// <summary>A bounded page of source summaries and an exclusive position.</summary>
+[SuppressMessage("Performance", "CA1819:Properties should not return arrays", Justification = "Items becomes ArchivedWorkPageV1.Items, a generated wire record whose lists are arrays.")]
 public sealed record ArchivedWorkDiscoveryPage(ArchivedWorkSummaryV1[] Items, ArchivedWorkPosition? Next);
 
 /// <summary>Finds work on a registered original ledger under the operator's dedicated discovery grant.</summary>
@@ -48,13 +51,16 @@ public interface IRetainedBifrostDiscovery
 public static class ArchivedWorkDiscovery
 {
     /// <summary>Validates the time, scope, filters and page size before a caller starts a source census.</summary>
-    public static bool IsValid(ArchivedWorkSearchV1 query) =>
-        query.SchemaVersion == 1 && !string.IsNullOrWhiteSpace(query.SourceSchema) && !string.IsNullOrWhiteSpace(query.Tenant) &&
-        !string.IsNullOrWhiteSpace(query.Pool) && query.Limit is >= 1 and <= 100 && query.AcceptedFrom.Offset == TimeSpan.Zero &&
-        query.AcceptedBefore.Offset == TimeSpan.Zero && query.AcceptedBefore > query.AcceptedFrom &&
-        query.AcceptedBefore - query.AcceptedFrom <= TimeSpan.FromDays(1) &&
-        query.State is not (< 0 or > 7) && query.WorkClass is not (< 0 or > 2) &&
-        (query.JobType is null || !string.IsNullOrWhiteSpace(query.JobType));
+    public static bool IsValid(ArchivedWorkSearchV1 query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return query.SchemaVersion == 1 && !string.IsNullOrWhiteSpace(query.SourceSchema) && !string.IsNullOrWhiteSpace(query.Tenant) &&
+            !string.IsNullOrWhiteSpace(query.Pool) && query.Limit is >= 1 and <= 100 && query.AcceptedFrom.Offset == TimeSpan.Zero &&
+            query.AcceptedBefore.Offset == TimeSpan.Zero && query.AcceptedBefore > query.AcceptedFrom &&
+            query.AcceptedBefore - query.AcceptedFrom <= TimeSpan.FromDays(1) &&
+            query.State is not (< 0 or > 7) && query.WorkClass is not (< 0 or > 2) &&
+            (query.JobType is null || !string.IsNullOrWhiteSpace(query.JobType));
+    }
 }
 
 /// <summary>Requests a revision-checked native stop through an explicitly approved historical handoff.</summary>

@@ -68,6 +68,7 @@ public static class EffectReviewCommand
     /// <summary>Validates the decision before a caller enters the journal.</summary>
     public static bool IsValid(EffectReviewCommandV1 command)
     {
+        ArgumentNullException.ThrowIfNull(command);
         if (command.SchemaVersion != 1 || command.ExpectedCaseRevision is <= 0 or >= 9_007_199_254_740_991 ||
             !ValidText(command.Reason) || command.Observation is not { } observation || !ValidText(observation.Evidence) ||
             !Enum.IsDefined(observation.Kind) || (observation.Kind == EffectObservationKindV1.ProvenNotApplied) != observation.SendRevision.HasValue ||

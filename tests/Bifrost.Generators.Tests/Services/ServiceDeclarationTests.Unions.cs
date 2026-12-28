@@ -169,7 +169,7 @@ public sealed partial class ServiceDeclarationTests
                     <CompilerVisibleProperty Include="BifrostServiceRole" />
                     <!-- The API gate mutates the baseline concurrently. Only the nested library build skips analyzers. -->
                     <ProjectReference Include="$(Repo)/src/Bifrost/Bifrost.csproj" AdditionalProperties="RunAnalyzers=false" />
-                    <ProjectReference Include="$(Repo)/contracts/Bifrost.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
+                    <ProjectReference Include="$(Repo)/src/Bifrost.Contracts/Bifrost.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
                     <ProjectReference Include="$(Repo)/src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" AdditionalProperties="RunAnalyzers=false" />
                     <ProjectReference Include="$(Repo)/src/Bifrost.Generators/Bifrost.Generators.csproj"
                                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

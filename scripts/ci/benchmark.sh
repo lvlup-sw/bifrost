@@ -17,7 +17,7 @@ else
         LoopDetection) filters+=('*LoopDetection*' '*Loop*') ;;
         Ledgers) filters+=('*Ledger*') ;;
         Budget) filters+=('*Budget*' '*Workflow*') ;;
-        Rag | VectorSearch | RankFusion) filters+=('*VectorSearch*' '*Search*' '*DistributionBased*' '*Reciprocal*') ;;
+        VectorSearch | RankFusion) filters+=('*VectorSearch*' '*Search*' '*DistributionBased*' '*Reciprocal*') ;;
         Scheduling) filters+=('*Schedule*') ;;
         StateReduction | State) filters+=('*StateReducer*' '*StateReplay*') ;;
         Ontology) filters+=('*Ontology*' '*ActionComposition*') ;;

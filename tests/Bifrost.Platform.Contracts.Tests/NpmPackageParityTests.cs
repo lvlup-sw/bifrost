@@ -16,14 +16,14 @@ namespace Bifrost.Contracts.Tests;
 /// </summary>
 /// <remarks>
 /// The publish workflow already refuses a tag whose version does not match
-/// <c>&lt;ContractsVersion&gt;</c>. That check fires at publish time, on a tag, when
+/// <c>contracts/package.json</c>. That check fires at publish time, on a tag, when
 /// the cheapest correction is a retag. These fire on every build, so the drift is
 /// caught by the pull request that introduces it.
 /// </remarks>
 [Property("Category", "Unit")]
 public sealed partial class NpmPackageParityTests
 {
-    /// <summary>The npm version equals the pinned <c>ContractsVersion</c>.</summary>
+    /// <summary>The npm version equals the version of the NuGet project.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
     public async Task NpmVersion_EqualsPinnedContractsVersion()
@@ -36,6 +36,16 @@ public sealed partial class NpmPackageParityTests
                 "the npm package and the NuGet package project one contract version. A consumer "
                 + "that pins the npm package by version must get the schemas that version's C# "
                 + "records were generated from.");
+    }
+
+    /// <summary>The platform assembly, which ships inside the NuGet package, carries the version of that package.</summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task PlatformAssemblyVersion_EqualsTheNpmVersion()
+    {
+        var assembly = typeof(ContractsMarker).Assembly.GetName().Version?.ToString(3);
+
+        await Assert.That(assembly).IsEqualTo(Manifest().GetProperty("version").GetString());
     }
 
     /// <summary>The release workflow can publish one manifest to either registry.</summary>
@@ -123,7 +133,7 @@ public sealed partial class NpmPackageParityTests
     private static string PinnedContractsVersion()
     {
         var path = Path.Combine(
-            RepoRoot(), "contracts", "Bifrost.Contracts.csproj");
+            RepoRoot(), "src", "Bifrost.Contracts", "Bifrost.Contracts.csproj");
         var match = ContractsVersion().Match(File.ReadAllText(path));
         if (!match.Success)
         {

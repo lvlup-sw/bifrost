@@ -13,6 +13,7 @@ bash scripts/check-builder-api-stability.sh src/Bifrost/Bifrost.csproj \
   src/Bifrost.Durable.Wolverine/Bifrost.Durable.Wolverine.csproj \
   src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj \
   src/Bifrost.Client/Bifrost.Client.csproj \
+  src/Bifrost.Contracts/Bifrost.Contracts.csproj \
   src/Bifrost.Aspire/Bifrost.Aspire.csproj \
   src/Bifrost.Agents/Bifrost.Agents.csproj \
   src/Bifrost.Agents.AgentFramework/Bifrost.Agents.AgentFramework.csproj \

@@ -5,7 +5,7 @@ namespace Bifrost.Architecture.Tests;
 /// <summary>Checks transitive source dependencies of independently usable service roles.</summary>
 public sealed class ServiceRoleDependencyTests
 {
-    private const string WireProject = "contracts/Bifrost.Contracts.csproj";
+    private const string WireProject = "src/Bifrost.Contracts/Bifrost.Contracts.csproj";
     private static readonly string[] StorageDependencies = ["Npgsql", "Marten", "Wolverine", "Quartz", "Bifrost.Durable"];
 
     [Test]

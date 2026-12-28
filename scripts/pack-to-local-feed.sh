@@ -121,7 +121,7 @@ assert_dependency_version() {
 for id in LevelUp.Bifrost.Contracts LevelUp.Bifrost LevelUp.Bifrost.Agents; do
   remove_stale_package_artifacts "$id"
 done
-pack_project "$REPO_ROOT/contracts/Bifrost.Contracts.csproj" LevelUp.Bifrost.Contracts
+pack_project "$REPO_ROOT/src/Bifrost.Contracts/Bifrost.Contracts.csproj" LevelUp.Bifrost.Contracts
 pack_project "$CORE_CSPROJ" LevelUp.Bifrost
 pack_project "$AGENTS_CSPROJ" LevelUp.Bifrost.Agents -p:AgentsSmokeVersion="$SMOKE_VERSION"
 core=$(find_exact_package LevelUp.Bifrost)

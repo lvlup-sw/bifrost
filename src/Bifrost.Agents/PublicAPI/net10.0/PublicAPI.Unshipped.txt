@@ -1,1 +1,12 @@
 #nullable enable
+*REMOVED*Bifrost.Agents.Abstractions.IVectorSearchAdapter
+*REMOVED*Bifrost.Agents.Abstractions.IVectorSearchAdapter.SearchAsync(string! query, int topK = 5, double minRelevance = 0.7, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Agents.Abstractions.VectorSearchResult!>!>!
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Content.get -> string!
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Content.init -> void
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Id.get -> string?
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Id.init -> void
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Metadata.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>!
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Metadata.init -> void
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Score.get -> double
+*REMOVED*Bifrost.Agents.Abstractions.VectorSearchResult.Score.init -> void

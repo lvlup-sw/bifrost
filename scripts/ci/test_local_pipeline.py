@@ -182,7 +182,10 @@ class RepositoryPipelineTests(unittest.TestCase):
             ('quality', 'scripts/ci/quality.sh', [
                 'eng/api/workflow-vocabulary.yml', 'scripts/ci/workflow-vocabulary.py',
                 'tests/Shared/WorkflowVocabularyChecker.cs', 'src/Bifrost/Services/Workflow.cs',
-                'contracts/Bifrost.Contracts.csproj',
+                'src/Bifrost.Contracts/Bifrost.Contracts.csproj', 'contracts/main.tsp',
+            ]),
+            ('contracts', 'scripts/ci/contracts.sh', [
+                'src/Bifrost.Contracts/WireJson.cs', 'contracts/main.tsp',
             ]),
             ('schema-migrations', 'scripts/ci/durable-validation.sh schema-migrations', [
                 'scripts/ci/services.sh',

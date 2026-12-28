@@ -52,7 +52,11 @@ public sealed class RemoteJobInput
     }
 
     /// <summary>Checks the input against the configured job version, JSON metadata and application rule.</summary>
-    public bool Accepts(JobRequestV1 request) => this.Check(request) == InputDecision.Accepted;
+    public bool Accepts(JobRequestV1 request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return this.Check(request) == InputDecision.Accepted;
+    }
 
     internal enum InputDecision
     {

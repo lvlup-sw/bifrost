@@ -17,7 +17,7 @@ and carry a line here.
 
 ## [0.32.0]
 
-This release defines the format 4 contract of portable workflows (DR-1 to DR-3, DR-11, DR-13). Every change is additive: each new type is in a new schema file, and the one changed field becomes looser.
+This release defines the format 4 contract of portable workflows (DR-1 to DR-3, DR-11, DR-13). Every schema change is additive: each new type is in a new schema file, and the one changed field becomes looser.
 
 ### Added
 
@@ -39,7 +39,13 @@ This release defines the format 4 contract of portable workflows (DR-1 to DR-3, 
 ### Changed
 
 - `HandlerDiscoveryManifestV1.serviceDefinitionsJson` no longer has a minimum of one item, so a worker with `portable-jobs.v1` can register without a service document. This loosens the schema. The server enforces the rule for workers without the token.
+- `RemoteJobInput.Accepts`, `WorkflowUnionConverter<TUnion>.Write` and four validation methods throw `ArgumentNullException` for a null argument, not `NullReferenceException`. The root `CHANGELOG.md` names each one.
+- The bundled `Bifrost.Platform.Contracts.dll` has the version of the package. It was `0.20.0`.
 - A namespace marked `@family` gives one schema, one C# file and one Zod module. `@family("<Name>", #{ root: false })` declares a family without a root type. The C# and Zod emitters lower `uniqueItems` for lists of strings.
+
+### Removed
+
+- **Breaking:** the `Bifrost.Concurrency` types, such as `ConcurrentPriorityQueue<TElement, TPriority>`, ship in `LevelUp.Bifrost` 4.2.0 and not in this package. `LevelUp.Bifrost` 4.1.0 does not run with this version. See the [consumer notice](../../docs/handoffs/2026-12-27-package-contents-consumer-upgrade.md).
 
 ## [0.31.0]
 

@@ -4,7 +4,7 @@
 # project, selects the projects that a task reaches, and sets the timeouts.
 
 artifacts:
-  # Dated design records already live here (CLAUDE.md, Documentation Index).
+  # Dated design records already live here (AGENTS.md, Documentation Index).
   spec-dir: docs/designs/
 
 invariants:

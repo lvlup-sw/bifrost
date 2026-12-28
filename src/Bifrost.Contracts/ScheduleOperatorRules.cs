@@ -6,6 +6,7 @@ public static class ScheduleOperatorRules
     /// <summary>Checks that precisely the arguments required for this operation are present.</summary>
     public static bool IsValid(ScheduleOperatorRequestV1 command)
     {
+        ArgumentNullException.ThrowIfNull(command);
         var action = command.Action;
         bool install = action is ScheduleOperatorActionV1.Register or ScheduleOperatorActionV1.Replace;
         bool guarded = action is ScheduleOperatorActionV1.Replace or ScheduleOperatorActionV1.Pause or ScheduleOperatorActionV1.Resume
@@ -26,10 +27,13 @@ public static class ScheduleOperatorRules
     }
 
     /// <summary>Validates an exact lookup or a bounded directory seek.</summary>
-    public static bool IsValidDiscovery(ScheduleDiscoveryQueryV1 query) =>
-        query.SchemaVersion == 1 && Identifier(query.Service) && Identifier(query.Tenant) &&
-        (query.Name is not null ? Identifier(query.Name) && query.Cursor is null && query.Limit is null && query.AllTenants != true :
-            query.Limit is not (< 1 or > 100) && (query.Cursor is null or { Length: > 0 and <= 2048 }));
+    public static bool IsValidDiscovery(ScheduleDiscoveryQueryV1 query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return query.SchemaVersion == 1 && Identifier(query.Service) && Identifier(query.Tenant) &&
+            (query.Name is not null ? Identifier(query.Name) && query.Cursor is null && query.Limit is null && query.AllTenants != true :
+                query.Limit is not (< 1 or > 100) && (query.Cursor is null or { Length: > 0 and <= 2048 }));
+    }
 
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 128 } &&
         char.IsAsciiLetterOrDigit(value[0]) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');

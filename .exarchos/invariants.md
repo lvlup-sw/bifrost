@@ -287,9 +287,9 @@ invariants:
       Design Guidelines and the Microsoft.Extensions DI, options, hosting and
       logging patterns. Every packable project tracks its whole public surface
       in PublicAPI.Shipped.txt and PublicAPI.Unshipped.txt with nullable
-      annotations, no PublicAPI tracking rule is silenced, and generated code
-      (such as source-generated JSON contexts) stays internal and out of the
-      baseline. Convention fixes are clean breaks, never [Obsolete] shims.
+      annotations, no PublicAPI tracking rule is silenced, and
+      source-generated code (such as JSON contexts) stays internal and out of
+      the baseline. Convention fixes are clean breaks, never [Obsolete] shims.
     references:
       - docs/architecture/invariants/U-9-idiomatic-dotnet-public-api.md
       - docs/architecture/invariants/deterministic-checks.md

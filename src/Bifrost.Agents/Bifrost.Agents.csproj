@@ -46,7 +46,6 @@
 
   <ItemGroup>
     <BundleProject Include="../Bifrost.Infrastructure/Bifrost.Infrastructure.csproj" />
-    <BundleProject Include="../Bifrost.Rag/Bifrost.Rag.csproj" AdditionalProperties="BuildProjectReferences=false" />
     <PackageReference Include="BitFaster.Caching" />
     <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="MemoryPack" />

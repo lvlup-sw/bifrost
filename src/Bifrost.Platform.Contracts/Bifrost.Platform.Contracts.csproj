@@ -11,50 +11,11 @@
     <ContractsGeneratedDir>$(MSBuildProjectDirectory)/Generated</ContractsGeneratedDir>
   </PropertyGroup>
 
-  <!-- T32: pin the package version independently of the `v*` product tag.
-       MinVer otherwise derives the version from the repo's `v*` release tag
-       (which floats at 2.x for the Bifrost core line). The contracts
-       substrate is an independently versioned cross-product artifact: 0.2.0
-       shipped events + workflow IR; 0.3.0 adds the semantic-merge-queue
-       surface (MergeGateDecision / JourneyResult / WorkflowRef /
-       WorkflowCatalog, the response `_meta.degraded` envelope) and the AGWF
-       catalog; 0.4.0 adds the strategy-compiler contract layer (the
-       GateClass/GateDeclaration gate taxonomy, the ForkTrigger/ForkOccurrence +
-       DiagnosticForkDefinition fork edge, the AbstentionResponse union +
-       ontology.abstained event, the wire gates/gateId/diagnosticForks/hasContext
-       slots, and the import-diagnostic AGWF ids); 0.5.0 adds the
-       terminal-reachability AGWF id; 0.6.0 adds the path-end type-collision
-       AGWF id and updates the AGWF003 remediation const (one added code, one
-       changed catalog string — minor bump, not solely additive); 0.7.0 adds
-       the duplicate-permitted-fork-trigger AGWF id; 0.8.0 adds
-       the duplicate-compensation-seed AGWF id; 0.9.0 adds contract-authored
-       ontology action metadata and its generated descriptor adapter; 0.10.0
-       replaces string/relation metadata with versioned typed predicates and
-       explicit action guarantees; 0.11.0 adds occurrence-scoped workflow step
-       action references and the AGWF039-AGWF043 workflow-binding diagnostics;
-       0.12.0 adds typed inverse-action references and derived-compensation diagnostics;
-       0.13.0 freezes the #193 workflow-definition kernel as additive slots — the
-       structural contentHash, the carried-not-proved WorkflowAuthorityV1 frame, the
-       typed-contract $id slot, the step completion predicate and authority coordinate,
-       the wire projection of the #165 authority lattice (coordinates as ordered
-       axis/level pairs, not a map, so contentHash is deterministic), the ActionContractV1 /
-       ActionCatalogV1 / ProofCatalogV1 manifest #204 serializes, and the emitted
-       Zod/TypeScript projection under Generated/zod/ with the @references
-       referential declarations it lowers (#219 — Bifrost owns every projection
-       of the types it authors; Exarchos consumes and pins). The Zod arm adds no
-       wire shape: x-bifrost-references-v1 is an annotation a generic validator
-       ignores, so the structural diff reports zero changes and 0.13.0 stands.
-       MinVer silently overwrites a bare
-       <Version>, so per repo convention (cf. Bifrost.Agents smoke-pin) we
-       also set <MinVerSkip>true</MinVerSkip> + <PackageVersion>. The
-       ContractsVersion property keeps the three in lockstep and lets the
-       release pipeline bump in one place; the `contracts-v<version>` publish
-       workflow fails closed if the tag disagrees with it. -->
+  <!-- The assembly ships inside LevelUp.Bifrost.Contracts, so it takes the version of that package from
+       contracts/package.json. MinVer would replace a bare Version. -->
   <PropertyGroup>
-    <ContractsVersion>0.20.0</ContractsVersion>
     <MinVerSkip>true</MinVerSkip>
-    <Version>$(ContractsVersion)</Version>
-    <PackageVersion>$(ContractsVersion)</PackageVersion>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../contracts/package.json')), `"version": "([^"]+)"`).Groups[1].Value)</Version>
   </PropertyGroup>
 
   <ItemGroup>
