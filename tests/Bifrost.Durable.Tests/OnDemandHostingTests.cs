@@ -344,12 +344,28 @@ public sealed class OnDemandHostingTests
             await Assert.That(declaration.Wake).IsEqualTo(binding).Because(position.ToString());
             string pool = $"pool-{position}";
             string service = $"service-{position}";
-            await using var command = source.CreateCommand(template + "\n" + arrange);
-            PgParamBuilder.For(command.Parameters)
-                .Text("tenant", $"tenant-{position}")
-                .Text("pool", pool)
-                .Text("service", service);
-            await command.ExecuteNonQueryAsync();
+            await using (var setup = await WorkflowConnectionScope.OpenAsync(source))
+            await using (var transaction = await setup.Connection.BeginTransactionAsync())
+            {
+                await SeedPositionAsync(template);
+                if (arrange.Length > 0)
+                {
+                    await SeedPositionAsync(arrange);
+                }
+
+                await FencedCommit.CommitOnceAsync(transaction);
+
+                async Task SeedPositionAsync(string sql)
+                {
+                    await using var command = new NpgsqlCommand(sql, setup.Connection, transaction);
+                    PgParamBuilder.For(command.Parameters)
+                        .Text("tenant", $"tenant-{position}")
+                        .Text("pool", pool)
+                        .Text("service", service);
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
+
             var scope = Scope(source) with { ServiceSchema = service, Pools = () => [new(pool, 1, 1)] };
             var result = await WorkflowWakePlan.ReadAsync(scope, null, default);
             await Assert.That(result.GetType()).IsEqualTo(expected).Because(position.ToString());

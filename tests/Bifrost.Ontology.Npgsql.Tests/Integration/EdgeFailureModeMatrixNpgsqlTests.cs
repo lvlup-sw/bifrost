@@ -407,10 +407,16 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         var sql = SqlGenerator.BuildInstanceAnchoredTraversalSql(
             _schema, hop.SourceTable, hop.SourceKeyProperty, hop.JunctionTable, hop.TargetTable);
 
-        await using var cmd = _dataSource.CreateCommand($"SELECT count(*) FROM ({sql}) sub;");
+        await using var cmd = _dataSource.CreateCommand(sql);
         PgParamBuilder.For(cmd.Parameters).Text("srcId", sourceId);
-        var scalar = await cmd.ExecuteScalarAsync();
-        return Convert.ToInt64(scalar);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        long count = 0;
+        while (await reader.ReadAsync())
+        {
+            count++;
+        }
+
+        return count;
     }
 
     // Drop the per-instance schema (and everything in it) before tearing down

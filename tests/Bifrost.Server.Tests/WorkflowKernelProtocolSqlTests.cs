@@ -374,7 +374,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         string result = await db.WriteBehindLockAsync(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'x' FOR NO KEY UPDATE",
             write,
-            "SELECT lease_expires_at FROM bifrost_server.workflow_run WHERE scope = 'x'");
+            "SELECT clock_timestamp() > lease_expires_at FROM bifrost_server.workflow_run WHERE scope = 'x'");
 
         await Assert.That(result).IsEqualTo(stale).Because(function);
         await Assert.That(await db.TextAsync(RunFacts)).IsEqualTo(before).Because(function);
@@ -411,7 +411,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         string result = await db.WriteBehindLockAsync(
             "SELECT 1 FROM bifrost_server.workflow_run WHERE scope = 'x' FOR NO KEY UPDATE",
             "SELECT kt.renew_clock_first()",
-            "SELECT lease_expires_at FROM bifrost_server.workflow_run WHERE scope = 'x'");
+            "SELECT clock_timestamp() > lease_expires_at FROM bifrost_server.workflow_run WHERE scope = 'x'");
 
         await Assert.That(result).IsEqualTo("1");
         await Assert.That(await db.TextAsync(RunFacts)).IsNotEqualTo(before);
@@ -470,7 +470,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         string result = await db.WriteBehindLockAsync(
             "SELECT 1 FROM bifrost_allocation.intent WHERE work_id = kt.u(102) FOR NO KEY UPDATE",
             write,
-            "SELECT lease_expires_at FROM bifrost_allocation.intent WHERE work_id = kt.u(102)");
+            "SELECT clock_timestamp() > lease_expires_at FROM bifrost_allocation.intent WHERE work_id = kt.u(102)");
 
         await Assert.That(result).IsEqualTo("0").Because(function);
         await Assert.That(await db.TextAsync(facts)).IsEqualTo(before).Because(function);
@@ -580,7 +580,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
         string result = await db.WriteBehindLockAsync(
             "SELECT 1 FROM bifrost_server.workflow_approval WHERE approval_id = kt.u(105) FOR UPDATE",
             "SELECT kt.decide('x', 100, 2, 900, 'Approved')",
-            "SELECT timeout_at FROM bifrost_server.workflow_approval WHERE approval_id = kt.u(105)");
+            "SELECT clock_timestamp() > timeout_at FROM bifrost_server.workflow_approval WHERE approval_id = kt.u(105)");
 
         await Assert.That(result).IsEqualTo("0:13");
         await Assert.That(await db.TextAsync(
@@ -1444,7 +1444,7 @@ public sealed partial class WorkflowKernelProtocolSqlTests
             await this.WaitUntilBlockedAsync(holder, writer, pending, timeout.Token);
             if (expiry is not null)
             {
-                await using var passed = this.Source.CreateCommand($"SELECT clock_timestamp() > ({expiry})");
+                await using var passed = this.Source.CreateCommand(expiry);
                 while (await passed.ExecuteScalarAsync(timeout.Token) is not true)
                 {
                     await Task.Delay(20, timeout.Token);

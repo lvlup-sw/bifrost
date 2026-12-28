@@ -2,6 +2,7 @@
 // Licensed under the Business Source License 1.1. See LICENSE in the repository root.
 
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 
 using Bifrost.Postgres;
@@ -57,8 +58,12 @@ public sealed class SuiteCountersTests
             await table.ExecuteNonQueryAsync();
         }
 
-        await using (NpgsqlCommand settings = pool.CreateCommand(string.Join(';', new[] { "min_parallel_table_scan_size", "parallel_setup_cost", "parallel_tuple_cost" }
-            .Select(name => $"ALTER DATABASE \"{database.Name}\" SET {name} = 0"))))
+        var identifier = PgIdentifier.Quote(database.Name);
+        await using (NpgsqlCommand settings = pool.CreateCommand($"""
+            ALTER DATABASE {identifier} SET min_parallel_table_scan_size = 0;
+            ALTER DATABASE {identifier} SET parallel_setup_cost = 0;
+            ALTER DATABASE {identifier} SET parallel_tuple_cost = 0
+            """))
         {
             await settings.ExecuteNonQueryAsync();
         }
@@ -151,10 +156,12 @@ public sealed class SuiteCountersTests
         await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Worker("worker"));
         await using var counters = new SuiteCounters(profile, [database], BenchCpu.ProcessCpuNs);
         await counters.BeforeAsync(pool);
+        var query = new StringBuilder("SELECT 1");
         for (int columns = 1; columns <= 300; columns++)
         {
-            await using NpgsqlCommand command = pool.CreateCommand($"SELECT {string.Join(',', Enumerable.Repeat("1", columns))}");
+            await using NpgsqlCommand command = pool.CreateCommand(query.ToString());
             await command.ExecuteNonQueryAsync();
+            query.Append(",1");
         }
 
         await Assert.That(() => counters.AfterAsync(1, async () => await pool.DisposeAsync())).Throws<InvalidOperationException>().WithMessageMatching("*evicted*");
@@ -162,16 +169,16 @@ public sealed class SuiteCountersTests
 
     /// <summary>The statistics hide the arguments of set_config, so the second text can only be found by the name of its query.</summary>
     [Test]
-    [Arguments("SELECT set_config('statement_timeout', '0', true)", false)]
-    [Arguments("SET LOCAL synchronous_commit = off", true)]
-    [Arguments("WITH async_commit AS MATERIALIZED (SELECT set_config('synchronous_commit', 'off', true) AS value) SELECT value FROM async_commit", true)]
+    [Arguments("BEGIN; SELECT set_config('statement_timeout', '0', true); COMMIT", false)]
+    [Arguments("BEGIN; SET LOCAL synchronous_commit = off; COMMIT", true)]
+    [Arguments("BEGIN; WITH async_commit AS MATERIALIZED (SELECT set_config('synchronous_commit', 'off', true) AS value) SELECT value FROM async_commit; COMMIT", true)]
     public async Task FindsAStatementThatCommitsWithoutAFlush(string sql, bool relaxed)
     {
         BenchProfile profile = TestProfile.Load();
         await using SuiteDatabase database = await SuiteDatabase.CreateAsync(profile, _npgsql!, "suite_test");
         await Assert.That(() => SuiteCounters.CheckCommitsAsync(database)).Throws<InvalidOperationException>().WithMessageMatching("*they prove nothing*");
         await using NpgsqlDataSource pool = BifrostNpgsqlDataSourceDefaults.CreatePooled(database.Embedded("worker"));
-        await using (NpgsqlCommand command = pool.CreateCommand($"BEGIN; {sql}; COMMIT"))
+        await using (NpgsqlCommand command = pool.CreateCommand(sql))
         {
             await command.ExecuteNonQueryAsync();
         }
@@ -254,7 +261,8 @@ public sealed class SuiteCountersTests
     {
         await using var connectionScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(database.Monitor);
         var connection = connectionScope.Connection;
-        await using var command = new NpgsqlCommand("SELECT pid FROM pg_stat_activity WHERE datname = $1 AND application_name = 'worker'", connection) { Parameters = { new() { Value = database.Name } } };
+        await using var command = new NpgsqlCommand("SELECT pid FROM pg_stat_activity WHERE datname = $1 AND application_name = 'worker'", connection);
+        PgParamBuilder.For(command.Parameters).Text(database.Name);
         await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
         HashSet<int> pids = [];
         while (await reader.ReadAsync())

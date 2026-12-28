@@ -909,16 +909,17 @@ public sealed partial class WorkflowCoordinatorTests
             private async Task AssertTheRouteAsync(NpgsqlConnection connection)
             {
                 await using NpgsqlCommand command = new(
-                    $"""
+                    """
                     SELECT (SELECT count(*) FROM bifrost_server.workflow_run AS wr WHERE wr.tenant = $1),
-                           (SELECT i.payload LIKE '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}%' FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.work_id = $2),
+                           (SELECT i.payload LIKE $4 FROM bifrost_allocation.intent AS i WHERE i.tenant = $1 AND i.work_id = $2),
                            (SELECT count(*) FROM bifrost_allocation.visit_record AS v WHERE v.service_schema = $3)
                     """,
                     connection);
                 PgParamBuilder.For(command.Parameters)
                     .Text(this.Tenant)
                     .Uuid(this.WorkId)
-                    .Text(this.Prefix + "doc");
+                    .Text(this.Prefix + "doc")
+                    .Text(Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix + "%");
                 await using NpgsqlDataReader route = await command.ExecuteReaderAsync();
                 if (!await route.ReadAsync() || route.GetInt64(0) != 1 || PgRowReader.Over(route).IsNull(1) || !route.GetBoolean(1) || route.GetInt64(2) != 0)
                 {
@@ -2002,10 +2003,10 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(supervisedPools.Length).IsEqualTo(1).Because("the case has one supervised pool, and the kernel built a supervised pool kernel for it");
             var run = host.NewRun(tenant);
             await Assert.That(await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            string routeSql = $"""
+            const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc')::text
+                       (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, $3))::text || '/' ||
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4)::text
                 """;
             string route;
 
@@ -2014,7 +2015,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(ran.OrderBy(static pair => pair.Key).Select(static pair => (pair.Key, pair.Value)).SequenceEqual([(5, 1), (15, 1), (25, 1)])).IsTrue()
                 .Because("every step runs once");
-            route = await ScalarTextAsync(connection, routeSql, ct, tenant, supervisedPools);
+            route = await ScalarTextAsync(connection, RouteSql, ct, tenant, supervisedPools,
+                Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix, schema + "doc");
 
             await Assert.That(route).IsNotEqualTo("1/0/0").And.StartsWith("1/").And.EndsWith("/0")
                 .Because($"the run is a kernel run whose supervised step had a kernel intent, with no document ({route})");
@@ -2151,10 +2153,10 @@ public sealed partial class WorkflowCoordinatorTests
                 .Because("a pool that serves a batch job and a workflow step gets a supervised pool kernel");
             var run = host.NewRun(tenant);
             await Assert.That(await host.Coordinator.StartAsync(run, Json(5), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct)).IsNotNull();
-            string routeSql = $"""
+            const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc' AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = ANY($2) AND starts_with(payload, $3))::text || '/' ||
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(payload::text, $1) > 0)::text
                 """;
             string route;
 
@@ -2163,7 +2165,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(settled.State.GetInt32()).IsEqualTo(35);
             await Assert.That(ran.OrderBy(static pair => pair.Key).Select(static pair => (pair.Key, pair.Value)).SequenceEqual([(5, 1), (15, 1), (25, 1)])).IsTrue()
                 .Because("every step runs once");
-            route = await ScalarTextAsync(connection, routeSql, ct, tenant, pools);
+            route = await ScalarTextAsync(connection, RouteSql, ct, tenant, pools,
+                Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix, schema + "doc");
             await Assert.That(route).IsEqualTo(batch ? "1/1/0" : "1/0/0")
                 .Because($"the run is a kernel run with no document, and only the supervised step has a kernel intent ({route})");
             if (!batch)
@@ -2281,13 +2284,13 @@ public sealed partial class WorkflowCoordinatorTests
                 .Because("the step keeps its effect identity across the restart");
             string route = await ScalarTextAsync(
                 connection,
-                $"""
+                """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
                        (SELECT count(*) FROM bifrost_allocation.supervisor_launch WHERE tenant = $1)::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc')::text
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $2)::text
                 """,
                 ct,
-                tenant);
+                tenant, schema + "doc");
             await Assert.That(route).IsEqualTo("1/1/0").Because("one kernel run, one launch of its supervised step, and no document");
         }
         finally
@@ -2383,10 +2386,10 @@ public sealed partial class WorkflowCoordinatorTests
             provingScope = run.Scope;
             await Assert.That(kernelService.EvaluateGraphEligibility(activation, run.Workflow).Eligible).IsTrue()
                 .Because("a graph that uses a carrier and waits, composes or compensates runs on the kernel");
-            string routeSql = $"""
+            const string RouteSql = """
                 SELECT (SELECT count(*) FROM bifrost_server.workflow_run WHERE tenant = $1)::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = $2 AND starts_with(payload, '{Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix}'))::text || '/' ||
-                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = '{schema}doc' AND strpos(payload::text, $1) > 0)::text
+                       (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND pool = $2 AND starts_with(payload, $3))::text || '/' ||
+                       (SELECT count(*) FROM bifrost_allocation.visit_record WHERE service_schema = $4 AND strpos(payload::text, $1) > 0)::text
                 """;
             if (kind == "caller")
             {
@@ -2440,7 +2443,8 @@ public sealed partial class WorkflowCoordinatorTests
             };
             await Assert.That(settled.TerminalOutcome).IsEqualTo(outcome).Because(kind);
             await Assert.That(settled.State.GetInt32()).IsEqualTo(state).Because(kind);
-            route = await ScalarTextAsync(connection, routeSql, ct, tenant, carrierPool);
+            route = await ScalarTextAsync(connection, RouteSql, ct, tenant, carrierPool,
+                Bifrost.Durable.Workflow.Kernel.CarrierIntent.KernelPayloadPrefix, schema + "doc");
             await Assert.That(route).IsEqualTo(expectedRoute)
                 .Because($"kernel runs only, one kernel intent for each carried step, and no document ({route})");
             await Assert.That(await ScalarTextAsync(

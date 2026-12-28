@@ -196,10 +196,16 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
     public async Task<long> AsOfTransactionCountAsync(DateTimeOffset asOfTx)
     {
         var sql = SqlGenerator.BuildAsOfTransactionTimeSql(_schema, AssocTable);
-        await using var cmd = _dataSource.CreateCommand($"SELECT count(*) FROM ({sql}) sub;");
+        await using var cmd = _dataSource.CreateCommand(sql);
         PgParamBuilder.For(cmd.Parameters).TimestampTz("asOfTx", asOfTx);
-        var scalar = await cmd.ExecuteScalarAsync();
-        return Convert.ToInt64(scalar);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        long count = 0;
+        while (await reader.ReadAsync())
+        {
+            count++;
+        }
+
+        return count;
     }
 
     // Best-effort cleanup.

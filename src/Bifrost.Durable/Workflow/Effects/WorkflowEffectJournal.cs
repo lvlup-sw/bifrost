@@ -1,3 +1,4 @@
+using Bifrost.Postgres;
 using Bifrost.Schema;
 
 using System.Buffers;
@@ -424,12 +425,11 @@ public sealed partial class WorkflowEffectJournal(
     private static async Task<StoredCase?> ReadAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, DispatchAddress address, Guid id, bool write, CancellationToken cancellationToken)
     {
-        var lockClause = write ? "FOR UPDATE" : string.Empty;
-        await using var command = new NpgsqlCommand($"""
+        const string Read = $"""
             SELECT {Fields} FROM bifrost_effects.review_case
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND case_id = $5
-            {lockClause}
-            """, connection, transaction);
+            """;
+        await using var command = new NpgsqlCommand(write ? Read + " FOR UPDATE" : Read, connection, transaction);
         Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, id);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadCase(reader, address) : null;

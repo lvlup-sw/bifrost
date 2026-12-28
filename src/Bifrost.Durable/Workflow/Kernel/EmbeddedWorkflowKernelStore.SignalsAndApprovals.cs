@@ -704,9 +704,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         CancellationToken cancellationToken,
         bool forUpdate = false)
     {
-        string lockClause = forUpdate ? " FOR UPDATE OF sc" : string.Empty;
-        await using var cmd = new NpgsqlCommand(
-            $"""
+        const string Read = """
             SELECT sc.cursor_id, sc.tenant, sc.workflow_name, sc.workflow_version, sc.scope, sc.generation,
                    sc.node_key, sc.signal_name, sc.payload_schema, sc.opened_at, sc.timeout_at, sc.wake_token,
                    sc.status, sc.delivery_id, sc.actor, sc.resolved_at, sc.successor_invocation,
@@ -717,10 +715,9 @@ internal static partial class EmbeddedWorkflowKernelStore
              AND wr.workflow_name = sc.workflow_name
              AND wr.workflow_version = sc.workflow_version
              AND wr.scope = sc.scope
-            WHERE sc.cursor_id = $1{lockClause}
-            """,
-            conn,
-            tx);
+            WHERE sc.cursor_id = $1
+            """;
+        await using var cmd = new NpgsqlCommand(forUpdate ? Read + " FOR UPDATE OF sc" : Read, conn, tx);
         PgParamBuilder.For(cmd.Parameters).Uuid(cursorId);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
