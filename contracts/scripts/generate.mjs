@@ -358,6 +358,19 @@ function emitArrayValidation(valExpr, shape, pathVar, indent) {
   return code;
 }
 
+const arrayItemReaders = new Map();
+
+function arrayReaderMethod(items) {
+  const call = emitReadExpr(items, 'itemPath');
+  const method = /^([\w.]+)\(ref reader, itemPath\)$/.exec(call);
+  if (method) return method[1];
+  if (!arrayItemReaders.has(call)) {
+    const name = 'ReadArrayItem' + arrayItemReaders.size;
+    arrayItemReaders.set(call, { name, type: csharpType(items) });
+  }
+  return arrayItemReaders.get(call).name;
+}
+
 function emitReadExpr(shape, pathVar) {
   if (shape.$ref) {
     const refName = schemaReference(shape.$ref);
@@ -424,8 +437,7 @@ function emitReadExpr(shape, pathVar) {
   if (shape.type === 'array') {
     const elemType = csharpType(shape.items);
     const maxItems = integerLiteral(shape.maxItems !== undefined ? shape.maxItems : 2147483647);
-    const itemRead = emitReadExpr(shape.items, 'itemPath');
-    return `ReadArray(ref reader, ${pathVar}, ${maxItems}, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => ${itemRead})`;
+    return 'ReadArray<' + csharpType(shape.items) + '>(ref reader, ' + pathVar + ', ' + maxItems + ', ' + arrayReaderMethod(shape.items) + ')';
   }
 
   throw new Error(`Unsupported read shape ${JSON.stringify(shape)}.`);
@@ -455,7 +467,7 @@ function emitScalarValidator([name, shape]) {
   return code;
 }
 
-function emitPropertyValidation(field, prop, isRequired) {
+function emitPropertyValidation(field, prop, isRequired, last = false) {
   let code = '';
   const csType = csharpType(prop);
   const propName = pascalCase(field);
@@ -482,7 +494,10 @@ function emitPropertyValidation(field, prop, isRequired) {
   } else {
     const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
     if (body) {
-      code += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
+      const guard = last
+        ? `if (value.${propName} is not { } v_${field})\n        {\n            return;\n        }\n`
+        : `if (value.${propName} is { } v_${field})`;
+      code += `\n        ${guard}\n        {\n            var childPath = new WirePath(path, ${codeStringLiteral(field)});\n${body}        }\n`;
     }
   }
   return code;
@@ -504,10 +519,8 @@ function emitApiValidator([name, shape]) {
     code += `        if (value is not (${allowed}))\n        {\n            throw WireJson.Invalid(path, "has an unknown wire value");\n        }\n    }\n\n`;
     code += `    private static ${name} Read_${name}(ref Utf8JsonReader reader, scoped WirePath path)\n    {\n`;
     code += `        if (reader.TokenType != JsonTokenType.String)\n        {\n            throw WireJson.Invalid(path, "must be a string");\n        }\n\n`;
-    for (let i = 0; i < shape.enum.length; i++) {
-      const v = shape.enum[i];
-      const kw = i === 0 ? 'if' : 'else if';
-      code += `        ${kw} (reader.ValueTextEquals(${codeUtf8Literal(v)}))\n        {\n            return ${name}.${pascalCase(v)};\n        }\n`;
+    for (const v of shape.enum) {
+      code += `        if (reader.ValueTextEquals(${codeUtf8Literal(v)}))\n        {\n            return ${name}.${pascalCase(v)};\n        }\n`;
     }
     code += `\n        throw WireJson.Invalid(path, "has an unknown wire value");\n    }\n`;
     return code;
@@ -521,9 +534,13 @@ function emitApiValidator([name, shape]) {
   let vCode = `    private static void Validate_${name}(${name}? value, scoped WirePath path)\n    {\n`;
   vCode += `        if (value is null)\n        {\n            throw WireJson.Invalid(path, "must be an object");\n        }\n`;
 
-  for (const [field, prop] of propEntries) {
-    vCode += emitPropertyValidation(field, prop, shape.required.includes(field));
+  const checks = propEntries.map(([field, prop]) => emitPropertyValidation(field, prop, shape.required.includes(field)));
+  const last = checks.findLastIndex(Boolean);
+  if (last !== -1 && !Object.keys(shape.dependentRequired ?? {}).length) {
+    const [field, prop] = propEntries[last];
+    checks[last] = emitPropertyValidation(field, prop, shape.required.includes(field), true);
   }
+  vCode += checks.join('');
 
   for (const [trigger, deps] of Object.entries(shape.dependentRequired ?? {})) {
     const triggerExpr = propertyPresenceExpr(name, trigger, shape);
@@ -730,15 +747,14 @@ const deserializeBranches = apiSchemas.map(([name], index) => {
   return `        ${kw} (typeof(T) == typeof(${name}))\n        {\n            var value = Read_${name}(ref reader, root);\n            result = Unsafe.As<${name}, T>(ref value);\n        }`;
 }).join('\n');
 
-const serializeBranches = apiSchemas.map(([name], index) => {
-  const kw = index === 0 ? 'if' : 'else if';
-  return `        ${kw} (typeof(T) == typeof(${name}))\n        {\n            var typed = Unsafe.As<T, ${name}>(ref value);\n            Validate_${name}(typed, root);\n            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.${name});\n        }`;
-}).join('\n');
+const typeInfoBranches = apiSchemas.map(([name]) =>
+  `        if (typeof(T) == typeof(${name}))\n        {\n            Validate_${name}(Unsafe.As<T, ${name}>(ref value), root);\n            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.${name});\n        }`
+).join('\n');
 
-const typeInfoBranches = apiSchemas.map(([name], index) => {
-  const kw = index === 0 ? 'if' : 'else if';
-  return `        ${kw} (typeof(T) == typeof(${name}))\n        {\n            Validate_${name}(Unsafe.As<T, ${name}>(ref value), root);\n            return Unsafe.As<JsonTypeInfo<T>>(WireJsonContext.Default.${name});\n        }`;
-}).join('\n');
+const apiValidators = apiSchemas.map(emitApiValidator).join('\n');
+const arrayItemMethods = [...arrayItemReaders.entries()].map(([call, { name, type }]) =>
+  `    private static ${type} ${name}(ref Utf8JsonReader reader, scoped WirePath itemPath) => ${call};\n`
+).join('\n');
 
 outputs.set(`${csharpDirectory}/WireValidators.g.cs`, `// <auto-generated />
 // ${generatedBanner}
@@ -793,22 +809,11 @@ ${deserializeBranches}
         WirePathBuffer buffer = default;
         var root = new WirePath(buffer);
 ${typeInfoBranches}
-        else
-        {
-            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
-        }
+        throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
     }
 
-    internal static byte[] Serialize<T>(T value)
-    {
-        WirePathBuffer buffer = default;
-        var root = new WirePath(buffer);
-${serializeBranches}
-        else
-        {
-            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
-        }
-    }
+    internal static byte[] Serialize<T>(T value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, ValidateAndGetTypeInfo(value));
 
     private static string ReadPlainString(ref Utf8JsonReader reader, scoped WirePath path)
     {
@@ -929,7 +934,7 @@ ${serializeBranches}
 
 ${scalarSchemas.map(emitScalarValidator).filter(Boolean).join('\n')}
 
-${apiSchemas.map(emitApiValidator).join('\n')}
+${arrayItemMethods}${apiValidators}
 
 ${regexDeclarations}
 }
