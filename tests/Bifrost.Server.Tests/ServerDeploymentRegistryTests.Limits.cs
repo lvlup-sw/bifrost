@@ -421,7 +421,7 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task AStepThatWaitsForAPlacePastItsDeadlineDoesNotBegin(bool inAFork)
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        DateTimeOffset deadline = default;
         var calls = new ConcurrentQueue<string>();
         await using var worker = await StartCompositionWorkerAsync(async (context, ct) =>
         {
@@ -429,12 +429,12 @@ public sealed partial class ServerDeploymentRegistryTests
             var rest = deadline + TimeSpan.FromMilliseconds(500) - DateTimeOffset.UtcNow;
             await Task.Delay(rest > TimeSpan.Zero ? rest : TimeSpan.Zero, ct);
         });
-        string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
         await using var server = await StartRetryHostAsync(
-            db.ConnectionString,
-            worker,
-            (ForkFlow(2, asEntry: true) + "," + Flow("one-flow", "one", Dispatch("one", "finish", "finish", Result()))).Replace(FarDeadline, authored, StringComparison.Ordinal),
-            static opts => opts.DefaultPoolCapacity = 1);
+            db.ConnectionString, worker, workflows: null, configure: static opts => opts.DefaultPoolCapacity = 1);
+        deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+        string workflows = ForkFlow(2, asEntry: true) + "," + Flow("one-flow", "one", Dispatch("one", "finish", "finish", Result()));
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(workflows.Replace(FarDeadline, authored, StringComparison.Ordinal)));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
 
         if (inAFork)
@@ -466,16 +466,16 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task AStepThatIsPausedPastItsDeadlineDoesNotBeginAgain()
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         var attempts = new ConcurrentQueue<int>();
         await using var worker = await StartRetryWorkerAsync(async (context, ct) =>
         {
             attempts.Enqueue(context.Attempt);
             await Task.Delay(TimeSpan.FromSeconds(30), ct);
         });
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, workflows: null);
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-        await using var server = await StartRetryHostAsync(
-            db.ConnectionString, worker, RetryFlow(null).Replace(FarDeadline, authored, StringComparison.Ordinal));
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(RetryFlow(null).Replace(FarDeadline, authored, StringComparison.Ordinal)));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("retry-flow", "paused", count: 5));
         await WaitForCountAsync(db.ConnectionString, HeldPlaces, 1);

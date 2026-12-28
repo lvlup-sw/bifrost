@@ -636,13 +636,14 @@ public sealed partial class ServerDeploymentRegistryTests
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
         var calls = new ConcurrentQueue<(string Operation, int Attempt)>();
         await using var worker = await StartUndoWorkerAsync(calls);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, workflows: null);
         DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, Flow(
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(Flow(
             "late-flow",
             "s0",
             Dispatch("s0", "late", "finish", Result(), Undo("s0")),
-            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal)));
+            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal))));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await using var holderScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString);
         var holder = holderScope.Connection;
@@ -752,17 +753,18 @@ public sealed partial class ServerDeploymentRegistryTests
     public async Task ARestartedStepWhoseNextStepExpiredIsUndoneOneTime(bool byFunction)
     {
         await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         var calls = new ConcurrentQueue<(string Operation, int Attempt)>();
         await using var worker = await StartUndoWorkerAsync(
             calls,
             hold: static (context, ct) => context.OperationKey.StartsWith("late-", StringComparison.Ordinal) ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask);
+        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, workflows: null);
+        DateTimeOffset deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
         string authored = deadline.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
-        await using var server = await StartRetryHostAsync(db.ConnectionString, worker, Flow(
+        await PublishAndActivateAsync(server.BaseUri, PortableProgram(Flow(
             "late-flow",
             "s0",
             Dispatch("s0", "late", "finish", Result(), byFunction ? UndoWithTen() : Undo("s0")),
-            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal)));
+            Dispatch("late", "finish", "finish", Result()).Replace(FarDeadline, authored, StringComparison.Ordinal))));
         var runtime = server.App.Services.GetRequiredService<ServerWorkflowRuntime>();
         await runtime.StartWorkflowAsync(PortableTenant, PortableStart("late-flow", "again", count: 5));
         await WaitForRunAsync(runtime, "late-flow", "again", static run => run.CurrentNode == "late");
