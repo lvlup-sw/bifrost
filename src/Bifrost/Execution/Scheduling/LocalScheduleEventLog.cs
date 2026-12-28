@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Bifrost.Collections;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
@@ -137,13 +138,20 @@ public sealed class LocalScheduleEventLog : IDisposable
         lock (this.gate)
         {
             var (end, id) = this.scopeSequences.GetValueOrDefault(scope);
-            var retained = this.entries.Where(e => e.Scope == scope).ToArray();
+            var retained = this.entries.Where(scope, static (scope, e) => e.Scope == scope).ToArray();
             var first = end - retained.Length;
             bool partial = (historyId.HasValue && historyId != id) || after < first || after > end;
             long from = partial ? first : after;
-            var changes = retained.Skip(checked((int)(from - first))).Take(limit).Select((e, i) =>
-                new global::Bifrost.Contracts.ScheduleChangeV1(from + i + 1, e.Change.ToString(), e.At, e.Generation, e.Revision,
-                    e.OccurrenceId, e.WorkId?.ToString("D"), e.Status?.ToString(), e.MissedCount > 0 ? e.MissedCount : null, e.MissedPolicy?.ToString())).ToArray();
+            int offset = checked((int)(from - first));
+            var changes = new global::Bifrost.Contracts.ScheduleChangeV1[Math.Min(limit, retained.Length - offset)];
+            for (int index = 0; index < changes.Length; index++)
+            {
+                var entry = retained[offset + index];
+                changes[index] = new(from + index + 1, entry.Change.ToString(), entry.At, entry.Generation, entry.Revision,
+                    entry.OccurrenceId, entry.WorkId?.ToString("D"), entry.Status?.ToString(),
+                    entry.MissedCount > 0 ? entry.MissedCount : null, entry.MissedPolicy?.ToString());
+            }
+
             return new(changes.Length == 0 ? from : changes[^1].Sequence, partial, changes, id == Guid.Empty ? null : id);
         }
     }
@@ -154,7 +162,7 @@ public sealed class LocalScheduleEventLog : IDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(after, this.sequence);
         long oldestCursor = this.sequence - this.entries.Count;
         var items = this.entries.Skip((int)Math.Max(0, after - oldestCursor))
-            .Where(entry => entry.Service == service && entry.Scope == scope).ToArray();
+            .Where((service, scope), static (state, entry) => entry.Service == state.service && entry.Scope == state.scope).ToArray();
         return new(this.sequence, after < oldestCursor, items);
     }
 

@@ -557,7 +557,7 @@ public sealed partial class DurableCoordinator
             }
         }
 
-        static async ValueTask<(EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome, IReadOnlyList<IOutboxFlushHandle>)> StageInitialGenerationAsync(
+        static async Task<(EmbeddedWorkflowKernelStore.KernelAppliedTransitionOutcome, IReadOnlyList<IOutboxFlushHandle>)> StageInitialGenerationAsync(
             (WorkflowTransactions transactions, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
                 DurableCoordinator owner, WorkflowRunIdentity requested, JsonElement initialState, WorkflowActivationInputs inputs,
                 WorkflowRunIdentity run, DispatchIntent? firstIntent, EmbeddedWorkflowKernelService.EmbeddedPoolKernel poolKernel,

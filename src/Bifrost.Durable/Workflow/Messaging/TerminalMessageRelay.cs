@@ -450,16 +450,24 @@ internal sealed partial class TerminalMessageRelay : IAsyncDisposable
         {
             foreach (var handle in handles)
             {
-                await ProcessHandleAsync(cancellationToken, handle);
+                await FlushAfterCommitAsync(handle, cancellationToken);
             }
 
             return true;
         }
 
-        var kept = relays.Where((_, index) => codes[index] == 1).ToArray();
-        return kept.Length == 0 || await this.SendAsync(kept, cancellationToken);
+        var retained = new List<PreparedRelay>(relays.Count);
+        for (int index = 0; index < relays.Count; index++)
+        {
+            if (codes[index] == 1)
+            {
+                retained.Add(relays[index]);
+            }
+        }
 
-        async ValueTask ProcessHandleAsync(CancellationToken cancellationToken, IOutboxFlushHandle handle)
+        return retained.Count == 0 || await this.SendAsync(retained, cancellationToken);
+
+        async ValueTask FlushAfterCommitAsync(IOutboxFlushHandle handle, CancellationToken cancellationToken)
         {
             try
             {

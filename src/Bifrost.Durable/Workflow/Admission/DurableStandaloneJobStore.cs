@@ -239,7 +239,7 @@ public sealed partial class DurableStandaloneJobStore(
 
                     var selected = routes.SelectSubmission(activation.Manifest.GraphDigest, compiled.Key, compiled.ResultSchema, inputBytes);
                     var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
-                    ProcessSelected(now, selected, ref retry, ref deadline);
+                    ApplySubmissionPolicy(now, selected, ref retry, ref deadline);
 
                     var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
                         activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
@@ -249,8 +249,12 @@ public sealed partial class DurableStandaloneJobStore(
                         Executable = activation.Manifest.GetExecutable(compiled.Key),
                         AuthoredRetry = retry,
                     };
-                    var visit = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
-                    UpdateVisit(selected, ref visit);
+                    var origin = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
+                    var visit = selected is null ? origin : origin with
+                    {
+                        Submission = selected,
+                        Route = origin.Route with { WorkClass = selected.WorkClass },
+                    };
 
                     if (visit.Route.Batch is { } batch)
                     {
@@ -301,15 +305,7 @@ public sealed partial class DurableStandaloneJobStore(
             return reject.Result;
         }
 
-        static void UpdateVisit(StandaloneSubmissionPolicy? selected, ref WorkflowVisitDocument? visit)
-        {
-            if (selected is not null)
-            {
-                visit = visit with { Submission = selected, Route = visit.Route with { WorkClass = selected.WorkClass } };
-            }
-        }
-
-        static void ProcessSelected(
+        static void ApplySubmissionPolicy(
             DateTimeOffset now,
             StandaloneSubmissionPolicy? selected,
             ref RetryPolicy? retry,

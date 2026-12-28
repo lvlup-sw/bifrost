@@ -7,6 +7,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Kernel;
 using Bifrost.Execution;
 using Bifrost.Execution.Continuation;
@@ -1190,7 +1191,7 @@ internal static partial class EmbeddedWorkflowKernelStore
         var eligibleKeys = selection.Eligible.ToHashSet(StringComparer.Ordinal);
         WorkflowKernel.ChildCallId[] eligible =
         [
-            .. members.Where(member => eligibleKeys.Contains(member.Key)).Select(static member => WorkflowKernel.ChildCallId.From(member.CallId)),
+            .. members.Where(eligibleKeys, static (eligibleKeys, member) => eligibleKeys.Contains(member.Key)).Select(static member => WorkflowKernel.ChildCallId.From(member.CallId)),
         ];
         string loopsJson = loops.IsEmpty
             ? "{}"

@@ -314,7 +314,7 @@ internal sealed class WorkflowProgramResolver
     /// <param name="tenant">The tenant.</param>
     /// <returns>The digests.</returns>
     internal string[] HeldDigests(string tenant) =>
-        [.. this.published.Keys.Where(key => string.Equals(key.Tenant, tenant, StringComparison.Ordinal)).Select(static key => key.Digest)];
+        [.. this.published.Keys.Where(tenant, static (tenant, key) => string.Equals(key.Tenant, tenant, StringComparison.Ordinal)).Select(static key => key.Digest)];
 
     /// <summary>
     /// Finds the program of a pinned run, and on a miss reads the bytes of that digest from the catalog in one exchange.

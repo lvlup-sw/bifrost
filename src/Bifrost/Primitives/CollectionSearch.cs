@@ -9,7 +9,7 @@ using System.Collections.Immutable;
 namespace Bifrost.Collections;
 
 /// <summary>
-/// Short-circuit searches with explicit predicate state. Immutable arrays retain their value-type
+/// Searches and deferred projections with explicit predicate state. Immutable arrays retain their value-type
 /// enumerator, including for lookups on the dispatch path.
 /// </summary>
 internal static class CollectionSearch
@@ -138,6 +138,73 @@ internal static class CollectionSearch
         }
 
         return result;
+    }
+
+    internal static IEnumerable<T> Where<T, TState>(this IEnumerable<T> items, TState state, Func<TState, T, bool> predicate)
+    {
+        foreach (var item in items)
+        {
+            if (predicate(state, item))
+            {
+                yield return item;
+            }
+        }
+    }
+
+    internal static IEnumerable<TResult> Select<T, TState, TResult>(
+        this IEnumerable<T> items, TState state, Func<TState, T, TResult> selector)
+    {
+        foreach (var item in items)
+        {
+            yield return selector(state, item);
+        }
+    }
+
+    internal static IEnumerable<T> Where<T, TState>(this ImmutableArray<T> items, TState state, Func<TState, T, bool> predicate)
+    {
+        foreach (var item in items)
+        {
+            if (predicate(state, item))
+            {
+                yield return item;
+            }
+        }
+    }
+
+    internal static IEnumerable<TResult> Select<T, TState, TResult>(
+        this ImmutableArray<T> items, TState state, Func<TState, T, TResult> selector)
+    {
+        foreach (var item in items)
+        {
+            yield return selector(state, item);
+        }
+    }
+
+    internal static int Count<T, TState>(this IEnumerable<T> items, TState state, Func<TState, T, bool> predicate)
+    {
+        int count = 0;
+        foreach (var item in items)
+        {
+            if (predicate(state, item))
+            {
+                count = checked(count + 1);
+            }
+        }
+
+        return count;
+    }
+
+    internal static int FindIndex<T, TState>(this List<T> items, TState state, Func<TState, T, bool> predicate)
+    {
+        for (int index = 0; index < items.Count; index++)
+        {
+            if (predicate(state, items[index]))
+            {
+                return index;
+            }
+        }
+
+        return -1;
     }
 
     private readonly record struct Match<T>(bool Found, T Value)

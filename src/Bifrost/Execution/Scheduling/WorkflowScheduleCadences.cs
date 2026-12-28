@@ -7,6 +7,7 @@ using BitFaster.Caching.Scheduler;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 using Bifrost.Services.Scheduling;
 
@@ -124,7 +125,7 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
 
     private static IWorkflowScheduleCadence Resolve(IServiceProvider provider, VersionedKey key)
     {
-        using var candidates = provider.GetServices<IWorkflowScheduleCadence>().Where(candidate => candidate.Key == key).GetEnumerator();
+        using var candidates = provider.GetServices<IWorkflowScheduleCadence>().Where(key, static (key, candidate) => candidate.Key == key).GetEnumerator();
         if (!candidates.MoveNext())
         {
             throw new InvalidOperationException($"No custom cadence is registered for '{key.Name}' version {key.Version}.");

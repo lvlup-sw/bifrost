@@ -1,3 +1,4 @@
+using Bifrost.Collections;
 using Bifrost.Postgres;
 using Npgsql;
 using NpgsqlTypes;
@@ -27,7 +28,7 @@ internal static class RestoredMutationCensus
             EvaluatePermit(permit, supplied, local, observed, reasons);
         }
 
-        var mutations = independent.Mutations.Where(value => value.PermitId is not { } id || !observed.ContainsKey(id))
+        var mutations = independent.Mutations.Where(observed, static (observed, value) => value.PermitId is not { } id || !observed.ContainsKey(id))
             .Concat(observed.Values).ToArray();
         return (independent with { Mutations = mutations }, reasons.ToArray());
     }

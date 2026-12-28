@@ -599,7 +599,7 @@ internal sealed class ServerProgram
         var service = published.Service;
         var bindings = new PublishedBindings(service);
         var workers = service.Worker.Jobs
-            .Select(job => new ActivatedJobExecutable(
+            .Select(service, static (service, job) => new ActivatedJobExecutable(
                 job.Key,
                 job.Handler.Id,
                 Derived(service.Digest, "artifact", job.Key),
@@ -628,8 +628,8 @@ internal sealed class ServerProgram
         {
             var requirements = RoleArtifacts.Requirements(service.Coordinator);
             this.ArtifactDigest = service.Digest;
-            this.Bindings = [.. requirements.Bindings.Select(binding => new ActivationComponent(binding.Id, Derived(service.Digest, "binding", new VersionedKey(binding.Id, 1))))];
-            this.Readers = [.. requirements.SchemaIds.Select(schema => new ActivationComponent(schema, Derived(service.Digest, "reader", new VersionedKey(schema, 1))))];
+            this.Bindings = [.. requirements.Bindings.Select(service, static (service, binding) => new ActivationComponent(binding.Id, Derived(service.Digest, "binding", new VersionedKey(binding.Id, 1))))];
+            this.Readers = [.. requirements.SchemaIds.Select(service, static (service, schema) => new ActivationComponent(schema, Derived(service.Digest, "reader", new VersionedKey(schema, 1))))];
         }
 
         public string ArtifactDigest { get; }

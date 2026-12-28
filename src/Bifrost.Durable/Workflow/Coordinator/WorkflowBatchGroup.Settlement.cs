@@ -29,7 +29,7 @@ internal sealed partial record WorkflowBatchGroup
         if (items.Count != Members.Length || Template.Origin is not { } origin || items.Values.Any((owner: this, origin), static (state, item) => item.Group != state.owner.Id || item.Partition != state.owner.Partition ||
             item.Tenant != state.owner.Template.Visit.Intent.Run.Tenant || item.Actor != state.origin.Actor))
             throw new InvalidOperationException("Batch membership is inconsistent.");
-        return Members.Select(id => items[id]).ToArray();
+        return Members.Select(items, static (items, id) => items[id]).ToArray();
     }
 
     internal static bool Accepts(JsonElement payload, IDurableResultReader readers, string schema, string digest)

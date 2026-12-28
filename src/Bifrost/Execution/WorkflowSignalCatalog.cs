@@ -27,7 +27,7 @@ internal sealed class WorkflowSignalCatalog
         this.Digest = service.Digest;
         this.waits = service.Transitions.SelectMany(static table => table.Nodes.Values
             .Where(static node => node.Kind == NodeKind.Signal && node.Signal is not null)
-            .Select(node => (table.Key, node.Signal!.SignalName, node.Signal.PayloadSchema))).ToFrozenSet();
+            .Select(table, static (table, node) => (table.Key, node.Signal!.SignalName, node.Signal.PayloadSchema))).ToFrozenSet();
 
         if (bindings is not IEnumerable<(string Name, string Schema, int Version, JsonTypeInfo Reader)> generated)
         {

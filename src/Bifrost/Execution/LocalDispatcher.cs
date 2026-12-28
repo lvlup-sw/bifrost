@@ -148,7 +148,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
         foreach (var pool in manifest.Pools)
         {
             var configured = this.CheckLimits(pool, limits);
-            var required = this.jobs.Values.Where(job => job.Pool == pool.Key && !job.OperationDependencies.IsDefaultOrEmpty)
+            var required = this.jobs.Values.Where(pool, static (pool, job) => job.Pool == pool.Key && !job.OperationDependencies.IsDefaultOrEmpty)
                 .SelectMany(job => job.OperationDependencies).ToHashSet(StringComparer.Ordinal);
             if (!required.SetEquals(configured.OperationQuotas?.Keys ?? []))
             {
@@ -176,7 +176,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
             var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
                 ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
                 : null;
-            var required = this.jobs.Values.Where(job => job.Pool == pool.Key && job.Dependency is not null).ToArray();
+            var required = this.jobs.Values.Where(pool, static (pool, job) => job.Pool == pool.Key && job.Dependency is not null).ToArray();
             var declared = configured.DependencyLimits;
             if (required.Select(job => job.Dependency!).Distinct(StringComparer.Ordinal).Count() != (declared?.Count ?? 0))
             {
@@ -207,7 +207,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
 
             var local = new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
                 permits.Count == 0 && configured.OperationQuotas is not { Count: > 0 } ? new Lock() : dependencyGate, permits, sharedMemoizer);
-            var inline = configured.OperationQuotas?.Keys.Select(name => dependencies[name].Permit) ?? [];
+            var inline = configured.OperationQuotas?.Keys.Select(dependencies, static (dependencies, name) => dependencies[name].Permit) ?? [];
             foreach (var permit in permits.Values.Concat(inline).Distinct())
             {
                 permit.Register(local);
@@ -585,7 +585,7 @@ public sealed partial class LocalDispatcher : IAsyncDisposable
     }
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>
-        Task.WhenAll(this.pools.Values.Select(pool => pool.WaitForIdleAsync(cancellationToken)));
+        Task.WhenAll(this.pools.Values.Select(cancellationToken, static (cancellationToken, pool) => pool.WaitForIdleAsync(cancellationToken)));
 
     internal int ReadRetainedTenantCount(string pool) => this.RequirePool(pool).ReadRetainedTenantCount();
 

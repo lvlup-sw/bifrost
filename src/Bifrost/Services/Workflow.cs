@@ -8,6 +8,7 @@
 using System.Collections;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
+using Bifrost.Collections;
 using Bifrost.Definitions;
 
 namespace Bifrost.Services;
@@ -1456,7 +1457,7 @@ public abstract class Workflow<TState> : IWorkflow<TState>
     {
         PortableIdentity.RequireIdentifier(scope);
         ArgumentNullException.ThrowIfNull(fragment);
-        return new(fragment.Items.Select(item => item.InScope(scope)).ToImmutableArray());
+        return new(fragment.Items.Select(scope, static (scope, item) => item.InScope(scope)).ToImmutableArray());
     }
 }
 #endif

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Bifrost.Collections;
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Postgres;
 using Bifrost.Services;
@@ -196,7 +197,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         var settings = new CalendarInputs(command.Template, binding.Projection.Normalize(command.Input),
-            [.. command.Weekdays.Select(item => new WeekdayInput(item.Key, binding.Projection.Normalize(item.Value)))],
+            [.. command.Weekdays.Select(binding, static (binding, item) => new WeekdayInput(item.Key, binding.Projection.Normalize(item.Value)))],
             [.. command.Exclusions.Distinct().Order().Select(date => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))], command.RunNow);
         var generation = Math.Max(binding.Schedule.Generation, checked((current?.Schedule.Definition.Generation ?? 0) + 1));
         var definition = binding.Schedule with { Key = scope.Key, Generation = generation, Cadence = command.Cadence, TimeZone = command.TimeZone };

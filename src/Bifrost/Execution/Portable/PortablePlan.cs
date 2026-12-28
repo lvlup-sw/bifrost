@@ -457,7 +457,7 @@ internal sealed class PortableWorkflowPlan
     }
 
     private static PortableProgram[] CompileBranchGuards(PortableFunctions functions, in WorkflowTransitionTable.NodeSlot slot) =>
-        [.. slot.BranchCaseEdges.Select(route => functions.Program(route.Function!))];
+        [.. slot.BranchCaseEdges.Select(functions, static (functions, route) => functions.Program(route.Function!))];
 }
 
 /// <summary>

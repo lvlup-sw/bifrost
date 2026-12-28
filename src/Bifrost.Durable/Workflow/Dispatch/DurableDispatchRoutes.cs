@@ -408,8 +408,7 @@ public sealed class DurableDispatchRoutes
             if (physical.Select(route => route.Limits.MaximumAdmissionWindow).Distinct().Skip(1).Any())
                 throw new ArgumentException("Routes sharing a physical pool must agree on the maximum admission window.", nameof(routes));
 
-            var policies = physical.Select(route =>
-                (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, route.Limits.FirstInFirstOut, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
+            var policies = physical.Select(resolved, static (resolved, route) => (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, route.Limits.FirstInFirstOut, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
             if (policies.Skip(1).Any())
             {
                 throw new ArgumentException("Routes in the same physical pool must agree on fairness policy.", nameof(routes));
@@ -448,7 +447,7 @@ public sealed class DurableDispatchRoutes
     }
 
     internal IEnumerable<AllocationLimits> LimitsInPool(string physicalPool) =>
-        this.routes.Values.Where(route => route.Pool == physicalPool).Select(route => route.Limits);
+        this.routes.Values.Where(physicalPool, static (physicalPool, route) => route.Pool == physicalPool).Select(route => route.Limits);
 
     internal int? GetPoolCeiling(string physicalPool) =>
         this.poolCeilings.TryGetValue(physicalPool, out int ceiling) ? ceiling : null;
@@ -543,7 +542,7 @@ public sealed class DurableDispatchRoutes
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
         var route = this.routes.Values
-            .Where(route => route.Pool == physicalPool)
+            .Where(physicalPool, static (physicalPool, route) => route.Pool == physicalPool)
             .OrderBy(static route => route.GraphDigest, StringComparer.Ordinal)
             .ThenBy(static route => route.Job.Name, StringComparer.Ordinal)
             .FirstOrDefault()
@@ -600,7 +599,7 @@ public sealed class DurableDispatchRoutes
         this.dependencies.ContainsKey((route.GraphDigest, route.Job)) || this.NamedDependencies.ContainsKey(dependency);
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
-        .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
+        .Where(graphs, static (graphs, route) => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
     internal static async ValueTask<bool> HasCustomWorkerEffectReconcilerAsync(IServiceProvider services)
     {
@@ -632,7 +631,8 @@ public sealed class DurableDispatchRoutes
         bool customEffectReconciler = false,
         bool kernelTimedRetries = false) =>
         this.PoolsFor(graphs)
-            .Where(pool => !this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries))
+            .Where((owner: this, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries),
+                static (state, pool) => !state.owner.PoolRequiresSupervision(pool, state.customLaunchers, state.recoveryEnabled, state.activations, state.customEffectReconciler, state.kernelTimedRetries))
             .ToArray();
 
     internal string[] SupervisedPoolsFor(
@@ -643,7 +643,8 @@ public sealed class DurableDispatchRoutes
         bool customEffectReconciler = false,
         bool kernelTimedRetries = false) =>
         this.PoolsFor(graphs)
-            .Where(pool => this.PoolRequiresSupervision(pool, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries))
+            .Where((owner: this, customLaunchers, recoveryEnabled, activations, customEffectReconciler, kernelTimedRetries),
+                static (state, pool) => state.owner.PoolRequiresSupervision(pool, state.customLaunchers, state.recoveryEnabled, state.activations, state.customEffectReconciler, state.kernelTimedRetries))
             .ToArray();
 
     internal bool PoolRequiresSupervision(
@@ -777,7 +778,7 @@ public sealed class DurableDispatchRoutes
 
         if (route.OperationBindings.Count != 0)
         {
-            HandleCreateBuilder(intent, replay, ref route);
+            route = ResolveOperations(intent, replay, route);
         }
 
         var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
@@ -800,7 +801,7 @@ public sealed class DurableDispatchRoutes
             Submission = replay?.Submission,
         };
 
-        static void HandleCreateBuilder(DispatchIntent intent, WorkflowVisitDocument? replay, ref DurableJobRoute? route)
+        static DurableJobRoute ResolveOperations(DispatchIntent intent, WorkflowVisitDocument? replay, DurableJobRoute route)
         {
             var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
             foreach (var (name, binding) in route.OperationBindings)
@@ -821,7 +822,11 @@ public sealed class DurableDispatchRoutes
                 }
             }
 
-            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+            return route with
+            {
+                Operations = selected.ToImmutable(),
+                OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty,
+            };
         }
     }
 
@@ -937,7 +942,7 @@ public sealed class DurableDispatchRoutes
 
         if (route.OperationBindings.Count != 0)
         {
-            HandleCreateBuilder(intent, selection, ref route);
+            route = LoadPinnedOperations(intent, selection, route);
         }
 
         var selector = this.externalWork.GetValueOrDefault((route.GraphDigest, route.Job));
@@ -961,7 +966,7 @@ public sealed class DurableDispatchRoutes
         };
         return view.LinkReceipt(receipt);
 
-        static void HandleCreateBuilder(DispatchIntent intent, Kernel.PinnedSelection selection, ref DurableJobRoute? route)
+        static DurableJobRoute LoadPinnedOperations(DispatchIntent intent, Kernel.PinnedSelection selection, DurableJobRoute route)
         {
             var selected = ImmutableDictionary.CreateBuilder<string, OperationResource>(StringComparer.Ordinal);
             foreach (var (name, binding) in route.OperationBindings)
@@ -987,7 +992,11 @@ public sealed class DurableDispatchRoutes
                 selected.Add(name, new OperationResource(key, quota));
             }
 
-            route = route with { Operations = selected.ToImmutable(), OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty };
+            return route with
+            {
+                Operations = selected.ToImmutable(),
+                OperationBindings = ImmutableDictionary<string, DurableDependencyBinding>.Empty,
+            };
         }
     }
 

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -259,7 +260,7 @@ public sealed class LocalBatchProducer<T, TResult> : IAsyncDisposable
         {
             if (this.closed) return;
             var now = this.clock.GetUtcNow();
-            foreach (var due in this.open.Values.Where(group => group.Due <= now).ToArray()) this.Seal(due, due.TimerReason);
+            foreach (var due in this.open.Values.Where(now, static (now, group) => group.Due <= now).ToArray()) this.Seal(due, due.TimerReason);
             this.Arm(now);
         }
     }

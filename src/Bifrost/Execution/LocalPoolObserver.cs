@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using Bifrost.Collections;
 using Bifrost.Services;
 
 namespace Bifrost.Execution;
@@ -266,7 +267,7 @@ public sealed class LocalPoolObserver
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         lock (this.gate)
         {
-            return this.failures.Concat(this.rejections).Where(item => item.Notice.Tenant == tenant)
+            return this.failures.Concat(this.rejections).Where(tenant, static (tenant, item) => item.Notice.Tenant == tenant)
                 .OrderBy(item => item.Order).Select(item => item.Notice).ToArray();
         }
     }

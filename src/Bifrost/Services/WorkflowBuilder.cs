@@ -9,6 +9,7 @@ using System.Collections.Immutable;
 #if BIFROST_ANALYZER
 namespace Bifrost.Generators.ServiceModel;
 #else
+using Bifrost.Collections;
 namespace Bifrost.Services;
 #endif
 
@@ -112,14 +113,14 @@ internal sealed class WorkflowBuilder<TState>
         PortableIdentity.RequireIdentifier(label);
         var index = this.NodeIndex(node);
         var definition = this.nodes[index];
-        if (definition.Edges.Count(edge => edge.Kind == kind) != 1)
+        if (definition.Edges.Count(kind, static (kind, edge) => edge.Kind == kind) != 1)
         {
             throw new ArgumentException("The node must have exactly one edge of the selected kind.", nameof(kind));
         }
 
         this.nodes[index] = definition with
         {
-            Edges = [.. definition.Edges.Select(edge => edge.Kind == kind ? edge with { Label = label } : edge)],
+            Edges = [.. definition.Edges.Select((kind, label), static (state, edge) => edge.Kind == state.kind ? edge with { Label = state.label } : edge)],
         };
         return this;
     }
@@ -272,7 +273,7 @@ internal sealed class WorkflowBuilder<TState>
     private int NodeIndex(string key)
     {
         PortableIdentity.RequireIdentifier(key);
-        var index = this.nodes.FindIndex(node => node.Key == key);
+        var index = this.nodes.FindIndex(key, static (key, node) => node.Key == key);
         return index >= 0 ? index : throw new ArgumentException("Declare the node before configuring it.", nameof(key));
     }
 

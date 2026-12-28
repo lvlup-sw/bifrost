@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Bifrost.Collections;
 using Bifrost.Contracts;
 using Bifrost.Services.Scheduling;
 
@@ -22,9 +23,9 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleD
         {
             var page = this.schedules.Values
                 .Select(entry => entry.State)
-                .Where(state => state.Lifecycle != ScheduleLifecycle.Removed
-                    && string.Equals(state.Schedule.Scope.Service, service, StringComparison.Ordinal)
-                    && ScheduleServiceListing.IsAfter(state.Schedule.Scope, afterTenant, afterKey))
+                .Where((service, afterTenant, afterKey), static (stateArg, state) => state.Lifecycle != ScheduleLifecycle.Removed
+                    && string.Equals(state.Schedule.Scope.Service, stateArg.service, StringComparison.Ordinal)
+                    && ScheduleServiceListing.IsAfter(state.Schedule.Scope, stateArg.afterTenant, stateArg.afterKey))
                 .OrderBy(state => state.Schedule.Scope.Tenant, StringComparer.Ordinal)
                 .ThenBy(state => state.Schedule.Scope.Key, StringComparer.Ordinal)
                 .Take(limit)

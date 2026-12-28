@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
+using Bifrost.Collections;
 using Bifrost.Buffers;
 using Bifrost.Conventions;
 using Bifrost.Execution.Continuation;
@@ -2187,7 +2188,7 @@ public sealed partial class LocalWorkflowRunner : IWorkflowIdentitySource
                 }
 
                 this.waiters.RemoveAll(static waiter => waiter.Expired);
-                int index = this.waiters.FindIndex(waiter => StringComparer.Ordinal.Equals(waiter.ExpectedPayloadSchema, payloadSchema));
+                int index = this.waiters.FindIndex(payloadSchema, static (payloadSchema, waiter) => StringComparer.Ordinal.Equals(waiter.ExpectedPayloadSchema, payloadSchema));
                 if (index >= 0)
                 {
                     target = this.waiters[index];

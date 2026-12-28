@@ -648,13 +648,13 @@ internal sealed partial class DirectStepExecutionService(
                 this.activeLeases.TryRemove(new KeyValuePair<Guid, ActiveLease>(leftover.Item.Claim.WorkId, leftover.Lease));
                 if (stoppingToken.IsCancellationRequested)
                 {
-                    await ProcessPostgresAllocatorAsync(dataSource, leftover, logger);
+                    await ExpireQueuedLeaseOnShutdownAsync(dataSource, leftover, logger);
                 }
 
                 leftover.WaitCts.Dispose();
             }
 
-            static async ValueTask ProcessPostgresAllocatorAsync(
+            static async ValueTask ExpireQueuedLeaseOnShutdownAsync(
                 NpgsqlDataSource dataSource,
                 (ClaimedStepVisit Item, ActiveLease Lease, CancellationTokenSource WaitCts) leftover,
                 ILogger<DirectStepExecutionService> logger)
@@ -980,7 +980,10 @@ internal sealed partial class DirectStepExecutionService(
             }
 
             var effectPlan = rootServices.GetService<IWorkerEffectPlan>();
-            bool enforceEffectPlan = effectPlan is not null && !await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices);
+            if (effectPlan is not null && await DurableDispatchRoutes.HasCustomWorkerEffectReconcilerAsync(rootServices))
+            {
+                effectPlan = null;
+            }
             int maxAttempts = Math.Max(1, intent.AuthoredRetry?.MaxAttempts ?? 1);
             int currentAttempt = Math.Max(1, item.Attempt);
             Guid effectId = visit.InheritedEffectId ?? claim.WorkId;
@@ -988,8 +991,8 @@ internal sealed partial class DirectStepExecutionService(
 
             if (maxAttempts > 1 && currentAttempt > maxAttempts)
             {
-                var exhaustedOutcome = enforceEffectPlan && !IsDirectEffectFree(
-                    effectPlan!,
+                var exhaustedOutcome = effectPlan is not null && !IsDirectEffectFree(
+                    effectPlan,
                     claim.Address,
                     claim.WorkId,
                     effectId,
@@ -1040,7 +1043,7 @@ internal sealed partial class DirectStepExecutionService(
                     SubmittedWork = submitted,
                 };
 
-                if (await ProcessPostgresAllocatorAsync(dataSource, allocatorClaim))
+                if (await ExpireIfDrainingAsync(dataSource, allocatorClaim))
                 {
                     return;
                 }
@@ -1056,7 +1059,7 @@ internal sealed partial class DirectStepExecutionService(
                     break;
                 }
 
-                if (RequireReviewAfterEffectFailure(submitted, effectPlan, enforceEffectPlan, inputBytes, ref stepOutcome, request))
+                if (RequireReviewAfterEffectFailure(submitted, effectPlan, inputBytes, ref stepOutcome, request))
                 {
                     break;
                 }
@@ -1183,16 +1186,15 @@ internal sealed partial class DirectStepExecutionService(
 
         static bool RequireReviewAfterEffectFailure(
             DurableSubmittedWork? submitted,
-            IWorkerEffectPlan effectPlan,
-            bool enforceEffectPlan,
+            IWorkerEffectPlan? effectPlan,
             ReadOnlyMemory<byte> inputBytes,
             ref StepExecutionOutcome stepOutcome,
             StepExecutionRequest request)
         {
             if (!(stepOutcome.Outcome.Kind == AllocationOutcomeKind.Failed &&
-                enforceEffectPlan &&
+                effectPlan is not null &&
                 !IsDirectEffectFree(
-                    effectPlan!,
+                    effectPlan,
                     request.Address,
                     request.WorkId,
                     request.EffectId,
@@ -1218,7 +1220,7 @@ internal sealed partial class DirectStepExecutionService(
             return true;
         }
 
-        async ValueTask<bool> ProcessPostgresAllocatorAsync(NpgsqlDataSource dataSource, SupervisedClaim allocatorClaim)
+        async ValueTask<bool> ExpireIfDrainingAsync(NpgsqlDataSource dataSource, SupervisedClaim allocatorClaim)
         {
             if (this.drain is not { IsAccepting: false })
             {
