@@ -133,10 +133,7 @@ public sealed partial class WorkflowKernelWaitInputTests
             await WaitForBlockerAsync(bench, slot.ProcessId);
             await bench.ExecuteAsync(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'kernel' AND datname = current_database() AND state = 'active'");
-            for (int index = 1; index < 4; index++)
-            {
-                await Assert.ThrowsAsync<NpgsqlException>(async () => await pending[index]);
-            }
+            await VerifyAConnectionThatEndsInAFlushGivesItsAsync(pending);
         }
 
         await Assert.That((await pending[0]).Code).IsEqualTo(WaitInputCode.Applied);
@@ -146,6 +143,14 @@ public sealed partial class WorkflowKernelWaitInputTests
         ChildrenStartResult[] again = await Task.WhenAll(starts.Skip(1).Select(start => bench.Kernel.StartChildrenAsync(start, CancellationToken.None).AsTask()));
 
         await Assert.That(again.All(static result => result.Code == WaitInputCode.Applied)).IsTrue();
+
+        static async ValueTask VerifyAConnectionThatEndsInAFlushGivesItsAsync(Task<ChildrenStartResult>[] pending)
+        {
+            for (int index = 1; index < 4; index++)
+            {
+                await Assert.ThrowsAsync<NpgsqlException>(async () => await pending[index]);
+            }
+        }
     }
 
     /// <summary>

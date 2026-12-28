@@ -56,11 +56,13 @@ public sealed partial class WorkflowCoordinatorTests
             string? address = null;
             while (await child.StandardOutput.ReadLineAsync(token) is { } line)
             {
-                if (line.StartsWith("READY ", StringComparison.Ordinal))
+                if (!line.StartsWith("READY ", StringComparison.Ordinal))
                 {
-                    address = line[6..];
-                    break;
+                    continue;
                 }
+
+                address = line[6..];
+                break;
             }
 
             var handler = new ReplicaBalancer(new(primary.Urls.Single()), new(TestValue.Required(address)));

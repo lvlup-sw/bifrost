@@ -74,6 +74,15 @@ public sealed class SlotReservationAndConservationTests
         PoolReentrancyDetector.Enabled = true;
         try
         {
+            await ProcessPoolReentrancyDetectorAsync();
+        }
+        finally
+        {
+            PoolReentrancyDetector.Enabled = previous;
+        }
+
+        static async ValueTask ProcessPoolReentrancyDetectorAsync()
+        {
             using var outer = PoolReentrancyDetector.Enter("pool-a");
             using (var distinct = PoolReentrancyDetector.Enter("pool-b"))
             {
@@ -83,10 +92,6 @@ public sealed class SlotReservationAndConservationTests
                     return Task.CompletedTask;
                 });
             }
-        }
-        finally
-        {
-            PoolReentrancyDetector.Enabled = previous;
         }
     }
 

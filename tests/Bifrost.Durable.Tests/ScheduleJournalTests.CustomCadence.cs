@@ -95,10 +95,7 @@ public sealed partial class ScheduleJournalTests
                 string prefix = "cadence_" + Guid.NewGuid().ToString("N");
                 return Host.CreateDefaultBuilder().UseWolverine(options =>
                 {
-                    options.Discovery.DisableConventionalDiscovery();
-                    options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
-                    options.Services.AddBifrostPostgresSchedules();
-                    options.Services.AddBifrostScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
+                    ProcessDiscovery(version, faultySpacing, prefix, options);
                 }).Build();
             }
 
@@ -113,6 +110,14 @@ public sealed partial class ScheduleJournalTests
                 schedules: new LocalScheduleBindings(compiled.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "report.request", typedJob, ProjectHistory)]));
             return local.Build();
+
+            static void ProcessDiscovery(int version, TimeSpan? faultySpacing, string prefix, WolverineOptions options)
+            {
+                options.Discovery.DisableConventionalDiscovery();
+                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, new DurableWorkflowSchemas { Documents = prefix + "_doc", Messages = prefix + "_msg", Queues = prefix + "_queue" });
+                options.Services.AddBifrostPostgresSchedules();
+                options.Services.AddBifrostScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
+            }
         }
     }
 

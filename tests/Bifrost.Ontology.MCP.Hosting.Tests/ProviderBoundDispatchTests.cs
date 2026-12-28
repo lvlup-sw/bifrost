@@ -672,30 +672,30 @@ public sealed partial class ProviderBoundDispatchTests
             try
             {
                 current = ScopedPrincipal("north", "second", "read", "act", "advanced");
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await VerifyVerifyScopedCatalogAsync(client, continuation);
+                await HandleVerifyVerifyScopedCatalogAsync(client, targetContinuation);
+                await HandleVerifyVerifyScopedCatalog2Async(client, twoLinkContinuation);
+                await HandleVerifyVerifyScopedCatalog3Async(client, linkPathContinuation);
+                await HandleVerifyVerifyScopedCatalog4Async(client, recursiveContinuation);
                 current = Principal("south", "read", "act", "advanced");
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await HandleVerifyVerifyScopedCatalog5Async(client, continuation);
+                await HandleVerifyVerifyScopedCatalog6Async(client, targetContinuation);
+                await HandleVerifyVerifyScopedCatalog7Async(client, twoLinkContinuation);
+                await HandleVerifyVerifyScopedCatalog8Async(client, linkPathContinuation);
+                await HandleVerifyVerifyScopedCatalog9Async(client, recursiveContinuation);
                 current = Principal("north", "read");
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await HandleVerifyVerifyScopedCatalog10Async(client, continuation);
+                await HandleVerifyVerifyScopedCatalog11Async(client, targetContinuation);
+                await HandleVerifyVerifyScopedCatalog12Async(client, twoLinkContinuation);
+                await HandleVerifyVerifyScopedCatalog13Async(client, linkPathContinuation);
+                await HandleVerifyVerifyScopedCatalog14Async(client, recursiveContinuation);
                 current = originalCaller;
                 currentGrants.Revoked = "read";
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
-                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+                await HandleVerifyVerifyScopedCatalog15Async(client, continuation);
+                await HandleVerifyVerifyScopedCatalog16Async(client, targetContinuation);
+                await HandleVerifyVerifyScopedCatalog17Async(client, twoLinkContinuation);
+                await HandleVerifyVerifyScopedCatalog18Async(client, linkPathContinuation);
+                await HandleVerifyVerifyScopedCatalog19Async(client, recursiveContinuation);
             }
             finally
             {
@@ -712,25 +712,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(ranked.GetProperty("scores").GetArrayLength()).IsEqualTo(1);
             if (searchMode == KnowledgeSearchMode.Hybrid)
             {
-                var hybrid = ranked.GetProperty("_meta").GetProperty("hybrid");
-                await Assert.That(hybrid.GetProperty("hybrid").GetBoolean()).IsTrue();
-                await Assert.That(hybrid.GetProperty("fusionMethod").GetString()).IsEqualTo("reciprocal");
-                await Assert.That(hybrid.GetProperty("denseTopScore").GetDouble()).IsEqualTo(1d);
-                await Assert.That(hybrid.GetProperty("sparseTopScore").GetDouble()).IsEqualTo(2d);
-                await Assert.That(ranked.GetProperty("scores")[0].GetDouble()).IsEqualTo(2d / 61);
-
-                var fallback = await client.CallToolAsync("ontology_query",
-                    new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH", ["topK"] = 1 });
-                var dense = fallback.StructuredContent!.Value;
-                await Assert.That(dense.GetProperty("items").GetArrayLength()).IsEqualTo(1);
-                await Assert.That(dense.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
-                await Assert.That(dense.GetProperty("scores")[0].GetDouble()).IsEqualTo(1d);
-
-                var degradation = dense.GetProperty("_meta").GetProperty("hybrid");
-                await Assert.That(degradation.EnumerateObject().Select(property => property.Name))
-                    .IsEquivalentTo(new[] { "hybrid", "degraded" });
-                await Assert.That(degradation.GetProperty("hybrid").GetBoolean()).IsFalse();
-                await Assert.That(degradation.GetProperty("degraded").GetString()).IsEqualTo("sparse-empty");
+                await GetPropertyAsync(client, args, ranked);
             }
             else
             {
@@ -797,6 +779,161 @@ public sealed partial class ProviderBoundDispatchTests
             {
                 await disposable.DisposeAsync();
             }
+        }
+
+        static async ValueTask GetPropertyAsync(McpClient client, Dictionary<string, object?> args, JsonElement ranked)
+        {
+            var hybrid = ranked.GetProperty("_meta").GetProperty("hybrid");
+            await Assert.That(hybrid.GetProperty("hybrid").GetBoolean()).IsTrue();
+            await Assert.That(hybrid.GetProperty("fusionMethod").GetString()).IsEqualTo("reciprocal");
+            await Assert.That(hybrid.GetProperty("denseTopScore").GetDouble()).IsEqualTo(1d);
+            await Assert.That(hybrid.GetProperty("sparseTopScore").GetDouble()).IsEqualTo(2d);
+            await Assert.That(ranked.GetProperty("scores")[0].GetDouble()).IsEqualTo(2d / 61);
+
+            var fallback = await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH", ["topK"] = 1 });
+            var dense = fallback.StructuredContent!.Value;
+            await Assert.That(dense.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+            await Assert.That(dense.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+            await Assert.That(dense.GetProperty("scores")[0].GetDouble()).IsEqualTo(1d);
+
+            var degradation = dense.GetProperty("_meta").GetProperty("hybrid");
+            await Assert.That(degradation.EnumerateObject().Select(property => property.Name))
+                .IsEquivalentTo(new[] { "hybrid", "degraded" });
+            await Assert.That(degradation.GetProperty("hybrid").GetBoolean()).IsFalse();
+            await Assert.That(degradation.GetProperty("degraded").GetString()).IsEqualTo("sparse-empty");
+        }
+
+        static async ValueTask VerifyVerifyScopedCatalogAsync(McpClient? client, Dictionary<string, object?>? continuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalogAsync(
+            McpClient? client,
+            Dictionary<string, object?>? targetContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog2Async(
+            McpClient? client,
+            Dictionary<string, object?>? twoLinkContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog3Async(
+            McpClient? client,
+            Dictionary<string, object?>? linkPathContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog4Async(
+            McpClient? client,
+            Dictionary<string, object?>? recursiveContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog5Async(McpClient? client, Dictionary<string, object?>? continuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog6Async(
+            McpClient? client,
+            Dictionary<string, object?>? targetContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog7Async(
+            McpClient? client,
+            Dictionary<string, object?>? twoLinkContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog8Async(
+            McpClient? client,
+            Dictionary<string, object?>? linkPathContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog9Async(
+            McpClient? client,
+            Dictionary<string, object?>? recursiveContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog10Async(McpClient? client, Dictionary<string, object?>? continuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog11Async(
+            McpClient? client,
+            Dictionary<string, object?>? targetContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog12Async(
+            McpClient? client,
+            Dictionary<string, object?>? twoLinkContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog13Async(
+            McpClient? client,
+            Dictionary<string, object?>? linkPathContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog14Async(
+            McpClient? client,
+            Dictionary<string, object?>? recursiveContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog15Async(McpClient? client, Dictionary<string, object?>? continuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog16Async(
+            McpClient? client,
+            Dictionary<string, object?>? targetContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog17Async(
+            McpClient? client,
+            Dictionary<string, object?>? twoLinkContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog18Async(
+            McpClient? client,
+            Dictionary<string, object?>? linkPathContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+        }
+
+        static async ValueTask HandleVerifyVerifyScopedCatalog19Async(
+            McpClient? client,
+            Dictionary<string, object?>? recursiveContinuation)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
         }
     }
 
@@ -1486,13 +1623,13 @@ public sealed partial class ProviderBoundDispatchTests
                 return (Expression<Func<T, bool>>)(object)filter;
             }
 
-            if (typeof(T) == typeof(TestPositionPeer))
+            if (!(typeof(T) == typeof(TestPositionPeer)))
             {
-                Expression<Func<TestPositionPeer, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
-                return (Expression<Func<T, bool>>)(object)filter;
+                return null;
             }
 
-            return null;
+            Expression<Func<TestPositionPeer, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+            return (Expression<Func<T, bool>>)(object)filter;
         }
     }
 

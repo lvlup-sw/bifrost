@@ -84,28 +84,12 @@ public sealed partial class WorkflowCoordinatorTests
 
             using (var restarted = StartProducer("producer-fixture", "run", dbFile, address))
             {
-                var drained = DrainProducerOutputAsync(restarted);
-                try
-                {
-                    var phase = prune ? ApprovedInvoicePhase.Review : ApprovedInvoicePhase.Sent;
-                    long revision = prune ? reviewRevision : TestValue.Required(resolved.Receipt).Revision;
-                    await WaitForInvoiceAsync(sqlite, phase, revision, ct, checkNumber + 1);
-                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
-                        .IsEqualTo(workId.ToString("N"));
-                }
-                finally
-                {
-                    await KillProducerAsync(restarted);
-                    await drained;
-                }
+                await HandleDrainProducerOutputAsync(prune, ct, sqlite, workId, reviewRevision, checkNumber, resolved, restarted);
             }
 
             await WithApprovedInvoiceProducerAsync(sqlite, address, async services =>
             {
-                await ApprovedInvoiceProducer.EnqueueAsync(services, request, ct);
-                var changed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                    ApprovedInvoiceProducer.EnqueueAsync(services, request with { Input = Json(18) }, ct));
-                await Assert.That(changed!.Message).Contains("different immutable request");
+                await ProcessApprovedInvoiceProducerAsync(ct, request, services);
             }, ct);
             await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM ApprovedInvoices", ct)).IsEqualTo(1L);
             await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents", ct)).IsEqualTo(1L);
@@ -115,6 +99,43 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await app.StopAsync(CancellationToken.None);
             scratch.Delete(recursive: true);
+        }
+
+        static async ValueTask HandleDrainProducerOutputAsync(
+            bool prune,
+            CancellationToken ct,
+            string sqlite,
+            Guid workId,
+            long reviewRevision,
+            long checkNumber,
+            OutcomeResult resolved,
+            System.Diagnostics.Process restarted)
+        {
+            var drained = DrainProducerOutputAsync(restarted);
+            try
+            {
+                var phase = prune ? ApprovedInvoicePhase.Review : ApprovedInvoicePhase.Sent;
+                long revision = prune ? reviewRevision : TestValue.Required(resolved.Receipt).Revision;
+                await WaitForInvoiceAsync(sqlite, phase, revision, ct, checkNumber + 1);
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
+                    .IsEqualTo(workId.ToString("N"));
+            }
+            finally
+            {
+                await KillProducerAsync(restarted);
+                await drained;
+            }
+        }
+
+        static async ValueTask ProcessApprovedInvoiceProducerAsync(
+            CancellationToken ct,
+            JobRequestV1 request,
+            IServiceProvider services)
+        {
+            await ApprovedInvoiceProducer.EnqueueAsync(services, request, ct);
+            var changed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                ApprovedInvoiceProducer.EnqueueAsync(services, request with { Input = Json(18) }, ct));
+            await Assert.That(changed!.Message).Contains("different immutable request");
         }
     }
 
@@ -143,16 +164,16 @@ public sealed partial class WorkflowCoordinatorTests
         await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
             async token =>
             {
-                if (await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM sqlite_master WHERE name = 'ApprovedInvoices'", token) is 1L &&
+                if (!(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM sqlite_master WHERE name = 'ApprovedInvoices'", token) is 1L &&
                     await ReadProducerSqliteAsync(sqlite, "SELECT CheckNumber FROM ApprovedInvoices WHERE Phase = " +
                         FormattableString.Invariant($"{(int)phase} AND Revision = {revision} AND CheckNumber >= {minimumCheck}"), token)
-                        is long checkNumber)
+                        is long checkNumber))
                 {
-                    found = checkNumber;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                found = checkNumber;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);

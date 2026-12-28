@@ -38,6 +38,11 @@ public sealed class WorkflowCallPolicyTests
     {
         foreach (bool hosted in new[] { false, true })
         {
+            await ProcessCodeAsync(hosted);
+        }
+
+        static async ValueTask ProcessCodeAsync(bool hosted)
+        {
             foreach (var code in new[] { HttpStatusCode.TooManyRequests, HttpStatusCode.ServiceUnavailable })
             {
                 foreach (bool absolute in new[] { false, true })

@@ -136,13 +136,7 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             bool simulatedCrashThrown = false;
             try
             {
-                _ = await committer.CommitBatchAsync(
-                    pool,
-                    expectedLaneVersion: 0,
-                    [op1, op2],
-                    nextOrdinaryCursor: "tenant-b",
-                    afterCommitBeforeAck: () => throw new IOException("Simulated crash after commit before acknowledgement"),
-                    cancellationToken: ct);
+                await ProcessCommitterAsync(ct, committer, op1, op2);
             }
             catch (IOException)
             {
@@ -184,18 +178,35 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
             long receiptCount = (long)(await countCmd.ExecuteScalarAsync(ct))!;
             await Assert.That(receiptCount).IsEqualTo(3L);
 
-            if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is { Length: > 0 } captureDir)
+            if (Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE") is not { Length: > 0 } captureDir)
             {
-                capturedFrames.Add([expectedTargets[0], expectedTargets[3], expectedTargets[4], expectedTargets[5], expectedTargets[6], (int)finalState.LaneVersion]);
-                await File.WriteAllTextAsync(
-                    Path.Combine(captureDir, "adaptive_r14.json"),
-                    JsonSerializer.Serialize(capturedFrames) + "\n",
-                    ct);
+                return;
             }
+
+            capturedFrames.Add([expectedTargets[0], expectedTargets[3], expectedTargets[4], expectedTargets[5], expectedTargets[6], (int)finalState.LaneVersion]);
+            await File.WriteAllTextAsync(
+                Path.Combine(captureDir, "adaptive_r14.json"),
+                JsonSerializer.Serialize(capturedFrames) + "\n",
+                ct);
         }
         finally
         {
             await DropDatabaseAsync(ds, dbName, adminConn);
+        }
+
+        static async ValueTask ProcessCommitterAsync(
+            CancellationToken ct,
+            DurableLaneBatchCommitter committer,
+            DurableLaneOperation op1,
+            DurableLaneOperation op2)
+        {
+            _ = await committer.CommitBatchAsync(
+                pool,
+                expectedLaneVersion: 0,
+                [op1, op2],
+                nextOrdinaryCursor: "tenant-b",
+                afterCommitBeforeAck: () => throw new IOException("Simulated crash after commit before acknowledgement"),
+                cancellationToken: ct);
         }
     }
 
@@ -215,6 +226,15 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
 
         var (ds, dbName, adminConn) = await CreateIsolatedWorkflowDatabaseAsync(ct);
         try
+        {
+            await TryAdmitAsync(ct, policy, ds);
+        }
+        finally
+        {
+            await DropDatabaseAsync(ds, dbName, adminConn);
+        }
+
+        static async ValueTask TryAdmitAsync(CancellationToken ct, AdaptiveLanePolicy policy, NpgsqlDataSource ds)
         {
             var committer = new DurableLaneBatchCommitter(ds);
             const string pool = "recovery-floor-pool";
@@ -264,15 +284,9 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
                     var queueHost2 = new AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)>(policy);
                     var (remOrd, remRec) = activeQueue.TakeBatch(batchCap: 100);
                     activeQueue.ConfirmDrained(remOrd.Count, remRec.Count);
-                    foreach (var o in remOrd)
-                    {
-                        _ = queueHost2.TryAdmit(LaneWorkClass.Ordinary, o, nowMicroseconds: 500);
-                    }
+                    ProcessRemOrd(queueHost2, remOrd);
 
-                    foreach (var r in remRec)
-                    {
-                        _ = queueHost2.TryAdmit(LaneWorkClass.Recovery, r, nowMicroseconds: 500);
-                    }
+                    ProcessRemRec(queueHost2, remRec);
 
                     activeQueue = queueHost2;
                 }
@@ -339,10 +353,26 @@ public sealed class AdaptiveLaneAndRecoveryServiceTests
                     JsonSerializer.Serialize(captureRows) + "\n",
                     ct);
             }
-        }
-        finally
-        {
-            await DropDatabaseAsync(ds, dbName, adminConn);
+
+            static void ProcessRemOrd(
+                AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> queueHost2,
+                List<(Guid OpId, string Label, string? Tenant)> remOrd)
+            {
+                foreach (var o in remOrd)
+                {
+                    _ = queueHost2.TryAdmit(LaneWorkClass.Ordinary, o, nowMicroseconds: 500);
+                }
+            }
+
+            static void ProcessRemRec(
+                AdaptiveLaneAdmissionQueue<(Guid OpId, string Label, string? Tenant)> queueHost2,
+                List<(Guid OpId, string Label, string? Tenant)> remRec)
+            {
+                foreach (var r in remRec)
+                {
+                    _ = queueHost2.TryAdmit(LaneWorkClass.Recovery, r, nowMicroseconds: 500);
+                }
+            }
         }
     }
 

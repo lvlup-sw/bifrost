@@ -321,12 +321,7 @@ public sealed partial class LocalFairnessTests
             var survivors = new List<(int Id, Task<int> Completion)>();
             for (int i = 0; i < hotDepth; i++)
             {
-                bool cancel = i % stripes == 0;
-                var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"hot-{i}"),
-                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("hot", i, false)),
-                    cancel ? cancelledCaller.Token : survivingCaller.Token).Ticket!.Completion;
-                if (cancel) cancelled.Add(task);
-                else survivors.Add((i, task));
+                ProcessHotDepth(job, dispatcher, cancelledCaller, survivingCaller, cancelled, survivors, i);
             }
 
             for (int i = hotDepth; i < total; i++)
@@ -352,6 +347,23 @@ public sealed partial class LocalFairnessTests
         finally
         {
             await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+        }
+
+        static void ProcessHotDepth(
+            TypedJob<Turn, int> job,
+            LocalDispatcher dispatcher,
+            CancellationTokenSource cancelledCaller,
+            CancellationTokenSource survivingCaller,
+            List<Task<int>> cancelled,
+            List<(int Id, Task<int> Completion)> survivors,
+            int i)
+        {
+            bool cancel = i % stripes == 0;
+            var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"hot-{i}"),
+                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("hot", i, false)),
+                cancel ? cancelledCaller.Token : survivingCaller.Token).Ticket!.Completion;
+            if (cancel) cancelled.Add(task);
+            else survivors.Add((i, task));
         }
     }
 

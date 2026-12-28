@@ -37,11 +37,13 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(config).IsNotNull();
         await Assert.That(config!).Contains("plan_cache_mode=force_generic_plan");
         await Assert.That(config!).Contains("enable_seqscan=off");
-        if (function == "finish_wake_fifo")
+        if (function != "finish_wake_fifo")
         {
-            await Assert.That(config!).Contains("enable_mergejoin=off");
-            await Assert.That(config!).Contains("enable_hashjoin=off");
+            return;
         }
+
+        await Assert.That(config!).Contains("enable_mergejoin=off");
+        await Assert.That(config!).Contains("enable_hashjoin=off");
     }
 
     /// <remarks>

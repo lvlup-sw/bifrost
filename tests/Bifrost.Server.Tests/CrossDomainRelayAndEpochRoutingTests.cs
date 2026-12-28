@@ -271,7 +271,7 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
                 new WebApplicationOptions { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development });
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
-                kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+                ProcessKestrel(kestrel);
             });
             builder.Services.AddBifrostServer(ds, opts =>
             {
@@ -393,6 +393,11 @@ public sealed class CrossDomainRelayAndEpochRoutingTests
             }
 
             await DropDatabaseAsync(baseConn, dbName);
+        }
+
+        static void ProcessKestrel(KestrelServerOptions kestrel)
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
         }
     }
 

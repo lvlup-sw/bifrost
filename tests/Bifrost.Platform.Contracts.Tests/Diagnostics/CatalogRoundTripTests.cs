@@ -38,13 +38,15 @@ public class CatalogRoundTripTests
             }
 
             await Assert.That(rejection is null).IsEqualTo(valid).Because($"{name}: {rejection}");
-            if (valid)
+            if (!valid)
             {
-                await Assert.That(value).IsNotNull().Because(name!);
-                var output = JsonSerializer.Serialize(value, type, ContractsJson.Options);
-                await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(json), JsonNode.Parse(output))).IsTrue()
-                    .Because($"{name}: expected {json}; got {output}");
+                continue;
             }
+
+            await Assert.That(value).IsNotNull().Because(name!);
+            var output = JsonSerializer.Serialize(value, type, ContractsJson.Options);
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(json), JsonNode.Parse(output))).IsTrue()
+                .Because($"{name}: expected {json}; got {output}");
         }
 
         var build = await Cli.RunAsync("npm", "run build:package", RepoLayout.ContractsProjectDir);

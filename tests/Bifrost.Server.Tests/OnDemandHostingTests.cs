@@ -217,7 +217,7 @@ public sealed partial class BifrostServerTests
             }
             finally
             {
-                if (!process.HasExited) process.Kill();
+                ReleaseResources(process);
                 await process.WaitForExitAsync(CancellationToken.None);
                 await Task.WhenAll(stdout, stderr);
             }
@@ -250,7 +250,7 @@ public sealed partial class BifrostServerTests
             }
             finally
             {
-                if (!process.HasExited) process.Kill();
+                HandleReleaseResources(process);
                 await process.WaitForExitAsync(CancellationToken.None);
                 await Task.WhenAll(stdout, stderr);
             }
@@ -279,6 +279,16 @@ public sealed partial class BifrostServerTests
             await Assert.That(await sample.ReadAsync(token)).IsTrue();
             frames.Add([sample.GetInt32(0), sample.GetInt32(1), sample.GetInt32(2), sample.GetInt32(3), Volatile.Read(ref resumes)]);
             await Assert.That(frames[^1][2]).IsEqualTo(expected);
+        }
+
+        static void ReleaseResources(Process process)
+        {
+            if (!process.HasExited) process.Kill();
+        }
+
+        static void HandleReleaseResources(Process process)
+        {
+            if (!process.HasExited) process.Kill();
         }
     }
 

@@ -126,6 +126,23 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNull();
         if (ambient)
         {
+            await HandleProducerScopeAsync(fixture, lease, tenant, writer, store);
+        }
+        else
+        {
+            await FinishAsync(store, lease.LeaseId);
+        }
+
+        await Assert.That(await ModuleCountAsync(fixture.Database)).IsEqualTo(1L);
+        await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNotNull();
+
+        static async ValueTask HandleProducerScopeAsync(
+            Fixture fixture,
+            LeasedVisit? lease,
+            string? tenant,
+            DurableOutcomeWriter? writer,
+            ProducerStore? store)
+        {
             CallerTransactionCommit rolledBack;
             using (var rollback = ProducerScope())
             {
@@ -143,13 +160,6 @@ public sealed partial class WorkflowCoordinatorTests
 
             await committed.AfterCommitAsync();
         }
-        else
-        {
-            await FinishAsync(store, lease.LeaseId);
-        }
-
-        await Assert.That(await ModuleCountAsync(fixture.Database)).IsEqualTo(1L);
-        await Assert.That(await fixture.FindOutcomeAsync(tenant, lease.WorkId, 1)).IsNotNull();
     }
 
     private static async Task<ProducerStore> ModuleStoreAsync(NpgsqlDataSource source, string tenant)

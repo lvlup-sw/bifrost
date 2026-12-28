@@ -254,12 +254,14 @@ public sealed partial class WorkflowCoordinatorTests
 
         public async ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
-            if (checkpoint is { Transaction: ExecutionTransaction.Request, Moment: TransactionMoment.BeforeCommit } &&
-                this.Entered.TrySetResult())
+            if (!(checkpoint is { Transaction: ExecutionTransaction.Request, Moment: TransactionMoment.BeforeCommit } &&
+                this.Entered.TrySetResult()))
             {
-                await this.Release.Task.WaitAsync(cancellationToken);
-                throw new FixtureFault();
+                return;
             }
+
+            await this.Release.Task.WaitAsync(cancellationToken);
+            throw new FixtureFault();
         }
     }
 

@@ -68,7 +68,12 @@ internal static class HistoricalReleaseCommand
             void ReadNpm()
             {
                 var bytes = transport.Public(Npm + contracts + ".tgz", PackageLimit);
-                if (bytes != null) File.WriteAllBytes(Path.Combine(capture, "published.tgz"), bytes);
+                if (bytes == null)
+                {
+                    return;
+                }
+
+                File.WriteAllBytes(Path.Combine(capture, "published.tgz"), bytes);
             }
 
             if (action == "npm-replay-state" && contracts != null && options.Length == 0)
@@ -82,22 +87,7 @@ internal static class HistoricalReleaseCommand
             var packages = HistoricalHandoff.PackageNames(tag[1..], contracts);
             if (action == "confirm-replay" && options is [var name])
             {
-                if (!packages.TryGetValue(name, out var item)) throw new InvalidDataException("Unknown NuGet conflict.");
-                var delay = environment("NUGET_REPLAY_WAIT_SECONDS");
-                int seconds = int.TryParse(delay, out var requested) && requested >= 0 ? requested : 900;
-                string id = item.Id.ToLowerInvariant(), v = item.Version.ToLowerInvariant();
-                var url = $"{flat}/{id}/{v}/{id}.{v}.nupkg";
-                var deadline = elapsed() + TimeSpan.FromSeconds(seconds);
-                string responses = Directory.CreateDirectory(Path.Combine(capture, "nuget", id, "conflict")).FullName;
-                byte[]? bytes;
-                while ((bytes = transport.Public(url, PackageLimit)) == null && elapsed() < deadline)
-                {
-                    Console.WriteLine($"Waiting for nuget.org to serve {item.Id} {item.Version}");
-                    wait(TimeSpan.FromSeconds(30));
-                }
-
-                if (bytes != null) File.WriteAllBytes(Path.Combine(responses, "published.nupkg"), bytes);
-                HistoricalHandoff.Run("confirm-replay", capture, name);
+                ResolveTryGetValue(environment, wait, elapsed, flat, capture, transport, packages, name);
                 return;
             }
 
@@ -107,14 +97,7 @@ internal static class HistoricalReleaseCommand
             var replayed = new List<string>();
             foreach (var item in packages.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value))
             {
-                string id = item.Id.ToLowerInvariant(), v = item.Version.ToLowerInvariant();
-                var index = transport.Public($"{flat}/{id}/index.json", ApiLimit);
-                if (index == null) continue;
-                var versions = HistoricalHandoff.Parse(index)["versions"]?.AsArray() ?? throw new InvalidDataException("Malformed NuGet version index.");
-                if (!versions.Any(n => (string?)n == v)) continue;
-                var bytes = transport.Public($"{flat}/{id}/{v}/{id}.{v}.nupkg", PackageLimit) ?? throw new InvalidDataException("Listed package is missing.");
-                HistoricalHandoff.Nuget(bytes, item.Id, item.Version, (string)dispatch["commit"]!);
-                replayed.Add(item.Id);
+                ProcessItem(dispatch, flat, transport, replayed, item);
             }
 
             if (replayed.Count > 0) Console.WriteLine("Already on nuget.org from this same release (push will skip): " + string.Join(", ", replayed));
@@ -135,6 +118,52 @@ internal static class HistoricalReleaseCommand
         finally
         {
             root.Delete(true);
+        }
+
+        static void ResolveTryGetValue(
+            Func<string, string?> environment,
+            Action<TimeSpan> wait,
+            Func<TimeSpan> elapsed,
+            string flat,
+            string capture,
+            HistoricalReleaseTransport transport,
+            Dictionary<string, (string Id, string Version)> packages,
+            string name)
+        {
+            if (!packages.TryGetValue(name, out var item)) throw new InvalidDataException("Unknown NuGet conflict.");
+            var delay = environment("NUGET_REPLAY_WAIT_SECONDS");
+            int seconds = int.TryParse(delay, out var requested) && requested >= 0 ? requested : 900;
+            string id = item.Id.ToLowerInvariant(), v = item.Version.ToLowerInvariant();
+            var url = $"{flat}/{id}/{v}/{id}.{v}.nupkg";
+            var deadline = elapsed() + TimeSpan.FromSeconds(seconds);
+            string responses = Directory.CreateDirectory(Path.Combine(capture, "nuget", id, "conflict")).FullName;
+            byte[]? bytes;
+            while ((bytes = transport.Public(url, PackageLimit)) == null && elapsed() < deadline)
+            {
+                Console.WriteLine($"Waiting for nuget.org to serve {item.Id} {item.Version}");
+                wait(TimeSpan.FromSeconds(30));
+            }
+
+            if (bytes != null) File.WriteAllBytes(Path.Combine(responses, "published.nupkg"), bytes);
+            HistoricalHandoff.Run("confirm-replay", capture, name);
+            return;
+        }
+
+        static void ProcessItem(
+            JsonObject dispatch,
+            string flat,
+            HistoricalReleaseTransport transport,
+            List<string> replayed,
+            (string Id, string Version) item)
+        {
+            string id = item.Id.ToLowerInvariant(), v = item.Version.ToLowerInvariant();
+            var index = transport.Public($"{flat}/{id}/index.json", ApiLimit);
+            if (index == null) return;
+            var versions = HistoricalHandoff.Parse(index)["versions"]?.AsArray() ?? throw new InvalidDataException("Malformed NuGet version index.");
+            if (!versions.Any(n => (string?)n == v)) return;
+            var bytes = transport.Public($"{flat}/{id}/{v}/{id}.{v}.nupkg", PackageLimit) ?? throw new InvalidDataException("Listed package is missing.");
+            HistoricalHandoff.Nuget(bytes, item.Id, item.Version, (string)dispatch["commit"]!);
+            replayed.Add(item.Id);
         }
     }
 }

@@ -484,6 +484,21 @@ public sealed partial class LocalExecutionTests
         await invoked.Task.WaitAsync(Timeout);
         try
         {
+            await ProcessItemAsync(release, sends, handler, issued, deadline, first);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        static async ValueTask ProcessItemAsync(
+            TaskCompletionSource release,
+            int sends,
+            Func<JobAttemptContext, string, CancellationToken, ValueTask<string>> handler,
+            JobAttemptContext issued,
+            CancellationTokenSource deadline,
+            ValueTask<string> first)
+        {
             for (int i = 0; i < 3; ++i)
                 await issued.RunAsync($"other-{i}", LocalCommandJson.Default.String, _ => ValueTask.FromResult("ok"));
             for (int i = 0; i < 3; ++i)
@@ -494,10 +509,6 @@ public sealed partial class LocalExecutionTests
             await Assert.That(await first.AsTask().WaitAsync(deadline.Token)).IsEqualTo("first");
             await Assert.That(await duplicate.AsTask().WaitAsync(deadline.Token)).IsEqualTo("first");
             await Assert.That(sends).IsEqualTo(1);
-        }
-        finally
-        {
-            release.TrySetResult();
         }
     }
 }

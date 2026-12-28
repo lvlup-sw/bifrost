@@ -60,19 +60,27 @@ public sealed partial class PostgresAllocatorTests
         {
             foreach (string randomPageCost in new[] { "1.1", "4", "10" })
             {
-                await using var freshScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(builder.ConnectionString);
-                var fresh = freshScope.Connection;
-                await ExecuteAsync(fresh, null, $"SET random_page_cost = {randomPageCost}");
-
-                var plan = await ExplainGenericFunctionPlanAsync(fresh, function);
-
-                string window = function == "lock_wake_fifo" ? "CTE locked" : "CTE grant_locked";
-                var windowPlan = PlanSection(plan, window);
-                await Assert.That(windowPlan).IsNotEmpty();
-                await Assert.That(windowPlan.Count(line => line.Contains(" on workflow_pending ", StringComparison.Ordinal))).IsEqualTo(1);
-                await Assert.That(string.Join('\n', windowPlan)).Contains("workflow_pending_fifo on workflow_pending");
-                await Assert.That(windowPlan.Any(line => line.Contains("Sort", StringComparison.Ordinal))).IsFalse();
+                await ProcessRandomPageCostAsync(builder, function, randomPageCost);
             }
+        }
+
+        static async ValueTask ProcessRandomPageCostAsync(
+            NpgsqlConnectionStringBuilder builder,
+            string function,
+            string randomPageCost)
+        {
+            await using var freshScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(builder.ConnectionString);
+            var fresh = freshScope.Connection;
+            await ExecuteAsync(fresh, null, $"SET random_page_cost = {randomPageCost}");
+
+            var plan = await ExplainGenericFunctionPlanAsync(fresh, function);
+
+            string window = function == "lock_wake_fifo" ? "CTE locked" : "CTE grant_locked";
+            var windowPlan = PlanSection(plan, window);
+            await Assert.That(windowPlan).IsNotEmpty();
+            await Assert.That(windowPlan.Count(line => line.Contains(" on workflow_pending ", StringComparison.Ordinal))).IsEqualTo(1);
+            await Assert.That(string.Join('\n', windowPlan)).Contains("workflow_pending_fifo on workflow_pending");
+            await Assert.That(windowPlan.Any(line => line.Contains("Sort", StringComparison.Ordinal))).IsFalse();
         }
     }
 

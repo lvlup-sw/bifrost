@@ -297,10 +297,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await supervisor.AdvanceAsync(due)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         var outcome = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome;
         await Assert.That(outcome.Kind).IsEqualTo(expected);
-        if (expected == AllocationOutcomeKind.Failed)
+        if (!(expected == AllocationOutcomeKind.Failed))
         {
-            await Assert.That(outcome.Reason).IsEqualTo("ExternalDeadlineElapsed");
-            await Assert.That(runner.Reconciled).IsEqualTo(0);
+            return;
         }
+
+        await Assert.That(outcome.Reason).IsEqualTo("ExternalDeadlineElapsed");
+        await Assert.That(runner.Reconciled).IsEqualTo(0);
     }
 }

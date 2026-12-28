@@ -135,30 +135,39 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                         .OnSuccess("durable.reduce", Reduce, terminalFirst ? null : "second");
-                    if (cancellationSuccessor)
+                    if (!cancellationSuccessor)
                     {
-                        dispatch.OnCancelled("durable.cancel", Cancel, "second");
+                        return;
                     }
+
+                    dispatch.OnCancelled("durable.cancel", Cancel, "second");
                 },
                     policy =>
                     {
                         policy.Compensate("reverse-write", "durable.compensate", Compensate);
-                        if (supervisedRetry)
+                        if (!supervisedRetry)
                         {
-                            policy.Retry(2, retryDelay ?? TimeSpan.Zero);
+                            return;
                         }
+
+                        policy.Retry(2, retryDelay ?? TimeSpan.Zero);
                     });
 
             if (!terminalFirst)
             {
-                flow.Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                        .OnSuccess("durable.reduce", Reduce, "done"))
-                    .End("done");
+                ProcessDispatch(job, flow);
             }
         }
 
         var compiler = ServiceCompiler.Compile(definition.Build());
         return compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
+
+        static void ProcessDispatch(JobBuilder<int, int> job, WorkflowBuilder<int> flow)
+        {
+            flow.Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "done"))
+                .End("done");
+        }
     }
 
     private static int Project(int state) => state;
@@ -475,13 +484,13 @@ public sealed partial class WorkflowCoordinatorTests
                 await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
                     async ct =>
                     {
-                        if (await load().WaitAsync(ct) is { } id)
+                        if (await load().WaitAsync(ct) is not { } id)
                         {
-                            found = id;
-                            return true;
+                            return false;
                         }
 
-                        return false;
+                        found = id;
+                        return true;
                     },
                     TimeSpan.FromMinutes(1),
                     timeout.Token);
@@ -640,10 +649,7 @@ public sealed partial class WorkflowCoordinatorTests
                     {
                         var handle = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema);
                         var workers = options.Services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options);
-                        if (retainedService is not null)
-                        {
-                            workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
-                        }
+                        ProcessWorkers(retained, retainedService, workers);
 
                         if (remoteOperations is not null)
                         {
@@ -734,13 +740,7 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                     else
                     {
-                        options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
-                        if (compiled.Coordinator.Header.RoleSchemaVersion != 2)
-                        {
-                            DurableSchemaPreflight.Register(options.Services, "workflow");
-                        }
-
-                        options.Services.AddScoped<DurableCoordinator>();
+                        ProcessOptions(compiled, options);
                     }
 
                     options.Services.AddScoped<DurableDispatcher>();
@@ -770,6 +770,28 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 host.Dispose();
                 throw;
+            }
+
+            static void ProcessOptions(CompiledService compiled, WolverineOptions options)
+            {
+                options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
+                if (compiled.Coordinator.Header.RoleSchemaVersion != 2)
+                {
+                    DurableSchemaPreflight.Register(options.Services, "workflow");
+                }
+
+                options.Services.AddScoped<DurableCoordinator>();
+            }
+
+            static void ProcessWorkers(
+                WorkflowActivation retained,
+                CompiledService? retainedService,
+                DurableWorkerHandlerBuilder workers)
+            {
+                if (retainedService is not null)
+                {
+                    workers.Retain(retainedService.Worker, retained!.Manifest, retained.Manifest.Workers);
+                }
             }
         }
 
@@ -921,17 +943,19 @@ public sealed partial class WorkflowCoordinatorTests
                 throw new FixtureFault();
             }
 
-            if (checkpoint.Transaction == this.holdTransaction &&
+            if (!(checkpoint.Transaction == this.holdTransaction &&
                 checkpoint.Moment == TransactionMoment.AfterWrite &&
-                checkpoint.Write == this.holdWrite)
+                checkpoint.Write == this.holdWrite))
             {
-                var reachedTcs = this.reached ?? throw new InvalidOperationException("Expected non-null value.");
-                var releaseTcs = this.release ?? throw new InvalidOperationException("Expected non-null value.");
-                this.holdTransaction = null;
-                this.holdWrite = null;
-                reachedTcs.TrySetResult();
-                await releaseTcs.Task.WaitAsync(cancellationToken);
+                return;
             }
+
+            var reachedTcs = this.reached ?? throw new InvalidOperationException("Expected non-null value.");
+            var releaseTcs = this.release ?? throw new InvalidOperationException("Expected non-null value.");
+            this.holdTransaction = null;
+            this.holdWrite = null;
+            reachedTcs.TrySetResult();
+            await releaseTcs.Task.WaitAsync(cancellationToken);
         }
     }
 

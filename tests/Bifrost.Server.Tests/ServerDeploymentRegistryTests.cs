@@ -361,11 +361,13 @@ public sealed partial class ServerDeploymentRegistryTests
         int hookCalls = 0;
         r2Reg.AfterTenantSyncSnapshotForTesting = async _ =>
         {
-            if (Interlocked.Increment(ref hookCalls) == 1)
+            if (Interlocked.Increment(ref hookCalls) != 1)
             {
-                gen1SnapshotOpened.TrySetResult();
-                await releaseGen1.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                return;
             }
+
+            gen1SnapshotOpened.TrySetResult();
+            await releaseGen1.Task.WaitAsync(TimeSpan.FromSeconds(5));
         };
 
         long baselineQueries = r2Reg.DatabaseSyncQueryCount;

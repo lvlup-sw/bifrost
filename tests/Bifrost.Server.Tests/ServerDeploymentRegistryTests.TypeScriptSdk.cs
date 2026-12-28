@@ -284,6 +284,11 @@ public sealed partial class ServerDeploymentRegistryTests
     {
         foreach (bool shortLease in new[] { true, false })
         {
+            await ProcessShortLeaseAsync(shortLease);
+        }
+
+        static async ValueTask ProcessShortLeaseAsync(bool shortLease)
+        {
             await using var db = await PrivateDatabase.CreateAsync(RequireDatabase());
             var lease = shortLease ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(30);
             await using var coordinator = await StartCoordinatorAsync($"ts-deadline-{shortLease}", RoutedFlowEvaluator(ChargeJob));
@@ -535,25 +540,27 @@ public sealed partial class ServerDeploymentRegistryTests
             }
         }
 
-        if (expect.TryGetProperty("jobs", out var jobs))
+        if (!expect.TryGetProperty("jobs", out var jobs))
         {
-            var manifest = JsonNode.Parse(answer.Text)!.AsObject();
-            if (!JsonNode.DeepEquals(manifest["jobs"], JsonNode.Parse(jobs.GetRawText())))
-            {
-                return $"jobs {manifest["jobs"]?.ToJsonString()}, expected {jobs.GetRawText()}";
-            }
+            return null;
+        }
 
-            var capabilities = manifest["capabilities"]!.AsArray().Select(static c => c!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-            var missing = expect.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()!).Where(c => !capabilities.Contains(c)).ToList();
-            if (missing.Count > 0)
-            {
-                return "missing capabilities " + string.Join(", ", missing);
-            }
+        var manifest = JsonNode.Parse(answer.Text)!.AsObject();
+        if (!JsonNode.DeepEquals(manifest["jobs"], JsonNode.Parse(jobs.GetRawText())))
+        {
+            return $"jobs {manifest["jobs"]?.ToJsonString()}, expected {jobs.GetRawText()}";
+        }
 
-            if (manifest["jobContracts"]!.AsArray().Count != expect.GetProperty("jobContracts").GetInt32())
-            {
-                return "job contracts differ";
-            }
+        var capabilities = manifest["capabilities"]!.AsArray().Select(static c => c!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+        var missing = expect.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()!).Where(c => !capabilities.Contains(c)).ToList();
+        if (missing.Count > 0)
+        {
+            return "missing capabilities " + string.Join(", ", missing);
+        }
+
+        if (manifest["jobContracts"]!.AsArray().Count != expect.GetProperty("jobContracts").GetInt32())
+        {
+            return "job contracts differ";
         }
 
         return null;
@@ -776,10 +783,7 @@ public sealed partial class ServerDeploymentRegistryTests
                 node.process.OutputDataReceived += (_, line) => node.Receive(line.Data);
                 node.process.ErrorDataReceived += (_, line) =>
                 {
-                    lock (node.errors)
-                    {
-                        node.errors.AppendLine(line.Data);
-                    }
+                    ProcessErrors(node, line);
                 };
                 node.process.BeginOutputReadLine();
                 node.process.BeginErrorReadLine();
@@ -793,6 +797,14 @@ public sealed partial class ServerDeploymentRegistryTests
             {
                 await node.TerminateAndDisposeAsync();
                 throw;
+            }
+
+            static void ProcessErrors(NodeProcess node, DataReceivedEventArgs line)
+            {
+                lock (node.errors)
+                {
+                    node.errors.AppendLine(line.Data);
+                }
             }
         }
 
@@ -870,8 +882,13 @@ public sealed partial class ServerDeploymentRegistryTests
                 }
                 catch (OperationCanceledException)
                 {
-                    throw new TimeoutException($"Timed out waiting for {expectedCount} matching events from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
+                    HandleOperationCanceledException(expectedCount);
                 }
+            }
+
+            void HandleOperationCanceledException(int expectedCount)
+            {
+                throw new TimeoutException($"Timed out waiting for {expectedCount} matching events from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
             }
         }
 
@@ -897,8 +914,13 @@ public sealed partial class ServerDeploymentRegistryTests
                 }
                 catch (OperationCanceledException)
                 {
-                    throw new TimeoutException($"No matching event from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
+                    HandleOperationCanceledException();
                 }
+            }
+
+            void HandleOperationCanceledException()
+            {
+                throw new TimeoutException($"No matching event from the Node worker. Events: {string.Join(" ", this.Events.Select(static e => e.GetRawText()))} Errors: {this.Errors()}");
             }
         }
 

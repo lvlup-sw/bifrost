@@ -1216,6 +1216,16 @@ public sealed partial class WorkflowKernelWaitInputTests
             var bench = new Bench(admin, new NpgsqlConnectionStringBuilder(baseConnection) { Database = name }.ConnectionString, name);
             try
             {
+                return await ProcessWorkflowConnectionScopeAsync(bench);
+            }
+            catch
+            {
+                await bench.DisposeAsync();
+                throw;
+            }
+
+            static async ValueTask<Bench> ProcessWorkflowConnectionScopeAsync(Bench bench)
+            {
                 await using (var connectionScope = await WorkflowConnectionScope.OpenAsync(bench.observer))
                 {
                     var connection = connectionScope.Connection;
@@ -1242,11 +1252,6 @@ public sealed partial class WorkflowKernelWaitInputTests
                 }
 
                 return bench;
-            }
-            catch
-            {
-                await bench.DisposeAsync();
-                throw;
             }
         }
 

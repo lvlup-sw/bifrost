@@ -612,10 +612,20 @@ internal sealed class PortableTypeChecker
         var pools = document["pools"]!.AsArray();
         for (var p = 0; p < pools.Count; p++)
         {
+            ProcessPools(jobs, schema, faults, pools, p);
+        }
+
+        void ProcessPools(
+            Dictionary<string, JsonNode> jobs,
+            Func<string?, PType> schema,
+            List<(string Id, string Path)> faults,
+            JsonArray pools,
+            int p)
+        {
             var routing = pools[p]!["routing"];
             if (routing is null)
             {
-                continue;
+                return;
             }
 
             var input = schema((string?)routing["inputSchema"]);
@@ -632,20 +642,34 @@ internal sealed class PortableTypeChecker
 
                 foreach (var job in jobs.Values.Where(j => (string?)j["pool"] == (string?)pools[p]!["key"]))
                 {
-                    var request = schema((string?)job["inputSchema"]);
-                    foreach (var path in InputPaths(routing[selector], "input"))
+                    ProcessJob(schema, faults, routing, input, selector, pointer, job);
+                }
+            }
+
+            static void ProcessJob(
+                Func<string?, PType> schema,
+                List<(string Id, string Path)> faults,
+                JsonNode routing,
+                PType input,
+                string selector,
+                string pointer,
+                JsonNode job)
+            {
+                var request = schema((string?)job["inputSchema"]);
+                foreach (var path in InputPaths(routing[selector], "input"))
+                {
+                    try
                     {
-                        try
+                        if (!(Field(request, path) != Field(input, path)))
                         {
-                            if (Field(request, path) != Field(input, path))
-                            {
-                                faults.Add((TypeFault, pointer));
-                            }
+                            continue;
                         }
-                        catch (TypeFaultException)
-                        {
-                            faults.Add((TypeFault, pointer));
-                        }
+
+                        faults.Add((TypeFault, pointer));
+                    }
+                    catch (TypeFaultException)
+                    {
+                        faults.Add((TypeFault, pointer));
                     }
                 }
             }
@@ -769,6 +793,18 @@ internal sealed class PortableTypeChecker
         var routes = step["routes"]?.AsArray() ?? [];
         for (var r = 0; r < routes.Count; r++)
         {
+            ProcessRoutes(at, state, result, payload, faults, routes, r);
+        }
+
+        void ProcessRoutes(
+            string at,
+            PType state,
+            PType? result,
+            PType? payload,
+            List<(string Id, string Path)> faults,
+            JsonArray routes,
+            int r)
+        {
             var route = routes[r]!;
             var kind = (string)route["kind"]!;
             var pointer = $"{at}/routes/{r.ToString(CultureInfo.InvariantCulture)}/expression";
@@ -780,7 +816,7 @@ internal sealed class PortableTypeChecker
                     faults.Add((KindFault, pointer));
                 }
 
-                continue;
+                return;
             }
 
             if (GuardKinds.Contains(kind))
@@ -791,7 +827,7 @@ internal sealed class PortableTypeChecker
                 }
 
                 this.Expect(expression, pointer, new Dictionary<string, PType> { ["state"] = state }, Scalar(Kind.Boolean), faults);
-                continue;
+                return;
             }
 
             var inputs = new Dictionary<string, PType> { ["state"] = state };

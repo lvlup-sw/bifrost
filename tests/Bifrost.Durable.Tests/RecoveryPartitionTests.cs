@@ -25,6 +25,42 @@ public sealed class RecoveryPartitionTests
         var token = timeout.Token;
         if (Environment.GetEnvironmentVariable(Configuration) is { } child)
         {
+            await ProcessJsonSerializerAsync(token, child);
+            return;
+        }
+
+        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
+        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
+        var owner = new RecoveryPartition(source, "tenant", "control");
+        await owner.InstallAsync(token);
+        await using var pending = source.CreateCommand("""
+            CREATE TABLE decisions(id int PRIMARY KEY, settlements int DEFAULT 0);
+            INSERT INTO decisions(id) SELECT generate_series(1, 50)
+            """);
+        await pending.ExecuteNonQueryAsync(token);
+        var original = await LoseOwnerAsync(db.ConnectionString, "control", "batch", token);
+        await Assert.That(await owner.AcquireAsync("batch", Lease, 2, token)).IsNull();
+        await WaitForExpiryAsync(source, original, token);
+        var contenders = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
+            new RecoveryPartition(source, "tenant", "control").AcquireAsync("batch", Lease, 2, token)));
+        var successor = contenders.Single(x => x is not null) ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That(successor.Generation).IsEqualTo(original.Generation + 1);
+        await Assert.That(await owner.SettleAsync(original, SettleAsync, token)).IsFalse();
+        await Assert.That(await owner.SettleAsync(successor with { Revision = "other" }, SettleAsync, token)).IsFalse();
+        var results = await Task.WhenAll(owner.SettleAsync(successor, SettleAsync, token),
+            owner.SettleAsync(successor, SettleAsync, token));
+        await Assert.That(results.Count(x => x)).IsEqualTo(1);
+        await using var check = source.CreateCommand("SELECT count(*) FROM decisions WHERE settlements=1");
+        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(50L);
+
+        static async Task SettleAsync(NpgsqlTransaction tx, CancellationToken ct)
+        {
+            await using var sql = new NpgsqlCommand("UPDATE decisions SET settlements=settlements+1", tx.Connection, tx);
+            await sql.ExecuteNonQueryAsync(ct);
+        }
+
+        static async ValueTask ProcessJsonSerializerAsync(CancellationToken token, string child)
+        {
             var request = JsonSerializer.Deserialize<Child>(child) ?? throw new InvalidOperationException("Expected non-null value.");
             await using var store = BifrostNpgsqlDataSourceDefaults.CreatePooled(request.Database);
             var partition = new RecoveryPartition(store, "tenant", request.Partition);
@@ -64,36 +100,6 @@ public sealed class RecoveryPartitionTests
 
             await Bifrost.Tests.Shared.DeterministicLatch.WaitUntilCanceledAsync(token);
             return;
-        }
-
-        await using var db = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(token);
-        await using var source = BifrostNpgsqlDataSourceDefaults.CreatePooled(db.ConnectionString);
-        var owner = new RecoveryPartition(source, "tenant", "control");
-        await owner.InstallAsync(token);
-        await using var pending = source.CreateCommand("""
-            CREATE TABLE decisions(id int PRIMARY KEY, settlements int DEFAULT 0);
-            INSERT INTO decisions(id) SELECT generate_series(1, 50)
-            """);
-        await pending.ExecuteNonQueryAsync(token);
-        var original = await LoseOwnerAsync(db.ConnectionString, "control", "batch", token);
-        await Assert.That(await owner.AcquireAsync("batch", Lease, 2, token)).IsNull();
-        await WaitForExpiryAsync(source, original, token);
-        var contenders = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
-            new RecoveryPartition(source, "tenant", "control").AcquireAsync("batch", Lease, 2, token)));
-        var successor = contenders.Single(x => x is not null) ?? throw new InvalidOperationException("Expected non-null value.");
-        await Assert.That(successor.Generation).IsEqualTo(original.Generation + 1);
-        await Assert.That(await owner.SettleAsync(original, SettleAsync, token)).IsFalse();
-        await Assert.That(await owner.SettleAsync(successor with { Revision = "other" }, SettleAsync, token)).IsFalse();
-        var results = await Task.WhenAll(owner.SettleAsync(successor, SettleAsync, token),
-            owner.SettleAsync(successor, SettleAsync, token));
-        await Assert.That(results.Count(x => x)).IsEqualTo(1);
-        await using var check = source.CreateCommand("SELECT count(*) FROM decisions WHERE settlements=1");
-        await Assert.That(await check.ExecuteScalarAsync(token)).IsEqualTo(50L);
-
-        static async Task SettleAsync(NpgsqlTransaction tx, CancellationToken ct)
-        {
-            await using var sql = new NpgsqlCommand("UPDATE decisions SET settlements=settlements+1", tx.Connection, tx);
-            await sql.ExecuteNonQueryAsync(ct);
         }
     }
 

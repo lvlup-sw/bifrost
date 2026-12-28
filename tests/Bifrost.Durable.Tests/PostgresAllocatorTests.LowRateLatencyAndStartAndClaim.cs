@@ -388,28 +388,41 @@ public sealed partial class PostgresAllocatorTests
             var producer = producerScope.Connection;
             for (int w = 0; w < waves; w++)
             {
-                bool isAsyncWave = w >= 3;
-                await using var tx = await producer.BeginTransactionAsync(cts.Token);
-                for (int j = 0; j < perWave; j++)
-                {
-                    int seq = (w * perWave) + j;
-                    string payload = isAsyncWave
-                        ? $"{{\"seq\":{seq},\"async\":true}}"
-                        : $"{{\"seq\":{seq},\"async\":false}}";
-                    var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"item-{seq}", payload, deadline);
-                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
-                    await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
-                }
-
-                await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
-                await FencedCommit.CommitOnceAsync(tx, cts.Token);
-                await Task.Delay(1, cts.Token);
+                await ProcessWavesAsync(pool, scopeName, limits, pendingLimits, deadline, cts, producer, w);
             }
         }
 
         long completed = await runTask;
         await Assert.That(completed).IsEqualTo(waves * perWave);
         await Assert.That(observed.Count).IsEqualTo(waves * perWave);
+
+        async ValueTask ProcessWavesAsync(
+            string pool,
+            string scopeName,
+            AllocationLimits limits,
+            WorkflowPendingLimits pendingLimits,
+            DateTimeOffset deadline,
+            CancellationTokenSource cts,
+            NpgsqlConnection producer,
+            int w)
+        {
+            bool isAsyncWave = w >= 3;
+            await using var tx = await producer.BeginTransactionAsync(cts.Token);
+            for (int j = 0; j < perWave; j++)
+            {
+                int seq = (w * perWave) + j;
+                string payload = isAsyncWave
+                    ? $"{{\"seq\":{seq},\"async\":true}}"
+                    : $"{{\"seq\":{seq},\"async\":false}}";
+                var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"item-{seq}", payload, deadline);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, req, pendingLimits, 0, limits, cts.Token);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await PostgresWakeNotifier.NotifyInTransactionAsync(tx, pool, cts.Token);
+            await FencedCommit.CommitOnceAsync(tx, cts.Token);
+            await Task.Delay(1, cts.Token);
+        }
     }
 
     [Test]

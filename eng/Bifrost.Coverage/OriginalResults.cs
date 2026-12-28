@@ -92,11 +92,13 @@ internal static partial class OriginalResults
             foreach (var test in Children(run, "TestDefinitions").SelectMany(node => Children(node, "UnitTest")))
             {
                 var method = Children(test, "TestMethod").FirstOrDefault();
-                if (method is not null)
+                if (method is null)
                 {
-                    var name = ((string?)method.Attribute("className") ?? "").Split('.')[^1];
-                    classes[name] = classes.GetValueOrDefault(name) + passed[(string?)test.Attribute("id")].Count();
+                    continue;
                 }
+
+                var name = ((string?)method.Attribute("className") ?? "").Split('.')[^1];
+                classes[name] = classes.GetValueOrDefault(name) + passed[(string?)test.Attribute("id")].Count();
             }
 
             var missing = expected.Where(p => classes.GetValueOrDefault(p.Key) < p.Value).Select(p => p.Key).Order(StringComparer.Ordinal).ToArray();

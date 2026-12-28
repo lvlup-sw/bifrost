@@ -93,12 +93,7 @@ public sealed partial class WorkflowCoordinatorTests
                 configureProducer: s => s.AddSingleton<IDurableWorkflowStartPolicy>(policy),
                 inProcessWorker: async (value, _, token) =>
                 {
-                    if (value >= 50)
-                    {
-                        await pauseCrashOnOriginalHost.Task.WaitAsync(token);
-                    }
-
-                    return value + 10;
+                    return await ResolveWaitAsync(pauseCrashOnOriginalHost, value, token);
                 }))
             {
                 string ledgerTable = schema + "doc.order_ledger";
@@ -109,21 +104,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await using var connScope = await WorkflowConnectionScope.OpenAsync(fixture.Database);
                 var conn = connScope.Connection;
 
-                await using (var rollbackTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    var stagedRollback = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 15, "ord-rb", rollbackTx);
-                    await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-rb', $1)", conn, rollbackTx))
-                    {
-                        PgParamBuilder.For(ins.Parameters).Text(stagedRollback.Id.Value);
-                        await ins.ExecuteNonQueryAsync();
-                    }
-
-                    await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
-                    await rollbackTx.RollbackAsync();
-                    await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
-                    long rbLedger = (long)((await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {ledgerTable} WHERE order_key = 'ord-rb'")) ?? throw new InvalidOperationException("Expected non-null value."));
-                    await Assert.That(rbLedger).IsEqualTo(0L);
-                }
+                await HandleProcessConnAsync(handle, fixture, ledgerTable, client, runs, conn);
 
                 StagedWorkflowStart<int>.Accepted stagedCommit;
                 await using (var commitTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
@@ -143,32 +124,14 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 var committedRunIdentity = IdentityFromReceipt(stagedCommit.Receipt);
-                await fixture.WaitForAsync("kernel caller-tx completion", async () =>
-                {
-                    var snap = await fixture.ReadRunOrKernelAsync(committedRunIdentity);
-                    return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
-                });
+                await HandleWaitForAsync(fixture, committedRunIdentity);
 
                 var finalSnap = TestValue.Required(await fixture.ReadRunOrKernelAsync(committedRunIdentity));
                 await Assert.That(finalSnap.State.GetInt32()).IsEqualTo(52);
 
-                await using (var replayTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
-                {
-                    var readBack = await client.ReadDeliveryAsync(handle, "ord-ok", replayTx);
-                    await Assert.That(readBack).IsNotNull();
-                    await Assert.That(readBack!.InitialState).IsEqualTo(32);
-                    var replaySame = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", replayTx);
-                    await Assert.That(replaySame.Replayed).IsTrue();
-                    await Assert.That(replaySame.Receipt).IsEqualTo(stagedCommit.Receipt);
-                    var replayConflict = (StagedWorkflowStart<int>.Rejected)await client.StageStartAsync(handle, 99, "ord-ok", replayTx);
-                    await Assert.That(replayConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
-                    await FencedCommit.CommitOnceAsync(replayTx);
-                }
+                await ProcessConnAsync(handle, client, conn, stagedCommit);
 
-                await using (var query = fixture.Documents.QuerySession())
-                {
-                    await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
-                }
+                await ProcessDocumentsAsync(fixture);
 
                 long intentCount = (long)((await fixture.ExecuteEffectFixtureSqlAsync(
                     "SELECT count(*) FROM bifrost_allocation.intent WHERE pool = $1",
@@ -197,11 +160,7 @@ public sealed partial class WorkflowCoordinatorTests
                 inProcessWorker: static (value, _, _) => ValueTask.FromResult(value + 10)))
             {
                 var crashRunIdentity = IdentityFromReceipt(unnotifiedReceipt);
-                await restarted.WaitForAsync("recovered unnotified caller-tx start before replay", async () =>
-                {
-                    var snap = await restarted.ReadRunOrKernelAsync(crashRunIdentity);
-                    return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
-                });
+                await HandleWaitFor2Async(restarted, crashRunIdentity);
                 var recoveredSnap = TestValue.Required(await restarted.ReadRunOrKernelAsync(crashRunIdentity));
                 await Assert.That(recoveredSnap.State.GetInt32()).IsEqualTo(70);
 
@@ -214,6 +173,90 @@ public sealed partial class WorkflowCoordinatorTests
         {
             pauseCrashOnOriginalHost.TrySetCanceled();
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask<int> ResolveWaitAsync(
+            TaskCompletionSource pauseCrashOnOriginalHost,
+            int value,
+            CancellationToken token)
+        {
+            if (value >= 50)
+            {
+                await pauseCrashOnOriginalHost.Task.WaitAsync(token);
+            }
+
+            return value + 10;
+        }
+
+        static async ValueTask ProcessDocumentsAsync(Fixture fixture)
+        {
+            await using (var query = fixture.Documents.QuerySession())
+            {
+                await Assert.That(await query.Query<WorkflowVisitDocument>().CountAsync()).IsEqualTo(0);
+            }
+        }
+
+        static async ValueTask HandleWaitForAsync(Fixture fixture, WorkflowRunIdentity? committedRunIdentity)
+        {
+            await fixture.WaitForAsync("kernel caller-tx completion", async () =>
+            {
+                var snap = await fixture.ReadRunOrKernelAsync(committedRunIdentity);
+                return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
+            });
+        }
+
+        static async ValueTask HandleWaitFor2Async(Fixture restarted, WorkflowRunIdentity? crashRunIdentity)
+        {
+            await restarted.WaitForAsync("recovered unnotified caller-tx start before replay", async () =>
+            {
+                var snap = await restarted.ReadRunOrKernelAsync(crashRunIdentity);
+                return snap?.TerminalOutcome == EdgeKind.Success ? snap.Id : null;
+            });
+        }
+
+        static async ValueTask ProcessConnAsync(
+            WorkflowHandle<int> handle,
+            DurableWorkflowClient client,
+            NpgsqlConnection conn,
+            StagedWorkflowStart<int>.Accepted stagedCommit)
+        {
+            await using (var replayTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            {
+                var readBack = await client.ReadDeliveryAsync(handle, "ord-ok", replayTx);
+                await Assert.That(readBack).IsNotNull();
+                await Assert.That(readBack!.InitialState).IsEqualTo(32);
+                var replaySame = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 32, "ord-ok", replayTx);
+                await Assert.That(replaySame.Replayed).IsTrue();
+                await Assert.That(replaySame.Receipt).IsEqualTo(stagedCommit.Receipt);
+                var replayConflict = (StagedWorkflowStart<int>.Rejected)await client.StageStartAsync(handle, 99, "ord-ok", replayTx);
+                await Assert.That(replayConflict.Reason).IsEqualTo(JobStartFailure.Conflict);
+                await FencedCommit.CommitOnceAsync(replayTx);
+            }
+        }
+
+        static async ValueTask HandleProcessConnAsync(
+            WorkflowHandle<int> handle,
+            Fixture fixture,
+            string ledgerTable,
+            DurableWorkflowClient client,
+            DurableWorkflowRuns runs,
+            NpgsqlConnection conn)
+        {
+            await using (var rollbackTx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+            {
+                var stagedRollback = (StagedWorkflowStart<int>.Accepted)await client.StageStartAsync(handle, 15, "ord-rb", rollbackTx);
+                await using (var ins = new NpgsqlCommand($"INSERT INTO {ledgerTable}(order_key, run_id) VALUES ('ord-rb', $1)", conn, rollbackTx))
+                {
+                    PgParamBuilder.For(ins.Parameters).Text(stagedRollback.Id.Value);
+                    await ins.ExecuteNonQueryAsync();
+                }
+
+                await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
+                await rollbackTx.RollbackAsync();
+                await Assert.That(await runs.GetRunAsync(handle, stagedRollback.Id)).IsNull();
+                long rbLedger = (long)((await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {ledgerTable} WHERE order_key = 'ord-rb'")) ?? throw new InvalidOperationException("Expected non-null value."));
+                await Assert.That(rbLedger).IsEqualTo(0L);
+            }
         }
     }
 
@@ -237,6 +280,19 @@ public sealed partial class WorkflowCoordinatorTests
         string schema = "kcs" + Guid.NewGuid().ToString("N")[..16];
 
         try
+        {
+            await ProcessFixtureAsync(compiled, handle, principal, schema);
+        }
+        finally
+        {
+            await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask ProcessFixtureAsync(
+            CompiledService compiled,
+            WorkflowHandle<int> handle,
+            RemoteJobPrincipal principal,
+            string schema)
         {
             await using var fixture = await Fixture.StartAsync(
                 service: compiled,
@@ -314,10 +370,6 @@ public sealed partial class WorkflowCoordinatorTests
             var finished = TestValue.Required(await fixture.ReadRunOrKernelAsync(runIdentity));
             await Assert.That(finished.State.GetInt32()).IsEqualTo(24);
         }
-        finally
-        {
-            await DropCarrierSchemasAsync(schema);
-        }
     }
 
     [Test]
@@ -391,8 +443,7 @@ public sealed partial class WorkflowCoordinatorTests
             foreach (string cut in new[] { "BeforeCommit" })
             {
                 fixture.Fault.Cut(ExecutionTransaction.Resume);
-                await Assert.ThrowsAsync<FixtureFault>(() =>
-                    fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision));
+                await ProcessCutAsync(fixture, parked, decision);
                 var afterFault = TestValue.Required(await fixture.ReadRunOrKernelAsync(approvalRun));
                 await Assert.That(afterFault.Revision).IsEqualTo(1L);
                 await Assert.That(await SqlDeliveryAndEmissionStore.CountEmissionsAsync(fixture.Documents)).IsEqualTo(0);
@@ -430,6 +481,12 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropCarrierSchemasAsync(schema);
+        }
+
+        static async ValueTask ProcessCutAsync(Fixture? fixture, WorkflowRunDocument? parked, WorkflowApprovalDecision? decision)
+        {
+            await Assert.ThrowsAsync<FixtureFault>(() =>
+                fixture.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId ?? throw new InvalidOperationException("Expected non-null value."), decision));
         }
     }
 

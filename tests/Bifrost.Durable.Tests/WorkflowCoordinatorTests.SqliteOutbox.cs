@@ -132,13 +132,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
             async token =>
             {
-                if (await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM Documents", token) is string workId)
+                if (await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM Documents", token) is not string workId)
                 {
-                    found = workId;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                found = workId;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);
@@ -194,17 +194,22 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 using (reply)
                 {
-                    reply.EnsureSuccessStatusCode();
-                    if (call == 1)
-                    {
-                        this.DroppedReceipt = WireJson.Deserialize<ReceiptV1>(await reply.Content.ReadAsByteArrayAsync(ct));
-                    }
+                    await ProcessReplyAsync(ct, call, reply);
                 }
 
                 throw new HttpRequestException("The fixture dropped a committed receipt reply.");
             }
 
             return reply;
+
+            async ValueTask ProcessReplyAsync(CancellationToken ct, int call, HttpResponseMessage reply)
+            {
+                reply.EnsureSuccessStatusCode();
+                if (call == 1)
+                {
+                    this.DroppedReceipt = WireJson.Deserialize<ReceiptV1>(await reply.Content.ReadAsByteArrayAsync(ct));
+                }
+            }
         }
     }
 }

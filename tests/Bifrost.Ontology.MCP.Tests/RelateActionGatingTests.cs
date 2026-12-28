@@ -133,26 +133,35 @@ public sealed class RelateActionGatingTests
         var offenders = new List<string>();
         foreach (var type in readToolTypes)
         {
+            ProcessType(offenders, type);
+        }
+
+        await Assert.That(offenders).IsEmpty();
+
+        static void ProcessType(List<string> offenders, Type type)
+        {
             foreach (var ctor in type.GetConstructors())
             {
                 foreach (var p in ctor.GetParameters())
                 {
-                    if (p.ParameterType == typeof(IObjectSetWriter))
+                    if (!(p.ParameterType == typeof(IObjectSetWriter)))
                     {
-                        offenders.Add($"{type.Name} ctor takes IObjectSetWriter ({p.Name})");
+                        continue;
                     }
+
+                    offenders.Add($"{type.Name} ctor takes IObjectSetWriter ({p.Name})");
                 }
             }
 
             foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
             {
-                if (field.FieldType == typeof(IObjectSetWriter))
+                if (!(field.FieldType == typeof(IObjectSetWriter)))
                 {
-                    offenders.Add($"{type.Name} field {field.Name} is IObjectSetWriter");
+                    continue;
                 }
+
+                offenders.Add($"{type.Name} field {field.Name} is IObjectSetWriter");
             }
         }
-
-        await Assert.That(offenders).IsEmpty();
     }
 }

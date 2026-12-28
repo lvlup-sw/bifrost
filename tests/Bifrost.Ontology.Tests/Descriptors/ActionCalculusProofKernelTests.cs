@@ -400,6 +400,13 @@ public sealed class ActionCalculusProofKernelTests
 
         for (var h = 0; h < holes; h++)
         {
+            ProcessPigeons(clauses, h);
+        }
+
+        return ActionPredicate.All(clauses);
+
+        static void ProcessPigeons(List<ActionPredicate> clauses, int h)
+        {
             for (var p1 = 0; p1 < pigeons; p1++)
             {
                 for (var p2 = p1 + 1; p2 < pigeons; p2++)
@@ -410,8 +417,6 @@ public sealed class ActionCalculusProofKernelTests
                 }
             }
         }
-
-        return ActionPredicate.All(clauses);
     }
 
     private static ActionPredicate IntProp(

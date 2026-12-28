@@ -414,11 +414,13 @@ public sealed class LocalityAndSessionTests
                 probedRemote,
                 ref hotClusterBase,
                 ref stealBudget);
-            if (chosen < 16)
+            if (!(chosen < 16))
             {
-                remoteWins++;
-                stripePriorities[chosen] += 20;
+                continue;
             }
+
+            remoteWins++;
+            stripePriorities[chosen] += 20;
         }
 
         await Assert.That(remoteWins).IsGreaterThan(40);
@@ -652,14 +654,16 @@ public sealed class LocalityAndSessionTests
                     throw new InvalidOperationException("Uncontended stripe push failed.");
                 }
 
-                if ((i & 3) == 2)
+                if ((i & 3) != 2)
                 {
-                    SubQueuePopStatus s1 = simdStripe.TryLockedPop(out TElement? e1, out TPriority? p1);
-                    SubQueuePopStatus s2 = oracleStripe.TryLockedPop(out TElement? e2, out TPriority? p2);
-                    if (s1 != s2 || !EqualityComparer<TPriority>.Default.Equals(p1!, p2!) || !EqualityComparer<TElement>.Default.Equals(e1!, e2!))
-                    {
-                        throw new InvalidOperationException($"Mismatch during interleaved pop at cap={bufferCapacity}: ({e1}, {p1}) vs ({e2}, {p2}).");
-                    }
+                    continue;
+                }
+
+                SubQueuePopStatus s1 = simdStripe.TryLockedPop(out TElement? e1, out TPriority? p1);
+                SubQueuePopStatus s2 = oracleStripe.TryLockedPop(out TElement? e2, out TPriority? p2);
+                if (s1 != s2 || !EqualityComparer<TPriority>.Default.Equals(p1!, p2!) || !EqualityComparer<TElement>.Default.Equals(e1!, e2!))
+                {
+                    throw new InvalidOperationException($"Mismatch during interleaved pop at cap={bufferCapacity}: ({e1}, {p1}) vs ({e2}, {p2}).");
                 }
             }
         }
@@ -1016,10 +1020,7 @@ public sealed class LocalityAndSessionTests
             {
                 int a = sample & mask;
                 int b = (sample + 1 + ((sample >> 2) % mask)) & mask;
-                if (b == a)
-                {
-                    b = (a + 1) & mask;
-                }
+                Apply(mask, a, ref b);
 
                 int third = ThreadHandle.NextThirdDistinct(ref seed, mask, a, b);
                 await Assert.That(third).IsGreaterThanOrEqualTo(0);
@@ -1028,19 +1029,21 @@ public sealed class LocalityAndSessionTests
                 await Assert.That(third).IsNotEqualTo(b);
             }
 
-            if (mask <= 15)
+            if (!(mask <= 15))
             {
-                var observed = new HashSet<int>();
-                for (int draw = 0; draw < 128; draw++)
-                {
-                    int third = ThreadHandle.NextThirdDistinct(ref seed, mask, 0, 1);
-                    await Assert.That(third).IsGreaterThanOrEqualTo(2);
-                    await Assert.That(third).IsLessThanOrEqualTo(mask);
-                    observed.Add(third);
-                }
-
-                await Assert.That(observed.Count).IsEqualTo(mask - 1);
+                continue;
             }
+
+            var observed = new HashSet<int>();
+            for (int draw = 0; draw < 128; draw++)
+            {
+                int third = ThreadHandle.NextThirdDistinct(ref seed, mask, 0, 1);
+                await Assert.That(third).IsGreaterThanOrEqualTo(2);
+                await Assert.That(third).IsLessThanOrEqualTo(mask);
+                observed.Add(third);
+            }
+
+            await Assert.That(observed.Count).IsEqualTo(mask - 1);
         }
 
         var twoStripe = ConcurrentPriorityQueue<int, int>.Create(new()
@@ -1131,17 +1134,7 @@ public sealed class LocalityAndSessionTests
             {
                 return RunOnDedicatedThread(() =>
                 {
-                    var s = fourStripe.CreateSession();
-                    var list = new List<int>(3);
-                    for (int n = 0; n < 3; n++)
-                    {
-                        if (s.TryDequeue(out _, out int pr))
-                        {
-                            list.Add(pr);
-                        }
-                    }
-
-                    return list;
+                    return ResolveCreateSession(fourStripe);
                 });
             }
             finally
@@ -1158,6 +1151,29 @@ public sealed class LocalityAndSessionTests
         await Assert.That(fourStripe.TryDequeue(out string? finalElem, out int finalPrio)).IsTrue();
         await Assert.That(finalElem).IsEqualTo("urgent");
         await Assert.That(finalPrio).IsEqualTo(1);
+
+        static void Apply(int mask, int a, ref int b)
+        {
+            if (b == a)
+            {
+                b = (a + 1) & mask;
+            }
+        }
+
+        static List<int> ResolveCreateSession(ConcurrentPriorityQueue<string, int> fourStripe)
+        {
+            var s = fourStripe.CreateSession();
+            var list = new List<int>(3);
+            for (int n = 0; n < 3; n++)
+            {
+                if (s.TryDequeue(out _, out int pr))
+                {
+                    list.Add(pr);
+                }
+            }
+
+            return list;
+        }
     }
 
     private static TResult RunOnDedicatedThread<TResult>(Func<TResult> action)

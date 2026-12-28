@@ -111,13 +111,15 @@ public sealed partial class BifrostServerTests
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, meterListener) =>
         {
-            if (instrument.Meter.Name == "Bifrost.Dispatch.PostgreSql" &&
+            if (!(instrument.Meter.Name == "Bifrost.Dispatch.PostgreSql" &&
                 (instrument.Name == ServerAlertSignals.StaleResultsName ||
-                 instrument.Name == PortableProgramCache.EvictionsName))
+                 instrument.Name == PortableProgramCache.EvictionsName)))
             {
-                publishedInstruments.TryAdd(instrument.Name, 0);
-                meterListener.EnableMeasurementEvents(instrument);
+                return;
             }
+
+            publishedInstruments.TryAdd(instrument.Name, 0);
+            meterListener.EnableMeasurementEvents(instrument);
         };
         listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
         {
@@ -634,16 +636,15 @@ public sealed partial class BifrostServerTests
             }
 
             var result = ServiceCompiler.CompileJson(Encoding.UTF8.GetString(fixture.Document));
-            if (result.Service is { } service && PortableFunctions.IsPortable(service))
+            if (!(result.Service is { } service && PortableFunctions.IsPortable(service) && compiled.All(existing => !string.Equals(existing.Digest, service.Digest, StringComparison.Ordinal))))
             {
-                if (compiled.All(existing => !string.Equals(existing.Digest, service.Digest, StringComparison.Ordinal)))
-                {
-                    compiled.Add(service);
-                    if (compiled.Count == 2)
-                    {
-                        return (compiled[0], compiled[1]);
-                    }
-                }
+                continue;
+            }
+
+            compiled.Add(service);
+            if (compiled.Count == 2)
+            {
+                return (compiled[0], compiled[1]);
             }
         }
 

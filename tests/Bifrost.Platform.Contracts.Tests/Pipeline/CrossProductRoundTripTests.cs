@@ -111,6 +111,15 @@ public class CrossProductRoundTripTests
 
         try
         {
+            await HandleSmqBindingsAsync(fixturesDir);
+        }
+        finally
+        {
+            Directory.Delete(Directory.GetParent(fixturesDir)!.FullName, recursive: true);
+        }
+
+        static async ValueTask HandleSmqBindingsAsync(string fixturesDir)
+        {
             var bindings = SmqBindings();
 
             var schemaDir = EventSchemas.SchemaDir;
@@ -143,10 +152,6 @@ public class CrossProductRoundTripTests
                 .Because($"every SMQ fixture must parse against schema-derived Zod (offline):\n{run.Output}");
             await Assert.That(run.Output).Contains("SMQ fixtures parsed")
                 .Because(run.Output);
-        }
-        finally
-        {
-            Directory.Delete(Directory.GetParent(fixturesDir)!.FullName, recursive: true);
         }
     }
 

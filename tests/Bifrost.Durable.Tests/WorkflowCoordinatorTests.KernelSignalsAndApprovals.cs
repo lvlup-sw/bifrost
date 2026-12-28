@@ -826,26 +826,7 @@ public sealed partial class WorkflowCoordinatorTests
                     unauthorizedRejected = true;
                 }
 
-                if (string.Equals(mode, "approve", StringComparison.Ordinal))
-                {
-                    _ = await inspection.DecideApprovalAsync(
-                        pending.CursorId,
-                        Guid.NewGuid(),
-                        "manager-user",
-                        approved: true,
-                        new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
-                        ct);
-                }
-                else
-                {
-                    _ = await inspection.DecideApprovalAsync(
-                        pending.CursorId,
-                        Guid.NewGuid(),
-                        "manager-user",
-                        approved: false,
-                        new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
-                        ct);
-                }
+                await CheckEqualsAsync(mode, ct, inspection, pending);
             }
 
             var completion = await started.Run.WaitForCompletionAsync(ct);
@@ -859,14 +840,7 @@ public sealed partial class WorkflowCoordinatorTests
             else
             {
                 var allForTenant = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: true, maxApprovals: 16, ct);
-                foreach (var item in allForTenant)
-                {
-                    if (string.Equals(item.Scope, started.Receipt.Scope, StringComparison.Ordinal))
-                    {
-                        resolvedStatus = item.Status;
-                        break;
-                    }
-                }
+                ProcessAllForTenant(started, allForTenant, ref resolvedStatus);
             }
 
             var (terminalOutcome, revision, _, martenDocs, _) =
@@ -889,6 +863,51 @@ public sealed partial class WorkflowCoordinatorTests
         finally
         {
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+
+        static void ProcessAllForTenant(
+            WorkflowStartResult<KernelSignalApprovalOrder>.Accepted started,
+            IReadOnlyList<WorkflowInspectedApproval> allForTenant,
+            ref string? resolvedStatus)
+        {
+            foreach (var item in allForTenant)
+            {
+                if (!string.Equals(item.Scope, started.Receipt.Scope, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                resolvedStatus = item.Status;
+                break;
+            }
+        }
+
+        static async ValueTask CheckEqualsAsync(
+            string mode,
+            CancellationToken ct,
+            IWorkflowInspectionSource inspection,
+            WorkflowInspectedApproval pending)
+        {
+            if (string.Equals(mode, "approve", StringComparison.Ordinal))
+            {
+                _ = await inspection.DecideApprovalAsync(
+                    pending.CursorId,
+                    Guid.NewGuid(),
+                    "manager-user",
+                    approved: true,
+                    new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
+                    ct);
+            }
+            else
+            {
+                _ = await inspection.DecideApprovalAsync(
+                    pending.CursorId,
+                    Guid.NewGuid(),
+                    "manager-user",
+                    approved: false,
+                    new HashSet<string>(StringComparer.Ordinal) { "orders.approve" },
+                    ct);
+            }
         }
     }
 
@@ -1071,12 +1090,14 @@ public sealed partial class WorkflowCoordinatorTests
                 var approvals = await inspection.ReadApprovalsForTenantAsync(tenant, includeResolved: false, maxApprovals: 32, token);
                 foreach (var item in approvals)
                 {
-                    if (string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
-                        string.Equals(item.Status, "Pending", StringComparison.Ordinal))
+                    if (!(string.Equals(item.Scope, scopeKey, StringComparison.Ordinal) &&
+                        string.Equals(item.Status, "Pending", StringComparison.Ordinal)))
                     {
-                        found = item;
-                        return true;
+                        continue;
                     }
+
+                    found = item;
+                    return true;
                 }
 
                 return false;

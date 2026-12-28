@@ -125,9 +125,8 @@ public sealed partial class PostgresAllocatorTests
                     if (item is null)
                     {
                         var grants = await this.allocator.GrantBatchAsync(client, pool + lane, 1, LimitsFor(lane), TimeSpan.FromMinutes(1), ct);
-                        if (grants.Count == 0)
+                        if (await ApplyWorkerAsync(grants, ct))
                         {
-                            await Task.Delay(3, ct);
                             continue;
                         }
 
@@ -136,7 +135,7 @@ public sealed partial class PostgresAllocatorTests
 
                     if (item.Tenant == "system")
                     {
-                        if (Volatile.Read(ref busy) > 0) Interlocked.Increment(ref overlap);
+                        HandleRead(busy);
                         starts[item.InvocationId] = Stopwatch.GetElapsedTime(due[ids[item.InvocationId]]).TotalMilliseconds;
                     }
                     else
@@ -152,6 +151,22 @@ public sealed partial class PostgresAllocatorTests
                     successor = result.Granted.SingleOrDefault();
                     if (result.Completed.Count != 1 || !completed.TryAdd(item.InvocationId, 0))
                         throw new InvalidOperationException("Lost or duplicate grant.");
+                }
+
+                void HandleRead(int busy)
+                {
+                    if (Volatile.Read(ref busy) > 0) Interlocked.Increment(ref overlap);
+                }
+
+                static async ValueTask<bool> ApplyWorkerAsync(IReadOnlyList<AllocatedWorkGrant> grants, CancellationToken ct)
+                {
+                    if (grants.Count != 0)
+                    {
+                        return false;
+                    }
+
+                    await Task.Delay(3, ct);
+                    return true;
                 }
             }
         });

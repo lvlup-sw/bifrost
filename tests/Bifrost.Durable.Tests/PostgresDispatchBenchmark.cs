@@ -110,11 +110,7 @@ public sealed class PostgresDispatchBenchmark
             var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
             for (int i = 0; i < Jobs; i++)
             {
-                var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline)
-                {
-                    FairnessKey = keys > 0 ? (i % keys).ToString(CultureInfo.InvariantCulture) : null,
-                    WorkClass = i % 7 == 0 ? PoolWorkClass.Interactive : i % 7 == 1 ? PoolWorkClass.Default : PoolWorkClass.Batch,
-                };
+                var request = ProcessJobs(keys, pool, deadline, i);
                 requests[i] = request;
                 if (await allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = Jobs, PerTenant = Jobs }, 0, limits, ct) != IntentStatus.Recorded)
                     throw new InvalidOperationException("The benchmark backlog was refused.");
@@ -181,7 +177,7 @@ public sealed class PostgresDispatchBenchmark
                 if (result.Status == AdmissionStatus.Full)
                 {
                     time.RejectedMs += admissionMs;
-                    if (!grantNext) pending.Enqueue(index);
+                    ProcessPending(pending, index, grantNext);
                     continue;
                 }
 
@@ -208,6 +204,22 @@ public sealed class PostgresDispatchBenchmark
             }
 
             return time;
+
+            static void ProcessPending(Queue<int> pending, int index, bool grantNext)
+            {
+                if (!grantNext) pending.Enqueue(index);
+            }
+        }
+
+        static AllocationRequest? ProcessJobs(int keys, string pool, DateTimeOffset deadline, int i)
+        {
+            var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline)
+            {
+                FairnessKey = keys > 0 ? (i % keys).ToString(CultureInfo.InvariantCulture) : null,
+                WorkClass = i % 7 == 0 ? PoolWorkClass.Interactive : i % 7 == 1 ? PoolWorkClass.Default : PoolWorkClass.Batch,
+            };
+
+            return request;
         }
     }
 

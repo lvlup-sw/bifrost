@@ -457,8 +457,7 @@ public class CachingEmbeddingProviderTests
                     var call = Interlocked.Increment(ref bBatchCalls);
                     if (call == 1)
                     {
-                        bStarted.Release();
-                        await WaitForCancellationAsync(ct, () => bCancelled.Release());
+                        await ProcessBStartedAsync(bStarted, bCancelled, ct);
                     }
 
                     return [[0.25f, 0.75f]];
@@ -504,6 +503,12 @@ public class CachingEmbeddingProviderTests
 
         var retryB = await sut.EmbedAsync("B");
         await Assert.That(retryB).IsEquivalentTo(new[] { 0.25f, 0.75f });
+
+        static async ValueTask ProcessBStartedAsync(SemaphoreSlim bStarted, SemaphoreSlim? bCancelled, CancellationToken ct)
+        {
+            bStarted.Release();
+            await WaitForCancellationAsync(ct, () => bCancelled.Release());
+        }
     }
 
     [Test]

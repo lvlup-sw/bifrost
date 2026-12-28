@@ -64,7 +64,7 @@ internal static class AssuranceHostParity
             var expectsPublication = queue != "assurance_case" || role is AssuranceRole.Coordinator or AssuranceRole.Dispatcher;
             if (expectsPublication)
             {
-                var endpoint = runtime.Options.Transports.AllEndpoints().Single(item => item.Uri.Scheme == "postgresql" && item.Uri.Host == queue);
+                var endpoint = ProcessAllEndpoints(runtime, queue);
                 if (destinations.Length != 1 || destinations[0] != endpoint.Uri || endpoint.Mode != EndpointMode.Durable ||
                     endpoint.IsListener != (role == listener))
                 {
@@ -77,6 +77,13 @@ internal static class AssuranceHostParity
             }
 
             yield return $"{type.FullName} {string.Join(',', destinations.Select(uri => uri.AbsoluteUri))}";
+        }
+
+        static Endpoint? ProcessAllEndpoints(IWolverineRuntime runtime, string? queue)
+        {
+            var endpoint = runtime.Options.Transports.AllEndpoints().Single(item => item.Uri.Scheme == "postgresql" && item.Uri.Host == queue);
+
+            return endpoint;
         }
     }
 

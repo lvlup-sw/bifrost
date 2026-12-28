@@ -218,12 +218,14 @@ public sealed class CapacityEscrowTests
             await RecordAndAssertConservationAsync(expectedTotal: 5, expectedInTransit: 0);
 
             string? captureDir = Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE");
-            if (!string.IsNullOrWhiteSpace(captureDir))
+            if (string.IsNullOrWhiteSpace(captureDir))
             {
-                Directory.CreateDirectory(captureDir);
-                string json = JsonSerializer.Serialize(new { kind = "escrow_r14", frames });
-                await File.WriteAllTextAsync(Path.Combine(captureDir, "escrow_r14.json"), json, ct);
+                return;
             }
+
+            Directory.CreateDirectory(captureDir);
+            string json = JsonSerializer.Serialize(new { kind = "escrow_r14", frames });
+            await File.WriteAllTextAsync(Path.Combine(captureDir, "escrow_r14.json"), json, ct);
         }
         finally
         {

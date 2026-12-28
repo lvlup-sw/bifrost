@@ -355,11 +355,13 @@ public class StrictMinInspectTests
             {
                 while (Volatile.Read(ref remaining) > 0)
                 {
-                    if (queue.TryDequeueBestObserved(out _, out int priority))
+                    if (!queue.TryDequeueBestObserved(out _, out int priority))
                     {
-                        Interlocked.Increment(ref popCounts[priority]);
-                        Interlocked.Decrement(ref remaining);
+                        continue;
                     }
+
+                    Interlocked.Increment(ref popCounts[priority]);
+                    Interlocked.Decrement(ref remaining);
                 }
             })
             { IsBackground = true, Name = $"strict-drain-consumer-{c}" };

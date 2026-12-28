@@ -25,11 +25,26 @@ public sealed class IdleQualificationTests
         await Assert.That(cells.Length).IsEqualTo(2);
         foreach (int count in new[] { 1, 20 })
         {
+            await ProcessCountAsync(id, cells, count);
+        }
+
+        File.Copy(path, Path.Combine(Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") ?? throw new InvalidOperationException("Expected non-null value."), id + ".json"));
+
+        static async ValueTask ProcessCountAsync(string id, JsonElement[] cells, int count)
+        {
             var cell = cells.Single(c => c.GetProperty("count").GetInt32() == count);
             var pairs = cell.GetProperty("pairs").EnumerateArray().ToArray();
             await Assert.That(pairs.Length).IsEqualTo(6);
             var wake = new List<double>();
             for (int i = 0; i < pairs.Length; i++)
+            {
+                await ProcessPairsAsync(count, pairs, wake, i);
+            }
+
+            wake.Sort();
+            if (id == "420") await Assert.That(wake[(int)Math.Ceiling(wake.Count * 0.95) - 1]).IsLessThan(250d);
+
+            static async ValueTask ProcessPairsAsync(int count, JsonElement[] pairs, List<double> wake, int i)
             {
                 await Assert.That(pairs[i].GetProperty("order").GetString()).IsEqualTo(i % 2 == 0 ? "AB" : "BA");
                 double control = 0;
@@ -56,18 +71,18 @@ public sealed class IdleQualificationTests
                         await Assert.That(lag).IsGreaterThanOrEqualTo(0d);
                         await Assert.That(dropped).IsGreaterThanOrEqualTo(0d);
                         await Assert.That(dropped).IsLessThanOrEqualTo(1000d);
-                        if (label == "B") wake.Add(lag);
+                        if (label != "B")
+                        {
+                            continue;
+                        }
+
+                        wake.Add(lag);
                     }
 
                     if (label == "A") control = rate;
                     else await Assert.That(rate).IsLessThanOrEqualTo(control * 0.5);
                 }
             }
-
-            wake.Sort();
-            if (id == "420") await Assert.That(wake[(int)Math.Ceiling(wake.Count * 0.95) - 1]).IsLessThan(250d);
         }
-
-        File.Copy(path, Path.Combine(Environment.GetEnvironmentVariable("BIFROST_EVIDENCE") ?? throw new InvalidOperationException("Expected non-null value."), id + ".json"));
     }
 }

@@ -88,10 +88,12 @@ internal static class InventoryRehearsal
         {
             foreach (var node in new[] { "isolated_fixture", "protected_fixture", "catalog" })
             {
-                if (File.Exists(Path.Combine(node, "postmaster.pid")))
+                if (!File.Exists(Path.Combine(node, "postmaster.pid")))
                 {
-                    Run("pg_ctl", "-D", node, "-m", "immediate", "-w", "stop");
+                    continue;
                 }
+
+                Run("pg_ctl", "-D", node, "-m", "immediate", "-w", "stop");
             }
 
             Directory.SetCurrentDirectory("/tmp");

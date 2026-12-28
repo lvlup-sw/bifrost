@@ -156,17 +156,7 @@ public sealed partial class PostgresAllocatorTests
         while (true)
         {
             var wave = new List<(string Tenant, Guid InvocationId, Guid WorkId)>();
-            for (int slot = 0; slot < 4; slot++)
-            {
-                var step = await InTransactionAsync(connection, tx =>
-                    this.allocator.GrantNextWorkflowAsync(tx, controlPool, limits, AuthorizeNative, default));
-                if (step.Result.Status != AdmissionStatus.Accepted)
-                {
-                    break;
-                }
-
-                wave.Add(((step.Address ?? throw new InvalidOperationException("Expected non-null value.")).Tenant, step.ReceiptOrThrow(), (step.Result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId));
-            }
+            await HandleInTransactionAsync(connection, controlPool, limits, wave);
 
             if (wave.Count == 0)
             {
@@ -176,13 +166,7 @@ public sealed partial class PostgresAllocatorTests
             controlOrder.AddRange(wave.Select(w => controlIndexById[w.InvocationId]));
             await InTransactionAsync(connection, async tx =>
             {
-                foreach (var item in wave)
-                {
-                    var lease = await this.allocator.ClaimAsync(tx, item.Tenant, item.WorkId, TimeSpan.FromMinutes(1));
-                    await this.allocator.CompleteAsync(tx, item.Tenant, item.WorkId, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success);
-                }
-
-                return true;
+                return await ProcessAllocatorAsync(wave, tx);
             });
         }
 
@@ -208,6 +192,38 @@ public sealed partial class PostgresAllocatorTests
         else
         {
             await Assert.That(batchOrder.Distinct().Count()).IsEqualTo(batchIds.Length);
+        }
+
+        async ValueTask HandleInTransactionAsync(
+            NpgsqlConnection connection,
+            string controlPool,
+            AllocationLimits limits,
+            List<(string Tenant, Guid InvocationId, Guid WorkId)> wave)
+        {
+            for (int slot = 0; slot < 4; slot++)
+            {
+                var step = await InTransactionAsync(connection, tx =>
+                    this.allocator.GrantNextWorkflowAsync(tx, controlPool, limits, AuthorizeNative, default));
+                if (step.Result.Status != AdmissionStatus.Accepted)
+                {
+                    break;
+                }
+
+                wave.Add(((step.Address ?? throw new InvalidOperationException("Expected non-null value.")).Tenant, step.ReceiptOrThrow(), (step.Result.Receipt ?? throw new InvalidOperationException("Expected non-null value.")).WorkId));
+            }
+        }
+
+        async ValueTask<bool> ProcessAllocatorAsync(
+            List<(string Tenant, Guid InvocationId, Guid WorkId)> wave,
+            NpgsqlTransaction tx)
+        {
+            foreach (var item in wave)
+            {
+                var lease = await this.allocator.ClaimAsync(tx, item.Tenant, item.WorkId, TimeSpan.FromMinutes(1));
+                await this.allocator.CompleteAsync(tx, item.Tenant, item.WorkId, (lease ?? throw new InvalidOperationException("Expected non-null value.")).LeaseId, Success);
+            }
+
+            return true;
         }
     }
 
@@ -590,27 +606,7 @@ public sealed partial class PostgresAllocatorTests
 
             await InTransactionAsync(connection, async tx =>
             {
-                await this.allocator.SetGenerationAsync(tx, "tenant", scopeName, 1);
-                for (int i = 0; i < jobs; i++)
-                {
-                    var request = new AllocationRequest(
-                        "tenant",
-                        scopeName,
-                        1,
-                        Guid.NewGuid(),
-                        pool,
-                        $"op-{pool}-{i}",
-                        "{}",
-                        deadline)
-                    {
-                        FairnessKey = $"k{i % 8}",
-                    };
-                    var recorded = await this.allocator.RecordWorkflowIntentAsync(
-                        tx, request, new WorkflowPendingLimits { Pool = jobs + 16, PerTenant = jobs + 16 }, 0, limits);
-                    await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
-                }
-
-                return true;
+                return await ProcessAllocatorAsync(pool, scopeName, limits, deadline, tx);
             });
         }
 
@@ -663,6 +659,36 @@ public sealed partial class PostgresAllocatorTests
 
         await Assert.That(grants).IsEqualTo(1);
         await Assert.That(handoffs).IsGreaterThan(0);
+
+        async ValueTask<bool> ProcessAllocatorAsync(
+            string pool,
+            string scopeName,
+            AllocationLimits limits,
+            DateTimeOffset deadline,
+            NpgsqlTransaction tx)
+        {
+            await this.allocator.SetGenerationAsync(tx, "tenant", scopeName, 1);
+            for (int i = 0; i < jobs; i++)
+            {
+                var request = new AllocationRequest(
+                    "tenant",
+                    scopeName,
+                    1,
+                    Guid.NewGuid(),
+                    pool,
+                    $"op-{pool}-{i}",
+                    "{}",
+                    deadline)
+                {
+                    FairnessKey = $"k{i % 8}",
+                };
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(
+                    tx, request, new WorkflowPendingLimits { Pool = jobs + 16, PerTenant = jobs + 16 }, 0, limits);
+                await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        }
     }
 
     /// <remarks>
@@ -777,15 +803,7 @@ public sealed partial class PostgresAllocatorTests
 
             await using (var seedYTx = await producer.BeginTransactionAsync(timeoutCts.Token))
             {
-                for (int i = 0; i < 2; i++)
-                {
-                    var reqY = new AllocationRequest("tenant-y", scopeName, 1, initYIds[i], pool, $"init-y-{i}", $"{{\"init\":{i}}}", deadline);
-                    var statusY = await this.allocator.RecordWorkflowIntentAsync(seedYTx, reqY, pendingLimits, 0, limits, timeoutCts.Token);
-                    await Assert.That(statusY).IsEqualTo(IntentStatus.Recorded);
-                }
-
-                await PostgresWakeNotifier.NotifyInTransactionAsync(seedYTx, pool, timeoutCts.Token);
-                await FencedCommit.CommitOnceAsync(seedYTx, timeoutCts.Token);
+                await ProcessAllocatorAsync(pool, scopeName, limits, pendingLimits, deadline, initYIds, timeoutCts, seedYTx);
             }
 
             await initYStarted[0].Task.WaitAsync(timeoutCts.Token);
@@ -865,17 +883,11 @@ public sealed partial class PostgresAllocatorTests
                     sw.Stop();
                 }
 
-                if (sw.Elapsed > maxWaveLatency)
-                {
-                    maxWaveLatency = sw.Elapsed;
-                }
+                UpdateMaxWaveLatency(ref maxWaveLatency, sw);
 
                 int claimedShard = await ReadAssignedShardAsync(producer, nextTenant, waveIds[w + 1], timeoutCts.Token);
                 await Assert.That(claimedShard).IsEqualTo(expectedNextShard);
-                if (claimedShard != previousShard)
-                {
-                    crossShardTransitions++;
-                }
+                Apply(ref crossShardTransitions, previousShard, claimedShard);
 
                 previousShard = claimedShard;
             }
@@ -913,6 +925,43 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(dispatcher.LowDepthCollapses).IsEqualTo(0L);
         await Assert.That(dispatcher.LowDepthExpansions).IsEqualTo(0L);
         await Assert.That(maxWaveLatency).IsLessThan(TimeSpan.FromSeconds(1));
+
+        static void UpdateMaxWaveLatency(ref TimeSpan maxWaveLatency, Stopwatch sw)
+        {
+            if (sw.Elapsed > maxWaveLatency)
+            {
+                maxWaveLatency = sw.Elapsed;
+            }
+        }
+
+        static void Apply(ref int crossShardTransitions, int previousShard, int claimedShard)
+        {
+            if (claimedShard != previousShard)
+            {
+                crossShardTransitions++;
+            }
+        }
+
+        async ValueTask ProcessAllocatorAsync(
+            string pool,
+            string scopeName,
+            AllocationLimits limits,
+            WorkflowPendingLimits pendingLimits,
+            DateTimeOffset deadline,
+            Guid[] initYIds,
+            CancellationTokenSource timeoutCts,
+            NpgsqlTransaction seedYTx)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var reqY = new AllocationRequest("tenant-y", scopeName, 1, initYIds[i], pool, $"init-y-{i}", $"{{\"init\":{i}}}", deadline);
+                var statusY = await this.allocator.RecordWorkflowIntentAsync(seedYTx, reqY, pendingLimits, 0, limits, timeoutCts.Token);
+                await Assert.That(statusY).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await PostgresWakeNotifier.NotifyInTransactionAsync(seedYTx, pool, timeoutCts.Token);
+            await FencedCommit.CommitOnceAsync(seedYTx, timeoutCts.Token);
+        }
     }
 
     private static async Task<int> ReadAssignedShardAsync(

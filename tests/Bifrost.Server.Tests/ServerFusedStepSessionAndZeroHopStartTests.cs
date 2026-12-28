@@ -218,26 +218,28 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             registerStartDescriptor: true,
             customStepHook: async (ctx, req, ct) =>
             {
-                if (req.StepOrdinal == 2)
+                if (req.StepOrdinal != 2)
                 {
-                    int attemptOrd = Interlocked.Increment(ref step2Attempts);
-                    int memoVal = await ctx.RunAsync(
-                        "step2-submemo",
-                        _ =>
-                        {
-                            Interlocked.Increment(ref memoExecutions);
-                            return ValueTask.FromResult(42);
-                        },
-                        cancellationToken: ct);
-                    if (memoVal != 42)
-                    {
-                        throw new InvalidOperationException("Unexpected memo value.");
-                    }
+                    return;
+                }
 
-                    if (attemptOrd == 1)
+                int attemptOrd = Interlocked.Increment(ref step2Attempts);
+                int memoVal = await ctx.RunAsync(
+                    "step2-submemo",
+                    _ =>
                     {
-                        throw new InvalidOperationException("Simulated transient step-2 failure.");
-                    }
+                        Interlocked.Increment(ref memoExecutions);
+                        return ValueTask.FromResult(42);
+                    },
+                    cancellationToken: ct);
+                if (memoVal != 42)
+                {
+                    throw new InvalidOperationException("Unexpected memo value.");
+                }
+
+                if (attemptOrd == 1)
+                {
+                    throw new InvalidOperationException("Simulated transient step-2 failure.");
                 }
             }));
 
@@ -271,18 +273,20 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             registerStartDescriptor: true,
             customStepHook: async (_, req, ct) =>
             {
-                if (req.StepOrdinal == 2)
+                if (req.StepOrdinal != 2)
                 {
-                    step2Entered.TrySetResult();
-                    try
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(30), ct);
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        step2Cancelled.TrySetResult();
-                        throw;
-                    }
+                    return;
+                }
+
+                step2Entered.TrySetResult();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    step2Cancelled.TrySetResult();
+                    throw;
                 }
             }));
 
@@ -351,12 +355,14 @@ public sealed partial class ServerFusedStepSessionAndZeroHopStartTests
             },
             onStep2ScopeHook: async (scope, ct) =>
             {
-                if (string.Equals(scope, "pooled-cancel-run", StringComparison.Ordinal))
+                if (!string.Equals(scope, "pooled-cancel-run", StringComparison.Ordinal))
                 {
-                    using var registration = ct.Register(() => pauseCancelled.TrySetResult());
-                    pauseEntered.TrySetResult();
-                    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                    return;
                 }
+
+                using var registration = ct.Register(() => pauseCancelled.TrySetResult());
+                pauseEntered.TrySetResult();
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
             }));
 
         using var client = CreateHttp2Client(server.BaseUri, "tenant-reusable");

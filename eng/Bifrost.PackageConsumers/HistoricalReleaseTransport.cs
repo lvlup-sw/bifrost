@@ -58,19 +58,7 @@ internal sealed class HistoricalReleaseTransport(HttpClient client, string token
         var listings = new JsonObject();
         foreach (var job in releaseJobs)
         {
-            string jobId = (string)job["id"]!;
-            string jobPath = buildPath + "/jobs/" + jobId + "/artifacts";
-            string? page = jobPath + "?per_page=100";
-            var artifacts = new JsonArray();
-            for (var count = 0; page != null; count++)
-            {
-                if (count == 5) throw new InvalidDataException("Artifact listing has too many pages.");
-                var list = ApiGet(page);
-                foreach (var artifact in HistoricalHandoff.Parse(list.Bytes).AsArray()) artifacts.Add(artifact?.DeepClone());
-                page = list.Next;
-            }
-
-            listings.Add(jobId, artifacts);
+            ProcessJob(buildPath, listings, job);
         }
 
         File.WriteAllText(Path.Combine(capture, "artifacts.json"), listings.ToJsonString());
@@ -95,6 +83,23 @@ internal sealed class HistoricalReleaseTransport(HttpClient client, string token
         }
 
         HistoricalHandoff.Run("verify", capture, output);
+
+        void ProcessJob(string buildPath, JsonObject listings, JsonObject job)
+        {
+            string jobId = (string)job["id"]!;
+            string jobPath = buildPath + "/jobs/" + jobId + "/artifacts";
+            string? page = jobPath + "?per_page=100";
+            var artifacts = new JsonArray();
+            for (var count = 0; page != null; count++)
+            {
+                if (count == 5) throw new InvalidDataException("Artifact listing has too many pages.");
+                var list = ApiGet(page);
+                foreach (var artifact in HistoricalHandoff.Parse(list.Bytes).AsArray()) artifacts.Add(artifact?.DeepClone());
+                page = list.Next;
+            }
+
+            listings.Add(jobId, artifacts);
+        }
     }
 
     internal byte[]? Public(string url, int limit)
@@ -148,8 +153,12 @@ internal sealed class HistoricalReleaseTransport(HttpClient client, string token
             int pause = 0;
             foreach (string key in new[] { "RateLimit-Reset", "RateLimit-User-Reset" })
             {
-                if (response.Headers.TryGetValues(key, out var values) && long.TryParse(values.FirstOrDefault(), out var raw))
-                    pause = Math.Max(pause, (int)Math.Clamp(raw, 0, 60));
+                if (!(response.Headers.TryGetValues(key, out var values) && long.TryParse(values.FirstOrDefault(), out var raw)))
+                {
+                    continue;
+                }
+
+                pause = Math.Max(pause, (int)Math.Clamp(raw, 0, 60));
             }
 
             throw new Transient($"Release service returned HTTP {status}.", pause);

@@ -141,21 +141,42 @@ public sealed partial class PostgresAllocatorTests
         {
             await InTransactionAsync(connection, async tx =>
             {
-                for (int i = 0; i < 3; i++)
-                {
-                    var request = NewRequest() with { Tenant = tenant, Scope = Guid.NewGuid().ToString("N"), Pool = pool };
-                    await this.allocator.SetGenerationAsync(tx, tenant, request.Scope, request.Generation);
-                    var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 6, PerTenant = 6 }, 0, limits);
-                    await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
-                }
-
-                return true;
+                return await ProcessNextAsync(pool, limits, tx);
             });
 
             Task<bool> ResizeAsync() => InTransactionAsync(connection,
                 tx => PostgresAllocator.TryChangeCapacityAsync(tx, pool, (limits.Capacity ?? throw new InvalidOperationException("Expected non-null value.")).Revision, next));
             await Assert.That(await ResizeAsync()).IsFalse();
             await ObserveAsync();
+            await ProcessAllocatorAsync(connection, pool, frames, limits, next);
+
+            await Assert.That(await ResizeAsync()).IsTrue();
+            await ObserveAsync();
+            limits = next;
+        }
+
+        RuntimeObservations.Save("resize", frames);
+
+        async ValueTask<bool> ProcessNextAsync(string pool, AllocationLimits limits, NpgsqlTransaction tx)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var request = NewRequest() with { Tenant = tenant, Scope = Guid.NewGuid().ToString("N"), Pool = pool };
+                await this.allocator.SetGenerationAsync(tx, tenant, request.Scope, request.Generation);
+                var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new() { Pool = 6, PerTenant = 6 }, 0, limits);
+                await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        }
+
+        async ValueTask ProcessAllocatorAsync(
+            NpgsqlConnection connection,
+            string pool,
+            List<int[]>? frames,
+            AllocationLimits limits,
+            AllocationLimits next)
+        {
             for (int remaining = 3; remaining > 0;)
             {
                 var grants = await this.allocator.GrantBatchAsync(connection, pool, 3, limits, TimeSpan.FromMinutes(1));
@@ -167,13 +188,7 @@ public sealed partial class PostgresAllocatorTests
                 remaining -= grants.Count;
                 await ObserveAsync();
             }
-
-            await Assert.That(await ResizeAsync()).IsTrue();
-            await ObserveAsync();
-            limits = next;
         }
-
-        RuntimeObservations.Save("resize", frames);
     }
 
     private async Task CaptureTurnsAsync(NpgsqlConnection connection)

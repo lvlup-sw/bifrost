@@ -1057,11 +1057,13 @@ public static class Program
             };
             for (int i = 0; i < staged.Count; i++)
             {
-                if (staged[i].DocType == typeof(T) && Equals(staged[i].Id, id))
+                if (!(staged[i].DocType == typeof(T) && Equals(staged[i].Id, id)))
                 {
-                    staged[i] = (typeof(T), id, entity);
-                    return;
+                    continue;
                 }
+
+                staged[i] = (typeof(T), id, entity);
+                return;
             }
 
             staged.Add((typeof(T), id, entity));

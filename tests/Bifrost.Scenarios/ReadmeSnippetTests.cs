@@ -33,6 +33,14 @@ public sealed partial class ReadmeSnippetTests
         int checkedBlocks = 0;
         foreach (var file in MarkdownFiles())
         {
+            ProcessFile(snippets, mismatches, ref checkedBlocks, file);
+        }
+
+        await Assert.That(mismatches).IsEmpty();
+        await Assert.That(checkedBlocks).IsGreaterThan(0);
+
+        static void ProcessFile(Dictionary<string, string>? snippets, List<string> mismatches, ref int checkedBlocks, string file)
+        {
             var lines = File.ReadAllLines(file);
             for (int index = 0; index < lines.Length; index++)
             {
@@ -60,15 +68,14 @@ public sealed partial class ReadmeSnippetTests
                 string actual = string.Join('\n', lines[(index + 2)..end]);
                 string expected = string.Join("\n\n", names.Select(name => snippets[name]));
                 checkedBlocks++;
-                if (actual != expected)
+                if (!(actual != expected))
                 {
-                    mismatches.Add($"{where}: the block differs from snippet(s) {string.Join(", ", names)}. Expected:\n{expected}");
+                    continue;
                 }
+
+                mismatches.Add($"{where}: the block differs from snippet(s) {string.Join(", ", names)}. Expected:\n{expected}");
             }
         }
-
-        await Assert.That(mismatches).IsEmpty();
-        await Assert.That(checkedBlocks).IsGreaterThan(0);
     }
 
     /// <summary>Packages whose README may skip a compiled scenario, each mapped to the reason. Every package has one today.</summary>
@@ -110,21 +117,28 @@ public sealed partial class ReadmeSnippetTests
         foreach (var file in Directory.EnumerateFiles(Path.Combine(Root, "tests", "Bifrost.Scenarios"), "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
         {
+            ProcessFile(snippets, file);
+        }
+
+        return snippets;
+
+        static void ProcessFile(Dictionary<string, string> snippets, string file)
+        {
             var lines = File.ReadAllLines(file);
             for (int index = 0; index < lines.Length; index++)
             {
                 var begin = Begin().Match(lines[index]);
-                if (begin.Success)
+                if (!begin.Success)
                 {
-                    int end = Array.FindIndex(lines, index + 1, line => line.Trim() == "#endregion");
-                    var body = lines[(index + 1)..end];
-                    int indent = body.Where(line => line.Trim().Length > 0).Min(line => line.Length - line.TrimStart().Length);
-                    snippets.Add(begin.Groups[1].Value, string.Join('\n', body.Select(line => line.Length >= indent ? line[indent..] : line.Trim())).Trim('\n'));
+                    continue;
                 }
+
+                int end = Array.FindIndex(lines, index + 1, line => line.Trim() == "#endregion");
+                var body = lines[(index + 1)..end];
+                int indent = body.Where(line => line.Trim().Length > 0).Min(line => line.Length - line.TrimStart().Length);
+                snippets.Add(begin.Groups[1].Value, string.Join('\n', body.Select(line => line.Length >= indent ? line[indent..] : line.Trim())).Trim('\n'));
             }
         }
-
-        return snippets;
     }
 
     private static IEnumerable<string> MarkdownFiles() =>

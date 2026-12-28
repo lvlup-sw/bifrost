@@ -189,8 +189,7 @@ public sealed partial class WorkflowCoordinatorTests
             Activity.Current = null;
             await ScheduleJournalTests.DeliverRecurringAsync(async (occurrence, index) =>
             {
-                await DurableTracing.TraceWorkflowStartAsync("weekly", 1, index, occurrence, () => Task.FromResult(occurrence));
-                await Assert.That(Activity.Current).IsNull();
+                await ProcessDurableTracingAsync(occurrence, index);
             });
         }
         finally
@@ -203,6 +202,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(traces.Select(a => a.TraceId).Distinct().Count()).IsEqualTo(1000);
         await Assert.That(traces.All(a => a.Parent is null && !a.Links.Any() &&
             a.GetTagItem(DurableTracing.WorkflowTag)?.ToString() == "weekly@1")).IsTrue();
+
+        static async ValueTask ProcessDurableTracingAsync(Guid occurrence, int index)
+        {
+            await DurableTracing.TraceWorkflowStartAsync("weekly", 1, index, occurrence, () => Task.FromResult(occurrence));
+            await Assert.That(Activity.Current).IsNull();
+        }
     }
 
     [Test]

@@ -257,10 +257,7 @@ public sealed partial class WorkflowCoordinatorTests
             var stopping = first.StopAsync(CancellationToken.None);
             try
             {
-                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
-                    async token => await CountWaitingSessionsAsync(observer, firstApplication, token) > 0,
-                    TimeSpan.FromSeconds(30),
-                    ct);
+                await ProcessDeterministicLatchAsync(firstApplication, ct, observer);
 
                 await Assert.That(oldGeneration.Token.IsCancellationRequested).IsTrue();
             }
@@ -307,6 +304,17 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await DropMultiPoolRowsAndSchemasAsync(connection, prefix, [pool]);
+        }
+
+        static async ValueTask ProcessDeterministicLatchAsync(
+            string firstApplication,
+            CancellationToken ct,
+            NpgsqlDataSource? observer)
+        {
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token => await CountWaitingSessionsAsync(observer, firstApplication, token) > 0,
+                TimeSpan.FromSeconds(30),
+                ct);
         }
     }
 

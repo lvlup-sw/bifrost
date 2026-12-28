@@ -375,17 +375,21 @@ public class StickinessTests
                             q.Enqueue(id, id ^ 0x3FF);
                         }
 
-                        if ((i & 1) == 1)
+                        if ((i & 1) != 1)
                         {
-                            bool got = (workerId & 1) == 0
-                                ? session.TryDequeue(out int popped, out _)
-                                : q.TryDequeue(out popped, out _);
-                            if (got)
-                            {
-                                Interlocked.Increment(ref seen[popped]);
-                                Interlocked.Decrement(ref remaining);
-                            }
+                            continue;
                         }
+
+                        bool got = (workerId & 1) == 0
+                            ? session.TryDequeue(out int popped, out _)
+                            : q.TryDequeue(out popped, out _);
+                        if (!got)
+                        {
+                            continue;
+                        }
+
+                        Interlocked.Increment(ref seen[popped]);
+                        Interlocked.Decrement(ref remaining);
                     }
 
                     while (Volatile.Read(ref remaining) > 0

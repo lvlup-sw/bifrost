@@ -206,13 +206,13 @@ public sealed partial class WorkflowCoordinatorTests
                     await using var lockCheck = fixture.Database.CreateCommand(
                         "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted)");
                     PgParamBuilder.For(lockCheck.Parameters).Int(pid);
-                    if (await lockCheck.ExecuteScalarAsync(token) is true)
+                    if (await lockCheck.ExecuteScalarAsync(token) is not true)
                     {
-                        blocked = true;
-                        return true;
+                        return false;
                     }
 
-                    return false;
+                    blocked = true;
+                    return true;
                 },
                 TimeSpan.FromSeconds(5),
                 waitDeadline.Token);
@@ -253,13 +253,13 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 await fixture.Supervisor.AdvanceAsync(claim, token);
                 var launch = (await SqlSupervisorAndBatchStore.LoadLaunchAsync(fixture.Documents, launchId, token))!;
-                if (launch.Phase == SupervisorLaunchPhase.Closed)
+                if (!(launch.Phase == SupervisorLaunchPhase.Closed))
                 {
-                    closed = launch;
-                    return true;
+                    return false;
                 }
 
-                return false;
+                closed = launch;
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);

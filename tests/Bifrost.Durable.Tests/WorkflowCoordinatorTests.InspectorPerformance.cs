@@ -67,8 +67,7 @@ public sealed partial class WorkflowCoordinatorTests
             try
             {
                 var urls = new Dictionary<string, string>();
-                foreach (var label in new[] { "A", "B" })
-                    urls[label] = await WaitFileAsync(root + "-" + label + ".url", label == "A" ? before : after);
+                await ProcessLabelAsync(token, root, before, after, urls);
                 for (int pair = 0; pair < 6; pair++)
                 {
                     var order = pair % 2 == 0 ? "AB" : "BA";
@@ -97,8 +96,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
             finally
             {
-                if (!before.HasExited) before.Kill(entireProcessTree: true);
-                if (!after.HasExited) after.Kill(entireProcessTree: true);
+                ReleaseResources(before, after);
             }
         }
 
@@ -107,12 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             foreach (var order in new[] { "AB", "BA", "both" })
             {
-                var pairs = scale.Where(x => order == "both" || x.Order == order).GroupBy(x => x.Pair)
-                    .Select(p => (A: p.Single(x => x.Arm == "A"), B: p.Single(x => x.Arm == "B"))).ToList();
-                await Assert.That(Median(pairs.Select(p => P95(p.B.Render) / P95(p.A.Render)))).IsLessThanOrEqualTo(1.10);
-                await Assert.That(Median(pairs.Select(p => P95(p.B.Refresh) / P95(p.A.Refresh)))).IsLessThanOrEqualTo(1.10);
-                await Assert.That(Median(pairs.Select(p => p.B.Completed / p.B.Seconds / (p.A.Completed / p.A.Seconds)))).IsGreaterThanOrEqualTo(0.95);
-                await Assert.That(pairs.Max(p => P95(p.B.Search))).IsLessThan(250d);
+                await ProcessOrderAsync(scale, order);
             }
         }
 
@@ -157,6 +150,33 @@ public sealed partial class WorkflowCoordinatorTests
                 TimeSpan.FromMinutes(2),
                 token);
             return TestValue.Required(contents);
+        }
+
+        static async ValueTask ProcessOrderAsync(IGrouping<int, BrowserSample> scale, string? order)
+        {
+            var pairs = scale.Where(x => order == "both" || x.Order == order).GroupBy(x => x.Pair)
+                .Select(p => (A: p.Single(x => x.Arm == "A"), B: p.Single(x => x.Arm == "B"))).ToList();
+            await Assert.That(Median(pairs.Select(p => P95(p.B.Render) / P95(p.A.Render)))).IsLessThanOrEqualTo(1.10);
+            await Assert.That(Median(pairs.Select(p => P95(p.B.Refresh) / P95(p.A.Refresh)))).IsLessThanOrEqualTo(1.10);
+            await Assert.That(Median(pairs.Select(p => p.B.Completed / p.B.Seconds / (p.A.Completed / p.A.Seconds)))).IsGreaterThanOrEqualTo(0.95);
+            await Assert.That(pairs.Max(p => P95(p.B.Search))).IsLessThan(250d);
+        }
+
+        static void ReleaseResources(Process before, Process after)
+        {
+            if (!before.HasExited) before.Kill(entireProcessTree: true);
+            if (!after.HasExited) after.Kill(entireProcessTree: true);
+        }
+
+        async ValueTask ProcessLabelAsync(
+            CancellationToken token,
+            string root,
+            Process before,
+            Process after,
+            Dictionary<string, string> urls)
+        {
+            foreach (var label in new[] { "A", "B" })
+                urls[label] = await WaitFileAsync(root + "-" + label + ".url", label == "A" ? before : after);
         }
     }
 

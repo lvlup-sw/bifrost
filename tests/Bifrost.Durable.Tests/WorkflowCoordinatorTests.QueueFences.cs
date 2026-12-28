@@ -290,9 +290,7 @@ public sealed partial class WorkflowCoordinatorTests
                 SELECT work_id FROM bifrost_allocation.intent WHERE pool=$1 AND lease_id IS NOT NULL AND outcome_kind IS NULL
                 """))
             {
-                PgParamBuilder.For(read.Parameters).Text(queue.Pool);
-                await using var rows = await read.ExecuteReaderAsync(token);
-                while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
+                await ProcessForAsync(token, queue, expired, read);
             }
 
             await Assert.That(expired.Count).IsEqualTo(2);
@@ -309,7 +307,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             foreach (var worker in workers)
             {
-                if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+                ProcessWorker(worker);
                 await worker.WaitForExitAsync();
                 worker.Dispose();
             }
@@ -321,6 +319,22 @@ public sealed partial class WorkflowCoordinatorTests
         {
             if (workers.Any(p => p.HasExited)) throw new InvalidOperationException("Dispatcher exited early.");
             await Task.Delay(TimeSpan.FromMilliseconds(25), TimeProvider.System, token);
+        }
+
+        static void ProcessWorker(Process worker)
+        {
+            if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+        }
+
+        static async ValueTask ProcessForAsync(
+            CancellationToken token,
+            OperatorQueuePolicy queue,
+            List<Guid> expired,
+            NpgsqlCommand read)
+        {
+            PgParamBuilder.For(read.Parameters).Text(queue.Pool);
+            await using var rows = await read.ExecuteReaderAsync(token);
+            while (await rows.ReadAsync(token)) expired.Add(rows.GetGuid(0));
         }
     }
 }

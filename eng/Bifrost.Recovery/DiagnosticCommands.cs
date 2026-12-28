@@ -38,8 +38,7 @@ internal static class DiagnosticCommands
                 var root = trace.RootElement;
                 if (root.GetProperty("runId").GetGuid() != run || root.GetProperty("truncated").GetBoolean())
                     throw new InvalidDataException();
-                var keys = root.GetProperty("visits").EnumerateArray().Where(v => v.GetProperty("failed").GetBoolean())
-                    .Select(v => v.GetProperty("launchId").GetGuid().ToString("D")).ToArray();
+                var keys = ProcessSelect(root);
                 if (keys.Length == 0) return 2;
                 return await ExportAsync(http, destination, keys, stop.Token, run);
             }
@@ -65,6 +64,14 @@ internal static class DiagnosticCommands
         {
             Console.CancelKeyPress -= cancel;
         }
+
+        static string[]? ProcessSelect(JsonElement root)
+        {
+            var keys = root.GetProperty("visits").EnumerateArray().Where(v => v.GetProperty("failed").GetBoolean())
+                .Select(v => v.GetProperty("launchId").GetGuid().ToString("D")).ToArray();
+
+            return keys;
+        }
     }
 
     private static async Task<LogInfo> ReadAsync(HttpClient http, Guid launch, Stream output, CancellationToken token)
@@ -87,7 +94,7 @@ internal static class DiagnosticCommands
                 if (current < sequence || current >= root.GetProperty("expected").GetInt32() ||
                     segment.GetProperty("sha256").GetString() != Convert.ToHexString(SHA256.HashData(bytes)))
                     throw new InvalidDataException();
-                if (current > sequence) missing.Add(new(sequence, current - 1, output.CanSeek ? output.Position : null));
+                ProcessSegment(output, sequence, missing, current);
                 sequence = current + 1;
                 retained++;
                 digest.AppendData(bytes);
@@ -97,9 +104,7 @@ internal static class DiagnosticCommands
             cursor = root.TryGetProperty("cursor", out var next) ? next.GetString() : null;
             if (cursor is null)
             {
-                var expected = root.GetProperty("expected").GetInt32();
-                if (expected < sequence) throw new InvalidDataException();
-                if (expected > sequence) missing.Add(new(sequence, expected - 1, output.CanSeek ? output.Position : null));
+                var expected = HandleGetInt32(output, sequence, missing, root);
                 return new(launch, root.GetProperty("runId").GetGuid(), root.GetProperty("taskId").GetGuid(),
                     root.GetProperty("attempt").GetInt32(), retained, expected,
                     missing.Count == 0 && root.GetProperty("complete").GetBoolean(), Convert.ToHexString(digest.GetHashAndReset()),
@@ -109,6 +114,20 @@ internal static class DiagnosticCommands
             if (before == sequence) throw new InvalidDataException();
         }
         while (true);
+
+        static int HandleGetInt32(Stream output, int sequence, List<MissingRange> missing, JsonElement root)
+        {
+            var expected = root.GetProperty("expected").GetInt32();
+            if (expected < sequence) throw new InvalidDataException();
+            if (expected > sequence) missing.Add(new(sequence, expected - 1, output.CanSeek ? output.Position : null));
+
+            return expected;
+        }
+
+        static void ProcessSegment(Stream output, int sequence, List<MissingRange> missing, int current)
+        {
+            if (current > sequence) missing.Add(new(sequence, current - 1, output.CanSeek ? output.Position : null));
+        }
     }
 
     private static async Task<JsonDocument> PostAsync(HttpClient http, string path, object request, CancellationToken token)

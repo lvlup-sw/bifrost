@@ -365,11 +365,7 @@ public sealed partial class WorkflowCoordinatorTests
             var persistedDeadline = launchJson.GetProperty("Request").GetProperty("ExecutionDeadline").GetDateTimeOffset();
             if (launchJson.TryGetProperty("ExternalDeadline", out var extProp) && extProp.ValueKind == System.Text.Json.JsonValueKind.String)
             {
-                var externalDeadline = extProp.GetDateTimeOffset();
-                if (externalDeadline < persistedDeadline)
-                {
-                    persistedDeadline = externalDeadline;
-                }
+                HandleGetDateTimeOffset(ref persistedDeadline, extProp);
             }
 
             var scheduledRecheck = await RecheckAtAsync(clampedFixture, clampedClaim);
@@ -379,6 +375,15 @@ public sealed partial class WorkflowCoordinatorTests
         {
             clampedGate.TrySetResult();
             clampedRunner.Interpose = null;
+        }
+
+        static void HandleGetDateTimeOffset(ref DateTimeOffset persistedDeadline, JsonElement extProp)
+        {
+            var externalDeadline = extProp.GetDateTimeOffset();
+            if (externalDeadline < persistedDeadline)
+            {
+                persistedDeadline = externalDeadline;
+            }
         }
     }
 

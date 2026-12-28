@@ -226,12 +226,14 @@ public sealed partial class BifrostServerTests
             await Assert.That(await ApprovalStatusAsync(db.ConnectionString, approvalId)).IsEqualTo("Pending");
         }
 
-        if (held)
+        if (!held)
         {
-            var receipt = await new BifrostClient(manager).DecideApprovalAsync(approvalId, approve);
-            await Assert.That(receipt.Disposition).IsEqualTo(ServerCommitDispositionV1.Committed);
-            await Assert.That(await ApprovalStatusAsync(db.ConnectionString, approvalId)).IsEqualTo("Approved");
+            return;
         }
+
+        var receipt = await new BifrostClient(manager).DecideApprovalAsync(approvalId, approve);
+        await Assert.That(receipt.Disposition).IsEqualTo(ServerCommitDispositionV1.Committed);
+        await Assert.That(await ApprovalStatusAsync(db.ConnectionString, approvalId)).IsEqualTo("Approved");
     }
 
     /// <summary>Starts a worker that sends each start to the approval, and ends the run at a decision when <paramref name="decides"/> is true.</summary>

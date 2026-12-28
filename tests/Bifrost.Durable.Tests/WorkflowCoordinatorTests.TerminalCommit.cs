@@ -110,6 +110,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             while (true)
             {
+                if (await ProcessListenerAsync(listener, host, port, ct))
+                {
+                    return;
+                }
+            }
+
+            async ValueTask<bool> ProcessListenerAsync(TcpListener listener, string host, int port, CancellationToken ct)
+            {
                 using var downstream = await listener.AcceptTcpClientAsync(ct);
                 using var upstream = new Socket(SocketType.Stream, ProtocolType.Tcp);
                 await upstream.ConnectAsync(host, port, ct);
@@ -120,10 +128,12 @@ public sealed partial class WorkflowCoordinatorTests
                 int querySentAfterArm = 0;
                 var requests = ForwardClientAsync(client, server, () =>
                 {
-                    if (Volatile.Read(ref startupReady) == 1 && this.committedCommandPending)
+                    if (!(Volatile.Read(ref startupReady) == 1 && this.committedCommandPending))
                     {
-                        Volatile.Write(ref querySentAfterArm, 1);
+                        return;
                     }
+
+                    Volatile.Write(ref querySentAfterArm, 1);
                 }, stop.Token);
                 try
                 {
@@ -137,16 +147,13 @@ public sealed partial class WorkflowCoordinatorTests
                         {
                             if (hasReadyForQueryIdle)
                             {
-                                return;
+                                return true;
                             }
 
                             continue;
                         }
 
-                        if (hasReadyForQueryIdle)
-                        {
-                            Volatile.Write(ref startupReady, 1);
-                        }
+                        HandleWrite(ref startupReady, hasReadyForQueryIdle);
 
                         await client.WriteAsync(bytes.AsMemory(0, count), ct);
                     }
@@ -163,6 +170,16 @@ public sealed partial class WorkflowCoordinatorTests
                     }
                     catch (IOException) when (stop.IsCancellationRequested)
                     {
+                    }
+                }
+
+                return false;
+
+                static void HandleWrite(ref int startupReady, bool hasReadyForQueryIdle)
+                {
+                    if (hasReadyForQueryIdle)
+                    {
+                        Volatile.Write(ref startupReady, 1);
                     }
                 }
             }
@@ -194,12 +211,7 @@ public sealed partial class WorkflowCoordinatorTests
                     byte b = data[i];
                     if (b == marker[this.matched])
                     {
-                        this.matched++;
-                        if (this.matched == marker.Length)
-                        {
-                            found = true;
-                            this.matched = 0;
-                        }
+                        UpdateFound(marker, ref found);
                     }
                     else
                     {
@@ -208,6 +220,18 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 return found;
+
+                void UpdateFound(ReadOnlySpan<byte> marker, ref bool found)
+                {
+                    this.matched++;
+                    if (!(this.matched == marker.Length))
+                    {
+                        return;
+                    }
+
+                    found = true;
+                    this.matched = 0;
+                }
             }
         }
     }

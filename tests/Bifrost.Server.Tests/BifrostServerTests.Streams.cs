@@ -142,19 +142,21 @@ public sealed partial class BifrostServerTests
             var calls = entries.Where(e => e.Scope == scope).ToArray();
             await Assert.That(calls.Length).IsEqualTo(scope == "healthy" ? 3 : 4);
             var starts = calls.Where(e => e.Request.JobName == "hot-step-1").ToArray();
-            if (scope != "healthy")
+            if (scope == "healthy")
             {
-                await Assert.That(starts.Length).IsEqualTo(2);
-                await Assert.That(starts[1].Request.Attempt).IsEqualTo(2);
-                await Assert.That(starts[1].Request.EffectScope).IsEqualTo(starts[0].Request.EffectScope);
-                await Assert.That(starts[1].Request.WorkId).IsEqualTo(starts[0].Request.WorkId);
-                await Assert.That(codec.TryValidate(starts[0].Request.LeaseToken, DateTimeOffset.UtcNow, out var first, out _)).IsTrue();
-                await Assert.That(codec.TryValidate(starts[1].Request.LeaseToken, DateTimeOffset.UtcNow, out var second, out _)).IsTrue();
-                await Assert.That(first!.LeaseId).IsNotEqualTo(second!.LeaseId);
-                await Assert.That(first.Generation).IsEqualTo(second.Generation);
-                await Assert.That(first.InvocationId).IsEqualTo(second.InvocationId);
-                await Assert.That(starts[1].Connection != starts[0].Connection).IsEqualTo(disconnect);
+                continue;
             }
+
+            await Assert.That(starts.Length).IsEqualTo(2);
+            await Assert.That(starts[1].Request.Attempt).IsEqualTo(2);
+            await Assert.That(starts[1].Request.EffectScope).IsEqualTo(starts[0].Request.EffectScope);
+            await Assert.That(starts[1].Request.WorkId).IsEqualTo(starts[0].Request.WorkId);
+            await Assert.That(codec.TryValidate(starts[0].Request.LeaseToken, DateTimeOffset.UtcNow, out var first, out _)).IsTrue();
+            await Assert.That(codec.TryValidate(starts[1].Request.LeaseToken, DateTimeOffset.UtcNow, out var second, out _)).IsTrue();
+            await Assert.That(first!.LeaseId).IsNotEqualTo(second!.LeaseId);
+            await Assert.That(first.Generation).IsEqualTo(second.Generation);
+            await Assert.That(first.InvocationId).IsEqualTo(second.InvocationId);
+            await Assert.That(starts[1].Connection != starts[0].Connection).IsEqualTo(disconnect);
         }
 
         await using var connScope = await WorkflowConnectionScope.OpenFromConnectionStringAsync(db.ConnectionString, token);
@@ -288,14 +290,7 @@ public sealed partial class BifrostServerTests
         {
             if (mode == "bom-crlf-multiframe")
             {
-                while (!executor.TryGetLatestHeartbeat(workId, out var observedHb) || observedHb != expectedHeartbeat)
-                {
-                    await Task.Delay(5, token);
-                }
-
-                await Assert.That(executor.TryGetLatestHeartbeat(workId, out var verifiedHb)).IsTrue();
-                await Assert.That(verifiedHb).IsEqualTo(expectedHeartbeat);
-                releaseCompletion.TrySetResult();
+                await TryGetLatestHeartbeatAsync(token, expectedHeartbeat, releaseCompletion, executor, workId);
             }
 
             outcome = await execTask;
@@ -311,6 +306,23 @@ public sealed partial class BifrostServerTests
         if (mode == "fragmented-multisegment")
         {
             await Assert.That(outcome.Result.Value.GetProperty("pad").GetString()).IsEqualTo(largePadding);
+        }
+
+        static async ValueTask TryGetLatestHeartbeatAsync(
+            CancellationToken token,
+            DateTimeOffset expectedHeartbeat,
+            TaskCompletionSource releaseCompletion,
+            HttpStepExecutor executor,
+            Guid workId)
+        {
+            while (!executor.TryGetLatestHeartbeat(workId, out var observedHb) || observedHb != expectedHeartbeat)
+            {
+                await Task.Delay(5, token);
+            }
+
+            await Assert.That(executor.TryGetLatestHeartbeat(workId, out var verifiedHb)).IsTrue();
+            await Assert.That(verifiedHb).IsEqualTo(expectedHeartbeat);
+            releaseCompletion.TrySetResult();
         }
     }
 }

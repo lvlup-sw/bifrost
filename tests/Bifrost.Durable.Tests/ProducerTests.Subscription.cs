@@ -28,11 +28,13 @@ public sealed partial class ProducerTests
             {
                 OnSubscribed = async (channel, tag) =>
                 {
-                    if (Interlocked.Increment(ref sessions) <= 2)
+                    if (!(Interlocked.Increment(ref sessions) <= 2))
                     {
-                        await channel.BasicCancelAsync(tag, cancellationToken: token);
-                        await Assert.That(channel.IsOpen).IsTrue();
+                        return;
                     }
+
+                    await channel.BasicCancelAsync(tag, cancellationToken: token);
+                    await Assert.That(channel.IsOpen).IsTrue();
                 },
             };
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -75,6 +77,15 @@ public sealed partial class ProducerTests
     {
         await WithQueueAsync(async (broker, source, queue, token) =>
         {
+            await CreateUnboundedAsync(broker, source, queue, token);
+        });
+
+        static async ValueTask CreateUnboundedAsync(
+            IChannel broker,
+            NpgsqlDataSource source,
+            string queue,
+            CancellationToken token)
+        {
             var connections = Channel.CreateUnbounded<IConnection>();
             var route = new DeliverySubscription(BrokerAddress, queue, new(source, "red", true), StallWindow)
             {
@@ -83,6 +94,23 @@ public sealed partial class ProducerTests
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             var run = route.RunAsync(WriteEffectAsync, () => true, stop.Token);
             try
+            {
+                await VerifyCreateUnboundedAsync(broker, source, queue, token, connections, route, run);
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                await run;
+            }
+
+            static async ValueTask VerifyCreateUnboundedAsync(
+                IChannel broker,
+                NpgsqlDataSource source,
+                string queue,
+                CancellationToken token,
+                Channel<IConnection> connections,
+                DeliverySubscription route,
+                Task run)
             {
                 await Assert.ThrowsAsync<InvalidOperationException>(() => route.RunAsync(WriteEffectAsync, () => true, token));
                 for (int i = 1; i <= 3; i++)
@@ -100,12 +128,7 @@ public sealed partial class ProducerTests
                 await Assert.That(route.Health.Generation).IsEqualTo(4L);
                 await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(3);
             }
-            finally
-            {
-                await stop.CancelAsync();
-                await run;
-            }
-        });
+        }
     }
 
     [Test]
@@ -195,7 +218,7 @@ public sealed partial class ProducerTests
                 {
                     var keys = new[] { await observed.Reader.ReadAsync(token), await observed.Reader.ReadAsync(token) };
                     await Assert.That(keys).IsEquivalentTo([first, second]);
-                    await UntilAsync(() => !peer.Health.Processing, run, token);
+                    await HandleUntilAsync(token, peer, run);
                     await Assert.That(await EffectCountAsync(source, token)).IsEqualTo(2);
                 }
                 finally
@@ -212,6 +235,11 @@ public sealed partial class ProducerTests
                 await process.WaitForExitAsync();
             }
         });
+
+        static async ValueTask HandleUntilAsync(CancellationToken token, DeliverySubscription? peer, Task run)
+        {
+            await UntilAsync(() => !peer.Health.Processing, run, token);
+        }
     }
 
     private static async Task WithQueueAsync(Func<IChannel, NpgsqlDataSource, string, CancellationToken, Task> test)

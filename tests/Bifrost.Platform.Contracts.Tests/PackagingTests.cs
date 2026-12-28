@@ -243,6 +243,15 @@ public class PackagingTests
 
         try
         {
+            await ProcessItemAsync(projectDir, outputDir);
+        }
+        finally
+        {
+            Directory.Delete(outputDir, recursive: true);
+        }
+
+        static async ValueTask ProcessItemAsync(string projectDir, string outputDir)
+        {
             var pack = await Cli.RunAsync(
                 "dotnet",
                 $"pack \"{Path.Combine(projectDir, "Bifrost.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
@@ -292,10 +301,6 @@ public class PackagingTests
                     && e.EndsWith("/" + schema, StringComparison.Ordinal))
                     .Because($"the SMQ schema {schema} must be embedded under {schemaPath}.");
             }
-        }
-        finally
-        {
-            Directory.Delete(outputDir, recursive: true);
         }
     }
 

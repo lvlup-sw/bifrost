@@ -95,6 +95,32 @@ public sealed partial class LocalExecutionTests
 
         var tasks = Enumerable.Range(0, producers).Select(p => Task.Run(async () =>
         {
+            await HandleWaitAsync(useValueApi, ct, job, dispatcher, deadline, startGate, p);
+        }, ct)).ToArray();
+
+        startGate.Set();
+        await Task.WhenAll(tasks).WaitAsync(ct);
+        await dispatcher.WaitForIdleAsync(ct);
+
+        await Assert.That(executedCounts.All(c => c == 1)).IsTrue();
+        await Assert.That(workIds.Distinct().Count()).IsEqualTo(totalOps);
+        var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That(health.Pending).IsEqualTo(0);
+        await Assert.That(health.Concurrency.Active).IsEqualTo(0);
+        for (int t = 0; t < tenantCount; t++)
+        {
+            await Assert.That(dispatcher.ReadTenantPending("work", $"t-{t}")).IsEqualTo(0);
+        }
+
+        static async ValueTask HandleWaitAsync(
+            bool useValueApi,
+            CancellationToken ct,
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            DateTimeOffset deadline,
+            ManualResetEventSlim startGate,
+            int p)
+        {
             startGate.Wait(ct);
             int baseId = p * perProducer;
             for (int offset = 0; offset < perProducer; offset++)
@@ -126,20 +152,6 @@ public sealed partial class LocalExecutionTests
                     await Assert.That(value).IsEqualTo(id * 3 + 7);
                 }
             }
-        }, ct)).ToArray();
-
-        startGate.Set();
-        await Task.WhenAll(tasks).WaitAsync(ct);
-        await dispatcher.WaitForIdleAsync(ct);
-
-        await Assert.That(executedCounts.All(c => c == 1)).IsTrue();
-        await Assert.That(workIds.Distinct().Count()).IsEqualTo(totalOps);
-        var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
-        await Assert.That(health.Pending).IsEqualTo(0);
-        await Assert.That(health.Concurrency.Active).IsEqualTo(0);
-        for (int t = 0; t < tenantCount; t++)
-        {
-            await Assert.That(dispatcher.ReadTenantPending("work", $"t-{t}")).IsEqualTo(0);
         }
     }
 
@@ -170,10 +182,7 @@ public sealed partial class LocalExecutionTests
             int executed = 0;
             var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "race.compute", async (_, id, _) =>
             {
-                if ((id & 7) == 0)
-                {
-                    await Task.Yield();
-                }
+                await ApplyFastStripedRacesAgainstTargetZeroWaAsync(id);
 
                 Interlocked.Increment(ref executed);
                 return id + 1;
@@ -194,10 +203,12 @@ public sealed partial class LocalExecutionTests
                 dispatcher.SetPoolConcurrencyTarget("work", 4);
                 await Task.Yield();
                 dispatcher.SetPoolConcurrencyTarget("work", 1);
-                if ((round & 1) == 0)
+                if ((round & 1) != 0)
                 {
-                    dispatcher.SetPoolConcurrencyTarget("work", 0);
+                    return;
                 }
+
+                dispatcher.SetPoolConcurrencyTarget("work", 0);
             }, ct);
 
             var producers = Enumerable.Range(0, 4).Select(p => Task.Run(() =>
@@ -235,6 +246,14 @@ public sealed partial class LocalExecutionTests
             await Assert.That(finalHealth.Pending).IsEqualTo(0);
             await Assert.That(finalHealth.Concurrency.Active).IsEqualTo(0);
         }
+
+        static async ValueTask ApplyFastStripedRacesAgainstTargetZeroWaAsync(int id)
+        {
+            if ((id & 7) == 0)
+            {
+                await Task.Yield();
+            }
+        }
     }
 
     [Test]
@@ -261,6 +280,15 @@ public sealed partial class LocalExecutionTests
 
         for (int round = 0; round < rounds; round++)
         {
+            await ProcessRoundsAsync(ct, job, compiled, deadline);
+        }
+
+        static async ValueTask ProcessRoundsAsync(
+            CancellationToken ct,
+            TypedJob<int, int> job,
+            CompiledService compiled,
+            DateTimeOffset deadline)
+        {
             var entered = new int[totalOps];
             var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "abort.compute", async (_, id, token) =>
             {
@@ -284,26 +312,7 @@ public sealed partial class LocalExecutionTests
             {
                 var producerTask = Parallel.ForEachAsync(Enumerable.Range(0, 8), ct, (p, _) =>
                 {
-                    int chunk = totalOps / 8;
-                    int start = p * chunk;
-                    for (int i = 0; i < chunk; i++)
-                    {
-                        int id = start + i;
-                        var callerToken = (id & 3) switch
-                        {
-                            0 => sharedCaller.Token,
-                            1 => perTicketSources[id >> 2].Token,
-                            _ => CancellationToken.None,
-                        };
-                        var req = new LocalDispatchRequest<int>($"t-{id & 3}", Guid.NewGuid(), new($"op-{id}"), deadline, id);
-                        var adm = dispatcher.TryDispatch(job, req, callerToken);
-                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
-                        {
-                            admitted.Add((id, (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion));
-                        }
-                    }
-
-                    return ValueTask.CompletedTask;
+                    return ProcessGuid(job, deadline, dispatcher, sharedCaller, perTicketSources, admitted, p);
                 });
 
                 var cancelSharedTask = Task.Run(async () =>
@@ -314,7 +323,7 @@ public sealed partial class LocalExecutionTests
 
                 var cancelIndividualTask = Task.Run(() =>
                 {
-                    Parallel.ForEach(perTicketSources, s => s.Cancel());
+                    ProcessParallel(perTicketSources);
                 }, ct);
 
                 await Task.WhenAll(producerTask, cancelSharedTask, cancelIndividualTask).WaitAsync(ct);
@@ -322,17 +331,7 @@ public sealed partial class LocalExecutionTests
 
                 foreach (var (id, completion) in admitted)
                 {
-                    await Assert.That(entered[id]).IsLessThanOrEqualTo(1);
-                    await Assert.That(completion.IsCompleted).IsTrue();
-                    if (completion.IsCompletedSuccessfully)
-                    {
-                        await Assert.That(await completion).IsEqualTo(id);
-                        await Assert.That(entered[id]).IsEqualTo(1);
-                    }
-                    else
-                    {
-                        await Assert.That(completion.IsCanceled).IsTrue();
-                    }
+                    await ProcessAdmittedAsync(entered, id, completion);
                 }
 
                 var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
@@ -345,6 +344,57 @@ public sealed partial class LocalExecutionTests
                 foreach (var s in perTicketSources)
                 {
                     s.Dispose();
+                }
+            }
+
+            static ValueTask ProcessGuid(
+                TypedJob<int, int> job,
+                DateTimeOffset deadline,
+                LocalDispatcher dispatcher,
+                CancellationTokenSource sharedCaller,
+                CancellationTokenSource[] perTicketSources,
+                ConcurrentBag<(int Id, Task<int> Completion)> admitted,
+                int p)
+            {
+                int chunk = totalOps / 8;
+                int start = p * chunk;
+                for (int i = 0; i < chunk; i++)
+                {
+                    int id = start + i;
+                    var callerToken = (id & 3) switch
+                    {
+                        0 => sharedCaller.Token,
+                        1 => perTicketSources[id >> 2].Token,
+                        _ => CancellationToken.None,
+                    };
+                    var req = new LocalDispatchRequest<int>($"t-{id & 3}", Guid.NewGuid(), new($"op-{id}"), deadline, id);
+                    var adm = dispatcher.TryDispatch(job, req, callerToken);
+                    if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                    {
+                        admitted.Add((id, (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion));
+                    }
+                }
+
+                return ValueTask.CompletedTask;
+            }
+
+            static void ProcessParallel(CancellationTokenSource[] perTicketSources)
+            {
+                Parallel.ForEach(perTicketSources, s => s.Cancel());
+            }
+
+            static async ValueTask ProcessAdmittedAsync(int[] entered, int id, Task<int> completion)
+            {
+                await Assert.That(entered[id]).IsLessThanOrEqualTo(1);
+                await Assert.That(completion.IsCompleted).IsTrue();
+                if (completion.IsCompletedSuccessfully)
+                {
+                    await Assert.That(await completion).IsEqualTo(id);
+                    await Assert.That(entered[id]).IsEqualTo(1);
+                }
+                else
+                {
+                    await Assert.That(completion.IsCanceled).IsTrue();
                 }
             }
         }
@@ -376,8 +426,7 @@ public sealed partial class LocalExecutionTests
             clock.ThrowOnTimestamp = failTimestamp;
             await Assert.That(() =>
             {
-                if (useValueApi) _ = dispatcher.TryDispatchValue(job, request);
-                else _ = dispatcher.TryDispatch(job, request);
+                HandleTryDispatchValue(useValueApi, job, dispatcher, request);
             }).Throws<InvalidOperationException>();
             clock.ThrowOnRead = false;
             clock.ThrowOnTimestamp = false;
@@ -387,6 +436,16 @@ public sealed partial class LocalExecutionTests
         finally
         {
             await Task.Run(async () => await dispatcher.DisposeAsync()).WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5)));
+        }
+
+        static void HandleTryDispatchValue(
+            bool useValueApi,
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            LocalDispatchRequest<int> request)
+        {
+            if (useValueApi) _ = dispatcher.TryDispatchValue(job, request);
+            else _ = dispatcher.TryDispatch(job, request);
         }
     }
 
@@ -925,15 +984,7 @@ public sealed partial class LocalExecutionTests
         using var stopHammer = new CancellationTokenSource();
         var noisyHammer = Enumerable.Range(0, 8).Select(t => Task.Run(() =>
         {
-            int iter = 0;
-            while (!stopHammer.IsCancellationRequested)
-            {
-                var outcome = dispatcher.TryDispatch(job, new("noisy", Guid.NewGuid(), new($"nh-{t}-{iter++}"), deadline, iter, PoolWorkClass.Default)).Outcome;
-                if (outcome != LocalAdmissionOutcome.TenantFull)
-                {
-                    throw new InvalidOperationException($"Expected TenantFull for noisy tenant, got {outcome}.");
-                }
-            }
+            HandleTryDispatch(job, dispatcher, deadline, stopHammer, t);
         }, ct)).ToArray();
 
         for (int cleanIdx = 0; cleanIdx < 5; cleanIdx++)
@@ -944,15 +995,7 @@ public sealed partial class LocalExecutionTests
 
         var batchSpammer = Enumerable.Range(0, 8).Select(t => Task.Run(() =>
         {
-            int iter = 0;
-            while (!stopHammer.IsCancellationRequested)
-            {
-                var outcome = dispatcher.TryDispatch(job, new($"batch-t-{t}", Guid.NewGuid(), new($"b-{t}-{iter++}"), deadline, iter, PoolWorkClass.Batch)).Outcome;
-                if (outcome != LocalAdmissionOutcome.WatermarkExceeded)
-                {
-                    throw new InvalidOperationException($"Expected WatermarkExceeded for batch above 0.125 ceiling, got {outcome}.");
-                }
-            }
+            HandleTryDispatch2(job, dispatcher, deadline, stopHammer, t);
         }, ct)).ToArray();
 
         for (int defaultIdx = 0; defaultIdx < 5; defaultIdx++)
@@ -971,6 +1014,42 @@ public sealed partial class LocalExecutionTests
         await Task.WhenAll([.. noisyHammer, .. batchSpammer]).WaitAsync(ct);
         dispatcher.SetPoolConcurrencyTarget("work", 4);
         await dispatcher.WaitForIdleAsync(ct);
+
+        static void HandleTryDispatch(
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            DateTimeOffset deadline,
+            CancellationTokenSource stopHammer,
+            int t)
+        {
+            int iter = 0;
+            while (!stopHammer.IsCancellationRequested)
+            {
+                var outcome = dispatcher.TryDispatch(job, new("noisy", Guid.NewGuid(), new($"nh-{t}-{iter++}"), deadline, iter, PoolWorkClass.Default)).Outcome;
+                if (outcome != LocalAdmissionOutcome.TenantFull)
+                {
+                    throw new InvalidOperationException($"Expected TenantFull for noisy tenant, got {outcome}.");
+                }
+            }
+        }
+
+        static void HandleTryDispatch2(
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            DateTimeOffset deadline,
+            CancellationTokenSource stopHammer,
+            int t)
+        {
+            int iter = 0;
+            while (!stopHammer.IsCancellationRequested)
+            {
+                var outcome = dispatcher.TryDispatch(job, new($"batch-t-{t}", Guid.NewGuid(), new($"b-{t}-{iter++}"), deadline, iter, PoolWorkClass.Batch)).Outcome;
+                if (outcome != LocalAdmissionOutcome.WatermarkExceeded)
+                {
+                    throw new InvalidOperationException($"Expected WatermarkExceeded for batch above 0.125 ceiling, got {outcome}.");
+                }
+            }
+        }
     }
 
     [Test]
@@ -1259,45 +1338,7 @@ public sealed partial class LocalExecutionTests
         const int opsPerThread = 1_024;
         var workers = Enumerable.Range(0, threads).Select(t => Task.Factory.StartNew(async () =>
         {
-            string tenant = (t & 3) == 0 ? "sibling-tenant" : "hot-tenant";
-            for (int i = 0; i < opsPerThread; i++)
-            {
-                int payload = (t * opsPerThread) + i;
-                while (true)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if ((i & 1) == 0)
-                    {
-                        var adm = dispatcher.TryDispatchValue(job, new(tenant, Guid.NewGuid(), new($"v-{t}-{i}"), deadline, payload));
-                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
-                        {
-                            int res = await adm.Ticket.Completion;
-                            if (res != payload + 1)
-                            {
-                                throw new InvalidOperationException("Unexpected value result.");
-                            }
-
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"t-{t}-{i}"), deadline, payload));
-                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
-                        {
-                            int res = await (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct);
-                            if (res != payload + 1)
-                            {
-                                throw new InvalidOperationException("Unexpected task result.");
-                            }
-
-                            break;
-                        }
-                    }
-
-                    Thread.Yield();
-                }
-            }
+            await TryDispatchValueAsync(ct, job, dispatcher, deadline, t);
         }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
 
         await Task.WhenAll(workers).WaitAsync(ct);
@@ -1340,6 +1381,84 @@ public sealed partial class LocalExecutionTests
         await Assert.That(dispatcher.ReadRetainedTenantCount("work")).IsEqualTo(0);
 
         double Last(string name) => observed.Last(record => record.Name == name).Value;
+
+        static async ValueTask TryDispatchValueAsync(
+            CancellationToken ct,
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            DateTimeOffset deadline,
+            int t)
+        {
+            string tenant = (t & 3) == 0 ? "sibling-tenant" : "hot-tenant";
+            for (int i = 0; i < opsPerThread; i++)
+            {
+                await ProcessOpsPerThreadAsync(ct, job, dispatcher, deadline, t, tenant, i);
+            }
+
+            static async ValueTask ProcessOpsPerThreadAsync(
+                CancellationToken ct,
+                TypedJob<int, int> job,
+                LocalDispatcher dispatcher,
+                DateTimeOffset deadline,
+                int t,
+                string tenant,
+                int i)
+            {
+                int payload = (t * opsPerThread) + i;
+                while (true)
+                {
+                    if (await TryDispatchValueAsync(ct, job, dispatcher, deadline, t, tenant, i, payload))
+                    {
+                        break;
+                    }
+                }
+
+                static async ValueTask<bool> TryDispatchValueAsync(
+                    CancellationToken ct,
+                    TypedJob<int, int> job,
+                    LocalDispatcher dispatcher,
+                    DateTimeOffset deadline,
+                    int t,
+                    string tenant,
+                    int i,
+                    int payload)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if ((i & 1) == 0)
+                    {
+                        var adm = dispatcher.TryDispatchValue(job, new(tenant, Guid.NewGuid(), new($"v-{t}-{i}"), deadline, payload));
+                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                        {
+                            int res = await adm.Ticket.Completion;
+                            if (res != payload + 1)
+                            {
+                                throw new InvalidOperationException("Unexpected value result.");
+                            }
+
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"t-{t}-{i}"), deadline, payload));
+                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                        {
+                            int res = await (adm.Ticket ?? throw new InvalidOperationException("Expected non-null value.")).Completion.WaitAsync(ct);
+                            if (res != payload + 1)
+                            {
+                                throw new InvalidOperationException("Unexpected task result.");
+                            }
+
+                            return true;
+                        }
+                    }
+
+                    Thread.Yield();
+
+                    return false;
+                }
+            }
+        }
     }
 
     [Test]
@@ -1492,17 +1611,37 @@ public sealed partial class LocalExecutionTests
 
         for (int round = 0; round < rounds; round++)
         {
+            await ProcessRoundsAsync(ct, job, compiled, deadline, round);
+        }
+
+        static async ValueTask<int> ReadAsync(
+            CancellationToken ct,
+            TaskCompletionSource? holdActive,
+            TaskCompletionSource? activeEntered,
+            int id,
+            CancellationToken token)
+        {
+            if (id < 0 && Volatile.Read(ref holdActive) is { } hold)
+            {
+                Volatile.Read(ref activeEntered)?.TrySetResult();
+                await hold.Task.WaitAsync(ct).WaitAsync(token);
+            }
+
+            return id;
+        }
+
+        static async ValueTask ProcessRoundsAsync(
+            CancellationToken ct,
+            TypedJob<int, int> job,
+            CompiledService compiled,
+            DateTimeOffset deadline,
+            int round)
+        {
             TaskCompletionSource? holdActive = null;
             TaskCompletionSource? activeEntered = null;
             var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "cdso.compute", async (_, id, token) =>
             {
-                if (id < 0 && Volatile.Read(ref holdActive) is { } hold)
-                {
-                    Volatile.Read(ref activeEntered)?.TrySetResult();
-                    await hold.Task.WaitAsync(ct).WaitAsync(token);
-                }
-
-                return id;
+                return await ReadAsync(ct, holdActive, activeEntered, id, token);
             }).Build();
 
             var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
@@ -1529,19 +1668,13 @@ public sealed partial class LocalExecutionTests
                 var canceller = Task.Run(() =>
                 {
                     goIdle.Wait(ct);
-                    Parallel.For(0, batchSize, idx => idleSources[idx].Cancel());
+                    ProcessParallel(idleSources);
                 }, ct);
                 var concurrentIdleProber = Task.Run(async () =>
                 {
                     goIdle.Wait(ct);
                     await dispatcher.WaitForIdleAsync(ct);
-                    for (int i = 0; i < batchSize; i++)
-                    {
-                        if (!idleTickets[i].IsCanceled)
-                        {
-                            throw new InvalidOperationException($"WaitForIdleAsync completed while ticket {i} had status {idleTickets[i].Status}.");
-                        }
-                    }
+                    ProcessBatchSize(idleTickets);
                 }, ct);
 
                 goIdle.Set();
@@ -1587,7 +1720,7 @@ public sealed partial class LocalExecutionTests
                 var stopCanceller = Task.Run(() =>
                 {
                     goStop.Wait(ct);
-                    Parallel.For(0, batchSize, idx => stopSources[idx].Cancel());
+                    HandleProcessParallel(stopSources);
                 }, ct);
                 var stopProber = Task.Run(async () =>
                 {
@@ -1598,13 +1731,7 @@ public sealed partial class LocalExecutionTests
                         throw new InvalidOperationException("Stop completed before running blocker settled.");
                     }
 
-                    for (int i = 0; i < batchSize; i++)
-                    {
-                        if (!stopTickets[i].IsCompleted)
-                        {
-                            throw new InvalidOperationException($"Stop completed while ticket {i} remained unsettled ({stopTickets[i].Status}).");
-                        }
-                    }
+                    HandleProcessBatchSize(stopTickets);
                 }, ct);
 
                 goStop.Set();
@@ -1621,6 +1748,38 @@ public sealed partial class LocalExecutionTests
                 foreach (var src in stopSources)
                 {
                     src.Dispose();
+                }
+            }
+
+            static void ProcessParallel(CancellationTokenSource[]? idleSources)
+            {
+                Parallel.For(0, batchSize, idx => idleSources[idx].Cancel());
+            }
+
+            static void ProcessBatchSize(Task<int>[] idleTickets)
+            {
+                for (int i = 0; i < batchSize; i++)
+                {
+                    if (!idleTickets[i].IsCanceled)
+                    {
+                        throw new InvalidOperationException($"WaitForIdleAsync completed while ticket {i} had status {idleTickets[i].Status}.");
+                    }
+                }
+            }
+
+            static void HandleProcessParallel(CancellationTokenSource[]? stopSources)
+            {
+                Parallel.For(0, batchSize, idx => stopSources[idx].Cancel());
+            }
+
+            static void HandleProcessBatchSize(Task<int>[] stopTickets)
+            {
+                for (int i = 0; i < batchSize; i++)
+                {
+                    if (!stopTickets[i].IsCompleted)
+                    {
+                        throw new InvalidOperationException($"Stop completed while ticket {i} remained unsettled ({stopTickets[i].Status}).");
+                    }
                 }
             }
         }
@@ -1770,61 +1929,7 @@ public sealed partial class LocalExecutionTests
 
             for (int p = 0; p < pairs; p++)
             {
-                int pairIdx = p;
-                pairTasks.Add(Task.Factory.StartNew(() =>
-                {
-                    var q = handoffQueues[pairIdx];
-                    for (int i = 0; i < perPair; i++)
-                    {
-                        int id = (pairIdx * perPair) + i;
-                        SpinWait spin = default;
-                        while (true)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            var adm = fastDispatcher.TryDispatchValue(fastJob, new($"t-{id & 3}", Guid.NewGuid(), new($"ct-{pairIdx}-{i}"), deadline, id));
-                            if (adm.Outcome == LocalAdmissionOutcome.Accepted)
-                            {
-                                q.Enqueue(((id * 7) + 3, adm.Ticket));
-                                break;
-                            }
-
-                            spin.SpinOnce();
-                        }
-                    }
-                }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default));
-
-                pairTasks.Add(Task.Factory.StartNew(async () =>
-                {
-                    var q = handoffQueues[pairIdx];
-                    int consumed = 0;
-                    SpinWait spin = default;
-                    while (consumed < perPair)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        if (!q.TryDequeue(out var entry))
-                        {
-                            spin.SpinOnce();
-                            continue;
-                        }
-
-                        spin.Reset();
-                        var vt = entry.Ticket.Completion;
-                        SpinWait itemSpin = default;
-                        while (!vt.IsCompleted && itemSpin.Count < 128)
-                        {
-                            ct.ThrowIfCancellationRequested();
-                            itemSpin.SpinOnce(sleep1Threshold: -1);
-                        }
-
-                        int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt;
-                        if (actual != entry.Expected)
-                        {
-                            throw new InvalidOperationException($"Cross-thread slab mismatch: expected {entry.Expected}, got {actual}.");
-                        }
-
-                        ++consumed;
-                    }
-                }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
+                ProcessPairs(ct, deadline, fastJob, fastDispatcher, handoffQueues, pairTasks, p);
             }
 
             await Task.WhenAll(pairTasks).WaitAsync(ct);
@@ -1832,6 +1937,84 @@ public sealed partial class LocalExecutionTests
             var fastHealth = fastDispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
             await Assert.That(fastHealth.Pending).IsEqualTo(0);
             await Assert.That(fastHealth.Concurrency.Active).IsEqualTo(0);
+        }
+
+        static void ProcessPairs(
+            CancellationToken ct,
+            DateTimeOffset deadline,
+            TypedJob<int, int>? fastJob,
+            LocalDispatcher? fastDispatcher,
+            ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)>[]? handoffQueues,
+            List<Task> pairTasks,
+            int p)
+        {
+            int pairIdx = p;
+            pairTasks.Add(Task.Factory.StartNew(() =>
+            {
+                var q = handoffQueues[pairIdx];
+                for (int i = 0; i < perPair; i++)
+                {
+                    ProcessPerPair(ct, deadline, fastJob, fastDispatcher, pairIdx, q, i);
+                }
+            }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+
+            pairTasks.Add(Task.Factory.StartNew(async () =>
+            {
+                var q = handoffQueues[pairIdx];
+                int consumed = 0;
+                SpinWait spin = default;
+                while (consumed < perPair)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!q.TryDequeue(out var entry))
+                    {
+                        spin.SpinOnce();
+                        continue;
+                    }
+
+                    spin.Reset();
+                    var vt = entry.Ticket.Completion;
+                    SpinWait itemSpin = default;
+                    while (!vt.IsCompleted && itemSpin.Count < 128)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        itemSpin.SpinOnce(sleep1Threshold: -1);
+                    }
+
+                    int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt;
+                    if (actual != entry.Expected)
+                    {
+                        throw new InvalidOperationException($"Cross-thread slab mismatch: expected {entry.Expected}, got {actual}.");
+                    }
+
+                    ++consumed;
+                }
+            }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
+
+            static void ProcessPerPair(
+                CancellationToken ct,
+                DateTimeOffset deadline,
+                TypedJob<int, int>? fastJob,
+                LocalDispatcher? fastDispatcher,
+                int pairIdx,
+                ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)> q,
+                int i)
+            {
+                int id = (pairIdx * perPair) + i;
+                SpinWait spin = default;
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var adm = fastDispatcher.TryDispatchValue(fastJob, new($"t-{id & 3}", Guid.NewGuid(), new($"ct-{pairIdx}-{i}"), deadline, id));
+                    if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                    {
+                        q.Enqueue(((id * 7) + 3, adm.Ticket));
+                        break;
+                    }
+
+                    spin.SpinOnce();
+                }
+            }
         }
     }
 
@@ -1894,46 +2077,7 @@ public sealed partial class LocalExecutionTests
         using (var sharedSurvive = new CancellationTokenSource())
         using (var uniqueCancel = new CancellationTokenSource())
         {
-            var cancelledTickets = new List<LocalValueTicket<int>>();
-            var survivingTickets = new List<(int Expected, LocalValueTicket<int> Ticket)>();
-            for (int i = 0; i < 24; i++)
-            {
-                var req = new LocalDispatchRequest<int>("tenant", Guid.NewGuid(), new($"q-{i}"), deadline, i);
-                if (i == 5)
-                {
-                    var adm = dispatcher.TryDispatchValue(job, req, uniqueCancel.Token);
-                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    cancelledTickets.Add(adm.Ticket);
-                }
-                else if ((i & 1) == 0)
-                {
-                    var adm = dispatcher.TryDispatchValue(job, req, sharedCancel.Token);
-                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    cancelledTickets.Add(adm.Ticket);
-                }
-                else
-                {
-                    var adm = dispatcher.TryDispatchValue(job, req, sharedSurvive.Token);
-                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    survivingTickets.Add(((i * 3) + 11, adm.Ticket));
-                }
-            }
-
-            await uniqueCancel.CancelAsync();
-            await sharedCancel.CancelAsync();
-            foreach (var cancelledTicket in cancelledTickets)
-            {
-                var cancelled = cancelledTicket.Completion.AsTask();
-                await Assert.ThrowsAsync<OperationCanceledException>(() => cancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5))));
-            }
-
-            dispatcher.SetPoolConcurrencyTarget("work", 4);
-            foreach (var (expected, survivor) in survivingTickets)
-            {
-                await Assert.That(await survivor.Completion).IsEqualTo(expected);
-            }
-
-            await dispatcher.WaitForIdleAsync(ct);
+            await ProcessGuidAsync(ct, job, dispatcher, deadline, sharedCancel, sharedSurvive, uniqueCancel);
         }
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1991,6 +2135,72 @@ public sealed partial class LocalExecutionTests
         const int perThread = 160;
         var stressTasks = Enumerable.Range(0, stressThreads).Select(t => Task.Run(async () =>
         {
+            await HandleProcessGuidAsync(job, dispatcher, deadline, t);
+        }, ct)).ToArray();
+
+        await Task.WhenAll(stressTasks).WaitAsync(ct);
+        await dispatcher.WaitForIdleAsync(ct);
+        var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
+        await Assert.That(health.Pending).IsEqualTo(0);
+        await Assert.That(health.Concurrency.Active).IsEqualTo(0);
+
+        static async ValueTask ProcessGuidAsync(
+            CancellationToken ct,
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            DateTimeOffset deadline,
+            CancellationTokenSource sharedCancel,
+            CancellationTokenSource sharedSurvive,
+            CancellationTokenSource uniqueCancel)
+        {
+            var cancelledTickets = new List<LocalValueTicket<int>>();
+            var survivingTickets = new List<(int Expected, LocalValueTicket<int> Ticket)>();
+            for (int i = 0; i < 24; i++)
+            {
+                var req = new LocalDispatchRequest<int>("tenant", Guid.NewGuid(), new($"q-{i}"), deadline, i);
+                if (i == 5)
+                {
+                    var adm = dispatcher.TryDispatchValue(job, req, uniqueCancel.Token);
+                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    cancelledTickets.Add(adm.Ticket);
+                }
+                else if ((i & 1) == 0)
+                {
+                    var adm = dispatcher.TryDispatchValue(job, req, sharedCancel.Token);
+                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    cancelledTickets.Add(adm.Ticket);
+                }
+                else
+                {
+                    var adm = dispatcher.TryDispatchValue(job, req, sharedSurvive.Token);
+                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    survivingTickets.Add(((i * 3) + 11, adm.Ticket));
+                }
+            }
+
+            await uniqueCancel.CancelAsync();
+            await sharedCancel.CancelAsync();
+            foreach (var cancelledTicket in cancelledTickets)
+            {
+                var cancelled = cancelledTicket.Completion.AsTask();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => cancelled.WaitAsync(TestTiming.Deadline(TimeSpan.FromSeconds(5))));
+            }
+
+            dispatcher.SetPoolConcurrencyTarget("work", 4);
+            foreach (var (expected, survivor) in survivingTickets)
+            {
+                await Assert.That(await survivor.Completion).IsEqualTo(expected);
+            }
+
+            await dispatcher.WaitForIdleAsync(ct);
+        }
+
+        static async ValueTask HandleProcessGuidAsync(
+            TypedJob<int, int> job,
+            LocalDispatcher dispatcher,
+            DateTimeOffset deadline,
+            int t)
+        {
             using var sharedThreadCts = new CancellationTokenSource();
             for (int i = 0; i < perThread; i++)
             {
@@ -1998,25 +2208,7 @@ public sealed partial class LocalExecutionTests
                 var req = new LocalDispatchRequest<int>($"t-{id & 1}", Guid.NewGuid(), new($"s-{t}-{i}"), deadline, id);
                 if ((i % 7) == 0)
                 {
-                    using var perOpCts = new CancellationTokenSource();
-                    var adm = await dispatcher.DispatchValueAsync(job, req, perOpCts.Token);
-                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-                    if ((i % 14) == 0)
-                    {
-                        await perOpCts.CancelAsync();
-                        try
-                        {
-                            int val = await adm.Ticket.Completion;
-                            await Assert.That(val).IsEqualTo((id * 3) + 11);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                        }
-                    }
-                    else
-                    {
-                        await Assert.That(await adm.Ticket.Completion).IsEqualTo((id * 3) + 11);
-                    }
+                    await ProcessDispatcherAsync(job, dispatcher, i, id, req);
                 }
                 else
                 {
@@ -2025,12 +2217,34 @@ public sealed partial class LocalExecutionTests
                     await Assert.That(await adm.Ticket.Completion).IsEqualTo((id * 3) + 11);
                 }
             }
-        }, ct)).ToArray();
 
-        await Task.WhenAll(stressTasks).WaitAsync(ct);
-        await dispatcher.WaitForIdleAsync(ct);
-        var health = dispatcher.FindPoolHealth("work") ?? throw new InvalidOperationException("Expected non-null value.");
-        await Assert.That(health.Pending).IsEqualTo(0);
-        await Assert.That(health.Concurrency.Active).IsEqualTo(0);
+            static async ValueTask ProcessDispatcherAsync(
+                TypedJob<int, int> job,
+                LocalDispatcher dispatcher,
+                int i,
+                int id,
+                LocalDispatchRequest<int> req)
+            {
+                using var perOpCts = new CancellationTokenSource();
+                var adm = await dispatcher.DispatchValueAsync(job, req, perOpCts.Token);
+                await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                if ((i % 14) == 0)
+                {
+                    await perOpCts.CancelAsync();
+                    try
+                    {
+                        int val = await adm.Ticket.Completion;
+                        await Assert.That(val).IsEqualTo((id * 3) + 11);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                }
+                else
+                {
+                    await Assert.That(await adm.Ticket.Completion).IsEqualTo((id * 3) + 11);
+                }
+            }
+        }
     }
 }

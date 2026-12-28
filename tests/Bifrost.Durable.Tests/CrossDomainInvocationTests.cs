@@ -233,12 +233,14 @@ public sealed class CrossDomainInvocationTests
             frames.Add([targetStarts, sourceAdvances, inboxCountAfterDup, 0]);
 
             string? captureDir = Environment.GetEnvironmentVariable("BIFROST_MODEL_CAPTURE");
-            if (!string.IsNullOrWhiteSpace(captureDir))
+            if (string.IsNullOrWhiteSpace(captureDir))
             {
-                Directory.CreateDirectory(captureDir);
-                string json = JsonSerializer.Serialize(new { kind = "cross_domain_r14", frames });
-                await File.WriteAllTextAsync(Path.Combine(captureDir, "cross_domain_r14.json"), json, ct);
+                return;
             }
+
+            Directory.CreateDirectory(captureDir);
+            string json = JsonSerializer.Serialize(new { kind = "cross_domain_r14", frames });
+            await File.WriteAllTextAsync(Path.Combine(captureDir, "cross_domain_r14.json"), json, ct);
         }
         finally
         {

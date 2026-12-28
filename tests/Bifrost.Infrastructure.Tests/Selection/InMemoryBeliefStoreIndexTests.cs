@@ -124,10 +124,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             var taskId = t;
             tasks.Add(Task.Run(async () =>
             {
-                for (int c = 0; c < categoriesPerTask; c++)
-                {
-                    await store.UpdateBeliefAsync($"agent-{taskId}", $"category-{c}", success: true);
-                }
+                await ProcessCategoriesPerTaskAsync(store, taskId);
             }));
         }
 
@@ -145,6 +142,14 @@ public sealed class InMemoryBeliefStoreIndexTests
             var categoryBeliefs = await store.GetBeliefsForCategoryAsync($"category-{c}");
             await Assert.That(categoryBeliefs.IsSuccess).IsTrue();
             await Assert.That(categoryBeliefs.Value.Count).IsEqualTo(taskCount);
+        }
+
+        static async ValueTask ProcessCategoriesPerTaskAsync(InMemoryBeliefStore store, int taskId)
+        {
+            for (int c = 0; c < categoriesPerTask; c++)
+            {
+                await store.UpdateBeliefAsync($"agent-{taskId}", $"category-{c}", success: true);
+            }
         }
     }
 
@@ -185,53 +190,68 @@ public sealed class InMemoryBeliefStoreIndexTests
 
             tasks.Add(Task.Run(async () =>
             {
-                try
-                {
-                    await store.UpdateBeliefAsync($"agent-{index % 10}", $"category-{index}", success: true);
-                }
-                catch (Exception ex)
-                {
-                    lock (exceptions)
-                    {
-                        exceptions.Add(ex);
-                    }
-                }
+                await ProcessStoreAsync(store, exceptions, index);
             }));
 
             tasks.Add(Task.Run(async () =>
             {
-                try
-                {
-                    await store.GetBeliefsForAgentAsync($"agent-{index % 10}");
-                }
-                catch (Exception ex)
-                {
-                    lock (exceptions)
-                    {
-                        exceptions.Add(ex);
-                    }
-                }
+                await HandleGetBeliefsForAgentAsync(store, exceptions, index);
             }));
 
             tasks.Add(Task.Run(async () =>
             {
-                try
-                {
-                    await store.GetBeliefsForCategoryAsync($"category-{index % 5}");
-                }
-                catch (Exception ex)
-                {
-                    lock (exceptions)
-                    {
-                        exceptions.Add(ex);
-                    }
-                }
+                await HandleGetBeliefsForCategoryAsync(store, exceptions, index);
             }));
         }
 
         await Task.WhenAll(tasks);
 
         await Assert.That(exceptions).IsEmpty();
+
+        static async ValueTask ProcessStoreAsync(InMemoryBeliefStore store, List<Exception> exceptions, int index)
+        {
+            try
+            {
+                await store.UpdateBeliefAsync($"agent-{index % 10}", $"category-{index}", success: true);
+            }
+            catch (Exception ex)
+            {
+                lock (exceptions)
+                {
+                    exceptions.Add(ex);
+                }
+            }
+        }
+
+        static async ValueTask HandleGetBeliefsForAgentAsync(InMemoryBeliefStore store, List<Exception> exceptions, int index)
+        {
+            try
+            {
+                await store.GetBeliefsForAgentAsync($"agent-{index % 10}");
+            }
+            catch (Exception ex)
+            {
+                lock (exceptions)
+                {
+                    exceptions.Add(ex);
+                }
+            }
+        }
+
+        static async ValueTask HandleGetBeliefsForCategoryAsync(InMemoryBeliefStore store, List<Exception> exceptions, int index)
+        {
+            try
+            {
+                await store.GetBeliefsForCategoryAsync($"category-{index % 5}");
+            }
+            catch (Exception ex)
+            {
+                lock (exceptions)
+                {
+                    exceptions.Add(ex);
+                }
+            }
+        }
     }
 
     // Arrange
@@ -295,10 +315,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             var agentId = $"agent-{a}";
             tasks.Add(Task.Run(async () =>
             {
-                for (int u = 0; u < updatesPerAgent; u++)
-                {
-                    await store.UpdateBeliefAsync(agentId, $"category-{u % 5}", success: true);
-                }
+                await ProcessUpdatesPerAgentAsync(store, agentId);
             }));
         }
 
@@ -312,6 +329,14 @@ public sealed class InMemoryBeliefStoreIndexTests
                 .Because("each agent has exactly 5 unique categories");
             await Assert.That(beliefs.Value.All(b => b.AgentId == $"agent-{a}")).IsTrue()
                 .Because("agent index should only contain beliefs for that agent");
+        }
+
+        static async ValueTask ProcessUpdatesPerAgentAsync(InMemoryBeliefStore store, string agentId)
+        {
+            for (int u = 0; u < updatesPerAgent; u++)
+            {
+                await store.UpdateBeliefAsync(agentId, $"category-{u % 5}", success: true);
+            }
         }
     }
 
@@ -454,31 +479,7 @@ public sealed class InMemoryBeliefStoreIndexTests
 
             tasks.Add(Task.Run(async () =>
             {
-                try
-                {
-                    bool success = index % 2 == 0;
-                    await store.UpdateBeliefAsync(agentId, category, success: success);
-
-                    var key = $"{agentId}_{category}";
-                    if (success)
-                    {
-                        successCounts.AddOrUpdate(key, 1, (_, c) => c + 1);
-                    }
-                    else
-                    {
-                        failureCounts.AddOrUpdate(key, 1, (_, c) => c + 1);
-                    }
-
-                    await store.GetBeliefsForAgentAsync(agentId);
-                    await store.GetBeliefsForCategoryAsync(category);
-                }
-                catch (Exception ex)
-                {
-                    lock (exceptions)
-                    {
-                        exceptions.Add(ex);
-                    }
-                }
+                await ProcessStoreAsync(store, exceptions, successCounts, failureCounts, index, agentId, category);
             }));
         }
 
@@ -492,6 +493,51 @@ public sealed class InMemoryBeliefStoreIndexTests
             await Assert.That(beliefs.IsSuccess).IsTrue();
             await Assert.That(beliefs.Value.Count).IsLessThanOrEqualTo(2)
                 .Because("each agent should have at most 2 categories");
+        }
+
+        static async ValueTask ProcessStoreAsync(
+            InMemoryBeliefStore store,
+            List<Exception> exceptions,
+            System.Collections.Concurrent.ConcurrentDictionary<string, int> successCounts,
+            System.Collections.Concurrent.ConcurrentDictionary<string, int> failureCounts,
+            int index,
+            string agentId,
+            string category)
+        {
+            try
+            {
+                bool success = index % 2 == 0;
+                await store.UpdateBeliefAsync(agentId, category, success: success);
+
+                var key = $"{agentId}_{category}";
+                ProcessSuccessCounts(successCounts, failureCounts, success, key);
+
+                await store.GetBeliefsForAgentAsync(agentId);
+                await store.GetBeliefsForCategoryAsync(category);
+            }
+            catch (Exception ex)
+            {
+                lock (exceptions)
+                {
+                    exceptions.Add(ex);
+                }
+            }
+
+            static void ProcessSuccessCounts(
+                System.Collections.Concurrent.ConcurrentDictionary<string, int> successCounts,
+                System.Collections.Concurrent.ConcurrentDictionary<string, int> failureCounts,
+                bool success,
+                string key)
+            {
+                if (success)
+                {
+                    successCounts.AddOrUpdate(key, 1, (_, c) => c + 1);
+                }
+                else
+                {
+                    failureCounts.AddOrUpdate(key, 1, (_, c) => c + 1);
+                }
+            }
         }
     }
 

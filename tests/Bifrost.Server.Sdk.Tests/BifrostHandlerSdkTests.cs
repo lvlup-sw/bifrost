@@ -755,10 +755,12 @@ public sealed class BifrostHandlerSdkTests
                 }
 
                 frames.Add(JsonSerializer.Deserialize<StepStreamFrameV1>(line, WireOptions) ?? throw new InvalidOperationException("Expected non-null value."));
-                if (releaseWhen(frames))
+                if (!releaseWhen(frames))
                 {
-                    releaseSignal.TrySetResult(true);
+                    continue;
                 }
+
+                releaseSignal.TrySetResult(true);
             }
         }
         finally
@@ -1129,10 +1131,7 @@ public sealed class BifrostHandlerSdkTests
                 while (true)
                 {
                     var read = await reader.ReadAsync(token);
-                    foreach (var seg in read.Buffer)
-                    {
-                        await stream.WriteAsync(seg, token);
-                    }
+                    await ProcessBufferAsync(stream, read, token);
 
                     await stream.FlushAsync(token);
                     reader.AdvanceTo(read.Buffer.End);
@@ -1145,6 +1144,14 @@ public sealed class BifrostHandlerSdkTests
             finally
             {
                 await reader.CompleteAsync();
+            }
+
+            static async ValueTask ProcessBufferAsync(Stream stream, System.IO.Pipelines.ReadResult read, CancellationToken token)
+            {
+                foreach (var seg in read.Buffer)
+                {
+                    await stream.WriteAsync(seg, token);
+                }
             }
         }
     }

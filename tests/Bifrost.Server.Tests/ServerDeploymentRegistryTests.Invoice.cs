@@ -691,17 +691,19 @@ namespace Bifrost.Server.Tests
 
             public async Task WaitForCountsAsync(string id, int expectedProviderCalls, int expectedAttempts)
             {
-                if (this.node is { } node)
+                if (this.node is not { } node)
                 {
-                    if (expectedProviderCalls > 0)
-                    {
-                        await node.WaitForCountAsync(e => Event(e) == "provider-call" && e.GetProperty("id").GetString() == id, expectedProviderCalls);
-                    }
+                    return;
+                }
 
-                    if (expectedAttempts > 0)
-                    {
-                        await node.WaitForCountAsync(e => Event(e) == "pay-attempt" && e.GetProperty("id").GetString() == id, expectedAttempts);
-                    }
+                if (expectedProviderCalls > 0)
+                {
+                    await node.WaitForCountAsync(e => Event(e) == "provider-call" && e.GetProperty("id").GetString() == id, expectedProviderCalls);
+                }
+
+                if (expectedAttempts > 0)
+                {
+                    await node.WaitForCountAsync(e => Event(e) == "pay-attempt" && e.GetProperty("id").GetString() == id, expectedAttempts);
                 }
             }
 
@@ -907,6 +909,14 @@ namespace Bifrost.Server.Tests
             {
                 using (client)
                 {
+                    if (await ProcessBackendsAsync(client))
+                    {
+                        return;
+                    }
+                }
+
+                async ValueTask<bool> ProcessBackendsAsync(TcpClient client)
+                {
                     using var server = new TcpClient();
                     Uri? connected = null;
                     long observedAllCut = 0;
@@ -938,7 +948,7 @@ namespace Bifrost.Server.Tests
                         }
                         catch (OperationCanceledException) when (this.stop.IsCancellationRequested)
                         {
-                            return;
+                            return true;
                         }
                         catch (SocketException)
                         {
@@ -947,7 +957,7 @@ namespace Bifrost.Server.Tests
 
                     if (connected is null)
                     {
-                        return;
+                        return true;
                     }
 
                     var inbound = client.GetStream();
@@ -967,7 +977,7 @@ namespace Bifrost.Server.Tests
                     if (cutDuringConnect)
                     {
                         ClosePair(client, server);
-                        return;
+                        return true;
                     }
 
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(this.stop.Token);
@@ -986,6 +996,8 @@ namespace Bifrost.Server.Tests
                             this.links.Remove((client, server));
                         }
                     }
+
+                    return false;
                 }
             }
         }

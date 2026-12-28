@@ -52,6 +52,17 @@ public sealed partial class PostgresAllocatorTests
         var selected = new List<string>();
         while (pending.Count > 0)
         {
+            await HandleInTransactionAsync(connection, limits, pending, selected);
+        }
+
+        await Assert.That(string.Join(",", selected)).IsEqualTo("a-interactive,b-batch,c-batch,a-batch,a-tied-interactive,a-later-interactive");
+
+        async ValueTask HandleInTransactionAsync(
+            Npgsql.NpgsqlConnection connection,
+            AllocationLimits limits,
+            List<AllocationRequest> pending,
+            List<string> selected)
+        {
             AllocationRequest? next = null;
             foreach (var request in pending)
             {
@@ -74,7 +85,5 @@ public sealed partial class PostgresAllocatorTests
             selected.Add(next!.OperationKey);
             pending.Remove(next);
         }
-
-        await Assert.That(string.Join(",", selected)).IsEqualTo("a-interactive,b-batch,c-batch,a-batch,a-tied-interactive,a-later-interactive");
     }
 }

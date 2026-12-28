@@ -176,6 +176,30 @@ public sealed partial class WorkflowCoordinatorTests
         var origins = new[] { ("Manual", "dashboard"), ("Automation", "billing") };
         foreach (var (kind, sourceName) in origins)
         {
+            await ProcessOriginsAsync(ct, compiled, fixture, tenant, schedule, index, kind, sourceName);
+        }
+
+        await using var host = await OperationsHostAsync(new OperationsStore(fixture.Database, schema, secret), tenant);
+        using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
+        var client = new BifrostClient(http);
+        foreach (var (kind, sourceName) in origins.Append(("Schedule", "nightly")))
+        {
+            var filter = new RunSearchV1 { Definition = "flow", Limit = 10, Origin = kind, Source = sourceName };
+            var match = await client.SearchRunsAsync(filter, ct);
+            await Assert.That(match.Runs.Single().Origin).IsEqualTo(kind);
+            await Assert.That((await client.SearchRunsAsync(filter with { Source = "other" }, ct)).Runs).IsEmpty();
+        }
+
+        static async ValueTask ProcessOriginsAsync(
+            CancellationToken ct,
+            CompiledService compiled,
+            Fixture fixture,
+            string tenant,
+            ScheduleScope? schedule,
+            OperationsStore index,
+            string kind,
+            string sourceName)
+        {
             var actor = new RemoteJobPrincipal { TenantId = tenant, ActorId = sourceName };
             var run = new WorkflowRunIdentity(tenant, sourceName, 1, new("flow", 1), compiled.Digest);
             var grant = new DurableWorkflowStartGrant(JobStartAccess.Allowed, JsonSerializer.SerializeToElement(new { }), sourceName, 1);
@@ -196,17 +220,6 @@ public sealed partial class WorkflowCoordinatorTests
                 await FencedCommit.CommitOnceAsync(transaction, ct);
                 await commit.AfterCommitAsync();
             }
-        }
-
-        await using var host = await OperationsHostAsync(new OperationsStore(fixture.Database, schema, secret), tenant);
-        using var http = new HttpClient { BaseAddress = new Uri(host.Urls.Single()) };
-        var client = new BifrostClient(http);
-        foreach (var (kind, sourceName) in origins.Append(("Schedule", "nightly")))
-        {
-            var filter = new RunSearchV1 { Definition = "flow", Limit = 10, Origin = kind, Source = sourceName };
-            var match = await client.SearchRunsAsync(filter, ct);
-            await Assert.That(match.Runs.Single().Origin).IsEqualTo(kind);
-            await Assert.That((await client.SearchRunsAsync(filter with { Source = "other" }, ct)).Runs).IsEmpty();
         }
     }
 

@@ -463,8 +463,7 @@ public sealed class PortableLocalHostTests
                 var typed = new TypedJob<int, int>(new VersionedKey("bump", 1), new Schema<int>("bump.request"), new Schema<int>("bump.result"));
                 worker.Bind(typed, "bump", (_, input, _) =>
                 {
-                    Interlocked.Increment(ref calls[0]);
-                    return ValueTask.FromResult((handler ?? (value => value))(input));
+                    return ProcessInterlocked(handler, calls, input);
                 });
                 jobs.Bind(typed, PortableHostJsonContext.Default.Int32, PortableHostJsonContext.Default.Int32);
                 limits["work"] = new() { Pending = 4, PendingPerTenant = 4, Concurrency = 1 };
@@ -481,6 +480,12 @@ public sealed class PortableLocalHostTests
                 FoldIgnoresBudget = ignoreBudget,
             };
             return new Host(dispatcher, runner, calls);
+
+            static ValueTask<int> ProcessInterlocked(Func<int, int>? handler, int[] calls, int input)
+            {
+                Interlocked.Increment(ref calls[0]);
+                return ValueTask.FromResult((handler ?? (value => value))(input));
+            }
         }
 
         public ValueTask DisposeAsync() => this.Dispatcher.DisposeAsync();

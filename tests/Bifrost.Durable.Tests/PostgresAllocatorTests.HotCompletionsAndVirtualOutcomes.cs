@@ -146,26 +146,30 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(page.Count).IsEqualTo(1);
             await Assert.That(page[0].WorkId).IsEqualTo(grants[i].WorkId);
             after = page[0].WorkId;
-            if (RuntimeObservations.Directory is not null)
+            if (RuntimeObservations.Directory is null)
             {
-                var id = after;
-                var lease = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, "tenant", id, TimeSpan.FromMinutes(1)));
-                await Assert.That(lease).IsNotNull();
-                await Assert.That(lease!.LeaseId).IsNotEqualTo(grants[i].Lease!.LeaseId);
-                var result = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, "tenant", id, lease.LeaseId, Success));
-                await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
-                pages.Add([Array.FindIndex(grants, grant => grant.WorkId == id), await OccupiedAsync(connection, pool)]);
+                continue;
             }
+
+            var id = after;
+            var lease = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, "tenant", id, TimeSpan.FromMinutes(1)));
+            await Assert.That(lease).IsNotNull();
+            await Assert.That(lease!.LeaseId).IsNotEqualTo(grants[i].Lease!.LeaseId);
+            var result = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, "tenant", id, lease.LeaseId, Success));
+            await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
+            pages.Add([Array.FindIndex(grants, grant => grant.WorkId == id), await OccupiedAsync(connection, pool)]);
         }
 
         var end = await InTransactionAsync(
             connection, tx => PostgresAllocator.ReadSupervisionCandidatesAsync(tx, [pool], after, 1, CancellationToken.None));
         await Assert.That(end.Count).IsEqualTo(0);
-        if (RuntimeObservations.Directory is not null)
+        if (RuntimeObservations.Directory is null)
         {
-            pages.Add([end.Count, await OccupiedAsync(connection, pool)]);
-            RuntimeObservations.Save($"reclaim{batchSize}", pages);
+            return;
         }
+
+        pages.Add([end.Count, await OccupiedAsync(connection, pool)]);
+        RuntimeObservations.Save($"reclaim{batchSize}", pages);
     }
 
     [Test]
@@ -632,34 +636,7 @@ public sealed partial class PostgresAllocatorTests
             var v41Conn = v41ConnScope.Connection;
             await using (var tx31 = await v41Conn.BeginTransactionAsync())
             {
-                await SchemaMigrator.ApplyAsync("allocator", "20261204000031_ResidentKeyTurns", tx31, CancellationToken.None);
-                await using (var seedMeta = new NpgsqlCommand("""
-                    INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('tenant-upg', 'scope-upg', 1);
-                    INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity) VALUES ('pool-upg', 32, 32);
-                    """, v41Conn, tx31))
-                {
-                    await seedMeta.ExecuteNonQueryAsync();
-                }
-
-                await using var seedActive = new NpgsqlCommand("""
-                    INSERT INTO bifrost_allocation.intent
-                        (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
-                         work_id, admitted_at, lease_id, lease_expires_at, fast_claim, fast_lease_id, fairness_key)
-                    VALUES
-                        ('tenant-upg', $1, 'scope-upg', 1, 'pool-upg', 'op-fast-1', decode(repeat('11', 32), 'hex'), '{}', now() + interval '1 hour',
-                         $2, now(), $3, now() + interval '5 minutes', true, $3, NULL),
-                        ('tenant-upg', $4, 'scope-upg', 1, 'pool-upg', 'op-keyed-1', decode(repeat('22', 32), 'hex'), '{}', now() + interval '1 hour',
-                         $5, now(), $6, now() + interval '5 minutes', true, $6, 'fk-1')
-                    """, v41Conn, tx31);
-                PgParamBuilder.For(seedActive.Parameters)
-                    .Uuid(Guid.CreateVersion7())
-                    .Uuid(Guid.CreateVersion7())
-                    .Uuid(Guid.CreateVersion7())
-                    .Uuid(Guid.CreateVersion7())
-                    .Uuid(Guid.CreateVersion7())
-                    .Uuid(Guid.CreateVersion7());
-                await seedActive.ExecuteNonQueryAsync();
-                await FencedCommit.CommitOnceAsync(tx31);
+                await ProcessSchemaMigratorAsync(v41Conn, tx31);
             }
 
             await using (var tx40 = await v41Conn.BeginTransactionAsync())
@@ -673,6 +650,38 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(await ReadPoolActiveCountAsync(v41Conn, "pool-upg")).IsEqualTo(1);
             await Assert.That(await ReadPoolTenantActiveCountAsync(v41Conn, "pool-upg", "tenant-upg")).IsEqualTo(1);
             await Assert.That(await CountOpenWorkRowsForPoolAsync(v41Conn, "pool-upg")).IsEqualTo(1L);
+        }
+
+        static async ValueTask ProcessSchemaMigratorAsync(NpgsqlConnection v41Conn, NpgsqlTransaction tx31)
+        {
+            await SchemaMigrator.ApplyAsync("allocator", "20261204000031_ResidentKeyTurns", tx31, CancellationToken.None);
+            await using (var seedMeta = new NpgsqlCommand("""
+                INSERT INTO bifrost_allocation.generation (tenant, scope, generation) VALUES ('tenant-upg', 'scope-upg', 1);
+                INSERT INTO bifrost_allocation.pool (pool, workflow_capacity, workflow_tenant_capacity) VALUES ('pool-upg', 32, 32);
+                """, v41Conn, tx31))
+            {
+                await seedMeta.ExecuteNonQueryAsync();
+            }
+
+            await using var seedActive = new NpgsqlCommand("""
+                INSERT INTO bifrost_allocation.intent
+                    (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline,
+                     work_id, admitted_at, lease_id, lease_expires_at, fast_claim, fast_lease_id, fairness_key)
+                VALUES
+                    ('tenant-upg', $1, 'scope-upg', 1, 'pool-upg', 'op-fast-1', decode(repeat('11', 32), 'hex'), '{}', now() + interval '1 hour',
+                     $2, now(), $3, now() + interval '5 minutes', true, $3, NULL),
+                    ('tenant-upg', $4, 'scope-upg', 1, 'pool-upg', 'op-keyed-1', decode(repeat('22', 32), 'hex'), '{}', now() + interval '1 hour',
+                     $5, now(), $6, now() + interval '5 minutes', true, $6, 'fk-1')
+                """, v41Conn, tx31);
+            PgParamBuilder.For(seedActive.Parameters)
+                .Uuid(Guid.CreateVersion7())
+                .Uuid(Guid.CreateVersion7())
+                .Uuid(Guid.CreateVersion7())
+                .Uuid(Guid.CreateVersion7())
+                .Uuid(Guid.CreateVersion7())
+                .Uuid(Guid.CreateVersion7());
+            await seedActive.ExecuteNonQueryAsync();
+            await FencedCommit.CommitOnceAsync(tx31);
         }
     }
 
@@ -730,12 +739,7 @@ public sealed partial class PostgresAllocatorTests
         {
             if (line.StartsWith("COPY ", StringComparison.Ordinal) && line.EndsWith(" FROM stdin;", StringComparison.Ordinal))
             {
-                if (sqlBatch.Length > 0)
-                {
-                    await using var preCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
-                    await preCmd.ExecuteNonQueryAsync();
-                    sqlBatch.Clear();
-                }
+                await ExecutePreCmdAsync(connection, sqlBatch);
 
                 await using var importer = await connection.BeginTextImportAsync(line);
                 while ((line = await reader.ReadLineAsync()) is not null && !string.Equals(line, "\\.", StringComparison.Ordinal))
@@ -754,10 +758,24 @@ public sealed partial class PostgresAllocatorTests
             sqlBatch.AppendLine(line);
         }
 
-        if (sqlBatch.Length > 0)
+        if (!(sqlBatch.Length > 0))
         {
-            await using var postCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
-            await postCmd.ExecuteNonQueryAsync();
+            return;
+        }
+
+        await using var postCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
+        await postCmd.ExecuteNonQueryAsync();
+
+        static async ValueTask ExecutePreCmdAsync(NpgsqlConnection connection, System.Text.StringBuilder sqlBatch)
+        {
+            if (!(sqlBatch.Length > 0))
+            {
+                return;
+            }
+
+            await using var preCmd = new NpgsqlCommand(sqlBatch.ToString(), connection);
+            await preCmd.ExecuteNonQueryAsync();
+            sqlBatch.Clear();
         }
     }
 

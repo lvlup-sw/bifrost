@@ -40,20 +40,7 @@ public sealed partial class LocalFairnessTests
                 dispatcher.SetPoolConcurrencyTarget("documents", 0);
                 var waveTasks = new List<Task<int>>(keysPerWave * itemsPerKey);
                 var expected = new List<int>(keysPerWave * itemsPerKey);
-                for (int k = 0; k < keysPerWave; k++)
-                {
-                    string keyName = $"key-{wave}-{k}";
-                    string tenantName = $"tenant-{k & 3}";
-                    for (int j = 0; j < itemsPerKey; j++)
-                    {
-                        int id = ((wave * keysPerWave + k) * itemsPerKey) + j;
-                        var ticket = dispatcher.TryDispatch(
-                            job,
-                            new(tenantName, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(keyName, id, false))).Ticket!;
-                        waveTasks.Add(ticket.Completion);
-                        expected.Add(id);
-                    }
-                }
+                ProcessKeysPerWave(job, dispatcher, wave, waveTasks, expected);
 
                 dispatcher.SetPoolConcurrencyTarget("documents", 4);
                 var results = await Task.WhenAll(waveTasks).WaitAsync(Timeout);
@@ -72,6 +59,29 @@ public sealed partial class LocalFairnessTests
         }
 
         await Assert.That(pool.RecycledNullLaneCountForTest).IsEqualTo(0);
+
+        static void ProcessKeysPerWave(
+            TypedJob<Turn, int> job,
+            LocalDispatcher dispatcher,
+            int wave,
+            List<Task<int>> waveTasks,
+            List<int> expected)
+        {
+            for (int k = 0; k < keysPerWave; k++)
+            {
+                string keyName = $"key-{wave}-{k}";
+                string tenantName = $"tenant-{k & 3}";
+                for (int j = 0; j < itemsPerKey; j++)
+                {
+                    int id = ((wave * keysPerWave + k) * itemsPerKey) + j;
+                    var ticket = dispatcher.TryDispatch(
+                        job,
+                        new(tenantName, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(keyName, id, false))).Ticket!;
+                    waveTasks.Add(ticket.Completion);
+                    expected.Add(id);
+                }
+            }
+        }
     }
 
     /// <summary>Verifies that FastPoolEngine priority tenants activate CPQ's flat top arena and conserve every ticket under concurrent cancellation races.</summary>
@@ -177,37 +187,25 @@ public sealed partial class LocalFairnessTests
                     }
 
                     completions[id] = admission.Ticket!.Completion;
-                    if (itemCts is not null)
+                    if (itemCts is null)
                     {
-                        if ((id & 3) == 0)
-                        {
-                            itemCts.Cancel();
-                        }
-                        else
-                        {
-                            cancelQueue.Enqueue(itemCts);
-                        }
+                        continue;
+                    }
+
+                    if ((id & 3) == 0)
+                    {
+                        itemCts.Cancel();
+                    }
+                    else
+                    {
+                        cancelQueue.Enqueue(itemCts);
                     }
                 }
             }, ct)).ToArray();
 
             var cancellerTask = Task.Run(async () =>
             {
-                startGate.Wait(ct);
-                while (!producerTasks.All(t => t.IsCompleted))
-                {
-                    while (cancelQueue.TryDequeue(out var itemCts))
-                    {
-                        itemCts.Cancel();
-                    }
-
-                    await Task.Yield();
-                }
-
-                while (cancelQueue.TryDequeue(out var itemCts))
-                {
-                    itemCts.Cancel();
-                }
+                await HandleWaitAsync(ct, cancelQueue, startGate, producerTasks);
             }, ct);
 
             startGate.Set();
@@ -243,6 +241,29 @@ public sealed partial class LocalFairnessTests
         for (int t = 0; t < 4; t++)
         {
             await Assert.That(dispatcher.ReadTenantPending("work", $"t-{t}")).IsEqualTo(0);
+        }
+
+        static async ValueTask HandleWaitAsync(
+            CancellationToken ct,
+            ConcurrentQueue<CancellationTokenSource> cancelQueue,
+            ManualResetEventSlim startGate,
+            Task[] producerTasks)
+        {
+            startGate.Wait(ct);
+            while (!producerTasks.All(t => t.IsCompleted))
+            {
+                while (cancelQueue.TryDequeue(out var itemCts))
+                {
+                    itemCts.Cancel();
+                }
+
+                await Task.Yield();
+            }
+
+            while (cancelQueue.TryDequeue(out var itemCts))
+            {
+                itemCts.Cancel();
+            }
         }
     }
 

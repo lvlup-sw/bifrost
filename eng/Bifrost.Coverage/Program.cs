@@ -13,6 +13,16 @@ internal static class Program
     {
         try
         {
+            return ResolveCheckProject(args);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or FormatException or OverflowException or XmlException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine((args.FirstOrDefault() is "trx" or "coverage" ? "error: " : "") + error.Message);
+            return 1;
+        }
+
+        static int ResolveCheckProject(string[] args)
+        {
             switch (args)
             {
                 case ["trx", var receipt]:
@@ -49,11 +59,6 @@ internal static class Program
             }
 
             return 0;
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or FormatException or OverflowException or XmlException or UnauthorizedAccessException)
-        {
-            Console.Error.WriteLine((args.FirstOrDefault() is "trx" or "coverage" ? "error: " : "") + error.Message);
-            return 1;
         }
     }
 

@@ -300,34 +300,39 @@ public sealed class ContractFamilyBundleTests
             var root = Directory.CreateTempSubdirectory("workflow-bundle-family-").FullName;
             try
             {
-                var schemas = Path.Combine(root, "schemas");
-                CopyFiles(CommittedSchemas, schemas, "*.json");
-                if (target is not null)
-                {
-                    var path = Path.Combine(schemas, "WorkflowDefinitionV1.json");
-                    var document = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))!;
-                    document["properties"]!["probe"] = new System.Text.Json.Nodes.JsonObject { ["$ref"] = target };
-                    await File.WriteAllTextAsync(path, document.ToJsonString());
-                }
-
-                var run = await Cli.RunAsync(
-                    "node",
-                    $"scripts/bundle-workflow-schema.mjs \"{schemas}\" \"{Path.Combine(root, "bundle.json")}\"",
-                    RepoLayout.ContractsProjectDir);
-                if (target is null)
-                {
-                    await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
-                }
-                else
-                {
-                    await Assert.That(run.ExitCode).IsNotEqualTo(0).Because(run.Output);
-                    await Assert.That(run.Output).Contains(target.Split('.')[0]);
-                    await Assert.That(File.Exists(Path.Combine(root, "bundle.json"))).IsFalse();
-                }
+                await ProcessTargetAsync(target, root);
             }
             finally
             {
                 Directory.Delete(root, recursive: true);
+            }
+        }
+
+        static async ValueTask ProcessTargetAsync(string? target, string root)
+        {
+            var schemas = Path.Combine(root, "schemas");
+            CopyFiles(CommittedSchemas, schemas, "*.json");
+            if (target is not null)
+            {
+                var path = Path.Combine(schemas, "WorkflowDefinitionV1.json");
+                var document = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+                document["properties"]!["probe"] = new System.Text.Json.Nodes.JsonObject { ["$ref"] = target };
+                await File.WriteAllTextAsync(path, document.ToJsonString());
+            }
+
+            var run = await Cli.RunAsync(
+                "node",
+                $"scripts/bundle-workflow-schema.mjs \"{schemas}\" \"{Path.Combine(root, "bundle.json")}\"",
+                RepoLayout.ContractsProjectDir);
+            if (target is null)
+            {
+                await Assert.That(run.ExitCode).IsEqualTo(0).Because(run.Output);
+            }
+            else
+            {
+                await Assert.That(run.ExitCode).IsNotEqualTo(0).Because(run.Output);
+                await Assert.That(run.Output).Contains(target.Split('.')[0]);
+                await Assert.That(File.Exists(Path.Combine(root, "bundle.json"))).IsFalse();
             }
         }
     }

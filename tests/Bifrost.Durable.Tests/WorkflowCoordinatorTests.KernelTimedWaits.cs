@@ -287,13 +287,13 @@ public sealed partial class WorkflowCoordinatorTests
                                 .Text(receipt.Workflow)
                                 .Int(receipt.Version)
                                 .Text(receipt.Scope);
-                            if (await cmd.ExecuteScalarAsync(token) is Guid ticket)
+                            if (await cmd.ExecuteScalarAsync(token) is not Guid ticket)
                             {
-                                cooldownTicket = ticket;
-                                return true;
+                                return false;
                             }
 
-                            return false;
+                            cooldownTicket = ticket;
+                            return true;
                         },
                         TimeSpan.FromMinutes(1),
                         ct);

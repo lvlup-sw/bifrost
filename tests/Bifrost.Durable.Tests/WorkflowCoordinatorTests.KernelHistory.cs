@@ -416,45 +416,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var holderScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             await using (var holderTx = await holderScope.Connection.BeginTransactionAsync(ct))
             {
-                var holder = holderScope.Connection;
-                await using (var hold = new NpgsqlCommand(
-                    "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 FOR NO KEY UPDATE", holder, holderTx))
-                {
-                    PgParamBuilder.For(hold.Parameters).Uuid(runId);
-                    _ = await hold.ExecuteScalarAsync(ct);
-                }
-
-                gate.TrySetResult();
-                await using var settledScope = await WorkflowConnectionScope.OpenAsync(source, ct);
-                var settled = settledScope.Connection;
-                await using var count = new NpgsqlCommand(
-                    """
-                    SELECT count(*), count(o.history_key)
-                    FROM bifrost_server.workflow_arm_outcome AS o
-                    JOIN bifrost_server.workflow_join_barrier AS b ON b.barrier_id = o.barrier_id
-                    WHERE b.parent_run_id = $1
-                    """,
-                    settled);
-                PgParamBuilder.For(count.Parameters).Uuid(runId);
-                long outcomes = 0;
-                long keyed = 0;
-                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
-                    async token =>
-                    {
-                        await using var rows = await count.ExecuteReaderAsync(token);
-                        _ = await rows.ReadAsync(token);
-                        outcomes = rows.GetInt64(0);
-                        keyed = rows.GetInt64(1);
-                        return outcomes >= 4;
-                    },
-                    TimeSpan.FromMinutes(1),
-                    ct);
-
-                await Assert.That(keyed).IsEqualTo(0L);
-                await Assert.That((await ReadWithSqlAsync(source, EmbeddedWorkflowKernelStore.KernelHistorySql, runId, 0, ct))
-                    .Select(static entry => entry.Kind)).IsEquivalentTo(
-                    ["WorkflowStarted", "ForkStarted"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
-                await holderTx.RollbackAsync(ct);
+                await ProcessForAsync(ct, gate, source, runId, holderScope, holderTx);
             }
 
             _ = await started.Run.WaitForCompletionAsync(ct);
@@ -472,6 +434,55 @@ public sealed partial class WorkflowCoordinatorTests
         {
             gate.TrySetResult();
             await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+
+        static async ValueTask ProcessForAsync(
+            CancellationToken ct,
+            TaskCompletionSource gate,
+            NpgsqlDataSource source,
+            Guid runId,
+            WorkflowConnectionScope holderScope,
+            NpgsqlTransaction holderTx)
+        {
+            var holder = holderScope.Connection;
+            await using (var hold = new NpgsqlCommand(
+                "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 FOR NO KEY UPDATE", holder, holderTx))
+            {
+                PgParamBuilder.For(hold.Parameters).Uuid(runId);
+                _ = await hold.ExecuteScalarAsync(ct);
+            }
+
+            gate.TrySetResult();
+            await using var settledScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var settled = settledScope.Connection;
+            await using var count = new NpgsqlCommand(
+                """
+                SELECT count(*), count(o.history_key)
+                FROM bifrost_server.workflow_arm_outcome AS o
+                JOIN bifrost_server.workflow_join_barrier AS b ON b.barrier_id = o.barrier_id
+                WHERE b.parent_run_id = $1
+                """,
+                settled);
+            PgParamBuilder.For(count.Parameters).Uuid(runId);
+            long outcomes = 0;
+            long keyed = 0;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token =>
+                {
+                    await using var rows = await count.ExecuteReaderAsync(token);
+                    _ = await rows.ReadAsync(token);
+                    outcomes = rows.GetInt64(0);
+                    keyed = rows.GetInt64(1);
+                    return outcomes >= 4;
+                },
+                TimeSpan.FromMinutes(1),
+                ct);
+
+            await Assert.That(keyed).IsEqualTo(0L);
+            await Assert.That((await ReadWithSqlAsync(source, EmbeddedWorkflowKernelStore.KernelHistorySql, runId, 0, ct))
+                .Select(static entry => entry.Kind)).IsEquivalentTo(
+                ["WorkflowStarted", "ForkStarted"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            await holderTx.RollbackAsync(ct);
         }
     }
 
@@ -537,42 +548,7 @@ public sealed partial class WorkflowCoordinatorTests
             await using (var holderScope = await WorkflowConnectionScope.OpenAsync(source, ct))
             await using (var holderTx = await holderScope.Connection.BeginTransactionAsync(ct))
             {
-                var holder = holderScope.Connection;
-                await using (var hold = new NpgsqlCommand(
-                    "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 FOR NO KEY UPDATE", holder, holderTx))
-                {
-                    PgParamBuilder.For(hold.Parameters).Uuid(runId);
-                    _ = await hold.ExecuteScalarAsync(ct);
-                }
-
-                gate.TrySetResult();
-                await using var settledScope = await WorkflowConnectionScope.OpenAsync(source, ct);
-                var settled = settledScope.Connection;
-                await using var count = new NpgsqlCommand(
-                    """
-                    SELECT count(*), count(o.history_key)
-                    FROM bifrost_server.workflow_arm_outcome AS o
-                    JOIN bifrost_server.workflow_join_barrier AS b ON b.barrier_id = o.barrier_id
-                    WHERE b.parent_run_id = $1
-                    """,
-                    settled);
-                PgParamBuilder.For(count.Parameters).Uuid(runId);
-                long outcomes = 0;
-                long keyed = 0;
-                await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
-                    async token =>
-                    {
-                        await using var rows = await count.ExecuteReaderAsync(token);
-                        _ = await rows.ReadAsync(token);
-                        outcomes = rows.GetInt64(0);
-                        keyed = rows.GetInt64(1);
-                        return outcomes >= 4;
-                    },
-                    TimeSpan.FromMinutes(1),
-                    ct);
-
-                await Assert.That(keyed).IsEqualTo(0L).Because("each arm found its parent held, so it has no key yet");
-                await holderTx.RollbackAsync(ct);
+                await ProcessForAsync(ct, gate, source, runId, holderScope, holderTx);
             }
 
             await sweeper.SweepOverdueAsync(DurableWorkflowRegistration.DataSource(host.Services), host.Services.GetRequiredService<VisitAndResultStore>(), ct);
@@ -596,6 +572,52 @@ public sealed partial class WorkflowCoordinatorTests
         {
             gate.TrySetResult();
             await host.StopAsync(ct);
+        }
+
+        static async ValueTask ProcessForAsync(
+            CancellationToken ct,
+            TaskCompletionSource gate,
+            NpgsqlDataSource source,
+            Guid runId,
+            WorkflowConnectionScope holderScope,
+            NpgsqlTransaction holderTx)
+        {
+            var holder = holderScope.Connection;
+            await using (var hold = new NpgsqlCommand(
+                "SELECT 1 FROM bifrost_server.workflow_run WHERE run_id = $1 FOR NO KEY UPDATE", holder, holderTx))
+            {
+                PgParamBuilder.For(hold.Parameters).Uuid(runId);
+                _ = await hold.ExecuteScalarAsync(ct);
+            }
+
+            gate.TrySetResult();
+            await using var settledScope = await WorkflowConnectionScope.OpenAsync(source, ct);
+            var settled = settledScope.Connection;
+            await using var count = new NpgsqlCommand(
+                """
+                SELECT count(*), count(o.history_key)
+                FROM bifrost_server.workflow_arm_outcome AS o
+                JOIN bifrost_server.workflow_join_barrier AS b ON b.barrier_id = o.barrier_id
+                WHERE b.parent_run_id = $1
+                """,
+                settled);
+            PgParamBuilder.For(count.Parameters).Uuid(runId);
+            long outcomes = 0;
+            long keyed = 0;
+            await Bifrost.Tests.Shared.DeterministicLatch.PollUntilAsync(
+                async token =>
+                {
+                    await using var rows = await count.ExecuteReaderAsync(token);
+                    _ = await rows.ReadAsync(token);
+                    outcomes = rows.GetInt64(0);
+                    keyed = rows.GetInt64(1);
+                    return outcomes >= 4;
+                },
+                TimeSpan.FromMinutes(1),
+                ct);
+
+            await Assert.That(keyed).IsEqualTo(0L).Because("each arm found its parent held, so it has no key yet");
+            await holderTx.RollbackAsync(ct);
         }
     }
 
@@ -624,6 +646,23 @@ public sealed partial class WorkflowCoordinatorTests
             "kernel-signals-approvals-proof", "fluent-start-at-approval", 1, "kernel.sigapp.order.v1");
         var grants = new HashSet<string>(StringComparer.Ordinal) { "orders.approve" };
         try
+        {
+            await BuildSignalApprovalHostAsync(cut, ct, prefix, tenant, poolName, source, handle, grants);
+        }
+        finally
+        {
+            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
+        }
+
+        static async ValueTask BuildSignalApprovalHostAsync(
+            string cut,
+            CancellationToken ct,
+            string prefix,
+            string tenant,
+            string poolName,
+            NpgsqlDataSource source,
+            WorkflowHandle<KernelSignalApprovalOrder> handle,
+            HashSet<string> grants)
         {
             WorkflowRunId id;
             string runScope;
@@ -758,10 +797,6 @@ public sealed partial class WorkflowCoordinatorTests
                 ["WorkflowStarted", "ApprovalOpened", "ApprovalDecided", "Terminal"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
             await fresh.StopAsync(ct);
         }
-        finally
-        {
-            await DropMultiPoolRowsAndSchemasAsync(baseConn, prefix, [poolName]);
-        }
     }
 
     private static async Task<Guid> ReadRunIdAsync(NpgsqlDataSource source, string tenant, string scope, CancellationToken ct)
@@ -837,13 +872,13 @@ public sealed partial class WorkflowCoordinatorTests
             async token =>
             {
                 await using var rows = await find.ExecuteReaderAsync(token);
-                if (await rows.ReadAsync(token))
+                if (!(await rows.ReadAsync(token)))
                 {
-                    found = (rows.GetInt32(0), rows.GetString(1));
-                    return true;
+                    return false;
                 }
 
-                return false;
+                found = (rows.GetInt32(0), rows.GetString(1));
+                return true;
             },
             TimeSpan.FromMinutes(1),
             ct);

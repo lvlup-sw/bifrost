@@ -42,9 +42,7 @@ internal static class Program
         {
             try
             {
-                if (mode == "acquire") HistoricalReleaseTransport.Acquire(capture, directory);
-                else HistoricalHandoff.Run(mode, capture, directory);
-                return 0;
+                return ProcessHistoricalReleaseTransport(mode, capture, directory);
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException
                 or InvalidOperationException or ArgumentException or KeyNotFoundException or System.Xml.XmlException or FormatException)
@@ -123,20 +121,7 @@ internal static class Program
         var packages = ReadPackages(archives);
         if (action == "check")
         {
-            foreach (var role in Roles)
-            {
-                Check(role, Path.Combine(probe, role), packages, pilot: false);
-            }
-
-            if (pilotCommit.Length > 0)
-            {
-                foreach (var pilot in PilotReferences.Keys)
-                {
-                    Check(pilot, Path.Combine(probe, "samples", pilot), packages, pilot: true);
-                }
-            }
-
-            return 0;
+            return ResolveCheck(probe, pilotCommit, packages);
         }
 
         var versions = XDocument.Load(Path.Combine(repository, "Directory.Packages.props"));
@@ -193,18 +178,7 @@ internal static class Program
 
             foreach (var pilot in PilotReferences.Keys)
             {
-                var path = Directory.EnumerateFiles(Path.Combine(probe, "samples", pilot), "*.csproj").Single();
-                var project = XElement.Load(path);
-                project.Add(new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("ImplicitUsings", "enable"),
-                    new XElement("Nullable", "enable"), new XElement("TreatWarningsAsErrors", true)));
-                project.Elements("ItemGroup").Elements("ProjectReference").Remove();
-                foreach (var reference in project.Elements("ItemGroup").Elements("PackageReference").Where(e => (string?)e.Attribute("Include") == "Microsoft.Extensions.Hosting"))
-                {
-                    reference.SetAttributeValue("Version", "[" + Version("Microsoft.Extensions.Hosting") + "]");
-                }
-
-                project.Add(new XElement("ItemGroup", PilotReferences[pilot].Select(p => Reference(p, packages[p].Version))));
-                project.Save(path);
+                ProcessPilot(probe, packages, versions, pilot);
             }
         }
 
@@ -214,6 +188,49 @@ internal static class Program
             new XElement("packageSourceMapping", new XElement("packageSource", new XAttribute("key", "candidate"), packages.Keys.Select(Pattern)),
                 new XElement("packageSource", new XAttribute("key", "dependency"), Pattern("*")))).Save(Path.Combine(probe, "NuGet.Config"));
         return 0;
+
+        void ProcessPilot(string probe, Dictionary<string, Package>? packages, XDocument? versions, string pilot)
+        {
+            var path = Directory.EnumerateFiles(Path.Combine(probe, "samples", pilot), "*.csproj").Single();
+            var project = XElement.Load(path);
+            project.Add(new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("ImplicitUsings", "enable"),
+                new XElement("Nullable", "enable"), new XElement("TreatWarningsAsErrors", true)));
+            project.Elements("ItemGroup").Elements("ProjectReference").Remove();
+            foreach (var reference in project.Elements("ItemGroup").Elements("PackageReference").Where(e => (string?)e.Attribute("Include") == "Microsoft.Extensions.Hosting"))
+            {
+                reference.SetAttributeValue("Version", "[" + Version("Microsoft.Extensions.Hosting") + "]");
+            }
+
+            project.Add(new XElement("ItemGroup", PilotReferences[pilot].Select(p => Reference(p, packages[p].Version))));
+            project.Save(path);
+        }
+
+        static int ResolveCheck(string probe, string pilotCommit, Dictionary<string, Package> packages)
+        {
+            foreach (var role in Roles)
+            {
+                Check(role, Path.Combine(probe, role), packages, pilot: false);
+            }
+
+            if (!(pilotCommit.Length > 0))
+            {
+                return 0;
+            }
+
+            foreach (var pilot in PilotReferences.Keys)
+            {
+                Check(pilot, Path.Combine(probe, "samples", pilot), packages, pilot: true);
+            }
+
+            return 0;
+        }
+
+        static int ProcessHistoricalReleaseTransport(string mode, string capture, string directory)
+        {
+            if (mode == "acquire") HistoricalReleaseTransport.Acquire(capture, directory);
+            else HistoricalHandoff.Run(mode, capture, directory);
+            return 0;
+        }
     }
 
     private static XElement Reference(string name, string version) => new("PackageReference", new XAttribute("Include", name), new XAttribute("Version", "[" + version + "]"));
@@ -247,12 +264,14 @@ internal static class Program
             var identity = library.Name.Split('/', 2);
             Require(library.Value.GetProperty("type").GetString() == "package", $"{role} depends on an unpackaged project: {library.Name}");
             closure.Add(identity[0]);
-            if (packages.TryGetValue(identity[0], out var candidate))
+            if (!packages.TryGetValue(identity[0], out var candidate))
             {
-                Require(identity[1] == candidate.Version, $"{role} restored a different version of {identity[0]}.");
-                VerifyRestoredArchive(doc.RootElement.GetProperty("packageFolders"), library.Value.GetProperty("path").GetString()!,
-                    library.Name, candidate.Path);
+                continue;
             }
+
+            Require(identity[1] == candidate.Version, $"{role} restored a different version of {identity[0]}.");
+            VerifyRestoredArchive(doc.RootElement.GetProperty("packageFolders"), library.Value.GetProperty("path").GetString()!,
+                library.Name, candidate.Path);
         }
 
         Require(!closure.Any(p => p.StartsWith("LevelUp.Strategos", StringComparison.OrdinalIgnoreCase)), $"{role} restored a retired package.");
@@ -267,6 +286,39 @@ internal static class Program
             Require(closure.IsSupersetOf(PilotReferences[role].Append("LevelUp.Bifrost.Contracts")), $"{role} omitted required packages.");
         }
         else if (role is "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore")
+        {
+            ProcessAppend(role, doc, closure);
+        }
+        else if (role == "Bifrost.Durable")
+        {
+            var frameworks = doc.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
+                .Where(t => t.Value.TryGetProperty("frameworkReferences", out _)).SelectMany(t => t.Value.GetProperty("frameworkReferences").EnumerateArray());
+            Require(!closure.Contains("LevelUp.Bifrost.AspNetCore") && frameworks.All(f => f.GetString() != "Microsoft.AspNetCore.App"), "Worker-only package depends on ASP.NET Core.");
+            Require(!closure.Any(p => p.StartsWith("Marten", StringComparison.OrdinalIgnoreCase) || p.StartsWith("Wolverine", StringComparison.OrdinalIgnoreCase)),
+                "Bifrost.Durable unexpectedly depends on Marten or Wolverine.");
+        }
+        else if (role is "Bifrost.Knowledge" or "Bifrost.Mcp")
+        {
+            Require(!closure.Any(p => p.StartsWith("Npgsql", StringComparison.OrdinalIgnoreCase) ||
+                p.StartsWith("Wolverine", StringComparison.OrdinalIgnoreCase) || p == "LevelUp.Bifrost.Durable"),
+                $"{role} unexpectedly requires a persistence or execution provider.");
+            if (role == "Bifrost.Knowledge")
+            {
+                HandleRequire(closure);
+            }
+        }
+        else
+        {
+            Require(closure.All(p => !Forbidden.Any(f => p.StartsWith(f, StringComparison.OrdinalIgnoreCase))), $"{role} restores an unrelated role.");
+            if (role == "Bifrost.Client")
+            {
+                Require(closure.SetEquals(["LevelUp.Bifrost.Client", "LevelUp.Bifrost.Contracts"]), "Client package closure changed.");
+            }
+        }
+
+        Console.WriteLine($"{role}: {closure.Count} verified package identities");
+
+        static void ProcessAppend(string role, JsonDocument doc, HashSet<string> closure)
         {
             string[] common = ["LevelUp.Bifrost", "LevelUp.Bifrost.Contracts"];
             var expected = common.Append("LevelUp." + role).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -285,35 +337,12 @@ internal static class Program
                 .Any(t => t.Value.TryGetProperty("frameworkReferences", out var references) && references.EnumerateArray().Any(f => f.GetString() == "Microsoft.AspNetCore.App"));
             Require(aspNet == (role == "Bifrost.AspNetCore"), $"{role} restored the wrong ASP.NET Core framework closure.");
         }
-        else if (role == "Bifrost.Durable")
-        {
-            var frameworks = doc.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
-                .Where(t => t.Value.TryGetProperty("frameworkReferences", out _)).SelectMany(t => t.Value.GetProperty("frameworkReferences").EnumerateArray());
-            Require(!closure.Contains("LevelUp.Bifrost.AspNetCore") && frameworks.All(f => f.GetString() != "Microsoft.AspNetCore.App"), "Worker-only package depends on ASP.NET Core.");
-            Require(!closure.Any(p => p.StartsWith("Marten", StringComparison.OrdinalIgnoreCase) || p.StartsWith("Wolverine", StringComparison.OrdinalIgnoreCase)),
-                "Bifrost.Durable unexpectedly depends on Marten or Wolverine.");
-        }
-        else if (role is "Bifrost.Knowledge" or "Bifrost.Mcp")
-        {
-            Require(!closure.Any(p => p.StartsWith("Npgsql", StringComparison.OrdinalIgnoreCase) ||
-                p.StartsWith("Wolverine", StringComparison.OrdinalIgnoreCase) || p == "LevelUp.Bifrost.Durable"),
-                $"{role} unexpectedly requires a persistence or execution provider.");
-            if (role == "Bifrost.Knowledge")
-            {
-                Require(!closure.Any(p => p.StartsWith("ModelContextProtocol", StringComparison.OrdinalIgnoreCase)),
-                    "Knowledge-only queries unexpectedly require an MCP transport.");
-            }
-        }
-        else
-        {
-            Require(closure.All(p => !Forbidden.Any(f => p.StartsWith(f, StringComparison.OrdinalIgnoreCase))), $"{role} restores an unrelated role.");
-            if (role == "Bifrost.Client")
-            {
-                Require(closure.SetEquals(["LevelUp.Bifrost.Client", "LevelUp.Bifrost.Contracts"]), "Client package closure changed.");
-            }
-        }
 
-        Console.WriteLine($"{role}: {closure.Count} verified package identities");
+        static void HandleRequire(HashSet<string> closure)
+        {
+            Require(!closure.Any(p => p.StartsWith("ModelContextProtocol", StringComparison.OrdinalIgnoreCase)),
+                "Knowledge-only queries unexpectedly require an MCP transport.");
+        }
     }
 
     internal static void VerifyRestoredArchive(JsonElement packageFolders, string libraryPath, string identity, string originalPath)

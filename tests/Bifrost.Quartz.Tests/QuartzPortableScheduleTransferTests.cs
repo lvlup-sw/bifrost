@@ -141,10 +141,7 @@ public sealed partial class QuartzWakeTests
             await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
             foreach (string mutation in new[] { "DELETE FROM", "UPDATE" })
             {
-                string assignment = mutation == "UPDATE" ? " SET schedule_id = 'different'" : string.Empty;
-                var blocked = await Assert.ThrowsAsync<PostgresException>(() => RunFixtureSqlAsync(database,
-                    $"SET ROLE {writerRole}; {mutation} bifrost_v3_handover_fixture.schedule_revision{assignment} WHERE schedule_id = 'plain'", ct));
-                await Assert.That(blocked!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
+                await ProcessMutationAsync(ct, writerRole, database, mutation);
             }
 
             await RunFixtureSqlAsync(database, """
@@ -159,6 +156,18 @@ public sealed partial class QuartzWakeTests
         {
             await RunFixtureSqlAsync(admin, $"""DROP DATABASE {PgIdentifier.Quote(name)} """, CancellationToken.None);
             await RunFixtureSqlAsync(admin, $"DROP ROLE {writerRole}, {group}, {historian}", CancellationToken.None);
+        }
+
+        static async ValueTask ProcessMutationAsync(
+            CancellationToken ct,
+            string? writerRole,
+            NpgsqlDataSource? database,
+            string mutation)
+        {
+            string assignment = mutation == "UPDATE" ? " SET schedule_id = 'different'" : string.Empty;
+            var blocked = await Assert.ThrowsAsync<PostgresException>(() => RunFixtureSqlAsync(database,
+                $"SET ROLE {writerRole}; {mutation} bifrost_v3_handover_fixture.schedule_revision{assignment} WHERE schedule_id = 'plain'", ct));
+            await Assert.That(blocked!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
         }
     }
 

@@ -210,14 +210,7 @@ internal static class HistoricalHandoff
         {
             foreach (var item in roster.Values.Where(item => item.Kind == "nupkg").OrderBy(item => item.Id, StringComparer.Ordinal))
             {
-                var folder = Path.Combine(capture, "nuget", item.Id.ToLowerInvariant());
-                var indexPath = Path.Combine(folder, "index.json");
-                if (!File.Exists(indexPath)) continue;
-                var versions = Arr(Parse(Read(indexPath, ManifestLimit * 8)), "versions");
-                if (!versions.Any(v => (string?)v == item.Version.ToLowerInvariant())) continue;
-                var archive = Read(Path.Combine(folder, "published.nupkg"), PackageLimit);
-                Inspect(archive, item, commit);
-                Console.WriteLine(item.Id);
+                ProcessItem(capture, commit, item);
             }
 
             return;
@@ -354,6 +347,18 @@ internal static class HistoricalHandoff
         finally
         {
             Directory.Delete(temp, true);
+        }
+
+        static void ProcessItem(string capture, string commit, Archive item)
+        {
+            var folder = Path.Combine(capture, "nuget", item.Id.ToLowerInvariant());
+            var indexPath = Path.Combine(folder, "index.json");
+            if (!File.Exists(indexPath)) return;
+            var versions = Arr(Parse(Read(indexPath, ManifestLimit * 8)), "versions");
+            if (!versions.Any(v => (string?)v == item.Version.ToLowerInvariant())) return;
+            var archive = Read(Path.Combine(folder, "published.nupkg"), PackageLimit);
+            Inspect(archive, item, commit);
+            Console.WriteLine(item.Id);
         }
     }
 }

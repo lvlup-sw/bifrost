@@ -340,6 +340,19 @@ internal static partial class AssuranceVerification
             var path = Path.Combine(evidenceDirectory, $"{assignment.LaunchId:N}.assignment.json");
             try
             {
+                return await ResolveWriteAllTextAsync(assignment, ct, path, evidenceDirectory);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+
+            static async ValueTask<IsolatedWorkerObservation> ResolveWriteAllTextAsync(
+                IsolatedWorkerRequest assignment,
+                CancellationToken ct,
+                string path,
+                string evidenceDirectory)
+            {
                 await File.WriteAllTextAsync(path, JsonSerializer.Serialize(assignment, AssuranceJson.WorkerWire), ct);
                 var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
                 start.ArgumentList.Add(typeof(AssuranceWorker).Assembly.Location);
@@ -366,10 +379,6 @@ internal static partial class AssuranceVerification
                         await child.WaitForExitAsync(CancellationToken.None);
                     }
                 }
-            }
-            finally
-            {
-                File.Delete(path);
             }
         }
 

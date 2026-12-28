@@ -324,14 +324,14 @@ public static class ScopedKnowledgeFixture
                 return (Expression<Func<T, bool>>)(object)visible;
             }
 
-            if (subject == Subject && typeof(T) == typeof(Document))
+            if (!(subject == Subject && typeof(T) == typeof(Document)))
             {
-                Expression<Func<Document, bool>> visible =
-                    document => document.TenantId == scope.TenantId && document.ActorId == scope.Actor.PrincipalId;
-                return (Expression<Func<T, bool>>)(object)visible;
+                return null;
             }
 
-            return null;
+            Expression<Func<Document, bool>> visible =
+                document => document.TenantId == scope.TenantId && document.ActorId == scope.Actor.PrincipalId;
+            return (Expression<Func<T, bool>>)(object)visible;
         }
     }
 

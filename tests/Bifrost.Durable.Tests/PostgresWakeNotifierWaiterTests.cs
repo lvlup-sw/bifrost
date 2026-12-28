@@ -65,17 +65,22 @@ public sealed class PostgresWakeNotifierWaiterTests
             });
             Task cancel = Task.Run(() =>
             {
-                start.SignalAndWait(CancellationToken.None);
-                foreach (CancellationTokenSource source in cancels)
-                {
-                    source.Cancel();
-                }
+                ProcessStart(cancels, start);
             });
 
             await Task.WhenAll([pulse, cancel, .. waits]);
             foreach (CancellationTokenSource source in cancels)
             {
                 source.Dispose();
+            }
+        }
+
+        static void ProcessStart(CancellationTokenSource[] cancels, Barrier start)
+        {
+            start.SignalAndWait(CancellationToken.None);
+            foreach (CancellationTokenSource source in cancels)
+            {
+                source.Cancel();
             }
         }
     }

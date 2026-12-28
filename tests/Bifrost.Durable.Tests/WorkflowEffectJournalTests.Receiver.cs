@@ -75,7 +75,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
             finally
             {
-                if (!sender.HasExited) sender.Kill(entireProcessTree: true);
+                ReleaseResources(sender);
                 await sender.WaitForExitAsync(token);
             }
 
@@ -99,6 +99,11 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(retry.Case!.Observation).IsEqualTo(observation);
             await Assert.That(receiver.Requests.Length).IsEqualTo(mode == "hold" ? 2 : 1);
             await Assert.That(await receiver.CountAsync(token)).IsEqualTo(1L);
+        }
+
+        static void ReleaseResources(Process sender)
+        {
+            if (!sender.HasExited) sender.Kill(entireProcessTree: true);
         }
     }
 }

@@ -212,62 +212,13 @@ public sealed class ServerAspireWaterfallTests
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
-                kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+                ProcessKestrel(kestrel);
             });
             builder.Services.AddBifrostHandlerSdk(
                 opts => opts.DeploymentName = "orders-v1",
                 registry =>
                 {
-                    registry
-                        .AddPortableServiceJson(serviceJson)
-                        .AddWorkflowEvaluator("waterfall-flow", 1, "wf.state", 1, (item, _) =>
-                        {
-                            if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
-                            {
-                                return ValueTask.FromResult(new BindingEvaluateResultV1
-                                {
-                                    ItemId = item.ItemId,
-                                    Succeeded = true,
-                                    Continuation = new SpeculativeContinuationV1
-                                    {
-                                        ExpectedRunRevision = 0,
-                                        NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
-                                        NextNode = "charge",
-                                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                                        NextDispatch = new StagedDispatchIntentV1
-                                        {
-                                            JobName = "waterfall-charge-job",
-                                            JobVersion = 1,
-                                            Request = new { amount = 500 },
-                                            RequestSchemaId = "wf.req",
-                                            OperationKey = "op-waterfall-1",
-                                            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
-                                        },
-                                    },
-                                });
-                            }
-
-                            return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
-                        })
-                        .AddRawJobHandler("waterfall-charge-job", 1, async (ctx, _, ct) =>
-                        {
-                            string memo = await ctx.RunAsync("memo-1", _ => ValueTask.FromResult("ok"), cancellationToken: ct);
-                            string receipt = await ctx.ExecuteExternalEffectAsync(
-                                "charge-card",
-                                "stripe://charges",
-                                new { amount = 500 },
-                                _ => ValueTask.FromResult("ch_waterfall_1"),
-                                ct);
-                            var doneState = MakeEnvelope("wf.state", 1, JsonSerializer.SerializeToElement(new { memo, receipt }, WireOptions));
-                            ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
-                            {
-                                ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
-                                NextState = doneState,
-                                NextNode = null,
-                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                            });
-                            return JsonSerializer.SerializeToElement(new { receipt }, WireOptions);
-                        });
+                    ProcessAddWorkflowEvaluator(serviceJson, registry);
                 });
             var app = builder.Build();
             app.MapBifrostHandlerSdk();
@@ -277,6 +228,65 @@ public sealed class ServerAspireWaterfallTests
         finally
         {
             Environment.SetEnvironmentVariable("BIFROST_SERVER_URL", priorEnv);
+        }
+
+        static void ProcessKestrel(KestrelServerOptions kestrel)
+        {
+            kestrel.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
+        }
+
+        static void ProcessAddWorkflowEvaluator(string serviceJson, BifrostHandlerRegistry registry)
+        {
+            registry
+                .AddPortableServiceJson(serviceJson)
+                .AddWorkflowEvaluator("waterfall-flow", 1, "wf.state", 1, (item, _) =>
+                {
+                    if (item.EvaluateKind == BindingEvaluateKindV1.WorkflowStart)
+                    {
+                        return ValueTask.FromResult(new BindingEvaluateResultV1
+                        {
+                            ItemId = item.ItemId,
+                            Succeeded = true,
+                            Continuation = new SpeculativeContinuationV1
+                            {
+                                ExpectedRunRevision = 0,
+                                NextState = item.CurrentState ?? throw new InvalidOperationException("Expected non-null value."),
+                                NextNode = "charge",
+                                LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                                NextDispatch = new StagedDispatchIntentV1
+                                {
+                                    JobName = "waterfall-charge-job",
+                                    JobVersion = 1,
+                                    Request = new { amount = 500 },
+                                    RequestSchemaId = "wf.req",
+                                    OperationKey = "op-waterfall-1",
+                                    DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                                },
+                            },
+                        });
+                    }
+
+                    return ValueTask.FromResult(new BindingEvaluateResultV1 { ItemId = item.ItemId, Succeeded = false });
+                })
+                .AddRawJobHandler("waterfall-charge-job", 1, async (ctx, _, ct) =>
+                {
+                    string memo = await ctx.RunAsync("memo-1", _ => ValueTask.FromResult("ok"), cancellationToken: ct);
+                    string receipt = await ctx.ExecuteExternalEffectAsync(
+                        "charge-card",
+                        "stripe://charges",
+                        new { amount = 500 },
+                        _ => ValueTask.FromResult("ch_waterfall_1"),
+                        ct);
+                    var doneState = MakeEnvelope("wf.state", 1, JsonSerializer.SerializeToElement(new { memo, receipt }, WireOptions));
+                    ctx.SetSpeculativeContinuation(new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = (ctx.ContinuationContext ?? throw new InvalidOperationException("Expected non-null value.")).ExpectedRunRevision,
+                        NextState = doneState,
+                        NextNode = null,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    });
+                    return JsonSerializer.SerializeToElement(new { receipt }, WireOptions);
+                });
         }
     }
 

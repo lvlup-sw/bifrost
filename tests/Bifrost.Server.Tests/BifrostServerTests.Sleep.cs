@@ -55,64 +55,7 @@ public sealed partial class BifrostServerTests
                     else if (item.EvaluateKind == BindingEvaluateKindV1.SleepWake)
                     {
                         Interlocked.Increment(ref sleepWakeEvaluations);
-                        if (string.Equals(item.CurrentNode, "warmup-sleep", StringComparison.Ordinal))
-                        {
-                            var postWarmup = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "dispatching", value = 15 }, WireOptions));
-                            results.Add(new BindingEvaluateResultV1
-                            {
-                                ItemId = item.ItemId,
-                                Succeeded = true,
-                                Continuation = new SpeculativeContinuationV1
-                                {
-                                    ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
-                                    NextState = postWarmup,
-                                    NextNode = "compute",
-                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                                    NextDispatch = new StagedDispatchIntentV1
-                                    {
-                                        JobName = "compute-order",
-                                        JobVersion = 1,
-                                        Request = new { input = 15 },
-                                        RequestSchemaId = "orders.compute",
-                                        OperationKey = "op-compute-" + Guid.NewGuid().ToString("N"),
-                                        DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
-                                    },
-                                },
-                            });
-                        }
-                        else if (string.Equals(item.CurrentNode, "cooldown-sleep", StringComparison.Ordinal))
-                        {
-                            var postCooldown = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "final-sleeping", value = 55 }, WireOptions));
-                            results.Add(new BindingEvaluateResultV1
-                            {
-                                ItemId = item.ItemId,
-                                Succeeded = true,
-                                Continuation = new SpeculativeContinuationV1
-                                {
-                                    ExpectedRunRevision = item.ExpectedRunRevision ?? 3,
-                                    NextState = postCooldown,
-                                    NextNode = "final-sleep",
-                                    SleepDurationMs = 60,
-                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                                },
-                            });
-                        }
-                        else
-                        {
-                            var finalState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "settled", value = 58 }, WireOptions));
-                            results.Add(new BindingEvaluateResultV1
-                            {
-                                ItemId = item.ItemId,
-                                Succeeded = true,
-                                Continuation = new SpeculativeContinuationV1
-                                {
-                                    ExpectedRunRevision = item.ExpectedRunRevision ?? 4,
-                                    NextState = finalState,
-                                    NextNode = null,
-                                    LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
-                                },
-                            });
-                        }
+                        CheckEquals(results, item);
                     }
                 }
 
@@ -246,6 +189,68 @@ public sealed partial class BifrostServerTests
             await using var qCmd = new NpgsqlCommand("SELECT count(*) FROM bifrost_server.workflow_queue", verifyConn);
             long remainingQueue = (long)((await qCmd.ExecuteScalarAsync(attachCts.Token)) ?? throw new InvalidOperationException("Expected non-null value."));
             await Assert.That(remainingQueue).IsEqualTo(0L);
+        }
+
+        static void CheckEquals(List<BindingEvaluateResultV1> results, BindingEvaluateItemV1 item)
+        {
+            if (string.Equals(item.CurrentNode, "warmup-sleep", StringComparison.Ordinal))
+            {
+                var postWarmup = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "dispatching", value = 15 }, WireOptions));
+                results.Add(new BindingEvaluateResultV1
+                {
+                    ItemId = item.ItemId,
+                    Succeeded = true,
+                    Continuation = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = item.ExpectedRunRevision ?? 1,
+                        NextState = postWarmup,
+                        NextNode = "compute",
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                        NextDispatch = new StagedDispatchIntentV1
+                        {
+                            JobName = "compute-order",
+                            JobVersion = 1,
+                            Request = new { input = 15 },
+                            RequestSchemaId = "orders.compute",
+                            OperationKey = "op-compute-" + Guid.NewGuid().ToString("N"),
+                            DeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O", CultureInfo.InvariantCulture),
+                        },
+                    },
+                });
+            }
+            else if (string.Equals(item.CurrentNode, "cooldown-sleep", StringComparison.Ordinal))
+            {
+                var postCooldown = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "final-sleeping", value = 55 }, WireOptions));
+                results.Add(new BindingEvaluateResultV1
+                {
+                    ItemId = item.ItemId,
+                    Succeeded = true,
+                    Continuation = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = item.ExpectedRunRevision ?? 3,
+                        NextState = postCooldown,
+                        NextNode = "final-sleep",
+                        SleepDurationMs = 60,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    },
+                });
+            }
+            else
+            {
+                var finalState = MakeStateEnvelope(JsonSerializer.SerializeToElement(new { stage = "settled", value = 58 }, WireOptions));
+                results.Add(new BindingEvaluateResultV1
+                {
+                    ItemId = item.ItemId,
+                    Succeeded = true,
+                    Continuation = new SpeculativeContinuationV1
+                    {
+                        ExpectedRunRevision = item.ExpectedRunRevision ?? 4,
+                        NextState = finalState,
+                        NextNode = null,
+                        LoopIterations = new Dictionary<string, int>(StringComparer.Ordinal),
+                    },
+                });
+            }
         }
     }
 

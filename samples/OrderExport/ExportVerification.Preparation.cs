@@ -52,15 +52,7 @@ internal static partial class ExportVerification
                     new HashSet<string> { PrepareExport.ApprovalGrant });
                 var gateCursorId = gate.CursorId
                     ?? throw new InvalidOperationException("Approval gate is missing CursorId.");
-                try
-                {
-                    await coordinator.DecideApprovalAsync(gate.Run, gateCursorId,
-                        decision with { Grants = new HashSet<string>() }, ct);
-                    throw new InvalidOperationException("The gate accepted a reviewer without the export grant.");
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
+                await ProcessCoordinatorAsync(coordinator, ct, gate, decision, gateCursorId);
 
                 var decided = await coordinator.DecideApprovalAsync(gate.Run, gateCursorId, decision, ct);
                 var replay = await coordinator.DecideApprovalAsync(gate.Run, gateCursorId, decision, ct);
@@ -108,6 +100,24 @@ internal static partial class ExportVerification
             Require(launch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }, "Expected the selected handler to run.");
             await runner.CompleteAsync(launch.LaunchId.Value, ct);
             Require((await supervisor.AdvanceAsync(claim, ct)).Disposition == SupervisorDisposition.Committed, "Expected a committed worker result.");
+        }
+
+        static async ValueTask ProcessCoordinatorAsync(
+            DurableCoordinator coordinator,
+            CancellationToken ct,
+            WorkflowRunDocument gate,
+            WorkflowApprovalDecision decision,
+            Guid gateCursorId)
+        {
+            try
+            {
+                await coordinator.DecideApprovalAsync(gate.Run, gateCursorId,
+                    decision with { Grants = new HashSet<string>() }, ct);
+                throw new InvalidOperationException("The gate accepted a reviewer without the export grant.");
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
         }
     }
 

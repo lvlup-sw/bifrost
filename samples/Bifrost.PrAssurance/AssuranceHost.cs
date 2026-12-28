@@ -99,29 +99,33 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                     options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
                 }
 
-                if (role.HasFlag(AssuranceRole.Dispatcher))
+                if (!role.HasFlag(AssuranceRole.Dispatcher))
                 {
-                    options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
-                    options.Services.AddScoped<DurableDispatcher>();
-                    options.Services.AddScoped(services => new AssuranceAdmissions(
-                        services.GetRequiredService<DurableDispatcher>(), controls));
-                    options.CodeGeneration.AlwaysUseServiceLocationFor<AssuranceAdmissions>();
-                    if (start)
-                    {
-                        options.Services.AddSingleton(runner ?? throw new ArgumentNullException(nameof(runner)));
-                        options.Services.AddSingleton<IWorkerArtifactVerifier>(new AssuranceArtifactVerifier(
-                            evidence ?? throw new ArgumentNullException(nameof(evidence))));
-                        options.Services.AddSingleton<IWorkerEffectReconciler, ReadOnlyReviewEffects>();
-                        options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
-                        if (automaticPolling && !controls.AdmissionsPaused)
-                        {
-                            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = Math.Min(poolCapacity, 16), ScanBatch = 64 });
-                        }
-                        else
-                        {
-                            options.UseBifrostWorkflowSupervisor();
-                        }
-                    }
+                    return;
+                }
+
+                options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
+                options.Services.AddScoped<DurableDispatcher>();
+                options.Services.AddScoped(services => new AssuranceAdmissions(
+                    services.GetRequiredService<DurableDispatcher>(), controls));
+                options.CodeGeneration.AlwaysUseServiceLocationFor<AssuranceAdmissions>();
+                if (!start)
+                {
+                    return;
+                }
+
+                options.Services.AddSingleton(runner ?? throw new ArgumentNullException(nameof(runner)));
+                options.Services.AddSingleton<IWorkerArtifactVerifier>(new AssuranceArtifactVerifier(
+                    evidence ?? throw new ArgumentNullException(nameof(evidence))));
+                options.Services.AddSingleton<IWorkerEffectReconciler, ReadOnlyReviewEffects>();
+                options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
+                if (automaticPolling && !controls.AdmissionsPaused)
+                {
+                    options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy { Interval = TimeSpan.FromSeconds(1), MaxOwned = Math.Min(poolCapacity, 16), ScanBatch = 64 });
+                }
+                else
+                {
+                    options.UseBifrostWorkflowSupervisor();
                 }
             });
         if (ingressTls is not null)
